@@ -369,3 +369,84 @@ def _gap_dict(gap: CoverageGap) -> dict[str, _t.Any]:
     }
 
 
+
+
+def contract_from_dict(data: _t.Mapping[str, _t.Any]) -> WorkloadContract:
+    """Rebuild a :class:`WorkloadContract` from :meth:`WorkloadContract.to_dict`.
+
+    Raises ``KeyError`` (naming the missing field) or ``ValueError`` (a value
+    outside its vocabulary, a wrong ``schema_version``); never a bare
+    ``AttributeError``.
+    """
+    if data.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError(f"unsupported contract schema_version {data.get('schema_version')!r}")
+    workload = _need(data, "workload")
+    coverage = _need(data, "coverage")
+    return WorkloadContract(
+        SCHEMA_VERSION,
+        WorkloadInfo(
+            _need(workload, "id"), _need(workload, "version"), workload.get("canonical"),
+            _need(workload, "kind"), _need(workload, "library_name"),
+        ),
+        tuple(
+            LibraryInfo(_need(lib, "name"), lib.get("version"), lib.get("alias"), _need(lib, "path"))
+            for lib in _need(data, "libraries")
+        ),
+        tuple(_requirement_from_dict(item) for item in _need(data, "requirements")),
+        tuple(_gap_from_dict(item) for item in _need(data, "gaps")),
+        CoverageSummary(**{key: int(_need(coverage, key)) for key in CoverageSummary.__dataclass_fields__}),
+    )
+
+
+def _need(data: _t.Mapping[str, _t.Any], key: str) -> _t.Any:
+    try:
+        return data[key]
+    except (KeyError, TypeError) as exc:
+        raise KeyError(f"contract field {key!r} is missing") from exc
+
+
+def _requirement_from_dict(item: _t.Mapping[str, _t.Any]) -> Requirement:
+    profile = item.get("profile")
+    terminology = item.get("terminology")
+    predicate = item.get("predicate")
+    return Requirement(
+        id=_need(item, "id"),
+        kind=RequirementKind(_need(item, "kind")),
+        resource_type=item.get("resource_type"),
+        profile=ProfileInfo(
+            _need(profile, "name"), profile.get("model"), profile.get("url"),
+            _need(profile, "base_type"), bool(profile.get("meta_profile_filter")),
+        ) if profile is not None else None,
+        terminology=TerminologyInfo(
+            TerminologyKind(_need(terminology, "kind")), _need(terminology, "id"),
+            terminology.get("url"), terminology.get("version"), terminology.get("code"),
+            terminology.get("system"), terminology.get("display"),
+        ) if terminology is not None else None,
+        element_path=item.get("element_path"),
+        predicate=PredicateInfo(
+            _need(predicate, "kind"), _need(predicate, "operator"),
+            PredicateValue(_need(_need(predicate, "value"), "type"), _need(predicate, "value")["text"]),
+        ) if predicate is not None else None,
+        dependency=tuple(
+            Dependency(_need(dep, "library"), _need(dep, "definition"), dep.get("population"),
+                       tuple(dep.get("via") or ()))
+            for dep in item.get("dependency") or ()
+        ),
+        source=SourceRef(
+            _need(_need(item, "source"), "library"), item["source"]["statement"], item["source"]["path"]
+        ),
+        status=RequirementStatus(_need(item, "status")),
+    )
+
+
+def _gap_from_dict(item: _t.Mapping[str, _t.Any]) -> CoverageGap:
+    return CoverageGap(
+        id=_need(item, "id"), library=_need(item, "library"), definition=item.get("definition"),
+        population=item.get("population"), path=_need(item, "path"),
+        expression_kind=_need(item, "expression_kind"), reason=GapReason(_need(item, "reason")),
+        dependency=tuple(
+            Dependency(_need(dep, "library"), _need(dep, "definition"), dep.get("population"),
+                       tuple(dep.get("via") or ()))
+            for dep in item.get("dependency") or ()
+        ),
+    )

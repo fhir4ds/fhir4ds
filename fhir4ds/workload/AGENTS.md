@@ -9,6 +9,10 @@ Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
 - `extract.py` — `extract_workload(source, library_loader, *, workload_id, ...)`:
   CQL sources -> contract; one walker (`_Extractor`) dispatched by AST class name.
 - `tests/test_extract_workload_contract.py` — unit tests plus the two real measures.
+- `assess.py` — `assess_workload(contract, connection, source_table=...)`: one grouped
+  DuckDB query per resource type; `contract.py::contract_from_dict` reads a contract file.
+- `__main__.py` — `python -m fhir4ds.workload` is `fhir4ds workload` (`fhir4ds/cli/workload.py`).
+- `tests/test_assess_workload.py` — synthetic rows per requirement kind.
 
 ## Rules to keep
 
@@ -78,6 +82,43 @@ Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
   identity, not by name.
 - Importing the registries pulls `fhir4ds.cql.translator` (and DuckDB) into
   `sys.modules` transitively; the extractor itself never touches it.
+
+## Assessment (`assess.py`)
+
+- Statuses: `assessed | unavailable | not_applicable`. Reasons (`InputReason`, fixed):
+  `valueset_not_loaded`, `valueset_without_url`, `predicate_not_evaluable`,
+  `codesystem_not_assessed`, `profile_without_url`, `no_resource_type`,
+  `no_element_path`, `context_not_assessed`.
+- A number is never defaulted to zero (INV-8): an unavailable row has
+  `matching_records`/`distinct_patients`/`matching_patients` = null; a measured
+  zero (empty table, loaded-but-empty value set) is `assessed` with 0.
+- A predicate row is "records satisfying this requirement ALONE"; it is never
+  workload membership. Do not call it eligibility.
+- One grouped query per resource type (`build_grouped_query`), every condition a
+  `count(*) FILTER` / distinct-patient / `matching_patients` triple. The rows are
+  aliased `fhir4ds_workload_rows`: a fragment's subqueries (reference resolution,
+  value sets) carry their own FROM, and an unqualified column resolves to the
+  innermost scope (a reference test silently answered FALSE before the alias).
+- INV-5: table and column names pass `quote_identifier`, every literal
+  `quote_sql_literal`, every element-path segment must match `[A-Za-z][A-Za-z0-9]*`
+  or the assessment raises `ValueError`. Contract text comes from CQL and is data.
+- Value sets are read from the table `FHIRDataLoader.load_valuesets` writes
+  (`valueset_codes`, default name); `loaded_valuesets=` names value sets loaded
+  with an empty expansion so their zero is measured, not unavailable. DuckDB
+  forbids a subquery inside a lambda: value-set membership is an `EXISTS` over
+  `list_contains(...)` of the row's codings, never `list_filter(... EXISTS ...)`.
+- Element paths are read with `[*]` at every level (`$.name[*].given[*]`): a plain
+  path returns NULL through a multi-valued level. `[*]` on a non-array answers
+  `[]`, so fall back to the plain path then. JSON values are compared through
+  `json_extract_string(element, '$')`, never a `::VARCHAR` (that keeps the quotes).
+- Evaluated predicates: `= != ~ !~ in ~in` on string/boolean values, `< <= > >= =
+  !=` on integer/decimal (numeric cast) and dateTime/time (ISO text), `in`/`~in`
+  on a value set or code named in the contract. Temporal kinds, `call`, `other`,
+  `quantity` and list values are `predicate_not_evaluable`.
+- A predicate or element of a profiled retrieve counts every row of the base
+  type; the profile is its own requirement.
+- `matching_patients` (sorted) is what the report's relevance projection reads;
+  it travels in the JSON beside the counts.
 
 ## Comparing with expected requirements
 

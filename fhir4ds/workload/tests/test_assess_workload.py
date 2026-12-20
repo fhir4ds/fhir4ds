@@ -1,0 +1,277 @@
+"""Assessment tests (FEATURE_WORKLOAD_AWARE_QUALITY_REPORTING §5.4, §8).
+
+Synthetic rows per requirement kind; unavailable inputs; empty table; choice
+paths; one grouped query per resource type; determinism; quoted SQL (INV-5).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import typing as _t
+
+import duckdb
+import pytest
+
+from fhir4ds.workload import (
+    CoverageSummary,
+    PredicateInfo,
+    PredicateValue,
+    ProfileInfo,
+    Requirement,
+    RequirementKind,
+    RequirementStatus,
+    SourceRef,
+    TerminologyInfo,
+    TerminologyKind,
+    WorkloadContract,
+    WorkloadInfo,
+    assess_workload,
+)
+from fhir4ds.workload.assess import build_grouped_query
+from fhir4ds.workload.contract import requirement_id
+
+ROWS: list[tuple[str, str, dict, str | None]] = [
+    ("e1", "Encounter", {
+        "resourceType": "Encounter", "id": "e1", "status": "finished",
+        "meta": {"profile": ["http://p/inpatient"]},
+        "class": {"code": "IMP"},
+        "type": [{"coding": [{"system": "http://sn", "code": "ov"}]}],
+        "period": {"start": "2024-05-01"},
+        "participant": [{"individual": {"reference": "Practitioner/x"}}],
+    }, "p1"),
+    ("e2", "Encounter", {
+        "resourceType": "Encounter", "id": "e2", "status": "planned",
+        "type": [{"coding": [{"code": "ov"}]}],
+        "period": {"start": "2025-01-01T08:00:00"},
+        "participant": [{"individual": {"reference": "Practitioner/gone"}}],
+    }, "p2"),
+    ("p1", "Patient", {"resourceType": "Patient", "id": "p1", "birthDate": "1980-01-01"}, "p1"),
+    ("p2", "Patient", {"resourceType": "Patient", "id": "p2"}, "p2"),
+    ("t1", "Task", {"resourceType": "Task", "id": "t1", "focus": {"reference": "Encounter/e1"}}, "p1"),
+    ("t2", "Task", {"resourceType": "Task", "id": "t2", "focus": {"reference": "Encounter/zz"}}, "p2"),
+]
+
+
+def connect(rows: _t.Sequence[tuple[str, str, dict, str | None]] = ROWS, *, patient: str = "patient_id"):
+    db = duckdb.connect()
+    db.execute(
+        f"CREATE TABLE resources(id VARCHAR, resourceType VARCHAR, resource JSON, {patient} VARCHAR)"
+    )
+    parameters = [(rid, kind, json.dumps(resource), pat) for rid, kind, resource, pat in rows]
+    if parameters:
+        db.executemany("INSERT INTO resources VALUES (?, ?, ?, ?)", parameters)
+    db.execute(
+        "CREATE TABLE valueset_codes(valueset_url VARCHAR, system VARCHAR, code VARCHAR, display VARCHAR)"
+    )
+    db.executemany(
+        "INSERT INTO valueset_codes VALUES (?, ?, ?, NULL)",
+        [("http://vs/ov", "http://sn", "ov"), ("http://vs/ov", None, "nocode-system")],
+    )
+    return db
+
+
+def requirement(kind: RequirementKind, resource_type: str | None = "Encounter", **fields: _t.Any) -> Requirement:
+    base: dict[str, _t.Any] = {
+        "id": "", "kind": kind, "resource_type": resource_type, "profile": None, "terminology": None,
+        "element_path": None, "predicate": None, "dependency": (), "source": SourceRef("L", "D", "root"),
+        "status": RequirementStatus.SUPPORTED,
+    }
+    base.update(fields)
+    req = Requirement(**base)
+    return dataclasses.replace(req, id=requirement_id("w", "1", req.identity()))
+
+
+def contract(*requirements: Requirement) -> WorkloadContract:
+    return WorkloadContract(
+        "1", WorkloadInfo("w", "1", None, "library", "L"), (), tuple(sorted(requirements, key=lambda r: r.id)),
+        (), CoverageSummary(1, 1, 0, 0, 0, 0, 0),
+    )
+
+
+def by_id(assessment: _t.Any, req: Requirement) -> dict[str, _t.Any]:
+    return assessment.to_dict()["requirements"][[r.id for r in assessment.contract.requirements].index(req.id)]
+
+
+def values(assessment: _t.Any, req: Requirement) -> tuple[str, _t.Any, _t.Any, _t.Any]:
+    row = by_id(assessment, req)
+    return row["status"], row["matching_records"], row["distinct_patients"], [
+        item["reason"] for item in row["unavailable_inputs"]
+    ]
+
+
+def test_each_kind_counts_records_and_patients():
+    db = connect()
+    reqs = [
+        requirement(RequirementKind.RESOURCE),
+        requirement(RequirementKind.PROFILE, profile=ProfileInfo("IP", None, "http://p/inpatient", "Encounter", True)),
+        requirement(RequirementKind.PROFILE, profile=ProfileInfo("Info", None, "http://p/inpatient", "Encounter", False)),
+        requirement(RequirementKind.ELEMENT, element_path="period.start"),
+        requirement(RequirementKind.ELEMENT, element_path="participant.individual"),
+        requirement(RequirementKind.PREDICATE, element_path="status",
+                    predicate=PredicateInfo("status", "=", PredicateValue("string", "'finished'"))),
+        requirement(RequirementKind.PREDICATE, element_path="status",
+                    predicate=PredicateInfo("status", "!=", PredicateValue("string", "'finished'"))),
+        requirement(RequirementKind.PREDICATE, element_path="period.start",
+                    predicate=PredicateInfo("comparison", ">=", PredicateValue("datetime", "@2025-01-01"))),
+        requirement(RequirementKind.TERMINOLOGY, element_path="type",
+                    terminology=TerminologyInfo(TerminologyKind.VALUESET, "OV", "http://vs/ov")),
+        requirement(RequirementKind.TERMINOLOGY, element_path="type",
+                    terminology=TerminologyInfo(TerminologyKind.VALUESET, "Missing", "http://vs/none")),
+        requirement(RequirementKind.TERMINOLOGY, element_path="type",
+                    terminology=TerminologyInfo(TerminologyKind.VALUESET, "Undeclared", None)),
+        requirement(RequirementKind.TERMINOLOGY, element_path="type",
+                    terminology=TerminologyInfo(TerminologyKind.CODE, "C", None, code="ov", system="http://sn")),
+        requirement(RequirementKind.PREDICATE, element_path="type",
+                    predicate=PredicateInfo("category", "in", PredicateValue("valueset", '"OV"'))),
+        requirement(RequirementKind.PREDICATE, element_path="period.start",
+                    predicate=PredicateInfo("temporal", "during", PredicateValue("other", '"MP"'))),
+    ]
+    reqs = [dataclasses.replace(r, terminology=dataclasses.replace(r.terminology, id="OV"))
+            if r.terminology is not None and r.terminology.id == "OV" else r for r in reqs]
+    assessment = assess_workload(contract(*reqs), db)
+    assert values(assessment, reqs[0]) == ("assessed", 2, 2, [])
+    assert values(assessment, reqs[1]) == ("assessed", 1, 1, [])
+    assert by_id(assessment, reqs[1])["informational"] is False
+    assert values(assessment, reqs[2]) == ("assessed", 1, 1, [])
+    assert by_id(assessment, reqs[2])["informational"] is True
+    assert values(assessment, reqs[3]) == ("assessed", 2, 2, [])
+    assert values(assessment, reqs[4]) == ("assessed", 2, 2, [])
+    assert values(assessment, reqs[5]) == ("assessed", 1, 1, [])
+    assert values(assessment, reqs[6]) == ("assessed", 1, 1, [])
+    assert values(assessment, reqs[7]) == ("assessed", 1, 1, [])
+    assert values(assessment, reqs[8]) == ("assessed", 1, 1, [])  # system must match when both carry one
+    assert values(assessment, reqs[9]) == ("unavailable", None, None, ["valueset_not_loaded"])
+    assert values(assessment, reqs[10]) == ("unavailable", None, None, ["valueset_without_url"])
+    assert values(assessment, reqs[11]) == ("assessed", 1, 1, [])
+    assert values(assessment, reqs[12]) == ("assessed", 1, 1, [])  # the value set filter, same as reqs[8]
+    # the patients with a matching record: what the report's projection reads
+    assert by_id(assessment, reqs[5])["matching_patients"] == ["p1"]
+    assert by_id(assessment, reqs[0])["matching_patients"] == ["p1", "p2"]
+    assert by_id(assessment, reqs[9])["matching_patients"] is None  # never a defaulted []
+    assert values(assessment, reqs[13]) == ("unavailable", None, None, ["predicate_not_evaluable"])
+
+
+def test_loaded_valuesets_without_codes_are_measured_not_unavailable():
+    db = connect()
+    req = requirement(RequirementKind.TERMINOLOGY, element_path="type",
+                      terminology=TerminologyInfo(TerminologyKind.VALUESET, "E", "http://vs/empty"))
+    assert values(assess_workload(contract(req), db), req)[0] == "unavailable"
+    assert values(assess_workload(contract(req), db, loaded_valuesets=["http://vs/empty"]), req) == (
+        "assessed", 0, 0, []
+    )
+
+
+def test_reference_present_and_resolved_separately():
+    db = connect()
+    req = requirement(RequirementKind.REFERENCE, "Task", element_path="focus")
+    row = by_id(assess_workload(contract(req), db), req)
+    assert (row["matching_records"], row["distinct_patients"]) == (2, 2)
+    assert (row["resolved_records"], row["resolved_distinct_patients"]) == (1, 1)
+
+
+def test_empty_table_and_missing_types_are_measured_zeros():
+    db = connect(())
+    req = requirement(RequirementKind.RESOURCE)
+    assert values(assess_workload(contract(req), db), req) == ("assessed", 0, 0, [])
+
+
+def test_context_and_absent_parts_are_not_applicable_or_unavailable():
+    db = connect()
+    ctx = requirement(RequirementKind.CONTEXT, "Patient")
+    ctx = dataclasses.replace(ctx, resource_type=None)
+    nop = requirement(RequirementKind.ELEMENT)
+    unt = requirement(RequirementKind.TERMINOLOGY,
+                      terminology=TerminologyInfo(TerminologyKind.CODESYSTEM, "SN", "http://sn"))
+    nopred = requirement(RequirementKind.PREDICATE, element_path="status",
+                         predicate=PredicateInfo("status", "=", PredicateValue("call", "F()")))
+    assessment = assess_workload(contract(ctx, nop, unt, nopred), db)
+    assert values(assessment, ctx) == ("not_applicable", None, None, ["no_resource_type"])
+    assert values(assessment, nop) == ("unavailable", None, None, ["no_element_path"])
+    assert values(assessment, unt) == ("unavailable", None, None, ["codesystem_not_assessed"])
+    assert values(assessment, nopred) == ("unavailable", None, None, ["predicate_not_evaluable"])
+    rows = assessment.to_dict()["requirements"]
+    assert all(row["matching_records"] is not None for row in rows if row["status"] == "assessed")
+    assert all(row["matching_records"] is None for row in rows if row["status"] != "assessed")
+
+
+def test_patient_ref_column_is_read_when_patient_id_is_absent():
+    db = connect(patient="patient_ref")
+    req = requirement(RequirementKind.RESOURCE)
+    assert values(assess_workload(contract(req), db), req) == ("assessed", 2, 2, [])
+
+
+def test_choice_paths_and_predicate_value_lists():
+    db = connect([("o1", "Observation", {
+        "resourceType": "Observation", "id": "o1", "status": "final",
+        "valueQuantity": {"value": 5, "unit": "%"},
+    }, "p1"), ("o2", "Observation", {"resourceType": "Observation", "id": "o2",
+                                      "status": "amended", "valueString": "low"}, "p1")])
+    qty = requirement(RequirementKind.ELEMENT, "Observation", element_path="valueQuantity.value")
+    cls = requirement(RequirementKind.PREDICATE, "Observation", element_path="status",
+                      predicate=PredicateInfo("status", "in",
+                                              PredicateValue("list", "{'final', 'corrected'}")))
+    eq = requirement(RequirementKind.PREDICATE, "Observation", element_path="status",
+                     predicate=PredicateInfo("status", "~", PredicateValue("string", "' Final '")))
+    num = requirement(RequirementKind.PREDICATE, "Observation", element_path="valueQuantity.value",
+                      predicate=PredicateInfo("comparison", ">=", PredicateValue("decimal", "5.0")))
+    bad = requirement(RequirementKind.PREDICATE, "Observation", element_path="valueQuantity.value",
+                      predicate=PredicateKindHelper())
+    assessment = assess_workload(contract(qty, cls, eq, num, bad), db)
+    assert values(assessment, qty) == ("assessed", 1, 1, [])
+    assert values(assessment, cls) == ("assessed", 1, 1, [])
+    assert values(assessment, eq) == ("assessed", 1, 1, [])
+    assert values(assessment, num) == ("assessed", 1, 1, [])
+    assert values(assessment, bad) == ("unavailable", None, None, ["predicate_not_evaluable"])
+
+
+def PredicateKindHelper() -> PredicateInfo:
+    return PredicateInfo("comparison", "=", PredicateValue("quantity", "5 '%'"))
+
+
+def test_one_grouped_query_per_resource_type_and_determinism():
+    db = connect()
+    reqs = [requirement(RequirementKind.RESOURCE), requirement(RequirementKind.ELEMENT, element_path="status"),
+            requirement(RequirementKind.RESOURCE, "Task"), requirement(RequirementKind.RESOURCE, "Patient")]
+    seen: list[str] = []
+
+    class Spy:
+        def __init__(self, inner): self._inner = inner
+
+        def execute(self, sql, *args, **kw):
+            seen.append(sql)
+            return self._inner.execute(sql, *args, **kw)
+
+    first = assess_workload(contract(*reqs), Spy(db))
+    grouped = [sql for sql in seen if "count(*) FILTER" in sql]
+    assert len(grouped) == 3
+    assert sum("WHERE \"fhir4ds_workload_rows\".\"resourceType\" = 'Encounter'" in sql for sql in grouped) == 1
+    encounters = next(sql for sql in grouped if "\"resourceType\" = 'Encounter'" in sql)
+    assert encounters.count("count(*) FILTER") == 2  # resource + status element
+    second = assess_workload(contract(*reversed(reqs)), db)
+    assert first.to_json() == second.to_json()
+    assert [r.requirement_id for r in first.requirements] == sorted(r.id for r in reqs)
+
+
+def test_contract_text_cannot_inject_sql():
+    """INV-5: contract text is data. Every literal is quoted, every path segment
+    is an element name, so nothing from a contract reaches SQL as syntax."""
+    db = connect()
+    hostile_profile = "x') OR 1=1 --"
+    profile = requirement(RequirementKind.PROFILE,
+                          profile=ProfileInfo("P", None, hostile_profile, "Encounter", True))
+    assert by_id(assess_workload(contract(profile), db), profile)["matching_records"] == 0
+    value = requirement(RequirementKind.PREDICATE, element_path="status",
+                        predicate=PredicateInfo("status", "=", PredicateValue("string", "'x'' OR 1=1 --'")))
+    assert by_id(assess_workload(contract(value), db), value)["matching_records"] == 0
+    vs = requirement(RequirementKind.TERMINOLOGY, element_path="type",
+                     terminology=TerminologyInfo(TerminologyKind.VALUESET, "V", "x' OR 1=1 --"))
+    assert values(assess_workload(contract(vs), db), vs) == ("unavailable", None, None, ["valueset_not_loaded"])
+    for bad_path in ("status') OR 1=1 --", 'a"; DROP TABLE resources; --', "$.status", "status; --"):
+        with pytest.raises(ValueError, match="not an element name"):
+            assess_workload(contract(requirement(RequirementKind.ELEMENT, element_path=bad_path)), db)
+    with pytest.raises(duckdb.CatalogException, match='resources"" OR 1=1 --'):
+        assess_workload(contract(profile), db, source_table='resources" OR 1=1 --')
+    sql, = [build_grouped_query('res"ources', 'patient"_id', "Enc'ounter", ["TRUE"])]
+    assert '"res""ources"' in sql and '"patient""_id"' in sql and "'Enc''ounter'" in sql
+    assert db.execute("SELECT count(*) FROM resources").fetchone() == (len(ROWS),)
