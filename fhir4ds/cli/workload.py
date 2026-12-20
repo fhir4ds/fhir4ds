@@ -4,7 +4,7 @@
                                [--kind measure|library] [--population LABEL=DEF ...]
                                [--include-dir DIR ...] --output CONTRACT.json
                                [--listing requirements.md [--listing-format markdown|html]]
-    fhir4ds workload assess --contract CONTRACT.json [--db FILE] [--source-table NAME]
+    fhir4ds workload assess --contract CONTRACT.json --db FILE [--source-table NAME]
                                [--valuesets FILE_OR_DIR ...] [--baseline BASELINE.json]
                                --output ASSESSMENT.json
     fhir4ds workload baseline LIBRARY.cql --db FILE --population LABEL=DEFINITION ...

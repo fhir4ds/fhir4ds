@@ -142,6 +142,15 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
   and so are two assessments of the same inputs.
 - A predicate row is "records satisfying this requirement ALONE". It is not
   workload eligibility, which only evaluating the measure decides.
+- A predicate is evaluated only for the (operator, value type) pairs in
+  `contract.EVALUABLE_PREDICATE_OPERATORS`; any other pair is `partial` in the
+  contract and `predicate_not_evaluable` in the assessment, both from that one
+  table. A named code keeps its operator: `~` is CQL Code equivalence (code and
+  system case- and whitespace-insensitive), `=` is exact as the engine's
+  `coding_matches_exact` reads it, `!~` is never null and `!=` is null when `=`
+  is; a null code, a system on one side alone or no coding at all is uncertain
+  and not counted. `not (comparison)` is recorded as `not <operator>` and not
+  evaluated.
 - One path traversal answers every record shape: each path level is read as an
   array's items or as a single value, so a path that FHIR declares repeated is
   read the same when a record carries one object. Codings come from a

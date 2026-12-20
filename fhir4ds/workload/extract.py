@@ -227,6 +227,9 @@ class _WalkContext:
     #: ``(alias, sink)``; ``sink(element_path, is_reference)`` receives the
     #: element paths that the condition roots at the primary alias
     reference_sink: tuple[str, _t.Callable[[str, bool], None]] | None = None
+    #: inside a ``not``: the comparison below is recorded with its operator
+    #: under ``not``, which the assessment does not evaluate (PR119-R04)
+    negated: bool = False
 
 
 @dataclass
@@ -1019,7 +1022,23 @@ class _Extractor:
             precision = (str(right.left.value) if _class_name(right.left) == "Literal"
                          else self._text(right.left))
             text = f"{text} {precision} of"
+        if ctx.negated:
+            text = f"not {text}"
         return text
+
+    def _visit_UnaryExpression(self, node: CqlNode, path: str, env: _Env, ctx: _WalkContext) -> list[str]:
+        """``not (comparison)``: the comparison's operator is recorded under
+        ``not``. A positive count is never the answer to a negated predicate,
+        and a negation of several operands, or of something other than one
+        comparison on a path, is left to the plain descent."""
+        if node.operator != "not":
+            return self._descend(node, path, env, ctx)
+        saved = ctx.negated
+        ctx.negated = not saved
+        try:
+            return self._descend(node, path, env, ctx)
+        finally:
+            ctx.negated = saved
 
     def _age_head(self, expr: CqlNode, path: str, env: _Env, ctx: _WalkContext) -> list[str]:
         """Element requirements for the birth date an implicit age operator reads."""

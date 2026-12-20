@@ -31,13 +31,24 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   `_PREDICATE_KIND_BY_ELEMENT` elements, the `meta.profile` / `coding` / `system`
   / `code` / `reference` JSON shape and the snapshot columns in `assess.py`.
   `test_inv10_...` pins it exactly; another element name fails it first.
-- A predicate whose value form the assessment cannot evaluate (anything but a literal
-  scalar, a non-empty list of literal scalars with `in` / `~in`, or ONE named value set or
-  code: a definition or parameter reference, a call, a quantity, a null, a list of codes, a
-  code system, every temporal kind) is a `partial` requirement, so its definition is never
-  `fully_supported`. `contract.predicate_is_evaluable` is the one statement of that set: the
-  assessment consults it first, the extractor cites it in `_predicate_for`; extend it there
-  and `PREDICATE_VALUE_FORMS` keeps both in step.
+- A predicate is evaluated only for the (operator, value type) pairs in
+  `contract.EVALUABLE_PREDICATE_OPERATORS`: a literal scalar, a non-empty list of
+  literal scalars with `in` / `~in`, ONE named value set with `in` / `~in`, ONE
+  named code with `in` / `~in` / `=` / `!=` / `~` / `!~`. Everything else (a
+  definition or parameter reference, a call, a quantity, a null, a list of codes,
+  a code system, `=` on a value set, every temporal kind, a predicate under
+  `not`) is a `partial` requirement, so its definition is never
+  `fully_supported`, and the assessment answers `predicate_not_evaluable`.
+  `contract.predicate_is_evaluable` is the one statement: the extractor cites it
+  in `_predicate_for` and `_retrieve_filter`, the assessment consults it first;
+  extend the table and `PREDICATE_VALUE_FORMS` keeps both in step (PR119-R04).
+  A Boolean takes `=` / `!=` only: CQL 1.5 §9.6 defines no Boolean
+  equivalence, and `~` on a `boolean` did not bind in SQL (CR-001). Every
+  cell of the table is EXECUTED by
+  `test_pr119_r04_operator_table.py::test_every_cell_of_the_operator_table_executes_on_a_row_that_has_the_element`:
+  a declared cell whose SQL does not bind fails there, not in an assessment.
+- `not (comparison)` is recorded with its operator under `not` (`not in`):
+  never a positive count for a negated predicate.
 - No silent defaults: an unresolvable thing is a `CoverageGap` with a fixed
   `GapReason`, or the run raises (`ConservationError`, `ParseError`, `ValueError`).
 - A value set / code / code system NAME resolves in ONE library: the one the
@@ -124,6 +135,19 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   Never pick between a `[*]` path and a plain path per level: no pair of them
   covers the mixed shapes. JSON values are compared through
   `json_extract_string(element, '$')`, never a bare `::VARCHAR`.
+  EXCEPT a number: `json_extract_string` renders a JSON number through
+  DOUBLE (`0.10000000000000001` -> `0.1`, a 28-digit decimal -> `1.2e27`), so
+  a numeric predicate reads `(element)::VARCHAR` and compares in an exact
+  type (CR-002): `integer` in HUGEINT, `decimal` in `DECIMAL(38, s)` with the
+  implementation's scale 8, widened to the literal's fractional digits. Never
+  compare a number as DOUBLE. BOUNDARY: DuckDB's JSON store itself reads a
+  JSON number as DOUBLE, and a JSON-typed column gives back only that
+  DOUBLE's shortest text (`0.10000000000000001` -> `0.1`, a 28-digit decimal
+  -> `1.2345678901234569e27`); digits beyond that are gone before any cast.
+  Integers are exact (int64 store); a decimal is exact up to that text, and
+  an over-precision value rounds to the scale, as the engine does.
+  `test_a_decimal_beyond_the_double_of_the_json_store_is_a_documented_limit`
+  pins it.
 - Codings (`_codings_expr`): `CodeableConcept.coding` (array or single object) of
   every element, or the element itself when it is a `Coding` (`Encounter.class`).
 - A reference path may be repeated or single, a `Reference` object or the string
@@ -133,10 +157,37 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   `urn:uuid:` by id of any type). A string outside the R4 reference grammar
   names nothing. The resolution is a `ReferenceResolution`: one unnest per
   record and an equality semi-join, never a per-reference subquery.
-- Evaluated predicates: `= != ~ !~ in ~in`, ordering on numbers (numeric cast) and
-  ISO dateTime/time text, `in`/`~in` on a value set or code. Everything else
-  (temporal kinds, `call`, `other`, `quantity`, values without typed items) is
-  `predicate_not_evaluable`.
+- Evaluated predicates are exactly `EVALUABLE_PREDICATE_OPERATORS`; anything
+  else (temporal kinds, `call`, `other`, `quantity`, values without typed items)
+  is `predicate_not_evaluable`. Numbers compare in an exact type (CR-002), ISO
+  dateTime/time as text.
+- A named code keeps its operator (PR119-R04). `~` / `~in` are CQL Code
+  equivalence: code and system by string-equivalence key (case-folded,
+  whitespace collapsed), display and version ignored. `=` / `!=` / `in` are
+  equality as the engine's `coding_matches_exact` reads it: code, system,
+  display and version, an element the declaration leaves out must be absent.
+  A system is read through the engine's `SystemResolver` spellings (OID, SNOMED
+  module URL). Over the element's codings a positive operator holds when at
+  least one coding satisfies it; a null code, a system on one side alone, or no
+  coding at all is UNCERTAIN (not counted): CQL 1.5 §9.1. `!~` is true when no
+  coding is equivalent and never null (§9.7); `!=` is null when `=` is (§9.2).
+  The engine's dynamic `coding_matches` answers FALSE where CQL says null and
+  compares case-sensitively; the assessment follows CQL, pinned by hand.
+- A scalar String `~` / `!~` / `~in` is CQL String equivalence: the same
+  equivalence key the named-code path uses. Scalar strings compare by
+  `_equivalence_key_sql` and nothing else (CR-003: the base read
+  `upper(trim(element))` against the raw literal — no case-fold, no
+  whitespace collapse — so `'a  b' ~ 'a b'` matched nothing). The Python key
+  and the SQL key fold tab/LF/CR/space only (the FHIRPath whitespace
+  doctrine); an NBSP is a character, and `str.split()` must not be used
+  (CR-011). Null policy of every scalar predicate: no element at the path,
+  or a JSON-null one, is a null operand (§9.1), so `=` / `~` / `!=` count
+  nothing (§9.2: `!=` is null when `=` is) and `!~` counts the record (§9.7:
+  never null). A number's text is never a JSON-null `'null'`: `json_type`
+  decides.
+- Value sets: `in` is equality (code equal, system equal or absent in the
+  expansion row), `~in` the same by equivalence key. `=` / `!=` / `~` / `!~` on
+  a value set are not evaluated.
 - A predicate or element of a profiled retrieve counts every row of the base
   type; the profile is its own requirement. `matching_patients` is what the
   report's relevance projection reads.

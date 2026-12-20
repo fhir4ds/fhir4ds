@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from decimal import Decimal, InvalidOperation
 import typing as _t
 from dataclasses import dataclass
 from enum import Enum
@@ -163,51 +164,86 @@ class PredicateInfo:
     value: PredicateValue
 
 
-#: operators a numeric, dateTime or time value is compared with
-_NUMERIC_PREDICATE_OPERATORS = frozenset({"<", "<=", ">", ">=", "=", "!="})
-#: operators a string or Boolean value is compared with
-_TEXT_PREDICATE_OPERATORS = frozenset({"=", "!=", "~", "!~"})
-#: operators a list or a value set / code is tested with
-_MEMBERSHIP_PREDICATE_OPERATORS = frozenset({"in", "~in"})
-#: the scalar value types a predicate is evaluated on (``null`` and ``symbol`` are not)
+#: the operators the assessment evaluates, per value type (PR119-R04). A
+#: predicate outside this table is ``partial`` in the contract and
+#: ``predicate_not_evaluable`` in the assessment: the two read one table.
+#: ``in`` / ``~in``: membership by CQL equality / equivalence; ``!~`` is never
+#: null (CQL 1.5 §9.7 Not Equivalent), ``!=`` is null when ``=`` is (§9.2).
+EVALUABLE_PREDICATE_OPERATORS: dict[str, frozenset[str]] = {
+    "valueset": frozenset({"in", "~in"}),
+    "code": frozenset({"in", "~in", "=", "!=", "~", "!~"}),
+    "list": frozenset({"in", "~in"}),
+    "string": frozenset({"=", "!=", "~", "!~"}),
+    #: no Boolean equivalence: CQL 1.5 §9.6 defines String, Code, Concept,
+    #: Quantity and temporal equivalence only
+    "boolean": frozenset({"=", "!="}),
+    "integer": frozenset({"<", "<=", ">", ">=", "=", "!="}),
+    "decimal": frozenset({"<", "<=", ">", ">=", "=", "!="}),
+    "datetime": frozenset({"<", "<=", ">", ">=", "=", "!="}),
+    "time": frozenset({"<", "<=", ">", ">=", "=", "!="}),
+}
+#: value types that are a literal scalar (one typed item of the same sort)
 _EVALUABLE_SCALAR_TYPES = frozenset({"string", "integer", "decimal", "boolean", "datetime", "time"})
+#: a ``symbol`` item names one declared value set or code
 _EVALUABLE_TERMINOLOGY_TYPES = frozenset({"valueset", "code"})
 
 
 def predicate_is_evaluable(predicate: PredicateInfo) -> bool:
-    """Whether a predicate can be evaluated from its typed value alone.
+    """Whether the assessment evaluates a predicate: its value form AND its
+    operator/type pair are in :data:`EVALUABLE_PREDICATE_OPERATORS`.
 
     ``True`` for a comparison of a literal scalar, a non-empty list of
-    literal scalars with ``in`` / ``~in``, or ONE named value set or code with
-    ``in`` / ``~in`` / ``=``, each with an operator its type takes.
-    ``False`` for every other value form: a definition or parameter reference,
-    a function call, a quantity, a null, a list of codes, a code system, and
-    every temporal-kind predicate.
+    literal scalars with ``in`` / ``~in``, or ONE named value set with
+    ``in`` / ``~in`` or ONE named code with ``in`` / ``~in`` / ``=`` / ``!=`` /
+    ``~`` / ``!~``. ``False`` for every other value form (a definition or
+    parameter reference, a function call, a quantity, a null, a list of codes,
+    a code system, every temporal-kind predicate) and for an operator the
+    value type does not take (``=`` on a value set, ordering on a string,
+    a predicate under ``not``): a positive membership count is never the
+    answer to a negated or unimplemented comparison (PR119-R04).
 
-    This is the ONE statement of which value forms are evaluated. The
+    This is the ONE statement of which predicates are evaluated. The
     assessment consults it before planning a predicate (a ``False`` answer is
     ``predicate_not_evaluable``), and the extractor gives such a requirement
     ``RequirementStatus.PARTIAL`` (CR-019: a ``supported`` status claimed the
     assessment could measure what it cannot). Whether a named value set is
     LOADED is the assessment's question, not this one's.
     """
-    operator, value = predicate.operator, predicate.value
     if predicate.kind == "temporal":
         return False
+    value = predicate.value
     items = value.items
     if value.type in _EVALUABLE_TERMINOLOGY_TYPES:
-        return (operator in _MEMBERSHIP_PREDICATE_OPERATORS | _TEXT_PREDICATE_OPERATORS
-                and len(items) == 1 and items[0].kind == "symbol")
-    if value.type == "list":
-        return (operator in _MEMBERSHIP_PREDICATE_OPERATORS and bool(items)
-                and all(item.kind in _EVALUABLE_SCALAR_TYPES for item in items))
-    if value.type not in _EVALUABLE_SCALAR_TYPES:
+        named = len(items) == 1 and items[0].kind == "symbol"
+    elif value.type == "list":
+        named = bool(items) and all(item.kind in _EVALUABLE_SCALAR_TYPES for item in items)
+    elif value.type in _EVALUABLE_SCALAR_TYPES:
+        named = len(items) == 1 and items[0].kind == value.type
+    else:
         return False
-    if len(items) != 1 or items[0].kind != value.type:
+    if named:
+        named = all(decimal_is_carried(str(item.value)) for item in items if item.kind == "decimal")
+    return named and predicate.operator in EVALUABLE_PREDICATE_OPERATORS[value.type]
+
+
+def decimal_is_carried(text: str) -> bool:
+    """Whether the JSON store gives back a ``decimal`` literal's own value.
+
+    DuckDB reads a JSON number with a fraction as DOUBLE and renders its
+    shortest round-trip text, so a literal whose digits a DOUBLE does not
+    carry (``0.10000000000000001``, a 28-digit decimal) cannot be told from
+    the DOUBLE it rounds to: the record holding it would count 0 (CR-010).
+    Such a literal is not evaluated. A literal is carried when its value IS
+    the DOUBLE's (``0.1``, ``0.30000000000000004``, ``1.2300``); a literal
+    without a fraction is an exact 64-bit JSON integer. Integers (``integer``
+    kind) are always carried.
+    """
+    if "." not in text:
+        return -(2 ** 63) <= int(text) < 2 ** 63
+    try:
+        return Decimal(text) == Decimal(repr(float(text)))
+    except (InvalidOperation, OverflowError, ValueError):
         return False
-    if value.type in ("datetime", "time", "integer", "decimal"):
-        return operator in _NUMERIC_PREDICATE_OPERATORS
-    return operator in _TEXT_PREDICATE_OPERATORS
 
 
 @dataclass(frozen=True)

@@ -269,14 +269,36 @@ def _sql_scalar(item: Scalar) -> str | None:
     return None
 
 
-def _string_compare(element: str, literal: str, equivalent: bool) -> str:
+def _string_compare(element: str, text: str, equivalent: bool) -> str:
+    """A String against ``text``: by CQL equality (exact), or by CQL String
+    equivalence (case-folded, whitespace collapsed; CQL 1.5 §9.6) — the key
+    the named-code path compares with."""
     if equivalent:
-        return f"upper(trim({element})) = upper(trim({literal}))"
-    return f"{element} = {literal}"
+        return f"{_equivalence_key_sql(element)} = {quote_sql_literal(_equivalence_key(text))}"
+    return f"{element} = {quote_sql_literal(text)}"
 
 
-def _numeric_compare(element: str, literal: str, operator: str) -> str:
-    left, right = f"TRY_CAST({element} AS DOUBLE)", f"TRY_CAST({literal} AS DOUBLE)"
+#: the implementation's decimal scale (the engine's DECIMAL(38,8) doctrine)
+_DECIMAL_SCALE = 8
+_DECIMAL_WIDTH = 38
+
+
+def _exact_numeric_type(kind: str, literal: str) -> str:
+    """The exact SQL type a numeric predicate compares in. An ``integer`` is
+    an exact 128-bit integer; a ``decimal`` is a DECIMAL with the
+    implementation's scale, widened to the literal's own fractional digits
+    (never narrowed by the width). DOUBLE would make 9007199254740995 equal
+    9007199254740996 and 0.10000000000000001 equal 0.1 (CR-002)."""
+    if kind == "integer":
+        return "HUGEINT"
+    fraction = len(literal.partition(".")[2])
+    scale = min(max(_DECIMAL_SCALE, fraction), _DECIMAL_WIDTH - 1)
+    return f"DECIMAL({_DECIMAL_WIDTH},{scale})"
+
+
+def _numeric_compare(element: str, literal: str, operator: str, kind: str) -> str:
+    exact = _exact_numeric_type(kind, literal)
+    left, right = f"TRY_CAST({element} AS {exact})", f"TRY_CAST({literal} AS {exact})"
     return f"{left} {operator} {right}"
 
 
@@ -299,37 +321,65 @@ def _predicate_expr(
     operator, value = predicate.operator, predicate.value
     items = value.items
     if value.type in ("valueset", "code"):
+        # the operand is named in the contract by its declaration name and library
         term = terms.get((value.library, str(items[0].value)))
         if term is None or term.kind.value != value.type:
             return None
-        codings = columns.of(_codings_expr(_RESOURCE, element_path))
+        if not predicate_is_evaluable(predicate):
+            return None
+        codings = _codings_expr(_RESOURCE, element_path)
         if term.kind is TerminologyKind.VALUESET:
             if not term.url:
                 return InputReason.VALUESET_WITHOUT_URL
             if term.url not in urls:
                 return InputReason.VALUESET_NOT_LOADED
-            return _valueset_test(vs_table, term.url, codings)
-        if term.code is None:
-            return None
-        return f"len(list_filter({codings}, lambda coding: COALESCE({_coding_test(term)}, FALSE))) > 0"
+            return _valueset_test(
+                vs_table, term.url, columns.of(codings), equivalent=operator == "~in")
+        # the per-coding states are ONE column over the codings expression
+        # itself: a sibling column of the row set cannot be read while built
+        return _named_code_condition(columns, codings, term, operator)
     element = "json_extract_string(element, '$')"
     if value.type == "list":
+        # a String member by CQL String equality / equivalence, any other
+        # scalar member by its text
         test = "(" + " OR ".join(
-            _string_compare(element, _sql_scalar(item), operator == "~in") for item in items
+            _string_compare(element, str(item.value), operator == "~in") if item.kind == "string"
+            else f"{element} = {_sql_scalar(item)}"
+            for item in items
         ) + ")"
     elif value.type in ("datetime", "time"):
-        test = f"{element} {operator} {_sql_scalar(items[0])}"
-    elif value.type in ("string", "boolean"):
-        test = _string_compare(element, _sql_scalar(items[0]), operator in ("~", "!~"))
-        if operator in ("!=", "!~"):
-            test = f"(NOT {test})"
+        # ``!=`` is negated once, below, as the three-valued ``not =``
+        test = f"{element} {'=' if operator == '!=' else operator} {_sql_scalar(items[0])}"
+    elif value.type == "string":
+        test = _string_compare(element, str(items[0].value), operator in ("~", "!~"))
+    elif value.type == "boolean":
+        test = f"TRY_CAST({element} AS BOOLEAN) = {_sql_scalar(items[0])}"
     else:
-        test = _numeric_compare(element, _sql_scalar(items[0]), operator)
+        # the number's own digits: ``json_extract_string`` renders a JSON
+        # number through DOUBLE and loses them; a non-number stays itself and
+        # the TRY_CAST answers NULL (CR-002)
+        test = _numeric_compare("(element)::VARCHAR", _sql_scalar(items[0]),
+                                "=" if operator == "!=" else operator, value.type)
+    # a JSON-null element is a null operand: the comparison is null (§9.1)
+    test = f"CASE WHEN json_type(element, '$') = 'NULL' THEN NULL ELSE ({test}) END"
     elements = columns.of(_elements_expr(_RESOURCE, element_path))
+    if operator in ("!=", "!~"):
+        # A record with no element at the path, or a JSON-null one, is a null
+        # operand (§9.1). ``!=`` is the three-valued negation of ``=`` (null
+        # when ``=`` is, §9.2); ``!~`` is never null: true unless an element
+        # is equivalent (§9.7).
+        inner = f"len(list_filter({elements}, lambda element: COALESCE({test}, FALSE))) > 0"
+        if operator == "!=":
+            uncertain = f"len(list_filter({elements}, lambda element: ({test}) IS NULL)) > 0"
+            return (f"(NOT CASE WHEN len({elements}) = 0 OR {uncertain} THEN NULL "
+                    f"ELSE {inner} END)")
+        return f"(len({elements}) = 0 OR NOT COALESCE({inner}, FALSE))"
     return f"len(list_filter({elements}, lambda element: COALESCE({test}, FALSE))) > 0"
 
 
 def _coding_test(terminology: _t.Any) -> str:
+    """A coding IS this code: ``code`` and ``system`` equal (the terminology
+    requirement's own count, ``rows with that coding``)."""
     test = f"json_extract_string(coding, '$.code') = {quote_sql_literal(str(terminology.code))}"
     if terminology.system:
         test += (
@@ -337,6 +387,134 @@ def _coding_test(terminology: _t.Any) -> str:
             + quote_sql_literal(str(terminology.system))
         )
     return test
+
+
+#: CQL 1.5 §9.6 String equivalence normalizes "whitespace" as the FHIRPath
+#: Whitespace lexical category defines it: tab, LF, CR and space (FP-13
+#: HISTORIAN). An NBSP or an em space is a character, not whitespace (CR-011:
+#: Python's ``str.split()`` folds every Unicode whitespace and read the
+#: identical strings ``'a\u00a0b' ~ 'a\u00a0b'`` as 0 matching).
+#: a run of it. ``str.split()`` cannot be used: it folds every Unicode
+#: whitespace, and ``str.split(sep)`` with all four characters is ONE separator
+_CQL_WHITESPACE = re.compile(r"[ \t\n\r]+")
+#: the same run, as a SQL regex literal: ``\s`` in DuckDB (RE2) is ASCII
+#: whitespace only — the same set. A hand-written literal: it is a constant,
+#: never data
+_WHITESPACE_RUN = "'\\s+'"
+#: the same characters, for SQL ``trim`` (which removes spaces alone by default)
+_WHITESPACE_CHARS = "' ' || chr(9) || chr(10) || chr(13)"
+
+
+def _equivalence_key(value: str) -> str:
+    """CQL string-equivalence key: case-folded, tab/LF/CR/space runs collapsed
+    and end runs removed. The named-code path compares with it; the engine's
+    Code ``~`` folds the same way on ASCII whitespace
+    (``udf/valueset._equivalence_key``)."""
+    return _CQL_WHITESPACE.sub(" ", value).strip(" \t\n\r").casefold()
+
+
+def _equivalence_key_sql(expr: str) -> str:
+    """The same key, of a SQL expression: every scalar String compares by it
+    (CR-003). The base read ``upper(trim(element))`` against the raw literal
+    — no case-fold of the literal, no whitespace collapse — so ``'a  b' ~ 'a
+    b'`` matched nothing. Scalar strings compare by this key and nothing
+    else."""
+    collapsed = f"regexp_replace({expr}, {_WHITESPACE_RUN}, ' ', 'g')"
+    return f"lower(trim({collapsed}, {_WHITESPACE_CHARS}))"
+
+
+#: SNOMED CT: the base URL and the module URLs the engine folds into it
+SNOMED = "http://snomed.info/sct"
+_SNOMED_MODULE = quote_sql_literal(r"^http://snomed\.info/sct(/.*)?$")
+
+
+def _system_test(system: str, literal_system: str | None, *, equivalent: bool) -> str:
+    """``system`` (a SQL expression) names the literal's code system, read as
+    the engine's ``SystemResolver.normalize`` folds spellings: the canonical
+    URL, its OID when one is known, a SNOMED module URL for SNOMED CT. Both
+    sides null is equal; a system on one side alone is uncertain, not a match
+    (the callers test that first)."""
+    # read-only reuse of the engine's UDF semantics (fhir4ds/cql is not modified)
+    from ..cql.duckdb.udf.system_resolver import SystemResolver
+
+    if literal_system is None:
+        return f"{system} IS NULL"
+    base = str(SystemResolver.normalize(literal_system))
+    oid = str(SystemResolver.to_oid(base))
+    spellings = sorted({base, oid})
+    key = _equivalence_key_sql if equivalent else (lambda expr: expr)
+    tests = [f"{key(system)} = {quote_sql_literal(k)}" for k in spellings]
+    if base == SNOMED:
+        tests.append(f"{system} ~ {_SNOMED_MODULE}")
+    return "(" + " OR ".join(tests) + ")"
+
+
+def _named_code_test(terminology: _t.Any, operator: str) -> str:
+    """One coding against a named code, in the lambda variable ``coding``:
+    TRUE, FALSE, or NULL (uncertain: a null code, or a system on one side
+    alone). ``~`` / ``~in`` are CQL Code equivalence (code and system by
+    string-equivalence key, display and version ignored); ``=``, ``!=`` and
+    ``in`` are CQL equality as the engine's ``coding_matches_exact`` reads it
+    (code, system, display and version; an element the declaration leaves out
+    must be absent from the coding)."""
+    code = "json_extract_string(coding, '$.code')"
+    system = "json_extract_string(coding, '$.system')"
+    literal = quote_sql_literal(str(terminology.code))
+    equivalent = operator in ("~", "!~", "~in")
+    code_key = _equivalence_key_sql(code)
+    literal_key = quote_sql_literal(_equivalence_key(str(terminology.code)))
+    if equivalent:
+        code_test = f"{code_key} = {literal_key}"
+        system_test = _system_test(system, terminology.system, equivalent=True)
+    else:
+        code_test = f"{code} = {literal}"
+        parts = []
+        for element, value in (("$.display", terminology.display), ("$.version", terminology.version)):
+            part = f"json_extract_string(coding, '{element}')"
+            parts.append(f"{part} IS NULL" if value is None else f"{part} = {quote_sql_literal(str(value))}")
+        system_test = " AND ".join(
+            [f"({_system_test(system, terminology.system, equivalent=False)})"] + parts)
+    if terminology.system is None:
+        # no system on the declaration: the coding's must be absent as well
+        return (
+            f"CASE WHEN {code} IS NULL THEN NULL WHEN {system} IS NULL "
+            f"THEN ({code_test} AND ({system_test})) ELSE NULL END"
+        )
+    return (
+        f"CASE WHEN {code} IS NULL THEN NULL WHEN {system} IS NULL THEN NULL "
+        f"WHEN ({code_test} AND ({system_test})) THEN TRUE ELSE FALSE END"
+    )
+
+
+def _named_code_condition(
+    columns: _Columns, codings: str, terminology: _t.Any, operator: str,
+) -> str | None:
+    """The record-level condition for a predicate on a named code.
+    ``codings`` is the codings EXPRESSION (``_codings_expr``), not its column.
+
+    Over the element's codings a POSITIVE operator holds when at least one
+    coding satisfies it; it is NULL when none does and some coding is uncertain
+    (a null code, or a system on one side alone), or the element has no coding
+    at all (CQL 1.5 §9.1: a null operand gives a null result). ``!~`` holds
+    when no coding is equivalent and is never null (§9.7 Not Equivalent);
+    ``!=`` is the three-valued negation of ``=`` (§9.2 Equal).
+    """
+    if terminology.code is None:
+        return None
+    states = columns.of(
+        f"list_transform({codings}, lambda coding: {_named_code_test(terminology, operator)})"
+    )
+    # an element with no coding is a null operand (CQL 1.5 §9.1: null, not false)
+    positive = (
+        f"CASE WHEN len(list_filter({states}, lambda s: COALESCE(s, FALSE))) > 0 THEN TRUE "
+        f"WHEN len({states}) = 0 OR len(list_filter({states}, lambda s: s IS NULL)) > 0 THEN NULL "
+        "ELSE FALSE END"
+    )
+    if operator == "!~":
+        return f"(NOT COALESCE({positive}, FALSE))"
+    if operator == "!=":
+        return f"(NOT ({positive}))"
+    return positive
 
 
 def _pairs_expr(codings: str) -> str:
@@ -348,12 +526,30 @@ def _pairs_expr(codings: str) -> str:
     )
 
 
-def _valueset_test(vs_table: str, url: str, codings: str) -> str:
+def _valueset_test(vs_table: str, url: str, codings: str, *, equivalent: bool = False) -> str:
+    """Membership of a coding in the value set's expansion: by CQL equality
+    (``in``: code and system equal) or by equivalence (``~in``: code and system
+    by string-equivalence key). An expansion row without a system matches its
+    code in any system."""
+    code = "json_extract_string(coding, '$.code')"
+    if not equivalent:
+        return (
+            f"EXISTS (SELECT 1 FROM {vs_table} AS vs WHERE vs.valueset_url = {quote_sql_literal(url)} "
+            f"AND list_contains(list_transform({codings}, lambda coding: {code}), vs.code) "
+            f"AND (vs.system IS NULL OR list_contains({_pairs_expr(codings)}, vs.system || '|' || vs.code)))"
+        )
+    system = "COALESCE(json_extract_string(coding, '$.system'), '')"
+    any_code = "COALESCE(json_extract_string(coding, '$.code'), '')"
+    pairs = (
+        f"list_transform({codings}, lambda coding: "
+        f"{_equivalence_key_sql(system)} || '|' || {_equivalence_key_sql(any_code)})"
+    )
     return (
         f"EXISTS (SELECT 1 FROM {vs_table} AS vs WHERE vs.valueset_url = {quote_sql_literal(url)} "
-        f"AND list_contains(list_transform({codings}, lambda coding: "
-        "json_extract_string(coding, '$.code')), vs.code) "
-        f"AND (vs.system IS NULL OR list_contains({_pairs_expr(codings)}, vs.system || '|' || vs.code)))"
+        f"AND list_contains(list_transform({codings}, lambda coding: {_equivalence_key_sql(code)}), "
+        f"{_equivalence_key_sql('vs.code')}) "
+        f"AND (vs.system IS NULL OR list_contains({pairs}, "
+        f"{_equivalence_key_sql('vs.system')} || '|' || {_equivalence_key_sql('vs.code')})))"
     )
 
 

@@ -879,6 +879,15 @@ PREDICATE_VALUE_FORMS: dict[str, tuple[str, bool]] = {
     "empty_list": ("E.status in {}", False),
     "string_ordered": ("E.status > 'x'", False),
     "temporal": ("E.period.start during \"Measurement Period\"", False),
+    # PR119-R04: the operator/type pairs of EVALUABLE_PREDICATE_OPERATORS
+    "valueset_equivalent_in": ("E.type ~in \"Office Visit\"", True),
+    "valueset_equal": ("E.type = \"Office Visit\"", False),
+    "valueset_not_equivalent": ("E.type !~ \"Office Visit\"", False),
+    "code_equivalent": ("E.type ~ \"C96112\"", True),
+    "code_not_equivalent": ("E.type !~ \"C96112\"", True),
+    "code_equal": ("E.type = \"C96112\"", True),
+    "code_not_equal": ("E.type != \"C96112\"", True),
+    "code_ordered": ("E.type > \"C96112\"", False),
 }
 
 
