@@ -36,6 +36,12 @@ DuckDB query per resource type; the output carries the contract and one
 assessment row per requirement, sorted. The reporting CLI takes it as
 ``--workload ASSESSMENT.json``.
 
+No command writes a file that is also one of its inputs (``--db``, the library,
+the contract, the findings, the edits, ``--measure``, ``--valuesets``): the check
+runs before anything is evaluated, so the snapshot is never replaced by its own
+output. Two outputs naming one file are refused the same way. JSON is published
+atomically (a temporary file in the target directory, then ``os.replace``).
+
 Exit codes: ``0`` success · ``1`` the assessment ran with unavailable inputs
 (the file is still written; the reason is on every unavailable row), or the
 replay left a finding ``undetermined`` (the reason is on the finding) · ``2``
@@ -46,10 +52,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
+import typing as _t
 from pathlib import Path
 
-__all__ = ["configure_parser", "main"]
+__all__ = ["OutputPathError", "configure_parser", "main", "validate_output_paths"]
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
@@ -138,6 +147,78 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         "--workload-id", required=True,
         help="The workload whose `potential` relevance marks a finding as potentially relevant",
     )
+
+
+class OutputPathError(ValueError):
+    """An output path names a protected input file, or another output."""
+
+
+def _same_file(left: Path, right: Path) -> bool:
+    """One file under two spellings: the resolved path, or (both existing) the
+    same inode, which also catches hard links the resolved path cannot see."""
+    if left.resolve() == right.resolve():
+        return True
+    if left.exists() and right.exists():
+        return os.path.samefile(left, right)
+    return False
+
+
+def validate_output_paths(outputs: _t.Sequence[Path], inputs: _t.Sequence[Path]) -> list[Path]:
+    """Refuse every output that is also an input, or another output; return the outputs.
+
+    Call it before any evaluation so a refused command has written nothing."""
+    for output in outputs:
+        for source in inputs:
+            if _same_file(output, source):
+                raise OutputPathError(
+                    f"--output {output} is also an input ({source}); the snapshot and the other "
+                    "inputs are read-only: write to a different path"
+                )
+    for index, output in enumerate(outputs):
+        for other in outputs[:index]:
+            if _same_file(output, other):
+                raise OutputPathError(f"two outputs name one file: {output} and {other}")
+    return list(outputs)
+
+
+def write_json_atomic(path: Path, text: str) -> None:
+    """Publish ``text`` at ``path`` atomically: a previous artifact stays intact
+    if the write fails, and no reader sees a partial file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def _inputs(args: argparse.Namespace) -> list[Path]:
+    """Every file the command reads (``None`` and empty lists contribute nothing)."""
+    paths: list[Path] = []
+    for name in ("db", "cql", "contract", "findings", "edits", "baseline"):
+        value = getattr(args, name, None)
+        if value is not None:
+            paths.append(value)
+    for name in ("measure", "valuesets", "include_dir"):
+        paths.extend(getattr(args, name, None) or [])
+    return paths
+
+
+def _outputs(args: argparse.Namespace) -> list[Path]:
+    values = [args.output]
+    for name in ("baseline_out", "listing"):
+        value = getattr(args, name, None)
+        if value is not None:
+            values.append(value)
+    return values
+
+
+def _check_paths(args: argparse.Namespace) -> None:
+    """Refuse an output that aliases an input or another output, before any work."""
+    validate_output_paths(_outputs(args), _inputs(args))
 
 
 def _population(text: str) -> tuple[str, str]:
@@ -256,12 +337,12 @@ def _run_baseline(args: argparse.Namespace) -> int:
 
 
 def _run_measure(args: argparse.Namespace) -> int:
+    _check_paths(args)
     from fhir4ds.workload.replay import ReplayFinding, read_edits, run_replay
 
     if args.workload_command == "baseline":
         run = _run_baseline(args)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(run.to_dict(), sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        write_json_atomic(args.output, json.dumps(run.to_dict(), sort_keys=True, indent=1) + "\n")
         print(f"{len(run.flags)} patients · populations: {', '.join(run.populations)}")
         return 0
     document = json.loads(args.findings.read_text(encoding="utf-8"))
@@ -292,10 +373,10 @@ def _run_measure(args: argparse.Namespace) -> int:
         parameters=_parameters(args.parameter) or None, source_table=args.source_table,
         value_set_paths=args.valuesets, allow_unloaded_valuesets=args.allow_unloaded_valuesets,
     )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result.measure_impacts(), sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    write_json_atomic(args.output, json.dumps(result.measure_impacts(), sort_keys=True, indent=1) + "\n")
     if args.baseline_out is not None:
-        args.baseline_out.write_text(json.dumps(result.baseline.to_dict(), sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        write_json_atomic(
+            args.baseline_out, json.dumps(result.baseline.to_dict(), sort_keys=True, indent=1) + "\n")
     states: dict[str, int] = {}
     for impact in result.impacts.values():
         states[impact["state"]] = states.get(impact["state"], 0) + 1
@@ -304,6 +385,7 @@ def _run_measure(args: argparse.Namespace) -> int:
 
 
 def _run_extract(args: argparse.Namespace) -> int:
+    _check_paths(args)
     import fhir4ds.workload as workload
     from fhir4ds.cql.parser import parse_cql
 
@@ -317,18 +399,17 @@ def _run_extract(args: argparse.Namespace) -> int:
         source, loader, workload_id=args.id, workload_version=version,
         canonical=args.canonical, kind=args.kind, populations=populations or None,
     )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(contract.to_json() + "\n", encoding="utf-8")
+    write_json_atomic(args.output, contract.to_json() + "\n")
     if args.listing is not None:
-        listing = workload.render_listing(contract, format=args.listing_format)
-        args.listing.parent.mkdir(parents=True, exist_ok=True)
-        args.listing.write_text(listing, encoding="utf-8")
+        write_json_atomic(
+            args.listing, workload.render_listing(contract, format=args.listing_format))
     for alias in sorted(set(missing)):
         print(f"warning: include {alias} not found in --include-dir; it is a coverage gap", file=sys.stderr)
     return 0
 
 
 def _run_assess(args: argparse.Namespace) -> int:
+    _check_paths(args)
     import duckdb
 
     import fhir4ds.workload as workload
@@ -363,8 +444,7 @@ def _run_assess(args: argparse.Namespace) -> int:
             contract, connection, source_table=args.source_table,
             loaded_valuesets=loaded, population_flags=baseline,
         )
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(assessment.to_json() + "\n", encoding="utf-8")
+        write_json_atomic(args.output, assessment.to_json() + "\n")
     unavailable = sum(
         1 for row in assessment.requirements if row.status.value == "unavailable"
     )

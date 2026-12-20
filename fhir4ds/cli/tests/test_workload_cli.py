@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import json
+import os
+import tempfile
 import subprocess
 import sys
 from pathlib import Path
@@ -55,7 +57,7 @@ def _sources(tmp_path: Path) -> tuple[Path, Path]:
     (tmp_path / "libs" / "Common.cql").write_text(COMMON)
     main_cql = tmp_path / "Main.cql"
     main_cql.write_text(MAIN)
-    return main_cql, tmp_path / "libs"
+    return main_cql, (tmp_path / "libs").resolve()
 
 
 def test_extract_then_assess_then_report_in_a_temporary_directory(tmp_path, monkeypatch):
@@ -347,3 +349,128 @@ def test_the_reporting_calls_leave_sys_argv_as_they_found_it(test, tmp_path, cap
         arguments = {"tmp_path": tmp_path, "capsys": capsys, "monkeypatch": inner_monkeypatch}
         test(**{name: arguments[name] for name in inspect.signature(test).parameters})
     assert sys.argv is original and sys.argv == content
+
+
+# --- PR119-R09: an output path may never alias a protected input ----------------
+
+def _pr119_inputs(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    """A snapshot, the main library with its include dir, and a contract."""
+    main_cql, libs = _sources(tmp_path)
+    snapshot = tmp_path / "snapshot.duckdb"
+    _snapshot(snapshot)
+    contract_file = tmp_path / "contract.json"
+    assert workload_main([
+        "extract", str(main_cql), "--id", "measure-x", "--include-dir", str(libs),
+        "--output", str(contract_file),
+    ]) == 0
+    return snapshot, main_cql, libs, contract_file
+
+
+def _replay_files(tmp_path: Path, contract_file: Path) -> tuple[Path, Path]:
+    (tmp_path / "findings.json").write_text(json.dumps({"findings": [
+        {"finding_id": "f", "patient_id": "p1", "workloads": json.dumps([
+            {"workload": "measure-x", "relevance": "potential"}])},
+    ]}))
+    edits = tmp_path / "edits.json"
+    edits.write_text(json.dumps([{"finding_id": "f", "ops": [
+        {"op": "remove_resource", "resource": "Encounter/e1"}]}]))
+    return tmp_path / "findings.json", edits
+
+
+def test_pr119_r09_path_validation_covers_every_alias_of_a_file(tmp_path, monkeypatch):
+    from fhir4ds.cli.workload import OutputPathError, validate_output_paths
+
+    snapshot = tmp_path / "snapshot.duckdb"
+    snapshot.write_bytes(b"db")
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path)
+    relative = Path("sub") / ".." / "snapshot.duckdb"  # a relative spelling of it
+    link = tmp_path / "link.duckdb"
+    link.symlink_to(snapshot)
+    hard = tmp_path / "hard.duckdb"
+    os.link(snapshot, hard)
+    for alias in (snapshot, relative, link, hard):
+        with pytest.raises(OutputPathError, match="is also an input"):
+            validate_output_paths([alias], [snapshot])
+    # case: an input that does not exist is still protected by its resolved path
+    missing_input = tmp_path / "findings.json"
+    with pytest.raises(OutputPathError, match="is also an input"):
+        validate_output_paths([missing_input], [missing_input])
+    # two outputs naming one file
+    with pytest.raises(OutputPathError, match="two outputs"):
+        validate_output_paths([tmp_path / "a.json", Path("sub") / ".." / "a.json"], [snapshot])
+    # a distinct path, existing or not, is fine: replacing a previous artifact is allowed
+    assert validate_output_paths([tmp_path / "a.json", tmp_path / "new" / "b.json"], [snapshot]) == [
+        tmp_path / "a.json", tmp_path / "new" / "b.json",
+    ]
+
+
+@pytest.mark.parametrize("alias", ["same", "relative", "symlink"])
+@pytest.mark.parametrize("command", ["baseline", "replay-output", "replay-baseline-out", "assess", "extract"])
+def test_pr119_r09_outputs_never_overwrite_a_protected_input(tmp_path, capsys, monkeypatch, command, alias):
+    import hashlib
+
+    snapshot, main_cql, libs, contract_file = _pr119_inputs(tmp_path)
+    findings, edits = _replay_files(tmp_path, contract_file)
+    digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    # each command's protected set: the snapshot is protected by every command
+    # that takes it; the other inputs are protected by their own command
+    inputs = {
+        "baseline": [main_cql, libs / "Common.cql"],
+        "replay-output": [main_cql, findings, edits],
+        "replay-baseline-out": [main_cql, findings, edits],
+        "assess": [contract_file],
+        "extract": [main_cql],
+    }[command]
+
+    def aliased(path: Path) -> Path:
+        if alias == "same":
+            return path
+        if alias == "relative":
+            monkeypatch.chdir(tmp_path)
+            return Path(".") / path.name
+        shadow = tmp_path / f"{path.name}.{command}.alias"
+        shadow.symlink_to(path)
+        return shadow
+
+    victim = inputs[0]
+    good = tmp_path / "fine.json"
+    victim_digest = hashlib.sha256(victim.read_bytes()).hexdigest()
+    common = ["--db", str(snapshot), "--include-dir", str(libs), "--population", "IP=Population"]
+    if command == "baseline":
+        argv = ["workload", "baseline", str(main_cql), *common, "--output", str(aliased(victim))]
+    elif command == "replay-output":
+        argv = ["workload", "replay", str(main_cql), *common, "--findings", str(findings),
+                "--edits", str(edits), "--workload-id", "measure-x", "--output", str(aliased(victim))]
+    elif command == "replay-baseline-out":
+        argv = ["workload", "replay", str(main_cql), *common, "--findings", str(findings),
+                "--edits", str(edits), "--workload-id", "measure-x", "--output", str(good),
+                "--baseline-out", str(aliased(victim))]
+    elif command == "assess":
+        argv = ["workload", "assess", "--contract", str(contract_file), "--db", str(snapshot),
+                "--output", str(aliased(victim))]
+    else:
+        argv = ["workload", "extract", str(main_cql), "--id", "measure-x", "--include-dir", str(libs),
+                "--output", str(aliased(victim))]
+    assert cli_main.main(argv) == 2, command
+    assert "is also an input" in capsys.readouterr().err
+    assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == digest
+    assert hashlib.sha256(victim.read_bytes()).hexdigest() == victim_digest
+    assert not good.exists()  # nothing is evaluated or written before the check
+
+
+def test_pr119_r09_output_may_be_the_db_and_the_outputs_are_written_atomically(tmp_path):
+    """A user who names the snapshot as ``--output`` gets exit 2 and an intact
+    snapshot; distinct outputs are written, replacing a previous artifact."""
+    import hashlib
+
+    snapshot, main_cql, libs, contract_file = _pr119_inputs(tmp_path)
+    before = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    assert cli_main.main(["workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
+                          "--population", "IP=Population", "--output", str(snapshot)]) == 2
+    out = tmp_path / "baseline.json"
+    out.write_text("previous artifact")
+    assert cli_main.main(["workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
+                          "--population", "IP=Population", "--allow-unloaded-valuesets", "--output", str(out)]) == 0
+    assert json.loads(out.read_text())["populations"] == ["IP"]
+    assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before

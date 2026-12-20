@@ -43,6 +43,11 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
 - `--population` is never collapsed: `dict(...)` over the pairs used to keep
   only the last definition of a shared label (supplemental data). Replay
   itself needs one Boolean definition per label and says so otherwise.
+- No output aliases an input: `_check_paths` runs `validate_output_paths` (resolved
+  paths, plus `os.path.samefile` for hard links) against every input and against the
+  other outputs BEFORE any evaluation; a hit is `OutputPathError` (exit 2) and nothing
+  is written. JSON goes through `write_json_atomic` (temp file in the target directory,
+  then `os.replace`). `--listing` is an output, not an input.
 - Keep the top-level command thin. Feature-specific parsing should live in the
   feature module, not in `main.py`.
 - CLI arguments should translate into the same dataclasses used by the Python
