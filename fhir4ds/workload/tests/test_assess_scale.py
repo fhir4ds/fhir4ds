@@ -10,6 +10,7 @@ replaces (over a minute for this input).
 from __future__ import annotations
 
 import dataclasses
+import re
 import time
 
 import duckdb
@@ -84,3 +85,23 @@ def test_the_condition_is_evaluated_once_per_row_not_once_per_count():
     # the conditions appear once each, inside the per-row subquery; the grouped
     # counts read the resulting columns
     assert sql.count("cond_a") == 1 and sql.count("cond_b") == 1
+
+
+def test_generated_sql_uses_lambda_syntax_only():
+    """AMUX-308 CI (py3.11 leg, duckdb 2.0.1): the `->` arrow is rejected on the 2.0 line
+    (``Binder Error: Deprecated lambda arrow``), so every lambda the assessment emits must be
+    the ``lambda x:`` form, as the translator and the ViewDefinition generator already do
+    (``fhir4ds/tests/test_duckdb2_dual_support.py``)."""
+    from fhir4ds.workload import assess as mod
+
+    arrow = re.compile(r"\b\w+\s*->\s")
+    sources = [
+        mod._elements_expr("r.resource", "code.coding"),
+        mod._codings_expr("r.resource", "code.coding"),
+        mod._pairs_expr("codings"),
+        mod._valueset_test("valueset_codes", "http://x/vs", "codings"),
+        build_grouped_query("snap", "patient_id", "Observation", ["TRUE"], ["r.resource"]),
+    ]
+    for source in sources:
+        assert arrow.search(source) is None, f"arrow lambda leaked into assessment SQL: {source}"
+    assert any("lambda " in source for source in sources)

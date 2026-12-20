@@ -235,7 +235,7 @@ def _codings_expr(resource_expr: str, element_path: str) -> str:
         "CASE WHEN json_extract(element, '$.coding') IS NULL THEN [] "
         "ELSE [json_extract(element, '$.coding')] END)"
     )
-    return f"flatten(list_transform({elements}, element -> {inner}))"
+    return f"flatten(list_transform({elements}, lambda element: {inner}))"
 
 
 def _profile_expr(resource_expr: str, url: str) -> str:
@@ -297,7 +297,7 @@ def _predicate_expr(
             return _valueset_test(vs_table, term.url, codings)
         if term.code is None:
             return None
-        return f"len(list_filter({codings}, coding -> COALESCE({_coding_test(term)}, FALSE))) > 0"
+        return f"len(list_filter({codings}, lambda coding: COALESCE({_coding_test(term)}, FALSE))) > 0"
     element = "json_extract_string(element, '$')"
     if value.type == "list":
         test = "(" + " OR ".join(
@@ -312,7 +312,7 @@ def _predicate_expr(
     else:
         test = _numeric_compare(element, _sql_scalar(items[0]), operator)
     elements = columns.of(_elements_expr(_RESOURCE, element_path))
-    return f"len(list_filter({elements}, element -> COALESCE({test}, FALSE))) > 0"
+    return f"len(list_filter({elements}, lambda element: COALESCE({test}, FALSE))) > 0"
 
 
 def _coding_test(terminology: _t.Any) -> str:
@@ -329,7 +329,7 @@ def _pairs_expr(codings: str) -> str:
     """``VARCHAR[]`` of ``system|code`` for the codings (no subquery: DuckDB
     forbids a subquery inside a lambda)."""
     return (
-        f"list_transform({codings}, coding -> COALESCE(json_extract_string(coding, '$.system'), '') "
+        f"list_transform({codings}, lambda coding: COALESCE(json_extract_string(coding, '$.system'), '') "
         f"|| '|' || COALESCE(json_extract_string(coding, '$.code'), ''))"
     )
 
@@ -337,7 +337,7 @@ def _pairs_expr(codings: str) -> str:
 def _valueset_test(vs_table: str, url: str, codings: str) -> str:
     return (
         f"EXISTS (SELECT 1 FROM {vs_table} AS vs WHERE vs.valueset_url = {quote_sql_literal(url)} "
-        f"AND list_contains(list_transform({codings}, coding -> "
+        f"AND list_contains(list_transform({codings}, lambda coding: "
         "json_extract_string(coding, '$.code')), vs.code) "
         f"AND (vs.system IS NULL OR list_contains({_pairs_expr(codings)}, vs.system || '|' || vs.code)))"
     )
@@ -528,7 +528,7 @@ def _plan(
         if test is None:
             condition = _valueset_test(vs_table, str(terminology.url), codings)
         else:
-            condition = f"len(list_filter({codings}, coding -> COALESCE({test}, FALSE))) > 0"
+            condition = f"len(list_filter({codings}, lambda coding: COALESCE({test}, FALSE))) > 0"
         return _Planned(RequirementAssessment(
             requirement.id, kind.value, resource_type, AssessmentStatus.ASSESSED,
             matching_records=None, distinct_patients=None, **base), condition)
