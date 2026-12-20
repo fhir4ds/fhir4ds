@@ -603,7 +603,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 self._context.expression_definitions[stmt.name] = getattr(stmt, 'expression', stmt)
 
     def prepare_population_metadata(self, library: Library) -> None:
-        """Populate definition metadata without optimizing disposable SQL."""
+        """Populate definition metadata without optimizing disposable SQL.
+
+        Optional before ``translate_library_to_population_sql``: that method calls
+        this itself when the library's definitions have no metadata yet, so every
+        caller gets the same SQL. Call it yourself only to read definition metadata
+        (``context.definition_meta``) before translating.
+        """
         self._prepare_library_translation(library)
         run_optimization_phases(library, self._context, self, metadata_only=True)
         from .type_map import TypeMapBuilder
@@ -954,6 +960,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         - Phase 2: Build retrieve CTEs with precomputed columns
         - Phase 3: Resolve placeholders
 
+        The method is self-sufficient: when the library's definitions have no
+        metadata yet it runs ``prepare_population_metadata`` first, so the SQL does
+        not depend on a preparation step by the caller.
+
         Args:
             library: The parsed CQL library AST.
             output_columns: Mapping of output column name to CQL definition name.
@@ -985,6 +995,25 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 "patient_ids must be supplied at execution time when "
                 "patient_scope='target_table'"
             )
+
+        # AMUX-322: the population SQL needs every definition's metadata (row shape,
+        # value column) BEFORE it classifies references to definitions. The lowering
+        # below goes in library order, so a reference to a LATER definition (CMS50
+        # "Initial Population" -> "Has Intervention during Measurement Period") found no
+        # entry and `_classify_definition_ref` fell back to a default shape: Initial
+        # Population and Denominator came out True for 6 of 33 CMS50 patients where the
+        # fixtures say False. Only callers that ran `prepare_population_metadata` first
+        # (the DQM conformance runner) were correct; `fhir4ds.evaluate_measure` was not.
+        # The method now prepares the metadata itself when the caller has not, so it is
+        # self-sufficient and every caller gets the same SQL.
+        # A translator reused for another library keeps the previous metadata, so the
+        # test is per library: every definition of THIS library must have an entry.
+        unprepared = any(
+            isinstance(stmt, Definition) and stmt.name not in self._context.definition_meta
+            for stmt in library.statements
+        )
+        if unprepared:
+            self.prepare_population_metadata(library)
 
         # Reset and initialize context from library declarations
         self._context.clear()
