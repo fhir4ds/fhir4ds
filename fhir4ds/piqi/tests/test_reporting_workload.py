@@ -376,3 +376,91 @@ def test_an_unassessed_requirement_is_unavailable_never_no_matching_record(tmp_p
     write_quality_report(report, tmp_path)
     text = (tmp_path / "index.html").read_text()
     assert "unavailable" in text
+
+
+def _status_requirement() -> object:
+    """The workload's requirement: Observation.status in {final, amended}."""
+    import dataclasses
+
+    from fhir4ds.workload.contract import (
+        PredicateInfo,
+        PredicateValue,
+        RequirementKind,
+        Scalar,
+        requirement_id,
+    )
+
+    requirement = dataclasses.replace(
+        req("element", "Observation", "status"),
+        kind=RequirementKind.PREDICATE,
+        predicate=PredicateInfo("status", "in", PredicateValue(
+            "list", "{'final', 'amended'}",
+            (Scalar("string", "final"), Scalar("string", "amended")),
+        )),
+    )
+    return dataclasses.replace(requirement, id=requirement_id("measure-x", "1", requirement.identity()))
+
+
+VALID_LAB: dict = {
+    "resourceType": "Observation", "id": "lab", "status": "final",
+    "category": [{"coding": [{"system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                              "code": "laboratory"}]}],
+    "code": {"coding": [{"system": "http://loinc.org", "code": "2160-0"}]},
+    "valueQuantity": {"value": 5, "unit": "%"}, "effectiveDateTime": "2025-01-01",
+}
+
+
+def _corrupt(path: str, value: object) -> dict:
+    """A seeded corruption of the valid observation: ``...`` deletes the element."""
+    resource = json.loads(json.dumps(VALID_LAB))
+    target = resource
+    *parents, leaf = path.split(".")
+    for parent in parents:
+        target = target[parent]
+    if value is ...:
+        del target[leaf]
+    else:
+        target[leaf] = value
+    return resource
+
+
+#: one corruption per finding mechanism: the element the workload requires (a
+#: feed check), an element of the same resource it does not read (a check),
+#: and an element of another resource (a rubric SAM)
+CORRUPTIONS = {
+    "observation-status": _corrupt("status", "in-transit"),
+    "unit": _corrupt("valueQuantity.unit", ...),
+}
+NO_GENDER_IDENTITY = {"resourceType": "Patient", "id": "pat"}
+
+
+def test_seeded_corruptions_mark_the_required_element_relevant_and_others_not(tmp_path):
+    """Plan §8: relevance on seeded corruptions. A corruption of the element the
+    workload requires makes its finding `potential` (the patient also holds a
+    valid observation); a corruption of an element no requirement reads is
+    never `potential`."""
+    rows: list[ROW] = [(f"c{i}", "Observation", resource, "pat")
+                       for i, resource in enumerate(CORRUPTIONS.values())]
+    rows.append(("ok", "Observation", {**VALID_LAB, "id": "ok"}, "pat"))
+    rows.append(("pat", "Patient", NO_GENDER_IDENTITY, "pat"))
+    with connect(rows) as db:
+        mapping = assessment_mapping(db, _status_requirement())
+        report = build_quality_report(
+            db, "sample", SourceContext("<feed>", "1"), checks=CHECKS, dedup_linkage=[LINKAGE],
+            workload_assessments=[mapping],
+        )
+    (requirement_id,) = [row["requirement_id"] for row in mapping["requirements"]]
+    relevance = {}
+    for finding in report.findings:
+        items = [i for i in json.loads(finding.workloads) if i["requirement_id"] == requirement_id]
+        if not items:  # a dedup finding is never matched
+            assert finding.rule == "duplicate-event", finding.rule
+            continue
+        relevance[finding.rule] = items[0]["relevance"]
+    assert set(CORRUPTIONS) | {"piqi/Demographics/genderIdentity/Attr_IsPopulated"} <= set(relevance), relevance
+    assert relevance["observation-status"] == RELEVANCE_POTENTIAL       # the required element
+    assert relevance["unit"] == RELEVANCE_NO_MATCHING_RECORD             # same resource, not read
+    assert relevance["piqi/Demographics/genderIdentity/Attr_IsPopulated"] != RELEVANCE_POTENTIAL
+    # precision: the status finding is the only potential one
+    assert [rule for rule, state in relevance.items() if state == RELEVANCE_POTENTIAL] == [
+        "observation-status"]
