@@ -4,6 +4,7 @@
   "source_system": "cclf",
   "contract_version": "0.1",
   "delivery_id": "delivery-1",
+  "gender_codes": {"0": "unknown", "1": "male", "2": "female"},
   "source": {
     "type": "csv",
     "tables": {
@@ -52,6 +53,7 @@
     },
     "medical_line": {
       "claim_id": "CLM_ID",
+      "claim_version": "CLM_VRSN",
       "line_number": "CLM_LINE_NUM",
       "code": "HCPCS_CD",
       "code_system": "HCPCS_SYS",
@@ -66,6 +68,7 @@
     },
     "diagnosis": {
       "claim_id": "CLM_ID",
+      "claim_version": "CLM_VRSN",
       "sequence": "CLM_DGNS_SEQ",
       "code": "PRNCPAL_DGNS_CD",
       "code_system": "DGNS_SYS",
