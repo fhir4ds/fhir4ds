@@ -40,6 +40,7 @@ __all__ = [
     "ASSESSMENT_SCHEMA_VERSION",
     "AssessmentStatus",
     "InputReason",
+    "ReferenceResolution",
     "RequirementAssessment",
     "UnavailableInput",
     "WorkloadAssessment",
@@ -55,6 +56,10 @@ _ROWS = '"fhir4ds_workload_rows"'
 _RESOURCE = f'{_ROWS}.{quote_identifier("resource")}'
 #: alias of the per-row subquery (one column per condition) the grouped counts read
 _AGG = '"fhir4ds_workload_conditions"'
+#: a reference resolution: the snapshot read as the target of a reference, and
+#: the unnested ``Type|id`` key of one reference of the record
+_TARGET = '"fhir4ds_workload_target"'
+_KEY = '"fhir4ds_workload_key"'
 
 
 class AssessmentStatus(str, Enum):
@@ -184,59 +189,66 @@ class WorkloadAssessment:
 # ---------------------------------------------------------------------------
 _SEGMENT = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 
-def _json_path(element_path: str) -> str:
-    """``$.a[*].b[*]`` for ``a.b``: every level may be multi-valued in the data.
-
-    Raises ``ValueError`` for a path segment that is not an FHIR element name:
-    the path comes from the contract (CQL) and is data, never SQL.
-    """
+def _segments(element_path: str) -> list[str]:
+    """The element-path segments, each validated as an FHIR element name (the
+    path comes from the contract (CQL) and is data, never SQL)."""
     segments = element_path.split(".")
     for segment in segments:
         if not _SEGMENT.match(segment):
             raise ValueError(f"element path segment {segment!r} is not an element name")
-    return "$." + "[*].".join(segments)
+    return segments
 
 
-def _value_expr(resource_expr: str, element_path: str) -> str:
-    """The value at ``element_path``: flattened over every multi-valued level;
-    a scalar or object when no level is an array in this record (``[*]`` on a
-    non-array answers ``[]``)."""
-    wild = f"json_extract({resource_expr}, {quote_sql_literal(_json_path(element_path))})"
-    plain = (
-        f"json_extract({resource_expr}, "
-        f"{quote_sql_literal('$.' + '.'.join(element_path.split('.')))})"
+def _json_path(element_path: str) -> str:
+    """``$.a[*].b[*]`` for ``a.b`` (validates the segments; the listing of a
+    path as JSON text, read by nothing that evaluates it)."""
+    return "$." + "[*].".join(_segments(element_path))
+
+
+def _as_list(expr: str) -> str:
+    """``expr`` as a ``JSON[]``: its items when it is an array, else the single
+    value (an empty ``[]`` when absent)."""
+    return (
+        f"COALESCE(TRY_CAST({expr} AS JSON[]), "
+        f"CASE WHEN {expr} IS NULL THEN [] ELSE [{expr}] END)"
     )
-    return f"CASE WHEN ({wild})::VARCHAR = '[]' THEN {plain} ELSE {wild} END"
 
 
 def _elements_expr(resource_expr: str, element_path: str) -> str:
-    """A ``JSON[]`` of the elements at ``element_path``: the array's items when
-    it is an array, else the single value (an empty ``[]`` when absent)."""
-    value = _value_expr(resource_expr, element_path)
-    return f"COALESCE(TRY_CAST({value} AS JSON[]), CASE WHEN {value} IS NULL THEN [] ELSE [{value}] END)"
+    """``JSON[]`` of EVERY element at ``element_path``: ONE traversal that takes
+    each level as it is in the record, an array's items or a single value
+    (``component: [{...}]``, ``component: {...}``, ``name: [{given: ['a']}]``).
+    The flattened leaf collection; empty (``[]``) when the path is absent."""
+    level = _as_list(resource_expr)
+    for segment in _segments(element_path):
+        # an array at this level contributes its items, a single value itself
+        extracted = _as_list(f"json_extract(item, {quote_sql_literal('$.' + segment)})")
+        level = f"flatten(COALESCE(list_transform({level}, lambda item: {extracted}), []))"
+    return level
 
 
 def _populated_expr(resource_expr: str, element_path: str) -> str:
-    value = _value_expr(resource_expr, element_path)
-    text = f"({value})::VARCHAR"
+    """At least one element at the path holds a value (not JSON null, an empty
+    array, an empty object or an empty string)."""
+    elements = _elements_expr(resource_expr, element_path)
     return (
-        f"({value} IS NOT NULL AND {text} IS NOT NULL AND {text} NOT IN "
-        f"('null', '[]', '{{}}', '\"\"'))"
+        f"len(list_filter({elements}, lambda item: item IS NOT NULL AND (item)::VARCHAR NOT IN "
+        f"('null', '[]', '{{}}', '\"\"'))) > 0"
     )
 
 
 def _codings_expr(resource_expr: str, element_path: str) -> str:
-    """``JSON[]`` of the codings an element path carries (``CodeableConcept.coding``
-    at every level, or the path itself when it ends in ``coding``)."""
+    """``JSON[]`` of the codings an element path carries: ``CodeableConcept.coding``
+    (an array or a single object) from every element, or the element itself
+    when it is a ``Coding`` (``Encounter.class``, a path ending in ``coding``)."""
     elements = _elements_expr(resource_expr, element_path)
-    if element_path.split(".")[-1] == "coding":
-        return elements
+    concept = "json_extract(item, '$.coding')"
     inner = (
-        "COALESCE(TRY_CAST(json_extract(element, '$.coding') AS JSON[]), "
-        "CASE WHEN json_extract(element, '$.coding') IS NULL THEN [] "
-        "ELSE [json_extract(element, '$.coding')] END)"
+        f"CASE WHEN json_type(item, '$.coding') = 'ARRAY' THEN CAST({concept} AS JSON[]) "
+        f"WHEN json_type(item, '$.coding') = 'OBJECT' THEN [{concept}] "
+        "WHEN json_type(item, '$.code') = 'VARCHAR' THEN [item] ELSE CAST([] AS JSON[]) END"
     )
-    return f"flatten(list_transform({elements}, lambda element: {inner}))"
+    return f"flatten(COALESCE(list_transform({elements}, lambda item: {inner}), []))"
 
 
 def _profile_expr(resource_expr: str, url: str) -> str:
@@ -345,20 +357,51 @@ def _valueset_test(vs_table: str, url: str, codings: str) -> str:
     )
 
 
-def _reference_test(table: str, resource_expr: str, element_path: str) -> str:
-    # a plain path: the reference element is single-valued where it is read
-    _json_path(element_path)  # validates the segments
-    plain = "$." + ".".join(element_path.split("."))
+#: the R4 literal-reference grammar the engine's ``resolve()`` reads
+#: (``fhir4ds/cql/loader/fhir_loader.py``): ``Type/id`` with an optional absolute
+#: base and an optional ``/_history/{version}``
+_REFERENCE_TYPED = (
+    r"^(https?://[^[:space:]]*/)?[A-Za-z][A-Za-z0-9]*/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$"
+)
+#: a bare id and a bundle-local ``urn:uuid:`` name a resource of ANY type
+_REFERENCE_BARE = r"^[A-Za-z0-9.-]{1,64}$"
+_REFERENCE_URN = r"^urn:uuid:[A-Za-z0-9.-]{1,64}$"
+
+
+def _reference_keys_expr(resource_expr: str, element_path: str) -> str:
+    """``VARCHAR[]`` of ``Type|id`` keys for the references at ``element_path``
+    (repeated or single; a ``Reference`` object or the reference string itself).
+
+    The reading of the engine's ``resolve()``: ``/_history/{version}`` resolves
+    to the stored version, a bare id and ``urn:uuid:`` name a resource of any
+    type by id. A string outside the R4 reference grammar (``#fragment``, an
+    empty segment, a trailing slash) names nothing and yields no key.
+    """
+    elements = _elements_expr(resource_expr, element_path)
     reference = (
-        f"COALESCE(json_extract_string({resource_expr}, {quote_sql_literal(plain + '.reference')}), "
-        f"json_extract_string({resource_expr}, {quote_sql_literal(plain)}))"
+        "COALESCE(json_extract_string(item, '$.reference'), "
+        "CASE WHEN json_type(item, '$') = 'VARCHAR' THEN json_extract_string(item, '$') END)"
+    )
+    path = f"regexp_replace({reference}, '/_history/[^/]+$', '')"
+    bare = f"({reference} ~ {quote_sql_literal(_REFERENCE_BARE)} OR {reference} ~ {quote_sql_literal(_REFERENCE_URN)})"
+    typed = f"CASE WHEN {bare} THEN '' ELSE split_part({path}, '/', -2) END"
+    identity = f"regexp_replace(split_part({path}, '/', -1), '^urn:uuid:', '')"
+    well_formed = (
+        f"({reference} ~ {quote_sql_literal(_REFERENCE_TYPED)} OR {bare})"
     )
     return (
-        f"len(string_split({reference}, '/')) = 2 AND EXISTS ("
-        f"SELECT 1 FROM {table} AS target WHERE target.{quote_identifier('resourceType')} = "
-        f"split_part({reference}, '/', 1) AND target.{quote_identifier('id')} = "
-        f"split_part({reference}, '/', 2))"
+        f"list_transform(list_filter({elements}, lambda item: {reference} IS NOT NULL AND {well_formed}), "
+        f"lambda item: {typed} || '|' || {identity})"
     )
+
+
+@dataclass(frozen=True)
+class ReferenceResolution:
+    """A reference requirement's second count: the record has at least one
+    reference that names a stored resource (``resolved_records``). ``keys`` is
+    the column holding its ``Type|id`` keys (:func:`_reference_keys_expr`)."""
+
+    keys: str
 
 
 class _Columns:
@@ -391,12 +434,14 @@ def build_grouped_query(
 
     ``extractions`` are JSON read from the resource: each becomes one column
     of a materialized row set, evaluated once per record. ``conditions`` are
-    boolean SQL fragments over those columns; each is evaluated once per record
-    inside the row subquery, and the three grouped counts over it (records,
-    distinct patients, the patients) read that column. A condition's extraction
-    is therefore never repeated per count nor per value-set code of a
-    membership test. The table, the patient column and every literal are quoted
-    (INV-5).
+    boolean SQL fragments over those columns (or a :class:`ReferenceResolution`
+    over one of them); each is evaluated once per record inside the row
+    subquery, and the three grouped counts over it (records, distinct patients,
+    the patients) read that column. A condition's extraction is therefore never
+    repeated per count nor per value-set code of a membership test. A
+    ``ReferenceResolution`` unnests its key column once per record and asks
+    whether any key names a stored resource (an equality semi-join). The table,
+    the patient column and every literal are quoted (INV-5).
     """
     table = quote_identifier(source_table)
     patient = f"{_AGG}.{quote_identifier(patient_column)}"
@@ -415,8 +460,16 @@ def build_grouped_query(
     patient = f"{_AGG}.{quote_identifier('patient')}"
     row_columns = [f"{_ROWS}.{quote_identifier('patient')}"]
     columns = ["count(*) AS total", f"count(DISTINCT {patient}) AS total_patients"]
+    resolutions: list[tuple[str, str]] = []
+    target = _TARGET
     for index, condition in enumerate(conditions):
-        row_columns.append(f"({condition}) AS c_{index}")
+        if isinstance(condition, ReferenceResolution):
+            # the key column travels through the row subquery to its lateral
+            key = quote_identifier(condition.keys.rsplit(".", 1)[-1].strip('"'))
+            row_columns.append(condition.keys)
+            resolutions.append(_resolution_join(table, target, f"previous.{key}", index))
+        else:
+            row_columns.append(f"({condition}) AS c_{index}")
         columns.append(f"count(*) FILTER (WHERE c_{index}) AS m_{index}")
         columns.append(f"count(DISTINCT CASE WHEN c_{index} THEN {patient} END) AS p_{index}")
         # which patients: what the report's relevance projection reads
@@ -425,7 +478,27 @@ def build_grouped_query(
             f"FILTER (WHERE c_{index}), []) AS l_{index}"
         )
     rows = f"SELECT {', '.join(row_columns)} FROM {_ROWS}"
+    for column, lateral in resolutions:
+        rows = f"SELECT previous.*, {column} FROM ({rows}) AS previous {lateral}"
     return cte + "\n" + "SELECT " + ",\n  ".join(columns) + f"\nFROM ({rows}) AS {_AGG}"
+
+
+def _resolution_join(table: str, target: str, keys: str, index: int) -> tuple[str, str]:
+    """``LEFT JOIN LATERAL`` adding ``c_{index}``: whether any ``Type|id`` key of
+    the record names a stored resource (a bare ``|id`` key: of any type)."""
+    key = _KEY
+    name = quote_identifier(f"r_{index}")
+    resolved = (
+        f"SELECT COALESCE(bool_or(EXISTS (SELECT 1 FROM {table} AS {target} "
+        f"WHERE {target}.{quote_identifier('id')} = split_part({key}, '|', 2) "
+        f"AND (split_part({key}, '|', 1) = '' "
+        f"OR {target}.{quote_identifier('resourceType')} = split_part({key}, '|', 1)))), FALSE) AS resolved "
+        f"FROM unnest({keys}) AS u({key})"
+    )
+    return (
+        f"COALESCE({name}.resolved, FALSE) AS c_{index}",
+        f"LEFT JOIN LATERAL ({resolved}) AS {name} ON TRUE",
+    )
 
 
 def _patient_column(connection: _t.Any, source_table: str) -> str:
@@ -464,9 +537,9 @@ class _Planned:
     """A requirement whose condition will run in its type's grouped query."""
 
     assessment: RequirementAssessment
-    condition: str
+    condition: str | ReferenceResolution
     #: reference kind: a second condition, the resolving records
-    resolved_condition: str | None = None
+    resolved_condition: ReferenceResolution | None = None
 
 
 def _plan(
@@ -562,7 +635,7 @@ def _plan(
             requirement.id, kind.value, resource_type, AssessmentStatus.ASSESSED,
             matching_records=None, distinct_patients=None, **base),
             columns.of(_populated_expr(_RESOURCE, element_path)),
-            _reference_test(table, _RESOURCE, element_path))
+            ReferenceResolution(columns.of(_reference_keys_expr(_RESOURCE, element_path))))
     return RequirementAssessment(
         requirement.id, kind.value, resource_type, AssessmentStatus.NOT_APPLICABLE,
         None, (UnavailableInput(InputReason.CONTEXT_NOT_ASSESSED, kind.value),),

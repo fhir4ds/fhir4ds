@@ -142,6 +142,12 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
   and so are two assessments of the same inputs.
 - A predicate row is "records satisfying this requirement ALONE". It is not
   workload eligibility, which only evaluating the measure decides.
+- One path traversal answers every record shape: each path level is read as an
+  array's items or as a single value, so a path that FHIR declares repeated is
+  read the same when a record carries one object. Codings come from a
+  `CodeableConcept` and from a direct `Coding`. A reference path may be
+  repeated: a record is `resolved` when at least one of its references names a
+  stored resource, read as the engine's `resolve()` reads a reference.
 - `FHIRSchemaRegistry` holds resource-level elements only: a path that
   continues inside a datatype is `partial`, never a gap; a first segment the
   registry lacks is `unknown_element`.

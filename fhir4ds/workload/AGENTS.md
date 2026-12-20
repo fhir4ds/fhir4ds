@@ -118,9 +118,21 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   table by bare name in `duckdb_tables()`: that sees every catalog.
   No subquery inside a lambda (DuckDB): value-set membership is an `EXISTS` over
   `list_contains(...)` of the row's codings.
-- Element paths are read with `[*]` at every level (`$.name[*].given[*]`), falling
-  back to the plain path when the level is not an array; JSON values are compared
-  through `json_extract_string(element, '$')`, never a `::VARCHAR`.
+- One path traversal (`_elements_expr`): every level is taken as it is in the
+  record, an array's items or a single value, so `component: [{code: {coding:
+  [...]}}]`, `component: {...}` and `name: [{given: ['a']}]` all read (PR119-R03).
+  Never pick between a `[*]` path and a plain path per level: no pair of them
+  covers the mixed shapes. JSON values are compared through
+  `json_extract_string(element, '$')`, never a bare `::VARCHAR`.
+- Codings (`_codings_expr`): `CodeableConcept.coding` (array or single object) of
+  every element, or the element itself when it is a `Coding` (`Encounter.class`).
+- A reference path may be repeated or single, a `Reference` object or the string
+  itself. `matching_records` = the reference is present; `resolved_records` = at
+  least one of its references names a stored resource, read as the engine's
+  `resolve()` reads it (`Type/id`, absolute, `/_history/` stripped, a bare id or
+  `urn:uuid:` by id of any type). A string outside the R4 reference grammar
+  names nothing. The resolution is a `ReferenceResolution`: one unnest per
+  record and an equality semi-join, never a per-reference subquery.
 - Evaluated predicates: `= != ~ !~ in ~in`, ordering on numbers (numeric cast) and
   ISO dateTime/time text, `in`/`~in` on a value set or code. Everything else
   (temporal kinds, `call`, `other`, `quantity`, values without typed items) is

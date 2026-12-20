@@ -568,11 +568,10 @@ def test_inv10_the_fhir_knowledge_in_logic_is_the_sanctioned_set():
     }
     assert set(extract_module._PREDICATE_KIND_BY_ELEMENT.values()) == {"status", "category", "intent"}
     # the FHIR JSON shape the assessment reads: meta.profile, CodeableConcept.coding
-    # with Coding.system / Coding.code, and Reference.reference
+    # with Coding.system / Coding.code, and Reference.reference (as a JSON path)
     assert set(re.findall(r"'(\$\.[A-Za-z._\[\]*]+)'", assess_src)) == {
-        "$.code", "$.coding", "$.meta.profile[*]", "$.system",
+        "$.code", "$.coding", "$.meta.profile[*]", "$.system", "$.reference",
     }
-    assert assess_src.count("'.reference'") == 1
     # the snapshot columns the report already reads (plan §2)
     assert set(re.findall(r"""quote_identifier\(['"](\w+)['"]\)""", assess_src)) == {
         "resource", "resourceType", "id", "patient",  # ``patient``: the CTE's alias of the patient column
