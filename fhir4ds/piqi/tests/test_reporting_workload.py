@@ -1,0 +1,315 @@
+"""Workload projections on the quality report (FEATURE_WORKLOAD_AWARE_QUALITY_REPORTING §5.5, §8).
+
+Identity per INV-4 (against the baseline the dev code wrote), finding scope for
+the three finding shapes, the relevance rules, the CSV guard, the HTML section,
+the reporting CLI's ``--workload``. The assessments are built with synthetic
+rows through ``fhir4ds.workload`` (tests may import it; ``piqi`` may not).
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import subprocess
+import sys
+import typing as _t
+from pathlib import Path
+
+import duckdb
+import pytest
+
+import fhir4ds.piqi.reporting as reporting
+from fhir4ds.piqi.reporting import (
+    DEFAULT_CHECKS,
+    RELEVANCE_NO_MATCHING_RECORD,
+    RELEVANCE_POTENTIAL,
+    RELEVANCE_UNSCOPED,
+    Check,
+    SourceContext,
+    build_quality_report,
+    check_scope,
+    rubric_scope,
+    write_quality_report,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+BASELINE = FIXTURES / "findings_baseline.csv"
+ROW = tuple[str, str, dict, str]
+
+ROWS: list[ROW] = [
+    ("o1", "Observation", {}, "p"),
+    ("o2", "Observation", {"status": "preliminary"}, "p"),
+    ("e1", "Encounter", {"period": {"start": "2025-01-02", "end": "2025-01-01"}}, "p"),
+    ("e2", "Encounter", {"period": {"start": "2025", "end": "2024"}}, "p"),
+    ("r1", "ServiceRequest", {}, "p"),
+    ("t1", "Task", {"focus": {"reference": "ServiceRequest/r1"}}, "p"),
+    ("t2", "Task", {"focus": {"reference": "ServiceRequest/missing"}}, "p"),
+    ("l1", "Observation", {"status": "final", "valueQuantity": {"value": 5, "code": "%"}}, "p"),
+    ("l2", "Observation", {"status": "final", "valueQuantity": {"value": 5}}, "p"),
+    # the view reads Patient/id as the patient, so the column must agree with it
+    ("pat1", "Patient", {"resourceType": "Patient", "id": "pat1", "birthDate": "2025-02-30"}, "pat1"),
+    ("lab1", "Observation", {
+        "resourceType": "Observation", "id": "lab1", "status": "final",
+        "category": [{"coding": [{"system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                                  "code": "laboratory"}]}],
+        "code": {"coding": [{"system": "http://loinc.org", "code": "2160-0"}]},
+        "effectiveDateTime": "2025-01-01",
+    }, "q"),
+]
+CHECKS = DEFAULT_CHECKS + (
+    Check("referral", "Task", "$.focus.reference", "registry", "Verify link",
+          reference_target="ServiceRequest"),
+    Check("unit", "Observation", "$.valueQuantity.unit", "laboratory", "Verify unit",
+          when_path="$.valueQuantity.value", alternate_field="$.valueQuantity.code"),
+)
+LINKAGE = {
+    "resourceType": "Linkage", "id": "l", "active": True,
+    "item": [{"type": "source", "resource": {"reference": "Observation/l1"}},
+             {"type": "alternate", "resource": {"reference": "Observation/l2"}}],
+}
+
+
+def connect(rows: _t.Sequence[ROW] = ROWS) -> duckdb.DuckDBPyConnection:
+    db = duckdb.connect(config={"allow_unsigned_extensions": "true"})
+    db.execute("CREATE TABLE resources(id VARCHAR, resourceType VARCHAR, resource JSON, patient_id VARCHAR)")
+    db.executemany(
+        "INSERT INTO resources VALUES (?, ?, ?, ?)",
+        [(rid, kind, json.dumps(resource), patient) for rid, kind, resource, patient in rows],
+    )
+    import fhir4ds
+
+    fhir4ds.register(db)
+    return db
+
+
+def assessment_mapping(db, *requirements) -> dict:
+    from fhir4ds.workload.assess import assess_workload
+    from fhir4ds.workload.contract import CoverageSummary, WorkloadContract, WorkloadInfo
+
+    contract = WorkloadContract(
+        "1", WorkloadInfo("measure-x", "1", None, "measure", "Main"), (),
+        tuple(sorted(requirements, key=lambda r: r.id)), (), CoverageSummary(1, 1, 0, 0, 0, 0, 0),
+    )
+    return json.loads(assess_workload(contract, db).to_json())
+
+
+def req(kind, resource_type, element_path=None):
+    import dataclasses
+
+    from fhir4ds.workload.contract import (
+        Requirement,
+        RequirementKind,
+        RequirementStatus,
+        SourceRef,
+        requirement_id,
+    )
+
+    requirement = Requirement(
+        id="", kind=RequirementKind(kind), resource_type=resource_type, profile=None,
+        terminology=None, element_path=element_path, predicate=None, dependency=(),
+        source=SourceRef("Main", "D", "root"), status=RequirementStatus.SUPPORTED,
+    )
+    return dataclasses.replace(requirement, id=requirement_id("measure-x", "1", requirement.identity()))
+
+
+def rows_of(report) -> dict[str, dict]:
+    return {(row["workload"], row["requirement_id"]): row for row in report.workload_coverage}
+
+
+def test_piqi_never_imports_workload():
+    source = Path(reporting.__file__).read_text(encoding="utf-8")
+    assert "workload import" not in source and "import fhir4ds.workload" not in source
+    assert "from ..workload" not in source
+    code = "import fhir4ds.piqi.reporting, sys; print('fhir4ds.workload' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
+
+
+def test_identity_without_workload_matches_the_dev_baseline(tmp_path):
+    """INV-4: every pre-existing column and every finding_id is unchanged."""
+    with connect() as db:
+        report = build_quality_report(db, "sample", SourceContext("<feed>", "1"),
+                                      checks=CHECKS, dedup_linkage=[LINKAGE])
+    write_quality_report(report, tmp_path)
+    with (tmp_path / "findings.csv").open(newline="") as file:
+        reader = csv.DictReader(file)
+        assert reader.fieldnames[-1] == "workloads" and len(reader.fieldnames) == 15
+        actual = list(reader)
+    with BASELINE.open(newline="") as file:
+        baseline = list(csv.DictReader(file))
+    assert [row["finding_id"] for row in actual] == [row["finding_id"] for row in baseline]
+    for new, old in zip(actual, baseline, strict=False):
+        assert {k: v for k, v in new.items() if k != "workloads"} == old
+        assert new["workloads"] == ""
+    assert (tmp_path / "workload_coverage.csv").exists() is False
+    assert json.loads((tmp_path / "findings.json").read_text())["workload_coverage"] == []
+
+
+def test_identity_with_workload_keeps_every_finding_id():
+    with connect() as db:
+        plain = build_quality_report(db, "sample", SourceContext("<feed>", "1"),
+                                     checks=CHECKS, dedup_linkage=[LINKAGE])
+        projected = build_quality_report(
+            db, "sample", SourceContext("<feed>", "1"), checks=CHECKS, dedup_linkage=[LINKAGE],
+            workload_assessments=[assessment_mapping(db, req("element", "Observation", "status"))],
+        )
+    assert [f.finding_id for f in plain.findings] == [f.finding_id for f in projected.findings]
+    assert all(f.workloads is None for f in plain.findings)
+    assert all(f.workloads is not None for f in projected.findings)
+    assert projected.summary == plain.summary
+
+
+def test_finding_scope_for_the_three_shapes():
+    check = CHECKS[2]  # encounter-period-order: two JSONPaths in the field
+    assert check_scope(check, "$.period.start, $.period.end") == reporting.FindingScope(
+        ("Encounter",), ("period.start", "period.end"),
+    )
+    assert check_scope(CHECKS[0], "$.status").element_paths == ("status",)
+    assert rubric_scope("piqi/Demographics/birthDate/Attr_IsValidDate", "birthDate").__dict__ == {
+        "resource_types": ("Patient",), "element_paths": ("birthDate",),
+    }
+    assert rubric_scope("piqi/LabResult/test/Attr_IsComplete", "test").__dict__ == {
+        "resource_types": ("Observation",), "element_paths": ("code.text",),
+    }
+    # a computed column names no plain element: unscoped, never a guessed path
+    assert rubric_scope("piqi/LabResult/resultValue/Attr_HasType", "resultValue_type").element_paths == ()
+    # Medication unions four views: every one of its resource types is in scope
+    medication = rubric_scope("piqi/Medication/medication/Attr_IsComplete", "medication")
+    assert set(medication.resource_types) == {
+        "MedicationRequest", "MedicationAdministration", "MedicationDispense", "MedicationStatement",
+    } and medication.element_paths == ("medicationCodeableConcept.text",)
+    assert rubric_scope("piqi/Nope/x/Attr_y", "x").__dict__ == {
+        "resource_types": (), "element_paths": (),
+    }
+    with pytest.raises(ValueError, match="piqi/<data_class>"):
+        rubric_scope("piqi/Demographics/birthDate", "birthDate")
+
+
+def test_relevance_rules(tmp_path):
+    with connect() as db:
+        requirements = [
+            req("element", "Observation", "status"),          # both p observations qualify
+            req("element", "Observation", "valueQuantity"),     # a prefix of the unit finding's path
+            req("element", "Observation", "valueQuantity.unit"),
+            req("element", "Encounter", "period.start"),        # the period finding is potential
+            req("element", "Task", "focus"),                    # a check finding on Task
+            req("element", "Patient", "birthDate"),             # the rubric finding, patient q
+            req("resource", "Observation"),                     # names no element: matches nothing
+            req("element", "Observation", "code"),              # patient q only
+        ]
+        report = build_quality_report(
+            db, "sample", SourceContext("<feed>", "1"), checks=CHECKS, dedup_linkage=[LINKAGE],
+            workload_assessments=[assessment_mapping(db, *requirements)],
+        )
+    findings = {f.rule: f for f in report.findings}
+    ids = {(r.element_path or r.kind) + "@" + r.resource_type: r.id for r in requirements}
+    proj = {f.finding_id: {i["requirement_id"]: i["relevance"] for i in json.loads(f.workloads)} for f in report.findings}
+
+    def rel(rule, requirement):  # type: ignore[no-untyped-def]
+        return proj[findings[rule].finding_id][ids[requirement]]
+
+    assert rel("observation-status", "status@Observation") == RELEVANCE_POTENTIAL
+    assert rel("observation-status", "valueQuantity@Observation") == RELEVANCE_NO_MATCHING_RECORD
+    assert rel("unit", "valueQuantity@Observation") == RELEVANCE_POTENTIAL  # a prefix of the finding path
+    # same path, but no record of patient p carries ``valueQuantity.unit``:
+    # the path matches and the data does not
+    assert rel("unit", "valueQuantity.unit@Observation") == RELEVANCE_NO_MATCHING_RECORD
+    assert rel("encounter-period-order", "period.start@Encounter") == RELEVANCE_POTENTIAL
+    assert rel("referral", "focus@Task") == RELEVANCE_POTENTIAL
+    assert rel("piqi/Demographics/birthDate/Attr_IsValidDate", "birthDate@Patient") == RELEVANCE_POTENTIAL
+    assert rel("observation-status", "code@Observation") == RELEVANCE_NO_MATCHING_RECORD  # patient q only
+    assert ids["resource@Observation"] not in proj[findings["observation-status"].finding_id]
+    # dedup findings are never workload-relevant
+    assert json.loads(findings["duplicate-event"].workloads) == []
+    # a rubric entity without a plain path is unscoped, never silently potential
+    assert RELEVANCE_UNSCOPED not in proj[findings["observation-status"].finding_id].values()
+    write_quality_report(report, tmp_path)
+    text = (tmp_path / "index.html").read_text()
+    assert "<h2>Workload coverage</h2>" in text and "Workload</th>" in text
+    assert "status</td>" in text
+    coverage = json.loads((tmp_path / "workload_coverage.json").read_text())
+    assert len(coverage) == len(requirements)
+    assert [row["requirement_id"] for row in coverage] == sorted(r.id for r in requirements)
+    rows = rows_of(report)
+    status_row = rows[("measure-x", ids["status@Observation"])]
+    # the missing-status finding of patient p; the unit finding is on another element
+    assert status_row["potentially_relevant_findings"] == 1
+    assert status_row["matching_records"] == 4 and status_row["distinct_patients"] == 2
+
+
+def test_unavailable_input_is_visible_with_its_reason(tmp_path):
+    import dataclasses
+
+    from fhir4ds.workload.contract import TerminologyInfo, TerminologyKind
+
+    requirement = req("terminology", "Observation", "code")
+    requirement = dataclasses.replace(
+        requirement, terminology=TerminologyInfo(TerminologyKind.VALUESET, "VS", "http://vs/none"),
+    )
+    with connect() as db:
+        report = build_quality_report(
+            db, None, SourceContext("f", "1"), checks=(),
+            workload_assessments=[assessment_mapping(db, requirement)],
+        )
+    write_quality_report(report, tmp_path)
+    rows = json.loads((tmp_path / "workload_coverage.json").read_text())
+    assert rows[0]["status"] == "unavailable"
+    assert rows[0]["unavailable_inputs"].startswith("valueset_not_loaded")
+    assert rows[0]["matching_records"] is None
+    assert "valueset_not_loaded" in (tmp_path / "index.html").read_text()
+    assert "valueset_not_loaded" in (tmp_path / "workload_coverage.csv").read_text()
+    assert all(f.workloads == "[]" for f in report.findings)
+
+
+def test_workload_csv_column_and_coverage_files_keep_the_formula_guard(tmp_path):
+    hostile = '=HYPERLINK("http://x")'
+    with connect() as db:
+        mapping = assessment_mapping(db, req("element", "Observation", "status"))
+        mapping["workload"]["id"] = hostile
+        mapping["workload"]["version"] = hostile
+        report = build_quality_report(db, None, SourceContext("f", "1"), checks=(CHECKS[0],),
+                                      workload_assessments=[mapping])
+    write_quality_report(report, tmp_path)
+    with (tmp_path / "findings.csv").open(newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert rows[0]["workloads"].startswith("'") or not rows[0]["workloads"].lstrip().startswith("=")
+    with (tmp_path / "workload_coverage.csv").open(newline="") as file:
+        reader = csv.DictReader(file)
+        assert reader.fieldnames[-2:] == ["potentially_relevant_findings", "requirement_id"]
+        coverage = list(reader)
+    assert coverage[0]["workload"] == "'" + hostile and coverage[0]["version"] == "'" + hostile
+    assert coverage[0]["matching_records"] == "4"
+
+
+def test_malformed_assessment_is_a_typed_error():
+    with connect() as db:
+        with pytest.raises(ValueError, match="workload_assessments\\[1\\] is not a workload assessment"):
+            build_quality_report(db, None, SourceContext("f", "1"), checks=(),
+                                 workload_assessments=[{"workload": {"id": "a", "version": "1"},
+                                                        "requirements": []}, {"nope": 1}])
+        with pytest.raises(ValueError, match="malformed requirement row"):
+            build_quality_report(db, None, SourceContext("f", "1"), checks=(),
+                                 workload_assessments=[{"workload": {"id": "a", "version": "1"},
+                                                        "requirements": [{"requirement": {"id": "r"}}]}])
+
+
+def test_report_cli_accepts_workload_assessments(tmp_path, monkeypatch):
+    snapshot = tmp_path / "source.duckdb"
+    output = tmp_path / "report"
+    with connect() as db:
+        db.execute(f"ATTACH {reporting.quote_sql_literal(str(snapshot))} AS out")
+        db.execute("CREATE TABLE out.resources AS SELECT * FROM resources")
+    with duckdb.connect(str(snapshot), read_only=True) as db:
+        mapping = assessment_mapping(db, req("element", "Observation", "status"))
+    assessment_file = tmp_path / "assessment.json"
+    assessment_file.write_text(json.dumps(mapping))
+    monkeypatch.setattr(sys, "argv", [
+        "reporting", str(snapshot), str(output), "--feed", "fixture", "--export-id", "1",
+        "--workload", str(assessment_file),
+    ])
+    reporting.main()
+    with (output / "findings.csv").open() as file:
+        findings = list(csv.DictReader(file))
+    assert findings and all(row["workloads"] for row in findings)
+    assert (output / "workload_coverage.json").exists() and (output / "findings.json").exists()
+    assert "<h2>Workload coverage</h2>" in (output / "index.html").read_text()
