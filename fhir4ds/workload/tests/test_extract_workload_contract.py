@@ -706,3 +706,78 @@ def test_a_method_on_a_source_keeps_the_sources_resource_binding():
     assert "performedDateTime" in paths_of(c, "element", "Procedure")
     assert any(p.predicate.kind == "temporal" and p.predicate.operator == "during day of"
                for p in by_kind(c, "predicate"))
+
+
+# -- walker coverage (plan §11 decision 6) ----------------------------------
+#: child fields a handler consumes itself instead of through ``_visit``: the
+#: comparison and boolean handlers read both operands, ``_chain`` walks a
+#: property's source, ``_visit_Query`` visits the clauses' expressions (not
+#: the clause wrappers), a retrieve's terminology goes through ``_terminology``,
+#: and the right operand of ``precision of`` / ``as`` / ``is`` is a type
+#: specifier or a precision literal (``SortClause.by`` is read by ``_visit_Query``;
+#: the items' expressions are still required to be visited).
+_CHILD_FIELDS_READ_BY_HANDLER = frozenset({
+    ("BinaryExpression", "left"), ("BinaryExpression", "right"),
+    ("MethodInvocation", "source"), ("Property", "source"),
+    ("Query", "aggregate"), ("Query", "let_clauses"), ("Query", "relationships"),
+    ("Query", "return_clause"), ("Query", "sort"), ("Query", "source"),
+    ("Query", "where"), ("Query", "with_clauses"),
+    ("Retrieve", "terminology"), ("SortClause", "by"), ("IntervalTypeSpecifier", "point_type"),
+})
+
+_COVERAGE_CQL = """
+define "Q": (from [Encounter] E
+  let d: days between E.period.start and E.period.end
+  with [Task] T such that T.focus.reference = 'Encounter/' + E.id
+  where E.status = 'finished' and E.period.start during "Measurement Period"
+  return all { s: E.status, l: length(E.status) }
+)
+define "C": Case when E1.period.start is not null then 1 when true then 2 else 3 end
+define "I": [Encounter][0]
+define "S": ({ 1, 2, 3 }) X return X
+define "E1": First([Encounter])
+"""
+
+
+@pytest.mark.parametrize("name", ["CMS125FHIRBreastCancerScreening", "CMS50FHIRCRLReceiptofSpecialistReport"])
+def test_the_walker_reads_every_child_field_of_every_node_it_visits(name: str):
+    """A handler that enumerates its node's children by hand can skip a field
+    the parser adds later. Every child of every node the walker visits is
+    either visited itself or sits in a field a handler is known to read."""
+    import fhir4ds.workload.extract as extract_module
+
+    visited: dict[int, tuple[str, object]] = {}
+    original = extract_module._Extractor._visit
+
+    def spy(self, node, path, env, ctx):  # type: ignore[no-untyped-def]
+        visited.setdefault(id(node), (path, node))
+        return original(self, node, path, env, ctx)
+
+    extract_module._Extractor._visit = spy  # type: ignore[method-assign]
+    try:
+        _measure_contract(name)
+        extract(_COVERAGE_CQL.strip(), declare=("Status",))
+    finally:
+        extract_module._Extractor._visit = original  # type: ignore[method-assign]
+    assert len(visited) > 100
+    # A child in a field a handler reads itself is not required to be visited,
+    # but ITS children are checked in turn: skipping a wrapper must not skip
+    # what the wrapper holds (a ``SortClause`` is read by ``_visit_Query``, its
+    # sort expressions must still be visited).
+    skipped: set[tuple[str, str]] = set()
+    pending = list(visited.values())
+    checked: set[int] = set()
+    while pending:
+        path, node = pending.pop()
+        if id(node) in checked:
+            continue
+        checked.add(id(node))
+        for child, child_path in extract_module.iter_children(node, path):  # type: ignore[arg-type]
+            field = child_path[len(path):].lstrip(".").split("[")[0]
+            if id(child) in visited:
+                continue
+            if (type(node).__name__, field) in _CHILD_FIELDS_READ_BY_HANDLER:
+                pending.append((child_path, child))
+            else:
+                skipped.add((type(node).__name__, field))
+    assert not skipped, f"child fields no handler visits: {sorted(skipped)}"
