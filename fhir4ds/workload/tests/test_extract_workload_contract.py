@@ -256,14 +256,28 @@ def test_context_requirement_is_emitted_once():
 # ---------------------------------------------------------------------------
 # Gap reasons
 # ---------------------------------------------------------------------------
-def test_unsupported_expression_gap_for_tuple_case_and_list_operator():
+def test_unsupported_expression_gap_for_tuple_and_case():
     c = extract(
         'define "A": First([Encounter] E return { id: E.id })\n'
         'define "B": Case when Patient.active then 1 else 2 end\n'
-        'define "C": exists (([Observation] union [Procedure]) O where O.status = \'final\')'
+        'define "C": [Encounter] E return E.period'
     )
     kinds = sorted(g.expression_kind for g in gaps(c, "unsupported_expression"))
-    assert "TupleExpression" in kinds and "CaseExpression" in kinds and "union" in kinds
+    assert "TupleExpression" in kinds and "CaseExpression" in kinds
+
+
+@pytest.mark.parametrize("operator", ["union", "|", "intersect", "except"])
+def test_combining_operators_pass_through_to_their_operands(operator: str):
+    c = extract(
+        # the symbolic form parses only without aliases on the operands
+        f'define "A": ([Observation] {operator} [Procedure]) X\n'
+        f"        where X.status = 'final'\n"
+        'define "B": ' + "{1, 2, 3} " + operator + " {3, 4}"
+    )
+    assert {r.resource_type for r in by_kind(c, "resource")} == {"Observation", "Procedure"}
+    assert "status" in paths_of(c, "element", "Observation")
+    assert "status" in paths_of(c, "element", "Procedure")
+    assert [g.expression_kind for g in c.gaps if g.expression_kind == operator] == []
 
 
 def test_function_unresolved_gap_for_unknown_callee_and_unknown_method():

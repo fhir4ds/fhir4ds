@@ -865,8 +865,10 @@ class _Extractor:
         if op == "as":
             return self._cast(node, path, env, ctx)
         if op in _LIST_OPERATORS:
+            # a combining operator carries no data dependency of its own
             ids = self._descend(node, path, env, ctx)
-            return _union(ids, [self._gap(ctx, path, op, GapReason.UNSUPPORTED_EXPRESSION)])
+            self._account(ctx.loc, path, ids or [NO_DATA_DEPENDENCY])
+            return ids
         return self._comparison(node, path, env, ctx)
 
     def _cast(self, node: CqlNode, path: str, env: _Env, ctx: _WalkContext) -> list[str]:

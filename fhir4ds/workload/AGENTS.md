@@ -48,8 +48,10 @@ Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
   (navigation inside it emits nothing); no declared type is `argument_unbound`.
 - `resolve()`, `references()`, `getReference()` and `with` / `without` produce
   `reference` requirements and are never inlined as user functions.
-- `union` / `intersect` / `except`, tuples, cases and casts of non-paths are gaps
-  by the plan's letter: read `gap.expression_kind` before calling that breakage.
+- `union` / `|` / `intersect` / `except` carry no data dependency: the node maps
+  to its operands' ids and adds no gap (its query alias binds to the union of
+  the operands' resources). Tuples, cases and casts of non-paths are gaps: read
+  `gap.expression_kind` before calling that breakage.
 - Overloads are distinct objects: conservation tracks walked function bodies by
   identity, not by name.
 - Importing the registries pulls `fhir4ds.cql.translator` (and DuckDB) into
