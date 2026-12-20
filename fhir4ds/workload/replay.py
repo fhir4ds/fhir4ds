@@ -1,0 +1,633 @@
+"""Replay a proposed data change against a workload and compare population flags (plan §5.6).
+
+A **baseline run** evaluates the workload on the ORIGINAL snapshot with the
+conformance-harness shape (``CQLToSQLTranslator`` +
+``prepare_population_metadata`` + ``translate_library_to_population_sql``)
+and records per-patient population flags. A **replay** applies a proposed
+change — a JSON file of resource edits in a small, explicit vocabulary — to
+a SCRATCH copy in an attached in-memory database, for one patient at a time,
+and compares the flags before and after. The snapshot file is opened
+read-only and never written.
+
+States written per finding: ``potential`` (the finding may matter and no
+change was proposed), ``replay_confirmed`` (a flag moved), ``no_change``
+(no flag moved) and ``undetermined`` (an edit outside the vocabulary, or a
+failed evaluation; the reason is recorded, never defaulted).
+
+The edit vocabulary (``EDIT_OPS``):
+
+``set_field``      replace a field value: ``resource``, ``path``, ``value``
+``add_coding``     append a coding to a CodeableConcept: ``resource``, ``path``, ``coding``
+``delete_field``   delete a field: ``resource``, ``path``
+``add_resource``   add a resource that must not exist: ``resource`` (a FHIR resource)
+``remove_resource`` remove a resource that must exist: ``resource``
+
+``resource`` is ``Type/id``. Anything else — an unknown op, a missing or
+unknown key, a wrong type, a path or resource that is not there — is an
+edit outside the vocabulary and yields ``undetermined``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import typing as _t
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..sources.base import quote_identifier as quote_sql_identifier
+from ..sources.base import quote_sql_literal
+
+__all__ = [
+    "EDIT_OPS",
+    "REPLAY_STATES",
+    "EditError",
+    "PopulationRun",
+    "ReplayError",
+    "ReplayFinding",
+    "ReplayResult",
+    "load_valueset_resources",
+    "read_edits",
+    "run_baseline",
+    "run_replay",
+]
+
+EDIT_OPS = ("set_field", "add_coding", "delete_field", "add_resource", "remove_resource")
+REPLAY_STATES = ("potential", "replay_confirmed", "no_change", "undetermined")
+
+_OP_KEYS: dict[str, frozenset[str]] = {
+    "set_field": frozenset({"op", "resource", "path", "value"}),
+    "add_coding": frozenset({"op", "resource", "path", "coding"}),
+    "delete_field": frozenset({"op", "resource", "path"}),
+    "add_resource": frozenset({"op", "resource"}),
+    "remove_resource": frozenset({"op", "resource"}),
+}
+_SCRATCH = "fhir4ds_replay_scratch"
+_SNAPSHOT = "fhir4ds_replay_snapshot"
+
+
+class EditError(ValueError):
+    """An edit outside the vocabulary (or naming something the snapshot lacks)."""
+
+
+class ReplayError(RuntimeError):
+    """The baseline run itself failed; nothing can be replayed without it."""
+
+
+@dataclass(frozen=True)
+class PopulationRun:
+    """Per-patient population flags of one evaluation of the workload.
+
+    ``populations`` are the labels; ``flags[patient_id][label]`` is a plain
+    Boolean. A patient the evaluation returned no row for is absent, never
+    defaulted."""
+
+    populations: tuple[str, ...]
+    flags: dict[str, dict[str, bool]]
+
+    def to_dict(self) -> dict[str, _t.Any]:
+        return {
+            "populations": list(self.populations),
+            "flags": {pid: dict(self.flags[pid]) for pid in sorted(self.flags)},
+        }
+
+    @classmethod
+    def from_dict(cls, data: _t.Mapping[str, _t.Any]) -> PopulationRun:
+        try:
+            populations = tuple(str(p) for p in data["populations"])
+            flags = {
+                str(pid): {str(label): _flag(value) for label, value in row.items()}
+                for pid, row in data["flags"].items()
+            }
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(f"not a population run: {exc!r}") from exc
+        return cls(populations, flags)
+
+
+def _flag(value: _t.Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"population flag {value!r} is not a Boolean")
+    return value
+
+
+@dataclass(frozen=True)
+class ReplayFinding:
+    """What replay needs to know about a finding.
+
+    ``potential`` is the report's relevance for THIS workload (the finding's
+    ``workloads`` projection has a ``potential`` item for it)."""
+
+    finding_id: str
+    patient_id: str | None
+    potential: bool
+
+
+@dataclass(frozen=True)
+class ReplayResult:
+    baseline: PopulationRun
+    #: ``finding_id -> {state, before, after[, error]}``, the report's ``measure_impacts``
+    impacts: dict[str, dict[str, _t.Any]]
+
+    def measure_impacts(self) -> dict[str, dict[str, _t.Any]]:
+        return dict(self.impacts)
+
+
+# ---------------------------------------------------------------------------
+# Inputs
+# ---------------------------------------------------------------------------
+def read_edits(data: _t.Any) -> dict[str, list[dict[str, _t.Any]]]:
+    """``[{"finding_id": ..., "ops": [...]}]`` -> ``{finding_id: [ops]}``.
+
+    Malformed structure is a ``ValueError``; the ops themselves are validated
+    per finding by ``run_replay`` (an op outside the vocabulary is a state,
+    not a failed run)."""
+    if not isinstance(data, list):
+        raise ValueError("edits must be a JSON list of {finding_id, ops} objects")
+    edits: dict[str, list[dict[str, _t.Any]]] = {}
+    for index, item in enumerate(data):
+        if not isinstance(item, dict) or not isinstance(item.get("finding_id"), str) \
+                or not isinstance(item.get("ops"), list):
+            raise ValueError(f"edits[{index}] must be an object with a string finding_id and a list ops")
+        if item["finding_id"] in edits:
+            raise ValueError(f"edits name finding {item['finding_id']!r} twice")
+        edits[item["finding_id"]] = list(item["ops"])
+    return edits
+
+
+def load_valueset_resources(paths: _t.Sequence[Path]) -> list[dict[str, _t.Any]]:
+    """ValueSet resources from JSON files, NDJSON files or directories of either."""
+    resources: list[dict[str, _t.Any]] = []
+    for path in paths:
+        if not path.exists():
+            raise FileNotFoundError(str(path))
+        files = sorted(path.glob("*.json")) + sorted(path.glob("*.ndjson")) if path.is_dir() else [path]
+        for file in files:
+            text = file.read_text(encoding="utf-8")
+            for line in (text.splitlines() if file.suffix == ".ndjson" else [text]):
+                if not line.strip():
+                    continue
+                resource = json.loads(line)
+                if not isinstance(resource, dict) or resource.get("resourceType") != "ValueSet":
+                    raise ValueError(f"{file} is not a ValueSet resource")
+                resources.append(resource)
+    return resources
+
+
+# ---------------------------------------------------------------------------
+# Evaluation (the conformance-harness shape; the public ``evaluate_measure``
+# is NOT used — see the AMUX-308 M0 note)
+# ---------------------------------------------------------------------------
+class _Evaluator:
+    def __init__(
+        self,
+        connection,
+        *,
+        cql_text: str,
+        library_loader,
+        populations: _t.Mapping[str, str],
+        parameters: _t.Mapping[str, _t.Any] | None,
+        library_cache: dict | None = None,
+    ) -> None:
+        from ..cql import CQLToSQLTranslator, parse_cql
+
+        self._connection = connection
+        self._populations = dict(populations)
+        self._library = parse_cql(cql_text)
+        self._translator = CQLToSQLTranslator(
+            connection=connection, library_loader=library_loader, audit_mode=False,
+            strict_profiles=True, _library_cache=library_cache,
+        )
+        self._translator.prepare_population_metadata(self._library)
+        self._parameters = dict(parameters or {})
+        self._cache: dict[tuple[str, ...], str] = {}
+
+    def sql(self, patient_ids: _t.Sequence[str]) -> str:
+        key = tuple(sorted(patient_ids))
+        if key not in self._cache:
+            self._cache[key] = self._translator.translate_library_to_population_sql(
+                library=self._library,
+                output_columns=dict(self._populations),
+                parameters=self._parameters or None,
+                patient_ids=list(key),
+            )
+        return self._cache[key]
+
+    def evaluate(self, patient_ids: _t.Sequence[str]) -> dict[str, dict[str, bool]]:
+        """Flags per patient; raises ``ReplayError`` when a population is not Boolean."""
+        if not patient_ids:
+            return {}
+        cursor = self._connection.execute(self.sql(patient_ids))
+        columns = [column[0] for column in cursor.description]
+        if "patient_id" not in columns:
+            raise ReplayError("the population SQL returns no patient_id column")
+        rows = cursor.fetchall()
+        index = {name: columns.index(name) for name in columns}
+        result: dict[str, dict[str, bool]] = {}
+        for row in rows:
+            flags: dict[str, bool] = {}
+            for label in self._populations:
+                if label not in index:
+                    raise ReplayError(f"the population SQL returns no column {label!r}")
+                value = row[index[label]]
+                if not isinstance(value, bool):
+                    raise ReplayError(
+                        f"population {label!r} is not Boolean for patient {row[index['patient_id']]!r} "
+                        f"(got {value!r}); replay needs Boolean population definitions"
+                    )
+                flags[label] = value
+            result[str(row[index["patient_id"]])] = flags
+        return result
+
+
+# ---------------------------------------------------------------------------
+# The replay connection: original attached read-only, scratch in memory
+# ---------------------------------------------------------------------------
+class _Session:
+    def __init__(
+        self,
+        snapshot: Path,
+        *,
+        source_table: str,
+        value_set_paths: _t.Sequence[Path],
+    ) -> None:
+        import duckdb
+
+        import fhir4ds
+
+        from ..cql.loader import FHIRDataLoader
+
+        self.snapshot = Path(snapshot)
+        self.source_table = source_table
+        self.connection = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
+        fhir4ds.register(self.connection)
+        self.connection.execute(
+            f"ATTACH {quote_sql_literal(str(self.snapshot.resolve(strict=True)))} AS {_SNAPSHOT} (READ_ONLY)"
+        )
+        original = f"{_SNAPSHOT}.main.{quote_sql_identifier(source_table)}"
+        columns = [row[0] for row in self.connection.execute(f"DESCRIBE {original}").fetchall()]
+        patient_column = next((c for c in ("patient_id", "patient_ref") if c in columns), None)
+        if patient_column is None:
+            raise ReplayError(f"{source_table} has neither a patient_id nor a patient_ref column")
+        self.patient_column = patient_column
+        # The generated SQL reads the table by name and its patient column as
+        # ``patient_ref``; the view gives the original that shape.
+        self.connection.execute(
+            f"CREATE VIEW {quote_sql_identifier(source_table)} AS SELECT id, resourceType, resource, "
+            f"{quote_sql_identifier(patient_column)} AS patient_ref FROM {original}"
+        )
+        # Value sets the snapshot already carries are copied into the replay
+        # connection (the membership UDFs read its ``valueset_codes`` table);
+        # files given explicitly are loaded on top.
+        loader = FHIRDataLoader(self.connection)
+        if self._snapshot_has_table("valueset_codes"):
+            loader.load_valuesets(_valuesets_in_table(self.connection, f"{_SNAPSHOT}.main.valueset_codes"))
+        if value_set_paths:
+            loader.load_valuesets(load_valueset_resources(value_set_paths), "valueset_codes")
+
+    def _snapshot_has_table(self, name: str) -> bool:
+        found = self.connection.execute(
+            "SELECT count(*) FROM duckdb_tables() WHERE database_name = ? AND schema_name = 'main' AND table_name = ?",
+            [_SNAPSHOT, name],
+        ).fetchone()
+        return bool(found and found[0])
+
+    def patient_ids(self) -> list[str]:
+        rows = self.connection.execute(
+            f"SELECT DISTINCT patient_ref FROM {quote_sql_identifier(self.source_table)} "
+            "WHERE patient_ref IS NOT NULL ORDER BY 1"
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    def materialise_scratch(self) -> None:
+        """Replace the view by an in-memory scratch copy of the original rows."""
+        table = quote_sql_identifier(self.source_table)
+        self.connection.execute(f"DROP VIEW {table}")
+        self.connection.execute(
+            f"CREATE SCHEMA IF NOT EXISTS {_SCRATCH}"
+        )
+        self.connection.execute(
+            f"CREATE TABLE {table} AS SELECT * FROM {_SNAPSHOT}.main.{quote_sql_identifier(self.source_table)}"
+        )
+        self.connection.execute(
+            f"ALTER TABLE {table} RENAME COLUMN {quote_sql_identifier(self.patient_column)} TO patient_ref"
+        )
+
+    def row(self, resource: str) -> tuple[str, str, dict[str, _t.Any], str | None] | None:
+        kind, separator, rid = resource.partition("/")
+        found = self.connection.execute(
+            f"SELECT id, resourceType, resource, patient_ref FROM {quote_sql_identifier(self.source_table)} "
+            "WHERE id = ? AND resourceType = ?",
+            [rid, kind],
+        ).fetchone()
+        return None if found is None else (found[0], found[1], json.loads(found[2]), found[3])
+
+    def write(self, rid: str, kind: str, resource: dict[str, _t.Any]) -> None:
+        self.connection.execute(
+            f"UPDATE {quote_sql_identifier(self.source_table)} SET resource = ? WHERE id = ? AND resourceType = ?",
+            [json.dumps(resource, ensure_ascii=False), rid, kind],
+        )
+
+    def insert(self, rid: str, kind: str, resource: dict[str, _t.Any], patient_ref: str) -> None:
+        self.connection.execute(
+            f"INSERT INTO {quote_sql_identifier(self.source_table)} (id, resourceType, resource, patient_ref) "
+            "VALUES (?, ?, ?, ?)",
+            [rid, kind, json.dumps(resource, ensure_ascii=False), patient_ref],
+        )
+
+    def delete(self, rid: str, kind: str) -> None:
+        self.connection.execute(
+            f"DELETE FROM {quote_sql_identifier(self.source_table)} WHERE id = ? AND resourceType = ?",
+            [rid, kind],
+        )
+
+
+def _valuesets_in_table(connection, table: str) -> list[dict[str, _t.Any]]:
+    """``{url, codes}`` objects for ``FHIRDataLoader.load_valuesets`` from a
+    ``valueset_codes`` table (an unloaded URL keeps its entry with no codes, so
+    membership there is measured False, not unknown)."""
+    grouped: dict[str, list[dict[str, _t.Any]]] = {}
+    for url, system, code, display in connection.execute(
+        f"SELECT valueset_url, system, code, display FROM {table} ORDER BY valueset_url, system, code"
+    ).fetchall():
+        grouped.setdefault(url, []).append({"system": system, "code": code, "display": display})
+    return [{"url": url, "codes": codes} for url, codes in grouped.items()]
+
+
+# ---------------------------------------------------------------------------
+# The edit vocabulary
+# ---------------------------------------------------------------------------
+def _resource_key(op: dict[str, _t.Any]) -> tuple[str, str]:
+    name = op["resource"] if op["op"] != "add_resource" else _reference_of(op["resource"])
+    kind, separator, rid = name.partition("/")
+    if not separator or not kind or not rid or "/" in rid:
+        raise EditError(f"resource {name!r} is not Type/id")
+    return kind, rid
+
+
+def _reference_of(resource: _t.Any) -> str:
+    if not isinstance(resource, dict) or not isinstance(resource.get("resourceType"), str) \
+            or not isinstance(resource.get("id"), str) or not resource["resourceType"] or not resource["id"]:
+        raise EditError("add_resource needs a FHIR resource object with resourceType and id")
+    return f"{resource['resourceType']}/{resource['id']}"
+
+
+def _segments(op: dict[str, _t.Any]) -> list[str | int]:
+    path = op["path"]
+    if not isinstance(path, str) or not path or any(not part for part in path.split(".")):
+        raise EditError(f"path {path!r} must be a non-empty dotted path")
+    segments: list[str | int] = []
+    for part in path.split("."):
+        if part.isdigit():
+            segments.append(int(part))
+        elif part.isidentifier():
+            segments.append(part)
+        else:
+            raise EditError(f"path segment {part!r} is not a field name or an index")
+    return segments
+
+
+def _locate(resource: dict[str, _t.Any], segments: list[str | int]) -> _t.Any:
+    node: _t.Any = resource
+    for segment in segments:
+        if isinstance(segment, int):
+            if not isinstance(node, list) or segment >= len(node):
+                raise EditError(f"index {segment} is outside the array at that path")
+        else:
+            if not isinstance(node, dict) or segment not in node:
+                raise EditError(f"field {'.'.join(str(s) for s in segments)!r} is not present")
+        node = node[segment]
+    return node
+
+
+def _locate_parent(resource: dict[str, _t.Any], segments: list[str | int]) -> tuple[_t.Any, str | int]:
+    if not segments:
+        raise EditError("the path names the resource itself; name a field")
+    parent = _locate(resource, segments[:-1])
+    last = segments[-1]
+    if isinstance(last, int):
+        if not isinstance(parent, list) or last >= len(parent):
+            raise EditError(f"index {last} is outside the array at that path")
+    elif not isinstance(parent, dict) or last not in parent:
+        raise EditError(f"field {'.'.join(str(s) for s in segments)!r} is not present")
+    return parent, last
+
+
+def _validate(op: _t.Any) -> dict[str, _t.Any]:
+    if not isinstance(op, dict) or op.get("op") not in EDIT_OPS:
+        raise EditError(f"edit {op!r} is outside the vocabulary {EDIT_OPS}")
+    keys = frozenset(op)
+    if keys != _OP_KEYS[op["op"]]:
+        raise EditError(f"{op['op']} takes exactly {sorted(_OP_KEYS[op['op']])}, got {sorted(keys)}")
+    if not isinstance(op["resource"], (str, dict)):
+        raise EditError("resource must be a Type/id string or a resource object")
+    if "path" in op:
+        _segments(op)
+    if op["op"] == "add_coding":
+        coding = op["coding"]
+        if not isinstance(coding, dict) or not isinstance(coding.get("system"), str) \
+                or not isinstance(coding.get("code"), str):
+            raise EditError("add_coding needs a coding object with string system and code")
+    if op["op"] == "set_field":
+        try:
+            json.dumps(op["value"])
+        except TypeError as exc:
+            raise EditError(f"set_field value is not JSON: {exc}") from exc
+    return op
+
+
+def _apply(session: _Session, op: dict[str, _t.Any], patient_id: str | None) -> str:
+    """Apply one validated op to the scratch copy; return what it changed."""
+    kind, rid = _resource_key(op)
+    found = session.row(f"{kind}/{rid}")
+    name = op["op"]
+    if name == "add_resource":
+        if found is not None:
+            raise EditError(f"{kind}/{rid} already exists; remove it first to replace it")
+        resource = op["resource"]
+        from ..cql.loader import FHIRDataLoader
+
+        owner = FHIRDataLoader(session.connection)._extract_patient_ref(resource)
+        if owner is None or (patient_id is not None and owner != patient_id):
+            raise EditError(
+                f"{kind}/{rid} belongs to patient {owner!r}, not to the finding's patient {patient_id!r}"
+            )
+        session.insert(rid, kind, resource, owner)
+        return f"added {kind}/{rid}"
+    if found is None:
+        raise EditError(f"{kind}/{rid} is not in the snapshot")
+    _, _, resource, owner = found
+    if patient_id is not None and owner != patient_id:
+            raise EditError(f"{kind}/{rid} belongs to patient {owner!r}, not to the finding's patient {patient_id!r}")
+    if name == "remove_resource":
+        session.delete(rid, kind)
+        return f"removed {kind}/{rid}"
+    segments = _segments(op)
+    if name == "delete_field":
+        parent, last = _locate_parent(resource, segments)
+        del parent[last]
+        session.write(rid, kind, resource)
+        return f"deleted {'.'.join(str(s) for s in segments)} on {kind}/{rid}"
+    if name == "set_field":
+        _locate(resource, segments)  # replace: the field must be there
+        parent, last = _locate_parent(resource, segments)
+        parent[last] = op["value"]
+        session.write(rid, kind, resource)
+        return f"set {'.'.join(str(s) for s in segments)} on {kind}/{rid}"
+    # add_coding
+    concept = _locate(resource, segments)
+    if not isinstance(concept, dict) or not isinstance(concept.get("coding"), list):
+        raise EditError(f"{'.'.join(str(s) for s in segments)!r} is not a CodeableConcept with a coding array")
+    concept["coding"].append(dict(op["coding"]))
+    session.write(rid, kind, resource)
+    return f"added a coding to {'.'.join(str(s) for s in segments)} on {kind}/{rid}"
+
+
+def _undetermined(error: str, before: dict[str, bool] | None) -> dict[str, _t.Any]:
+    return {"state": "undetermined", "before": before, "after": None, "error": error}
+
+
+# ---------------------------------------------------------------------------
+# Public entry points
+# ---------------------------------------------------------------------------
+def run_baseline(
+    snapshot: Path,
+    *,
+    cql_text: str,
+    library_loader,
+    populations: _t.Mapping[str, str],
+    parameters: _t.Mapping[str, _t.Any] | None = None,
+    source_table: str = "resources",
+    value_set_paths: _t.Sequence[Path] = (),
+) -> PopulationRun:
+    """Evaluate the workload on the original snapshot (opened read-only) and
+    return per-patient population flags. A failure raises ``ReplayError``."""
+    with _session(
+        snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters
+    ) as (session, evaluator):
+        return _baseline(session, evaluator, populations)
+
+
+@contextmanager
+def _session(
+    snapshot: Path, source_table: str, value_set_paths: _t.Sequence[Path],
+    cql_text: str | None = None, library_loader=None, populations=None, parameters=None,
+) -> Iterator[tuple[_Session, _Evaluator | None]]:
+    session = _Session(snapshot, source_table=source_table, value_set_paths=value_set_paths)
+    try:
+        evaluator = (
+            _Evaluator(session.connection, cql_text=cql_text, library_loader=library_loader,
+                       populations=populations, parameters=parameters)
+            if cql_text is not None else None
+        )
+        yield session, evaluator
+    finally:
+        session.connection.close()
+
+
+def _baseline(session: _Session, evaluator: _Evaluator, populations: _t.Mapping[str, str]) -> PopulationRun:
+    if not populations:
+        raise ReplayError("no populations given; the baseline has nothing to record")
+    if evaluator is None:
+        raise ReplayError("internal: the session has no evaluator")
+    try:
+        flags = evaluator.evaluate(session.patient_ids())
+    except Exception as exc:  # the baseline is the ground the replays stand on: no default
+        raise ReplayError(f"the baseline run failed: {type(exc).__name__}: {exc}") from exc
+    return PopulationRun(tuple(sorted(populations)), flags)
+
+
+def run_replay(
+    snapshot: Path,
+    *,
+    cql_text: str,
+    library_loader,
+    populations: _t.Mapping[str, str],
+    findings: _t.Sequence[ReplayFinding],
+    edits: _t.Mapping[str, _t.Sequence[_t.Mapping[str, _t.Any]]],
+    parameters: _t.Mapping[str, _t.Any] | None = None,
+    source_table: str = "resources",
+    value_set_paths: _t.Sequence[Path] = (),
+) -> ReplayResult:
+    """Baseline on the original, then one replay per edited finding on a scratch copy.
+
+    ``findings`` are the findings to write an impact for; ``edits`` maps a
+    finding id to the proposed change. A finding without an edit keeps
+    ``potential`` when it is potentially relevant, else ``undetermined``.
+    The snapshot file is attached read-only; edits go to an in-memory copy
+    and are rolled back after each replay. The run raises only when the
+    baseline fails (``ReplayError``)."""
+    unknown = sorted(set(edits) - {f.finding_id for f in findings})
+    if unknown:
+        raise ValueError(f"edits name findings the run was not given: {unknown}")
+
+    with _session(
+        snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters
+    ) as (session, evaluator):
+        before = file_digest(snapshot)
+        baseline = _baseline(session, evaluator, populations)
+        session.materialise_scratch()
+        impacts: dict[str, dict[str, _t.Any]] = {}
+        for finding in sorted(findings, key=lambda f: f.finding_id):
+            flags = baseline.flags.get(finding.patient_id) if finding.patient_id else None
+            ops = list(edits.get(finding.finding_id, ()))
+            if not ops:
+                impacts[finding.finding_id] = {
+                    "state": "potential" if finding.potential else "undetermined",
+                    "before": flags, "after": None,
+                }
+                if not finding.potential:
+                    impacts[finding.finding_id]["error"] = _no_edit_reason(finding, flags)
+                continue
+            impacts[finding.finding_id] = _replay_one(session, evaluator, finding, flags, ops)
+        if file_digest(snapshot) != before:
+            raise ReplayError("the snapshot file changed during the replay; it must be read-only")
+        return ReplayResult(baseline, impacts)
+
+
+def _no_edit_reason(finding: ReplayFinding, flags: dict[str, bool] | None) -> str:
+    if finding.patient_id is None:
+        return "no edit proposed and the finding names no patient"
+    if flags is None:
+        return "no edit proposed and the patient has no row in the baseline run"
+    return "no edit proposed and the finding is not potentially relevant"
+
+
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _replay_one(
+    session: _Session, evaluator: _Evaluator, finding: ReplayFinding,
+    flags: dict[str, bool] | None, ops: list[_t.Mapping[str, _t.Any]],
+) -> dict[str, _t.Any]:
+    if finding.patient_id is None:
+        return _undetermined("the finding names no patient", None)
+    if flags is None:
+        return _undetermined(f"patient {finding.patient_id!r} has no row in the baseline run", None)
+    try:
+        validated = [_validate(dict(op)) for op in ops]
+    except EditError as exc:
+        return _undetermined(f"edit outside the vocabulary: {exc}", flags)
+    connection = session.connection
+    connection.execute("BEGIN TRANSACTION")
+    try:
+        for op in validated:
+            _apply(session, op, finding.patient_id)
+        after = evaluator.evaluate([finding.patient_id]).get(finding.patient_id)
+        if after is None:
+            raise ReplayError(f"the replay returned no row for patient {finding.patient_id!r}")
+    except Exception as exc:  # every failure is RECORDED as undetermined, never defaulted
+        connection.execute("ROLLBACK")
+        kind = "edit outside the vocabulary" if isinstance(exc, EditError) else "evaluation failed"
+        return _undetermined(f"{kind}: {type(exc).__name__}: {exc}", flags)
+    connection.execute("ROLLBACK")
+    return {
+        "state": "replay_confirmed" if after != flags else "no_change",
+        "before": flags, "after": after,
+    }

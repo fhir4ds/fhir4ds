@@ -37,6 +37,9 @@ def _snapshot(path: Path) -> None:
         ("e1", "Encounter", {"resourceType": "Encounter", "id": "e1", "status": "finished",
                              "type": [{"coding": [{"system": "http://sn", "code": "ov"}]}]}, "p1"),
         ("e2", "Encounter", {"resourceType": "Encounter", "id": "e2", "status": "planned"}, "p2"),
+        # the population SQL counts a patient per Patient resource
+        ("p1", "Patient", {"resourceType": "Patient", "id": "p1"}, "p1"),
+        ("p2", "Patient", {"resourceType": "Patient", "id": "p2"}, "p2"),
     ]
     with duckdb.connect(str(path)) as db:
         db.execute("CREATE TABLE resources(id VARCHAR, resourceType VARCHAR, resource JSON, patient_id VARCHAR)")
@@ -178,3 +181,96 @@ def test_module_form_and_top_level_import_stay_cheap():
         capture_output=True, text=True, check=True, env=env,
     )
     assert "--include-dir" in out.stdout
+
+
+def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys):
+    import hashlib
+
+    main_cql, libs = _sources(tmp_path)
+    snapshot = tmp_path / "snapshot.duckdb"
+    _snapshot(snapshot)
+    before = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    valuesets = tmp_path / "valuesets"
+    valuesets.mkdir()
+    (valuesets / "ValueSet-office.json").write_text(json.dumps({
+        "resourceType": "ValueSet", "id": "office", "url": "http://x/vs-office", "version": "1",
+        "expansion": {"contains": [{"system": "http://sn", "code": "ov"}]},
+    }))
+    measure = [
+        "workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
+        "--population", "IP=Population", "--valuesets", str(valuesets),
+        "--output", str(tmp_path / "baseline.json"),
+    ]
+    assert cli_main.main(measure) == 0
+    baseline = json.loads((tmp_path / "baseline.json").read_text())
+    assert baseline == {"populations": ["IP"], "flags": {"p1": {"IP": True}, "p2": {"IP": False}}}
+    assert cli_main.main(["workload", "baseline", str(main_cql), "--db", str(snapshot),
+                         "--population", "IP", "--output", str(tmp_path / "b2.json")]) == 2
+    assert "LABEL=DEFINITION" in capsys.readouterr().err
+
+    # the assessment carries the baseline; the report says who is in the population
+    contract_file = tmp_path / "contract.json"
+    assert cli_main.main([
+        "workload", "extract", str(main_cql), "--id", "measure-x", "--include-dir", str(libs),
+        "--output", str(contract_file),
+    ]) == 0
+    assessment_file = tmp_path / "assessment.json"
+    assert cli_main.main([
+        "workload", "assess", "--contract", str(contract_file), "--db", str(snapshot),
+        "--baseline", str(tmp_path / "baseline.json"), "--output", str(assessment_file),
+    ]) == 1  # the value set is not loaded: unavailable, and still written
+    assert json.loads(assessment_file.read_text())["population_flags"] == baseline
+    checks = tmp_path / "checks.json"
+    checks.write_text(json.dumps([
+        {"rule": "encounter-status", "resource_type": "Encounter", "field": "$.status",
+         "owner": "registry", "action": "Verify", "allowed": ["planned"]},
+    ]))  # e1 (finished, patient p1, in the population) is the finding
+    output = tmp_path / "report"
+    from fhir4ds.piqi.reporting import main as reporting_main
+
+    def report(*extra: str) -> None:
+        sys.argv = ["reporting", str(snapshot), str(output), "--feed", "f", "--export-id", "1",
+                    "--checks", str(checks), "--workload", str(assessment_file), *extra]
+        try:
+            reporting_main()
+        finally:
+            del sys.argv[:]
+
+    report()
+    document = json.loads((output / "findings.json").read_text())
+    (finding,) = document["findings"]
+    assert finding["patient_id"] == "p1" and finding["measure_impact"] == "undetermined"
+    items = json.loads(finding["workloads"])
+    status_item = next(i for i in items if i["kind"] == "predicate")
+    assert status_item["membership"] == {"IP": "in_population"}
+    assert "membership" in (output / "index.html").read_text()
+
+    # replay: the finding's edit moves the population flag; a second finding-less
+    # edit outside the vocabulary is undetermined and makes the exit code 1
+    edits = tmp_path / "edits.json"
+    impacts = tmp_path / "impacts.json"
+    replay = [
+        "workload", "replay", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
+        "--population", "IP=Population", "--valuesets", str(valuesets),
+        "--findings", str(output / "findings.json"),
+        "--edits", str(edits), "--workload-id", "measure-x", "--output", str(impacts),
+        "--baseline-out", str(tmp_path / "baseline-again.json"),
+    ]
+    edits.write_text(json.dumps([{"finding_id": finding["finding_id"], "ops": [
+        {"op": "remove_resource", "resource": "Encounter/e1"}]}]))
+    assert cli_main.main(replay) == 0
+    result = json.loads(impacts.read_text())
+    assert result == {finding["finding_id"]: {"state": "replay_confirmed",
+                                              "before": {"IP": True}, "after": {"IP": False}}}
+    assert json.loads((tmp_path / "baseline-again.json").read_text()) == baseline
+    report("--measure-impacts", str(impacts))
+    (after,) = json.loads((output / "findings.json").read_text())["findings"]
+    assert after["finding_id"] == finding["finding_id"]  # INV-4: the identity does not move
+    assert json.loads(after["measure_impact"]) == result[finding["finding_id"]]
+
+    edits.write_text(json.dumps([{"finding_id": finding["finding_id"], "ops": [
+        {"op": "guess", "resource": "Encounter/e1"}]}]))
+    assert cli_main.main(replay) == 1
+    (impact,) = json.loads(impacts.read_text()).values()
+    assert impact["state"] == "undetermined" and "edit outside the vocabulary" in impact["error"]
+    assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before

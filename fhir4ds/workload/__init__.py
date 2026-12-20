@@ -6,8 +6,9 @@ contract* from authored CQL and its included libraries
 ``assess_workload`` answers a contract on a snapshot table (one grouped
 DuckDB query per resource type); ``compare_requirements`` compares a contract
 with reviewed expected requirements; ``render_listing`` renders it for a
-measure author. ``python -m fhir4ds.workload`` is the ``fhir4ds workload``
-command.
+measure author. ``run_baseline`` / ``run_replay`` (``fhir4ds.workload.replay``)
+evaluate a workload's populations on a snapshot and replay proposed edits on a
+scratch copy. ``python -m fhir4ds.workload`` is the ``fhir4ds workload`` command.
 """
 
 from .assess import (
@@ -42,40 +43,60 @@ from .contract import (
 )
 from .extract import ConservationError, LibraryLoader, extract_workload
 from .listing import LISTING_FORMATS, render_listing
+from .replay import (
+    EDIT_OPS,
+    REPLAY_STATES,
+    EditError,
+    PopulationRun,
+    ReplayError,
+    ReplayFinding,
+    ReplayResult,
+    run_baseline,
+    run_replay,
+)
 
 __all__ = [
     "ASSESSMENT_SCHEMA_VERSION",
     "AssessmentStatus",
-    "InputReason",
-    "RequirementAssessment",
-    "SCHEMA_VERSION",
     "Comparison",
     "ConservationError",
     "CoverageGap",
     "CoverageSummary",
     "Dependency",
     "Disagreement",
+    "EDIT_OPS",
+    "EditError",
     "GapReason",
+    "InputReason",
     "LISTING_FORMATS",
     "LibraryInfo",
     "LibraryLoader",
     "Match",
+    "PopulationRun",
     "PredicateInfo",
     "PredicateValue",
     "ProfileInfo",
+    "REPLAY_STATES",
+    "ReplayError",
+    "ReplayFinding",
+    "ReplayResult",
     "Requirement",
+    "RequirementAssessment",
     "RequirementKind",
     "RequirementStatus",
+    "SCHEMA_VERSION",
     "SourceRef",
-    "UnavailableInput",
-    "WorkloadAssessment",
-    "assess_workload",
-    "compare_requirements",
     "TerminologyInfo",
     "TerminologyKind",
+    "UnavailableInput",
+    "WorkloadAssessment",
     "WorkloadContract",
     "WorkloadInfo",
+    "assess_workload",
+    "compare_requirements",
     "contract_from_dict",
     "extract_workload",
     "render_listing",
+    "run_baseline",
+    "run_replay",
 ]

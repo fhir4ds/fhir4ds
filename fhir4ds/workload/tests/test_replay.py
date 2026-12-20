@@ -1,0 +1,232 @@
+"""Replay tests (plan §5.6, §8): hand-authored expected cases per state on
+synthetic data, an edit outside the vocabulary, a failing evaluation, and the
+original database file unchanged (by hash)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import typing as _t
+from pathlib import Path
+
+import duckdb
+import pytest
+
+import fhir4ds.workload.replay as replay
+from fhir4ds.workload.replay import (
+    EDIT_OPS,
+    REPLAY_STATES,
+    PopulationRun,
+    ReplayError,
+    ReplayFinding,
+    read_edits,
+    run_baseline,
+    run_replay,
+)
+
+CQL = """library Main version '1.0.0'
+using FHIR version '4.0.1'
+valueset "Office Visit": 'http://x/vs-office'
+context Patient
+define "Visits": [Encounter: type in "Office Visit"] E where E.status = 'finished'
+define "Initial Population": Patient.active = true
+define "Numerator": exists "Visits"
+"""
+POPULATIONS = {"Initial Population": "Initial Population", "Numerator": "Numerator"}
+def loader(alias: str, version: str | None = None) -> None:
+    return None
+
+
+def encounter(rid: str, status: str, code: str) -> dict:
+    return {"resourceType": "Encounter", "id": rid, "status": status,
+            "type": [{"coding": [{"system": "http://sn", "code": code}]}]}
+
+
+def snapshot(path: Path) -> Path:
+    rows = [
+        ("p1", "Patient", {"resourceType": "Patient", "id": "p1", "active": True}, "p1"),
+        ("p2", "Patient", {"resourceType": "Patient", "id": "p2", "active": True}, "p2"),
+        ("p3", "Patient", {"resourceType": "Patient", "id": "p3"}, "p3"),
+        ("e1", "Encounter", encounter("e1", "planned", "ov"), "p1"),
+        ("e3", "Encounter", encounter("e3", "finished", "nope"), "p1"),
+        ("e2", "Encounter", encounter("e2", "finished", "ov"), "p2"),
+    ]
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE resources(id VARCHAR, resourceType VARCHAR, resource JSON, patient_id VARCHAR)")
+        db.executemany("INSERT INTO resources VALUES (?, ?, ?, ?)",
+                       [(rid, kind, json.dumps(resource), pat) for rid, kind, resource, pat in rows])
+        db.execute("CREATE TABLE valueset_codes(valueset_url VARCHAR, system VARCHAR, code VARCHAR, display VARCHAR)")
+        db.execute("INSERT INTO valueset_codes VALUES ('http://x/vs-office', 'http://sn', 'ov', NULL)")
+    return path
+
+
+@pytest.fixture()
+def db(tmp_path: Path) -> Path:
+    return snapshot(tmp_path / "snapshot.duckdb")
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def run(db: Path, findings: list[ReplayFinding], edits: dict, **kw: _t.Any) -> replay.ReplayResult:
+    return run_replay(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+                      findings=findings, edits=edits, **kw)
+
+
+IP, NUM = "Initial Population", "Numerator"
+
+
+def test_baseline_records_per_patient_flags_and_leaves_the_file_alone(db: Path):
+    before = digest(db)
+    run_ = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
+    assert run_.populations == (IP, NUM)
+    assert run_.flags == {
+        "p1": {IP: True, NUM: False}, "p2": {IP: True, NUM: True}, "p3": {IP: False, NUM: False},
+    }
+    assert digest(db) == before
+    assert PopulationRun.from_dict(json.loads(json.dumps(run_.to_dict()))) == run_
+    with duckdb.connect(str(db), read_only=True) as con:
+        assert con.execute("SHOW TABLES").fetchall() == [("resources",), ("valueset_codes",)]
+
+
+def test_replay_states_per_edit_op_and_the_original_is_unchanged(db: Path):
+    before = digest(db)
+    findings = [ReplayFinding(name, patient, potential) for name, patient, potential in [
+        ("set", "p1", True), ("nochange", "p1", True), ("coding", "p1", True), ("delete", "p2", True),
+        ("remove", "p2", True), ("add", "p1", True), ("outside", "p1", True), ("malformed", "p1", True),
+        ("absent-resource", "p1", True), ("absent-field", "p1", True), ("foreign-patient", "p1", True),
+        ("existing", "p1", True), ("no-owner", "p1", True),
+        ("no-edit-potential", "p1", True), ("no-edit-not-potential", "p3", False),
+        ("no-patient", None, False), ("unknown-patient", "p9", False), ("batched", "p2", True),
+    ]]
+    edits = {
+        "set": [{"op": "set_field", "resource": "Encounter/e1", "path": "status", "value": "finished"}],
+        "nochange": [{"op": "set_field", "resource": "Encounter/e1", "path": "status", "value": "arrived"}],
+        "coding": [{"op": "add_coding", "resource": "Encounter/e3", "path": "type.0",
+                    "coding": {"system": "http://sn", "code": "ov"}}],
+        "delete": [{"op": "delete_field", "resource": "Encounter/e2", "path": "type"}],
+        "remove": [{"op": "remove_resource", "resource": "Encounter/e2"}],
+        # an added resource carries its own patient reference (the loader's
+        # attribution doctrine); one without it, or for another patient, is refused
+        "add": [{"op": "add_resource", "resource": encounter("e9", "finished", "ov")
+                 | {"subject": {"reference": "Patient/p1"}}}],
+        "no-owner": [{"op": "add_resource", "resource": encounter("e7", "finished", "ov")}],
+        "outside": [{"op": "rename_coding", "resource": "Encounter/e1"}],
+        "malformed": [{"op": "set_field", "resource": "Encounter/e1", "value": "finished"}],  # no path
+        "absent-resource": [{"op": "set_field", "resource": "Encounter/zz", "path": "status", "value": "x"}],
+        "absent-field": [{"op": "delete_field", "resource": "Encounter/e1", "path": "nope"}],
+        "foreign-patient": [{"op": "add_resource", "resource": encounter("e8", "finished", "ov")
+                             | {"subject": {"reference": "Patient/p2"}}}],
+        "existing": [{"op": "add_resource", "resource": encounter("e1", "finished", "ov")}],
+    }
+    result = run(db, findings, edits)
+    impacts = result.impacts
+    assert set(impacts) == {f.finding_id for f in findings}
+    assert {v["state"] for v in impacts.values()} <= set(REPLAY_STATES) == {
+        "potential", "replay_confirmed", "no_change", "undetermined"}
+    # each edit is applied on its own scratch copy of the ORIGINAL: none sees another's edit
+    assert impacts["set"] == {"state": "replay_confirmed", "before": {IP: True, NUM: False},
+                              "after": {IP: True, NUM: True}}
+    assert impacts["nochange"] == {"state": "no_change", "before": {IP: True, NUM: False},
+                                   "after": {IP: True, NUM: False}}
+    assert impacts["coding"]["state"] == "replay_confirmed" and impacts["coding"]["after"][NUM] is True
+    assert impacts["delete"]["state"] == "replay_confirmed" and impacts["delete"]["after"] == {IP: True, NUM: False}
+    assert impacts["remove"]["state"] == "replay_confirmed" and impacts["remove"]["after"][NUM] is False
+    assert impacts["add"]["state"] == "replay_confirmed" and impacts["add"]["after"][NUM] is True, impacts["add"]
+    for name in ("outside", "malformed", "absent-resource", "absent-field", "foreign-patient",
+                 "existing", "no-owner"):
+        assert impacts[name]["state"] == "undetermined", name
+        assert impacts[name]["after"] is None and impacts[name]["before"] == {IP: True, NUM: False}
+        assert "edit outside the vocabulary" in impacts[name]["error"], name
+    assert "rename_coding" in impacts["outside"]["error"]
+    assert impacts["no-edit-potential"] == {"state": "potential", "before": {IP: True, NUM: False}, "after": None}
+    assert impacts["no-edit-not-potential"]["state"] == "undetermined"
+    assert "not potentially relevant" in impacts["no-edit-not-potential"]["error"]
+    assert impacts["no-patient"]["state"] == impacts["unknown-patient"]["state"] == "undetermined"
+    assert "no patient" in impacts["no-patient"]["error"]
+    assert "no row in the baseline" in impacts["unknown-patient"]["error"]
+    assert digest(db) == before  # the original file's bytes are unchanged
+    # the baseline of a replay equals the baseline run
+    assert result.baseline == run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
+
+
+def test_a_failing_evaluation_is_undetermined_with_the_error_recorded(db: Path, monkeypatch):
+    original = replay._Evaluator.evaluate
+    calls: list[int] = []
+
+    def flaky(self, patient_ids):  # the baseline (first call) works, the replay fails
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("boom: binder error 42")
+        return original(self, patient_ids)
+
+    monkeypatch.setattr(replay._Evaluator, "evaluate", flaky)
+    result = run(db, [ReplayFinding("f", "p1", True)], {
+        "f": [{"op": "set_field", "resource": "Encounter/e1", "path": "status", "value": "finished"}]})
+    impact = result.impacts["f"]
+    assert impact["state"] == "undetermined" and impact["after"] is None
+    assert impact["error"] == "evaluation failed: RuntimeError: boom: binder error 42"
+    assert impact["before"] == {IP: True, NUM: False}
+    # the failed replay left nothing behind: the scratch is back to the original for the next one
+    monkeypatch.setattr(replay._Evaluator, "evaluate", original)
+    again = run(db, [ReplayFinding("f", "p1", True)], {
+        "f": [{"op": "set_field", "resource": "Encounter/e1", "path": "status", "value": "finished"}]})
+    assert again.impacts["f"]["state"] == "replay_confirmed"
+
+
+def test_a_failing_baseline_raises_and_writes_nothing(db: Path):
+    with pytest.raises(replay.ReplayError, match="Boolean"):
+        run_baseline(db, cql_text=CQL, library_loader=loader, populations={"Bad": "Visits"})
+    with pytest.raises(replay.ReplayError, match="nothing to record"):
+        run_baseline(db, cql_text=CQL, library_loader=loader, populations={})
+    broken = CQL.replace('exists "Visits"', 'exists "Nope"')
+    with pytest.raises(ReplayError, match="baseline run failed"):  # never a silent empty baseline
+        replay.run_replay(db, cql_text=broken, library_loader=loader, populations=POPULATIONS,
+                          findings=[], edits={})
+
+
+def test_edits_for_unknown_findings_and_malformed_edit_files_are_rejected(db: Path):
+    with pytest.raises(ValueError, match="not given"):
+        run(db, [ReplayFinding("a", "p1", True)], {"b": []})
+    assert read_edits([{"finding_id": "a", "ops": []}]) == {"a": []}
+    for bad in ({}, [{"finding_id": "a"}], [{"finding_id": 1, "ops": []}],
+                [{"finding_id": "a", "ops": []}, {"finding_id": "a", "ops": []}]):
+        with pytest.raises(ValueError):
+            read_edits(bad)
+    assert EDIT_OPS == ("set_field", "add_coding", "delete_field", "add_resource", "remove_resource")
+
+
+def test_a_snapshot_table_with_patient_ref_and_a_read_only_file(db: Path):
+    # the loader's table name for the patient column is accepted, and a file
+    # the process cannot write is still replayable
+    other = db.parent / "patient_ref.duckdb"
+    with duckdb.connect(str(other)) as con:
+        con.execute(f"ATTACH '{db}' AS s (READ_ONLY)")
+        con.execute("CREATE TABLE resources AS SELECT id, resourceType, resource, patient_id AS patient_ref FROM s.main.resources")
+        con.execute("CREATE TABLE valueset_codes AS SELECT * FROM s.main.valueset_codes")
+    other.chmod(0o444)
+    try:
+        result = run(other, [ReplayFinding("f", "p2", True)],
+                     {"f": [{"op": "remove_resource", "resource": "Encounter/e2"}]})
+        assert result.impacts["f"]["state"] == "replay_confirmed"
+        assert result.baseline.flags["p2"] == {IP: True, NUM: True}
+    finally:
+        other.chmod(0o644)
+
+
+def test_valueset_resources_are_loaded_from_a_directory_for_the_baseline(tmp_path: Path):
+    db = snapshot(tmp_path / "snapshot.duckdb")
+    with duckdb.connect(str(db)) as con:
+        con.execute("DELETE FROM valueset_codes")  # the snapshot has no value set data
+    dirs = tmp_path / "vs"
+    dirs.mkdir()
+    (dirs / "vs.ndjson").write_text(json.dumps({
+        "resourceType": "ValueSet", "id": "office", "url": "http://x/vs-office",
+        "expansion": {"contains": [{"system": "http://sn", "code": "ov"}]},
+    }) + "\n")
+    without = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
+    assert without.flags["p2"][NUM] is False  # membership unknown is not membership
+    with_vs = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+                           value_set_paths=[dirs])
+    assert with_vs.flags["p2"][NUM] is True

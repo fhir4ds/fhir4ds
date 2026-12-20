@@ -129,6 +129,10 @@ class WorkloadAssessment:
     schema_version: str
     contract: WorkloadContract
     requirements: tuple[RequirementAssessment, ...]
+    #: ``PopulationRun.to_dict()`` of a baseline run (``fhir4ds.workload.replay``):
+    #: per-patient population flags, which let the report say whether a patient
+    #: is in a population; ``None`` when no baseline was run
+    population_flags: dict[str, _t.Any] | None = None
 
     @property
     def workload(self) -> dict[str, _t.Any]:
@@ -148,12 +152,15 @@ class WorkloadAssessment:
         for requirement in contract["requirements"]:
             row = rows[requirement["id"]].to_dict()
             requirements.append({"requirement": requirement, **row})
-        return {
+        result: dict[str, _t.Any] = {
             "schema_version": ASSESSMENT_SCHEMA_VERSION,
             "workload": contract["workload"],
             "contract": contract,
             "requirements": requirements,
         }
+        if self.population_flags is not None:
+            result["population_flags"] = self.population_flags
+        return result
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), sort_keys=True, indent=1, ensure_ascii=False)
@@ -573,6 +580,7 @@ def assess_workload(
     source_table: str = "resources",
     valueset_table: str = DEFAULT_VALUESET_TABLE,
     loaded_valuesets: _t.Collection[str] = (),
+    population_flags: _t.Mapping[str, _t.Any] | None = None,
 ) -> WorkloadAssessment:
     """Answer every requirement of ``contract`` on the snapshot ``source_table``.
 
@@ -584,7 +592,10 @@ def assess_workload(
 
     One grouped query per resource type; the result is sorted by requirement id
     and two runs on the same inputs are byte-identical (AC-4).
+    ``population_flags`` is a ``PopulationRun.to_dict()`` (validated here) and
+    travels into the assessment unchanged.
     """
+    flags = _validated_population_flags(population_flags)
     import dataclasses
 
     vs_table = quote_identifier(valueset_table)
@@ -633,4 +644,29 @@ def assess_workload(
                     current, matching_records=matching, distinct_patients=patients,
                     matching_patients=patient_list)
     ordered = tuple(results[key] for key in sorted(results))
-    return WorkloadAssessment(ASSESSMENT_SCHEMA_VERSION, contract, ordered)
+    return WorkloadAssessment(ASSESSMENT_SCHEMA_VERSION, contract, ordered, flags)
+
+
+def _validated_population_flags(data: _t.Mapping[str, _t.Any] | None) -> dict[str, _t.Any] | None:
+    """A ``PopulationRun`` mapping (``populations``, ``flags``) as plain JSON, or
+    ``None``. A malformed one is a ``ValueError`` naming the patient."""
+    if data is None:
+        return None
+    try:
+        populations = data["populations"]
+        flags = data["flags"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"population_flags is not a population run: {exc!r}") from exc
+    if not isinstance(populations, list) or not all(isinstance(p, str) for p in populations) \
+            or not isinstance(flags, dict):
+        raise ValueError("population_flags is not a population run (populations list, flags mapping)")
+    clean: dict[str, dict[str, bool]] = {}
+    for pid, row in flags.items():
+        if not isinstance(pid, str) or not isinstance(row, dict):
+            raise ValueError(f"population_flags for patient {pid!r} is not a mapping of Booleans")
+        clean[pid] = {}
+        for label, value in row.items():
+            if not isinstance(value, bool):
+                raise ValueError(f"population flag {label!r} for patient {pid!r} is not a Boolean")
+            clean[pid][str(label)] = value
+    return {"populations": list(populations), "flags": clean}

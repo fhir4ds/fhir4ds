@@ -313,3 +313,42 @@ def test_report_cli_accepts_workload_assessments(tmp_path, monkeypatch):
     assert findings and all(row["workloads"] for row in findings)
     assert (output / "workload_coverage.json").exists() and (output / "findings.json").exists()
     assert "<h2>Workload coverage</h2>" in (output / "index.html").read_text()
+
+
+def test_population_membership_is_a_separate_field_and_needs_a_baseline_run():
+    """With a baseline run (``population_flags`` on the assessment) every matched
+    item says, per population, whether the patient is in it; ``relevance`` is
+    unchanged by it, and without a baseline the field is null."""
+    with connect() as db:
+        requirements = [req("element", "Observation", "status"), req("element", "Observation", "code")]
+        plain = assessment_mapping(db, *requirements)
+        assert "population_flags" not in plain
+        flags = json.loads(json.dumps(plain))
+        flags["population_flags"] = {
+            "populations": ["Initial Population", "Numerator"],
+            "flags": {"p": {"Initial Population": True, "Numerator": False}},  # patient q: no row
+        }
+        without = build_quality_report(db, "sample", SourceContext("f", "1"), checks=CHECKS,
+                                       workload_assessments=[plain])
+        with_run = build_quality_report(db, "sample", SourceContext("f", "1"), checks=CHECKS,
+                                        workload_assessments=[flags])
+    def items(report, rule):
+        finding = next(f for f in report.findings if f.rule == rule)
+        return {i["requirement_id"]: i for i in json.loads(finding.workloads)}
+
+    status = req("element", "Observation", "status")
+    assert all("membership" not in i or i["membership"] is None for i in items(without, "observation-status").values())
+    after = items(with_run, "observation-status")[status.id]
+    assert after["membership"] == {"Initial Population": "in_population", "Numerator": "not_in_population"}
+    before = items(without, "observation-status")[status.id]
+    assert after["relevance"] == before["relevance"] == RELEVANCE_POTENTIAL  # untouched
+    # patient q has a record but no baseline row: membership stays null, never defaulted
+    lab = next(f for f in with_run.findings if f.rule == "piqi/Demographics/birthDate/Attr_IsValidDate")
+    assert all(i["membership"] is None for i in json.loads(lab.workloads))
+    assert with_run.workloads_with_flags and not without.workloads_with_flags
+    bad = json.loads(json.dumps(plain))
+    bad["population_flags"] = {"populations": "nope"}
+    with connect() as db:
+        with pytest.raises(ValueError, match="population_flags"):
+            build_quality_report(db, "sample", SourceContext("f", "1"), checks=CHECKS,
+                                 workload_assessments=[bad])

@@ -7,7 +7,7 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
 
 - `main.py` defines the top-level `fhir4ds` parser and dispatches subcommands.
 - `dqm.py` defines the `fhir4ds dqm` command group.
-- `workload.py` defines `fhir4ds workload extract|assess` (plan
+- `workload.py` defines `fhir4ds workload extract|assess|baseline|replay` (plan
   FEATURE_WORKLOAD_AWARE_QUALITY_REPORTING §5.1); `python -m fhir4ds.workload`
   is the same command (`fhir4ds/workload/__main__.py`).
 - `tests/` contains CLI-focused tests. Add tests here when changing parser
@@ -25,6 +25,15 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   (the file is still written), `2` for bad input; parse errors reach the user.
 - `--include-dir` resolves an include as `<dir>/<Alias>.cql`; a missing include
   is a warning and a coverage gap, never a silent success.
+- `extract --listing FILE [--listing-format markdown|html]` renders the contract
+  for a measure author; `assess --baseline FILE` carries a baseline run into the
+  assessment. `baseline` writes per-patient population flags; `replay` writes
+  `{finding_id: {state, before, after[, error]}}` for the reporting
+  `--measure-impacts` and exits `1` when a finding is `undetermined` (the file is
+  still written). Both take `--db FILE` (read-only), `--population LABEL=DEF`,
+  `--parameter NAME=START..END`, `--valuesets`; `replay` also `--findings
+  findings.json --edits EDITS.json --workload-id ID`. Their loaders return a
+  parsed library (`_parsed_library_loader`).
 - Keep the top-level command thin. Feature-specific parsing should live in the
   feature module, not in `main.py`.
 - CLI arguments should translate into the same dataclasses used by the Python

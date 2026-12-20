@@ -89,6 +89,10 @@
   `tests/fixtures/findings_baseline.csv` (written by the pre-workload code;
   regenerate it only with a deliberate format change). `Finding.workloads` is
   the last column and empty without a workload.
+- `population_flags` on an assessment (a baseline run, `PopulationRun.to_dict()`)
+  adds `membership` = `{population: in_population|not_in_population}` to every
+  matched `workloads` item; without a baseline run, or for a patient with no
+  baseline row, it is `None`. It is a separate field: `relevance` never changes.
 - Relevance states: `potential`, `no_matching_record`, `unscoped`. `potential`
   means the patient has a record satisfying the requirement ALONE on the same
   resource type with a related element path; it is not population membership.

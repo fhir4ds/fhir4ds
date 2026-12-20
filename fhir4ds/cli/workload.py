@@ -5,7 +5,24 @@
                                [--include-dir DIR ...] --output CONTRACT.json
                                [--listing requirements.md [--listing-format markdown|html]]
     fhir4ds workload assess --contract CONTRACT.json [--db FILE] [--source-table NAME]
-                               [--valuesets FILE_OR_DIR ...] --output ASSESSMENT.json
+                               [--valuesets FILE_OR_DIR ...] [--baseline BASELINE.json]
+                               --output ASSESSMENT.json
+    fhir4ds workload baseline LIBRARY.cql --db FILE --population LABEL=DEFINITION ...
+                               [--include-dir DIR ...] [--parameter "NAME=START..END" ...]
+                               [--valuesets FILE_OR_DIR ...] --output BASELINE.json
+    fhir4ds workload replay LIBRARY.cql --db FILE --population LABEL=DEFINITION ...
+                               --findings FINDINGS.json --edits EDITS.json --workload-id ID
+                               --output IMPACTS.json
+                               [--include-dir DIR ...] [--parameter ...] [--valuesets ...]
+                               [--baseline-out BASELINE.json]
+
+``baseline`` evaluates the workload on the snapshot (opened read-only) and
+records per-patient population flags; ``replay`` runs that baseline and then
+applies each proposed edit (``EDITS.json``: a list of ``{finding_id, ops}``,
+vocabulary in ``fhir4ds.workload.replay``) to an in-memory copy, writing
+``IMPACTS.json`` = ``{finding_id: {state, before, after[, error]}}`` for the
+reporting ``--measure-impacts``. ``assess --baseline`` carries a baseline into
+the assessment so the report can say whether a patient is in each population.
 
 ``extract`` is pure: it reads the CQL text and its includes and writes the
 contract (``fhir4ds.workload``); ``--listing`` additionally renders it for a
@@ -16,7 +33,8 @@ assessment row per requirement, sorted. The reporting CLI takes it as
 ``--workload ASSESSMENT.json``.
 
 Exit codes: ``0`` success · ``1`` the assessment ran with unavailable inputs
-(the file is still written; the reason is on every unavailable row) · ``2``
+(the file is still written; the reason is on every unavailable row), or the
+replay left a finding ``undetermined`` (the reason is on the finding) · ``2``
 invalid command-line input or a file that cannot be read.
 """
 
@@ -26,11 +44,8 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
 
 __all__ = ["configure_parser", "main"]
-
-LISTING_FORMATS = ("markdown", "html")
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
@@ -56,7 +71,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         help="Also render the contract for a measure author (one section per population)",
     )
     extract.add_argument(
-        "--listing-format", choices=LISTING_FORMATS, default="markdown",
+        "--listing-format", choices=("markdown", "html"), default="markdown",
         help="Listing format (default: markdown)",
     )
 
@@ -68,7 +83,46 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         "--valuesets", action="append", default=[], type=Path, metavar="FILE_OR_DIR",
         help="ValueSet resources to expand (a JSON file, an NDJSON file or a directory; repeatable)",
     )
+    assess.add_argument(
+        "--baseline", type=Path, metavar="BASELINE.json",
+        help="Per-patient population flags from `fhir4ds workload baseline` (carried into the assessment)",
+    )
     assess.add_argument("--output", required=True, type=Path, help="Assessment JSON to write")
+
+    def measure_command(name: str, help_text: str) -> argparse.ArgumentParser:
+        command = sub.add_parser(name, help=help_text)
+        command.add_argument("cql", type=Path, help="The measure's main library")
+        command.add_argument("--db", required=True, type=Path, help="Snapshot database file (opened read-only)")
+        command.add_argument("--source-table", default="resources", help="Snapshot table name")
+        command.add_argument(
+            "--population", action="append", required=True, metavar="LABEL=DEFINITION",
+            help="A population label and the Boolean definition that counts it (repeatable)",
+        )
+        command.add_argument(
+            "--include-dir", action="append", default=[], type=Path, metavar="DIR",
+            help="A directory holding included libraries as `<Name>.cql` (repeatable)",
+        )
+        command.add_argument(
+            "--parameter", action="append", default=[], metavar="NAME=START..END",
+            help="An interval parameter such as the measurement period (repeatable)",
+        )
+        command.add_argument(
+            "--valuesets", action="append", default=[], type=Path, metavar="FILE_OR_DIR",
+            help="ValueSet resources to load (a JSON file, an NDJSON file or a directory; repeatable)",
+        )
+        return command
+
+    baseline = measure_command("baseline", "Record per-patient population flags on the original snapshot")
+    baseline.add_argument("--output", required=True, type=Path, help="Baseline JSON to write")
+    replay = measure_command("replay", "Apply proposed edits on a scratch copy and compare population flags")
+    replay.add_argument("--findings", required=True, type=Path, help="findings.json of the quality report")
+    replay.add_argument("--edits", required=True, type=Path, help="Proposed edits: [{finding_id, ops}]")
+    replay.add_argument("--output", required=True, type=Path, help="Impacts JSON (the report's --measure-impacts)")
+    replay.add_argument("--baseline-out", type=Path, help="Also write the baseline run here")
+    replay.add_argument(
+        "--workload-id", required=True,
+        help="The workload whose `potential` relevance marks a finding as potentially relevant",
+    )
 
 
 def _population(text: str) -> tuple[str, str]:
@@ -90,6 +144,88 @@ def _library_loader(include_dirs: list[Path]):
         return None
 
     return load, missing
+
+
+def _parsed_library_loader(include_dirs: list[Path]):
+    """The loader shape replay needs (the AMUX-308 M0 note): a parsed ``Library``,
+    or ``None`` for a missing include (the translator then raises, never guesses)."""
+    from fhir4ds.cql import parse_cql
+
+    cache: dict[str, object] = {}
+
+    def load(alias: str, version: str | None = None):
+        for directory in include_dirs:
+            path = directory / f"{alias}.cql"
+            if path.is_file():
+                if alias not in cache:
+                    cache[alias] = parse_cql(path.read_text(encoding="utf-8"))
+                return cache[alias]
+        return None
+
+    return load
+
+
+def _parameters(items: list[str]) -> dict[str, dict[str, str]]:
+    """``NAME=START..END`` -> ``{NAME: {start, end}}`` (an interval parameter)."""
+    parameters: dict[str, dict[str, str]] = {}
+    for item in items:
+        name, separator, interval = item.partition("=")
+        start, dots, end = interval.partition("..")
+        if not separator or not dots or not name.strip() or not start.strip() or not end.strip():
+            raise ValueError(f"--parameter expects NAME=START..END, got {item!r}")
+        parameters[name.strip()] = {"start": start.strip(), "end": end.strip()}
+    return parameters
+
+
+def _run_baseline(args: argparse.Namespace) -> int:
+    from fhir4ds.workload.replay import run_baseline
+
+    return run_baseline(
+        args.db, cql_text=args.cql.read_text(encoding="utf-8"),
+        library_loader=_parsed_library_loader(args.include_dir),
+        populations=dict(_population(item) for item in args.population),
+        parameters=_parameters(args.parameter) or None, source_table=args.source_table,
+        value_set_paths=args.valuesets,
+    )
+
+
+def _run_measure(args: argparse.Namespace) -> int:
+    from fhir4ds.workload.replay import ReplayFinding, read_edits, run_replay
+
+    if args.workload_command == "baseline":
+        run = _run_baseline(args)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(run.to_dict(), sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        print(f"{len(run.flags)} patients · populations: {', '.join(run.populations)}")
+        return 0
+    document = json.loads(args.findings.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or not isinstance(document.get("findings"), list):
+        raise ValueError(f"{args.findings} is not a findings.json (no 'findings' list)")
+    findings = [
+        ReplayFinding(
+            item["finding_id"], item.get("patient_id"),
+            any(match.get("relevance") == "potential" for match in json.loads(item.get("workloads") or "[]")
+                if match.get("workload") == args.workload_id),
+        )
+        for item in document["findings"]
+    ]
+    edits = read_edits(json.loads(args.edits.read_text(encoding="utf-8")))
+    result = run_replay(
+        args.db, cql_text=args.cql.read_text(encoding="utf-8"),
+        library_loader=_parsed_library_loader(args.include_dir),
+        populations=dict(_population(item) for item in args.population), findings=findings, edits=edits,
+        parameters=_parameters(args.parameter) or None, source_table=args.source_table,
+        value_set_paths=args.valuesets,
+    )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(result.measure_impacts(), sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    if args.baseline_out is not None:
+        args.baseline_out.write_text(json.dumps(result.baseline.to_dict(), sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    states: dict[str, int] = {}
+    for impact in result.impacts.values():
+        states[impact["state"]] = states.get(impact["state"], 0) + 1
+    print(" · ".join(f"{state}: {states[state]}" for state in sorted(states)))
+    return 1 if "undetermined" in states else 0
 
 
 def _run_extract(args: argparse.Namespace) -> int:
@@ -117,24 +253,6 @@ def _run_extract(args: argparse.Namespace) -> int:
     return 0
 
 
-def _valueset_resources(paths: list[Path]) -> list[dict[str, Any]]:
-    resources: list[dict[str, Any]] = []
-    for path in paths:
-        files = sorted(path.glob("*.json")) + sorted(path.glob("*.ndjson")) if path.is_dir() else [path]
-        if not path.exists():
-            raise FileNotFoundError(str(path))
-        for file in files:
-            text = file.read_text(encoding="utf-8")
-            for line in (text.splitlines() if file.suffix == ".ndjson" else [text]):
-                if not line.strip():
-                    continue
-                resource = json.loads(line)
-                if resource.get("resourceType") != "ValueSet":
-                    raise ValueError(f"{file} is not a ValueSet resource")
-                resources.append(resource)
-    return resources
-
-
 def _run_assess(args: argparse.Namespace) -> int:
     import duckdb
 
@@ -142,6 +260,7 @@ def _run_assess(args: argparse.Namespace) -> int:
     from fhir4ds.cql.loader import FHIRDataLoader
     from fhir4ds.sources.base import quote_identifier as quote_sql_identifier
     from fhir4ds.sources.base import quote_sql_literal
+    from fhir4ds.workload.replay import load_valueset_resources
 
     contract = workload.contract_from_dict(
         json.loads(args.contract.read_text(encoding="utf-8"))
@@ -159,12 +278,15 @@ def _run_assess(args: argparse.Namespace) -> int:
     with connection:
         loaded: list[str] = []
         if args.valuesets:
-            resources = _valueset_resources(args.valuesets)
+            resources = load_valueset_resources(args.valuesets)
             FHIRDataLoader(connection).load_valuesets(resources, workload.assess.DEFAULT_VALUESET_TABLE)
             loaded = [resource["url"] for resource in resources]
+        baseline = (
+            json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline is not None else None
+        )
         assessment = workload.assess_workload(
             contract, connection, source_table=args.source_table,
-            loaded_valuesets=loaded,
+            loaded_valuesets=loaded, population_flags=baseline,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(assessment.to_json() + "\n", encoding="utf-8")
@@ -180,8 +302,10 @@ def run(args: argparse.Namespace) -> int:
     try:
         if args.workload_command == "extract":
             return _run_extract(args)
-        return _run_assess(args)
-    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        if args.workload_command == "assess":
+            return _run_assess(args)
+        return _run_measure(args)
+    except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError) as exc:
         print(f"fhir4ds workload: {exc}", file=sys.stderr)
         return 2
 

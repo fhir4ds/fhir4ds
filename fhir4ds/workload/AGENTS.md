@@ -11,6 +11,11 @@ Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
 - `tests/test_extract_workload_contract.py` — unit tests plus the two real measures.
 - `assess.py` — `assess_workload(contract, connection, source_table=...)`: one grouped
   DuckDB query per resource type; `contract.py::contract_from_dict` reads a contract file.
+  `population_flags=` carries a baseline run (`PopulationRun.to_dict()`) into the assessment.
+- `listing.py` — `render_listing(contract, format="markdown"|"html")`: the contract for a
+  measure author (`fhir4ds workload extract --listing FILE`).
+- `replay.py` — `run_baseline` / `run_replay`: population flags on the original snapshot and
+  a replay of proposed edits on a scratch copy (`fhir4ds workload baseline|replay`).
 - `__main__.py` — `python -m fhir4ds.workload` is `fhir4ds workload` (`fhir4ds/cli/workload.py`).
 - `tests/test_assess_workload.py` — synthetic rows per requirement kind.
 
@@ -133,6 +138,51 @@ Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
   (`outside_format`); requirements no population reaches are `unreached`, not
   misleading (the expected files list only what the populations use).
 - A pseudo-path (`prevalenceInterval()`) is never matched.
+
+## Listing (`listing.py`)
+
+- Generated from the contract only, never hand-edited (plan §5.5): it cannot drift
+  from what the assessment uses. One section per population label (sorted); a plain
+  library gets one section per definition; what no population reaches closes the
+  listing under `Not reached from any population`. A requirement reached through
+  two populations is listed under both, once per section.
+- Every value that comes from the CQL is escaped for the format (Markdown: the
+  CommonMark punctuation set, so `unknown_element` renders as `unknown\_element` in
+  the raw text; HTML: `html.escape`). Tests compare against the text with
+  backslashes removed.
+
+## Replay (`replay.py`)
+
+- Evaluation is the conformance-harness shape (`CQLToSQLTranslator` +
+  `prepare_population_metadata` + `translate_library_to_population_sql(patient_ids=...)`),
+  never the public `fhir4ds.evaluate_measure` (it gives wrong flags on 6 of 33 CMS50
+  patients — the AMUX-308 M0 note). `fhir4ds/cql` is read-only here too. The loader
+  must return a parsed `Library`.
+- The generated SQL counts a patient per `Patient` resource and reads the snapshot
+  as `resources(id, resourceType, resource, patient_ref)`: `_Session` attaches the
+  file `READ_ONLY` and exposes that shape through a view (`patient_id` or
+  `patient_ref`), then replaces the view by an in-memory copy for the replays. The
+  file's sha256 is checked before and after; a patient with no row in the baseline
+  is `undetermined`, never defaulted.
+- Value sets: the membership UDFs read the replay connection's `valueset_codes`,
+  not the snapshot's; `_Session` reloads the snapshot's table through
+  `FHIRDataLoader.load_valuesets` (which also fills the native cache), then any
+  `value_set_paths`. A value set nobody loaded answers unknown, so a population
+  silently reads False — pass the value sets.
+- Edit vocabulary (`EDIT_OPS`): `set_field` (replace; the field must exist),
+  `add_coding` (append to a CodeableConcept's `coding` array), `delete_field`,
+  `add_resource` (must not exist; its patient comes from the loader's attribution
+  doctrine and must be the finding's patient), `remove_resource`. An edited or
+  added resource of another patient is refused. Anything else is `EditError`.
+- States (`REPLAY_STATES`): `replay_confirmed` (a flag moved), `no_change`,
+  `undetermined` (an edit outside the vocabulary or a failed evaluation — the
+  error text is recorded), `potential` (no edit proposed and the finding is
+  potentially relevant for this workload). `before` is always the baseline flag
+  row when the patient has one; `after` is `None` outside the two replay states.
+- Each replay runs in `BEGIN ... ROLLBACK` on the one scratch copy: no replay sees
+  another's edit and the scratch returns to the original. Only a failing BASELINE
+  raises (`ReplayError`); a failing replay is a state.
+- SQL in `replay.py` names fixed, quoted identifiers and binds every value.
 
 ## Tests
 

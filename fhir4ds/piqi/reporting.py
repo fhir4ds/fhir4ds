@@ -81,6 +81,9 @@ class QualityReport:
     summary: list[dict]
     #: one row per (workload, requirement) of the "Workload coverage" section
     workload_coverage: list[dict] = field(default_factory=list)
+    #: per workload that came with a baseline run: its population flags (the
+    #: HTML page says membership is available); empty without one
+    workloads_with_flags: list[dict] = field(default_factory=list)
 
 
 #: Relevance of a finding to a workload requirement (a projection, INV-7).
@@ -90,6 +93,11 @@ class QualityReport:
 #: the requirement ALONE. That is not membership of the workload's population,
 #: which only evaluating the measure decides.
 RELEVANCE_POTENTIAL = "potential"
+#: Whether the patient is IN a population comes only from a baseline run
+#: (``fhir4ds.workload.replay``) and is a separate field of the ``workloads``
+#: projection: ``membership`` = ``{population: in_population|not_in_population}``.
+RELEVANCE_IN_POPULATION = "in_population"
+RELEVANCE_NOT_IN_POPULATION = "not_in_population"
 #: the patient has no record satisfying the requirement alone
 RELEVANCE_NO_MATCHING_RECORD = "no_matching_record"
 #: the finding names no element a requirement could be matched on
@@ -487,9 +495,14 @@ def build_quality_report(
         ]
     workloads = _load_workloads(workload_assessments, source.feed, source.export_id)
     coverage_rows: list[dict] = []
+    with_flags: list[dict] = []
     if workloads:
         projections, coverage_rows = _project_workloads(ordered, checks_by_rule, rubric_rules, workloads)
         ordered = [replace(f, workloads=projections[f.finding_id]) for f in ordered]
+        with_flags = [
+            {"workload": w["workload"], "version": w["version"], "population_flags": w["population_flags"]}
+            for w in workloads if w["population_flags"] is not None
+        ]
     grouped = defaultdict(list)
     for finding in ordered:
         grouped[finding.rule].append(finding)
@@ -515,7 +528,7 @@ def build_quality_report(
                 "patients": len({r.patient_id for r in grouped[rule] if r.patient_id}),
             }
         )
-    return QualityReport(ordered, summary, coverage_rows)
+    return QualityReport(ordered, summary, coverage_rows, with_flags)
 
 
 def _load_workloads(
@@ -552,11 +565,37 @@ def _load_workloads(
                 raise ValueError(
                     f"workload_assessments[{index}] has a malformed requirement row: {exc!r}"
                 ) from exc
+        flags = assessment.get("population_flags")
+        if flags is not None and (
+            not isinstance(flags, dict) or not isinstance(flags.get("populations"), list)
+            or not isinstance(flags.get("flags"), dict)
+            or not all(isinstance(row, dict) for row in flags["flags"].values())
+        ):
+            raise ValueError(f"workload_assessments[{index}]['population_flags'] is not a population run")
         workloads.append({
             "workload": wid, "version": version, "feed": feed, "export_id": export_id,
             "requirements": requirements,
+            # ``PopulationRun`` mapping of a baseline run: patient -> population -> Boolean
+            "population_flags": flags,
         })
     return workloads
+
+
+def _membership(workload: Mapping[str, Any], patient_id: str | None) -> dict[str, str] | None:
+    """Per population, whether the patient is in it (a baseline run decides).
+
+    ``None`` when no baseline was run or the patient has no row in it: it is
+    never defaulted, and it is a separate field from ``relevance``."""
+    flags = workload["population_flags"]
+    if flags is None or patient_id is None:
+        return None
+    row = flags["flags"].get(patient_id)
+    if row is None:
+        return None
+    return {
+        label: RELEVANCE_IN_POPULATION if row[label] else RELEVANCE_NOT_IN_POPULATION
+        for label in flags["populations"]
+    }
 
 
 def _paths_related(finding_path: str | None, requirement_path: str | None) -> bool:
@@ -626,6 +665,7 @@ def _project_workloads(
                     "requirement_id": requirement["id"],
                     "kind": requirement["kind"],
                     "relevance": relevance,
+                    "membership": _membership(workload, patient_id),
                 })
                 if relevance == RELEVANCE_POTENTIAL:
                     key = (workload["workload"], workload["version"], requirement["id"])
@@ -706,7 +746,7 @@ def write_quality_report(report: QualityReport, directory: Path) -> None:
         '<p><a href="findings.csv">Download finding details</a> · '
         '<a href="findings.json">findings.json</a></p>'
         f"<table><thead><tr>{header}</tr></thead><tbody>{''.join(body)}</tbody></table>"
-        f"{_workload_coverage_html(report.workload_coverage)}</html>",
+        f"{_workload_coverage_html(report.workload_coverage, report.workloads_with_flags)}</html>",
         encoding="utf-8",
     )
 
@@ -740,7 +780,9 @@ def _write_workload_coverage(rows: Sequence[Mapping[str, Any]], directory: Path)
     )
 
 
-def _workload_coverage_html(rows: Sequence[Mapping[str, Any]]) -> str:
+def _workload_coverage_html(
+    rows: Sequence[Mapping[str, Any]], workloads_with_flags: Sequence[Mapping[str, Any]] = (),
+) -> str:
     if not rows:
         return ""
     header = "".join(f"<th>{escape(key.replace('_', ' ').title())}</th>" for key in COVERAGE_COLUMNS)
@@ -760,7 +802,14 @@ def _workload_coverage_html(rows: Sequence[Mapping[str, Any]]) -> str:
         "at least one matching record.</p>"
         '<p><a href="workload_coverage.csv">workload_coverage.csv</a> · '
         '<a href="workload_coverage.json">workload_coverage.json</a></p>'
-        f"<table><thead><tr>{header}</tr></thead><tbody>{''.join(body)}</tbody></table>"
+        + (
+            "<p>For each workload that came with a baseline run, every finding's "
+            "<code>workloads</code> items also say whether the patient is in each population "
+            "(<code>membership</code>, in findings.json); without a baseline run that field "
+            "is null.</p>"
+            if workloads_with_flags else ""
+        )
+        + f"<table><thead><tr>{header}</tr></thead><tbody>{''.join(body)}</tbody></table>"
     )
 
 
