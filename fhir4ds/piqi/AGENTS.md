@@ -88,7 +88,10 @@
 - INV-4 identity: without workloads `findings.csv` and every `finding_id` equal
   `tests/fixtures/findings_baseline.csv` (written by the pre-workload code;
   regenerate it only with a deliberate format change). `Finding.workloads` is
-  the last column and empty without a workload.
+  the last column and empty without a workload. A finding keeps one entry per
+  workload in the order the assessments were given (`items_of`, never an
+  overwrite per workload loop); the coverage count reads those same items; the
+  same workload id AND version twice is a `ValueError`.
 - `population_flags` on an assessment (a baseline run, `PopulationRun.to_dict()`)
   adds `membership` = `{population: in_population|not_in_population}` to every
   matched `workloads` item; without a baseline run, or for a patient with no

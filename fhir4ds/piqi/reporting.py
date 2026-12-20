@@ -538,8 +538,12 @@ def build_quality_report(
 def _load_workloads(
     assessments: Sequence[Mapping[str, Any]], feed: str, export_id: str,
 ) -> list[dict[str, Any]]:
-    """Read the duck-typed assessment mappings; a malformed one is a ``ValueError``."""
+    """Read the duck-typed assessment mappings; a malformed one is a ``ValueError``.
+
+    A workload is identified by ``(id, version)``: the same pair twice is a
+    ``ValueError`` (two assessments of one workload cannot both be kept)."""
     workloads: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
     for index, assessment in enumerate(assessments):
         try:
             info = assessment["workload"]
@@ -576,6 +580,12 @@ def _load_workloads(
             or not all(isinstance(row, dict) for row in flags["flags"].values())
         ):
             raise ValueError(f"workload_assessments[{index}]['population_flags'] is not a population run")
+        if (wid, version) in seen:
+            raise ValueError(
+                f"workload_assessments[{index}] is a duplicate workload: id {wid!r} version {version!r} "
+                "is already given; pass one assessment per workload id and version"
+            )
+        seen.add((wid, version))
         workloads.append({
             "workload": wid, "version": version, "feed": feed, "export_id": export_id,
             "requirements": requirements,
@@ -651,14 +661,14 @@ def _project_workloads(
         else:
             scope = FindingScope((), ())
         scopes[finding.finding_id] = (scope, finding.patient_id)
-    projections: dict[str, str] = {finding.finding_id: "[]" for finding in findings}
-    counts: dict[tuple[str, str, str], int] = {}
+    # every finding keeps EVERY workload's entry, in the order the workloads were given
+    items_of: dict[str, list[dict[str, Any]]] = {finding.finding_id: [] for finding in findings}
     for workload in workloads:
         for finding in findings:
             if finding.finding_id not in scopes:
                 continue
             scope, patient_id = scopes[finding.finding_id]
-            items = []
+            items = items_of[finding.finding_id]
             for requirement in workload["requirements"]:
                 relevance = _relevance(scope, patient_id, requirement)
                 if relevance is None:
@@ -671,10 +681,7 @@ def _project_workloads(
                     "relevance": relevance,
                     "membership": _membership(workload, patient_id),
                 })
-                if relevance == RELEVANCE_POTENTIAL:
-                    key = (workload["workload"], workload["version"], requirement["id"])
-                    counts[key] = counts.get(key, 0) + 1
-            projections[finding.finding_id] = json.dumps(items, sort_keys=True)
+    projections = {fid: json.dumps(items, sort_keys=True) for fid, items in items_of.items()}
     rows: list[dict] = []
     for workload in workloads:
         for requirement in workload["requirements"]:
@@ -697,8 +704,13 @@ def _project_workloads(
                 ),
                 "matching_records": requirement["matching_records"],
                 "distinct_patients": requirement["distinct_patients"],
-                "potentially_relevant_findings": counts.get(
-                    (workload["workload"], workload["version"], requirement["id"]), 0
+                # counted from the serialized finding projections: one source of truth
+                "potentially_relevant_findings": sum(
+                    1 for items in items_of.values() for item in items
+                    if item["workload"] == workload["workload"]
+                    and item["version"] == workload["version"]
+                    and item["requirement_id"] == requirement["id"]
+                    and item["relevance"] == RELEVANCE_POTENTIAL
                 ),
             })
     return projections, rows

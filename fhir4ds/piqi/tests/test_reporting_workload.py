@@ -464,3 +464,88 @@ def test_seeded_corruptions_mark_the_required_element_relevant_and_others_not(tm
     # precision: the status finding is the only potential one
     assert [rule for rule, state in relevance.items() if state == RELEVANCE_POTENTIAL] == [
         "observation-status"]
+
+
+# --- PR119-R01: every workload survives on every finding ---------------------
+
+TWO_WORKLOADS = (
+    ("first", "element", "Observation", "status"),
+    ("second", "element", "Observation", "valueQuantity"),
+)
+
+
+def _two_workloads(db, order=tuple(range(2)), versions=("1", "1")) -> list[dict]:
+    mappings = []
+    for index in order:
+        wid, kind, resource_type, path = TWO_WORKLOADS[index]
+        mapping = assessment_mapping(db, req(kind, resource_type, path))
+        mapping["workload"]["id"] = wid
+        mapping["workload"]["version"] = versions[index]
+        mappings.append(mapping)
+    return mappings
+
+
+def _workloads_of(report, rule: str) -> dict[str | None, list[tuple[str, str]]]:
+    return {
+        f.patient_id: [(v["workload"], v["relevance"]) for v in json.loads(f.workloads)]
+        for f in report.findings if f.rule == rule
+    }
+
+
+def test_pr119_r01_every_finding_keeps_every_workload_and_order_is_stable():
+    with connect() as db:
+        forward = build_quality_report(
+            db, "sample", SourceContext("test", "export"), checks=CHECKS,
+            workload_assessments=_two_workloads(db),
+        )
+        reverse = build_quality_report(
+            db, "sample", SourceContext("test", "export"), checks=CHECKS,
+            workload_assessments=_two_workloads(db, order=(1, 0)),
+        )
+    # `first` (status) matches the status finding and `second` (valueQuantity)
+    # the unit finding; both entries stay, in the order the workloads were given
+    expected = {
+        "observation-status": [("first", RELEVANCE_POTENTIAL), ("second", RELEVANCE_NO_MATCHING_RECORD)],
+        "unit": [("first", RELEVANCE_NO_MATCHING_RECORD), ("second", RELEVANCE_POTENTIAL)],
+    }
+    assert {rule: _workloads_of(forward, rule)["p"] for rule in expected} == expected
+    # reversed input: same entries, reversed order; nothing depends on it otherwise
+    for rule, entries in expected.items():
+        assert _workloads_of(reverse, rule)["p"] == entries[::-1]
+    assert sorted(f.finding_id for f in forward.findings) == sorted(f.finding_id for f in reverse.findings)
+    for fid in {f.finding_id for f in forward.findings}:
+        left = next(json.loads(f.workloads) for f in forward.findings if f.finding_id == fid)
+        right = next(json.loads(f.workloads) for f in reverse.findings if f.finding_id == fid)
+        key = lambda item: (item["workload"], item["version"], item["requirement_id"])  # noqa: E731
+        assert sorted(left, key=key) == sorted(right, key=key)
+    # the coverage rows count what the serialized projections say, per workload
+    for workload in ("first", "second"):
+        rows = [r for r in forward.workload_coverage if r["workload"] == workload]
+        for row in rows:
+            serialized = sum(
+                1 for f in forward.findings for v in json.loads(f.workloads)
+                if v["workload"] == workload and v["requirement_id"] == row["requirement_id"]
+                and v["relevance"] == RELEVANCE_POTENTIAL
+            )
+            assert row["potentially_relevant_findings"] == serialized
+
+
+def test_pr119_r01_a_duplicate_workload_id_and_version_is_a_typed_error():
+    with connect() as db:
+        mappings = _two_workloads(db)
+        mappings[1]["workload"]["id"] = "first"  # same id AND version as the first
+        with pytest.raises(ValueError, match="duplicate workload"):
+            build_quality_report(
+                db, "sample", SourceContext("test", "export"), checks=CHECKS,
+                workload_assessments=mappings,
+            )
+        # the same id at another version is another workload and is kept
+        distinct = _two_workloads(db, versions=("1", "2"))
+        report = build_quality_report(
+            db, "sample", SourceContext("test", "export"), checks=CHECKS,
+            workload_assessments=distinct,
+        )
+    assert {r["version"] for r in report.workload_coverage} == {"1", "2"}
+    assert _workloads_of(report, "observation-status")["p"] == [
+        ("first", RELEVANCE_POTENTIAL), ("second", RELEVANCE_NO_MATCHING_RECORD),
+    ]
