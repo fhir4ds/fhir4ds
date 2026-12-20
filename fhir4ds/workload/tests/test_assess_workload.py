@@ -153,6 +153,27 @@ def test_each_kind_counts_records_and_patients():
     assert values(assessment, reqs[13]) == ("unavailable", None, None, ["predicate_not_evaluable"])
 
 
+def test_an_integer_predicate_compares_numerically_and_an_empty_list_is_not_evaluable():
+    rows = [
+        ("p1", "Patient", {"resourceType": "Patient", "id": "p1", "multipleBirthInteger": 3}, "p1"),
+        ("p2", "Patient", {"resourceType": "Patient", "id": "p2", "multipleBirthInteger": 3.0}, "p2"),
+        ("p3", "Patient", {"resourceType": "Patient", "id": "p3", "multipleBirthInteger": 2}, "p3"),
+    ]
+    three = requirement(RequirementKind.PREDICATE, "Patient", element_path="multipleBirthInteger",
+                        predicate=PredicateInfo("comparison", "=", PredicateValue("integer", "3", (Scalar("integer", 3),))))
+    greater = requirement(RequirementKind.PREDICATE, "Patient", element_path="multipleBirthInteger",
+                          predicate=PredicateInfo("comparison", ">=", PredicateValue(
+                              "integer", "3", (Scalar("integer", 3),))))
+    empty = requirement(RequirementKind.PREDICATE, "Patient", element_path="multipleBirthInteger",
+                        predicate=PredicateInfo("comparison", "in", PredicateValue("list", "{}")))
+    assessment = assess_workload(contract(three, greater, empty), connect(rows))
+    # a number, not the text '3': the JSON number 3.0 equals the literal 3
+    assert values(assessment, three) == ("assessed", 2, 2, [])
+    assert values(assessment, greater) == ("assessed", 2, 2, [])
+    # `{}` has no element to compare with: not evaluated, never a binder error
+    assert values(assessment, empty) == ("unavailable", None, None, ["predicate_not_evaluable"])
+
+
 def test_loaded_valuesets_without_codes_are_measured_not_unavailable():
     db = connect()
     req = requirement(RequirementKind.TERMINOLOGY, element_path="type",
