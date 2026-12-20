@@ -18,6 +18,7 @@ treated as data; nothing workload-specific (INV-9).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import typing as _t
@@ -618,7 +619,6 @@ def assess_workload(
     travels into the assessment unchanged.
     """
     flags = _validated_population_flags(population_flags)
-    import dataclasses
 
     vs_table = quote_identifier(valueset_table)
     patient_column = _patient_column(connection, source_table)

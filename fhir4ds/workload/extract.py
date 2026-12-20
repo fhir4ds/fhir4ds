@@ -1007,10 +1007,9 @@ class _Extractor:
                     req = self._requirements[rid].requirement
                     if req.element_path is None:
                         continue
-                    side_ids.append(self._requirement(
-                        RequirementKind.PREDICATE, ctx, side_path, resource_type=req.resource_type,
-                        profile=req.profile, element_path=req.element_path,
-                        predicate=PredicateInfo("comparison", operator, value), status=req.status,
+                    side_ids.append(self._predicate_for(
+                        ctx, side_path, req, str(req.element_path),
+                        PredicateInfo("comparison", operator, value), req.status,
                     ))
                 for i, argument in enumerate(side.arguments):  # e.g. ``date from end of ...``
                     arg_ids, _refs = self._collect(argument, f"{side_path}.arguments[{i}]", env, ctx)
@@ -1037,13 +1036,10 @@ class _Extractor:
                     value = self._value(other, ctx)
                     for req in elements:
                         ids = [
-                            self._requirement(
-                                RequirementKind.PREDICATE, ctx, f"{path}.{side}",
-                                resource_type=req.resource_type, profile=req.profile,
-                                element_path=req.element_path,
-                                predicate=PredicateInfo(_predicate_kind(str(req.element_path)),
-                                                       operator, value),
-                                status=req.status,
+                            self._predicate_for(
+                                ctx, f"{path}.{side}", req, str(req.element_path),
+                                PredicateInfo(_predicate_kind(str(req.element_path)), operator, value),
+                                req.status,
                             )
                         ]
                         _union(ids, self._terminology_requirement(
@@ -1093,11 +1089,10 @@ class _Extractor:
                         req.status is RequirementStatus.PARTIAL
                         or self._value_is_partial(other, ctx)
                     )
-                    ids.append(self._requirement(
-                        RequirementKind.PREDICATE, ctx, expr_path, resource_type=req.resource_type,
-                        profile=req.profile, element_path=element_path,
-                        predicate=PredicateInfo(predicate_kind, operator, value),
-                        status=RequirementStatus.PARTIAL if partial else RequirementStatus.SUPPORTED,
+                    ids.append(self._predicate_for(
+                        ctx, expr_path, req, element_path,
+                        PredicateInfo(predicate_kind, operator, value),
+                        RequirementStatus.PARTIAL if partial else RequirementStatus.SUPPORTED,
                     ))
                 _union(ids, self._terminology_requirement(
                     other, elements[0][0], elements[0][1], expr_path, ctx))
@@ -1109,6 +1104,17 @@ class _Extractor:
                                       GapReason.UNSUPPORTED_EXPRESSION)])
         self._account(ctx.loc, path, ids)
         return ids
+
+    def _predicate_for(
+        self, ctx: _WalkContext, path: str, source: Requirement, element_path: str,
+        predicate: PredicateInfo, status: RequirementStatus,
+    ) -> str:
+        """A predicate requirement on ``element_path`` of the resource, profile
+        and status of the element requirement it is compared on."""
+        return self._requirement(
+            RequirementKind.PREDICATE, ctx, path, resource_type=source.resource_type,
+            profile=source.profile, element_path=element_path, predicate=predicate, status=status,
+        )
 
     def _terminology_requirement(
         self, other: CqlNode, req: Requirement, element_path: str, path: str, ctx: _WalkContext,
