@@ -218,6 +218,13 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   error text is recorded), `potential` (no edit proposed and the finding is
   potentially relevant for this workload). `before` is always the baseline flag
   row when the patient has one; `after` is `None` outside the two replay states.
+- The session has ONE resource relation, `resources` with patient column
+  `patient_ref` (what the translated SQL and the `resolve()` macro read): the
+  selected snapshot table (`source_table`, any quoted identifier, either patient
+  column) is exposed as a VIEW under that name and replaced by the scratch copy
+  of the SAME rows. Never expose the snapshot table under its own name: the
+  population SQL then reads `FHIRDataLoader`'s empty `resources` (PR119-R05). A
+  baseline that returns no row while the snapshot has patients is a `ReplayError`.
 - Each replay runs in `BEGIN ... ROLLBACK` on the one scratch copy: no replay sees
   another's edit and the scratch returns to the original. Only a failing BASELINE
   raises (`ReplayError`); a failing replay is a state.

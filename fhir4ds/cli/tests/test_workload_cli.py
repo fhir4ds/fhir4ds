@@ -628,3 +628,32 @@ def test_pr119_r07_an_unreadable_snapshot_table_is_a_typed_error(tmp_path, capsy
         "--source-table", "no_such_table", "--output", str(tmp_path / "a.json"),
     ]) == 2
     assert "no_such_table" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("table", ["custom_resources", "order"])
+def test_pr119_r05_the_cli_reads_the_configured_source_table(tmp_path, capsys, table):
+    """`--source-table` names the table the population SQL reads, whatever it is
+    called (a renamed table, a SQL keyword); the snapshot file is not written."""
+    import hashlib
+
+    main_cql, libs = _sources(tmp_path)
+    snapshot = tmp_path / "snapshot.duckdb"
+    _snapshot(snapshot)
+    with duckdb.connect(str(snapshot)) as db:
+        db.execute(f'ALTER TABLE resources RENAME TO "{table}"')
+        db.execute("CREATE TABLE resources AS SELECT * FROM " + f'"{table}" WHERE false')
+    before = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    valuesets = tmp_path / "valuesets"
+    valuesets.mkdir()
+    (valuesets / "ValueSet-office.json").write_text(json.dumps({
+        "resourceType": "ValueSet", "id": "office", "url": "http://x/vs-office", "version": "1",
+        "expansion": {"contains": [{"system": "http://sn", "code": "ov"}]},
+    }))
+    out = tmp_path / "baseline.json"
+    assert cli_main.main([
+        "workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
+        "--population", "IP=Population", "--source-table", table, "--valuesets", str(valuesets),
+        "--output", str(out),
+    ]) == 0, capsys.readouterr().err
+    assert json.loads(out.read_text())["flags"] == {"p1": {"IP": True}, "p2": {"IP": False}}
+    assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before

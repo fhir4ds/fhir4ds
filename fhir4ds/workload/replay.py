@@ -73,6 +73,12 @@ _OP_KEYS: dict[str, frozenset[str]] = {
 }
 _SCRATCH = "fhir4ds_replay_scratch"
 _SNAPSHOT = "fhir4ds_replay_snapshot"
+#: The ONE relation everything in a session reads and writes: the name the
+#: translated population SQL reads (``resources``, patient column ``patient_ref``
+#: — the layout ``FHIRDataLoader`` writes), the ``resolve()`` macro's table and
+#: the scratch copy. The selected snapshot table is exposed under it (PR119-R05).
+_RELATION = "resources"
+_RELATION_SQL = quote_sql_identifier(_RELATION)
 
 
 class EditError(ValueError):
@@ -300,13 +306,15 @@ class _Session:
         patient_column = next((c for c in ("patient_id", "patient_ref") if c in columns), None)
         if patient_column is None:
             raise ReplayError(f"{source_table} has neither a patient_id nor a patient_ref column")
-        self.patient_column = patient_column
-        # The generated SQL reads the table by name and its patient column as
-        # ``patient_ref``; the view gives the original that shape.
-        self.connection.execute(
-            f"CREATE VIEW {quote_sql_identifier(source_table)} AS SELECT id, resourceType, resource, "
-            f"{quote_sql_identifier(patient_column)} AS patient_ref FROM {original}"
+        # The generated SQL reads the bare name ``resources`` and its patient column
+        # as ``patient_ref``: the selected table is exposed under exactly that
+        # name (whatever it is called in the snapshot, a snapshot table that is
+        # itself called ``resources`` included), and nothing reads another table.
+        self._original_rows = (
+            f"SELECT id, resourceType, resource, {quote_sql_identifier(patient_column)} AS patient_ref "
+            f"FROM {original}"
         )
+        self.connection.execute(f"CREATE VIEW {_RELATION_SQL} AS {self._original_rows}")
         # Value sets the snapshot already carries are read, then files given
         # explicitly are loaded on top (one rule for replay and for assessment)
         self.loaded_valuesets = load_terminology(
@@ -334,29 +342,23 @@ class _Session:
 
     def patient_ids(self) -> list[str]:
         rows = self.connection.execute(
-            f"SELECT DISTINCT patient_ref FROM {quote_sql_identifier(self.source_table)} "
-            "WHERE patient_ref IS NOT NULL ORDER BY 1"
+            f"SELECT DISTINCT patient_ref FROM {_RELATION_SQL} WHERE patient_ref IS NOT NULL ORDER BY 1"
         ).fetchall()
         return [row[0] for row in rows]
 
     def materialise_scratch(self) -> None:
-        """Replace the view by an in-memory scratch copy of the original rows."""
-        table = quote_sql_identifier(self.source_table)
-        self.connection.execute(f"DROP VIEW {table}")
+        """Replace the view by an in-memory scratch copy of the original rows (the
+        same relation, so the population SQL and the edits keep reading one table)."""
+        self.connection.execute(f"DROP VIEW {_RELATION_SQL}")
         self.connection.execute(
             f"CREATE SCHEMA IF NOT EXISTS {_SCRATCH}"
         )
-        self.connection.execute(
-            f"CREATE TABLE {table} AS SELECT * FROM {_SNAPSHOT}.main.{quote_sql_identifier(self.source_table)}"
-        )
-        self.connection.execute(
-            f"ALTER TABLE {table} RENAME COLUMN {quote_sql_identifier(self.patient_column)} TO patient_ref"
-        )
+        self.connection.execute(f"CREATE TABLE {_RELATION_SQL} AS {self._original_rows}")
 
     def row(self, resource: str) -> tuple[str, str, dict[str, _t.Any], str | None] | None:
         kind, separator, rid = resource.partition("/")
         found = self.connection.execute(
-            f"SELECT id, resourceType, resource, patient_ref FROM {quote_sql_identifier(self.source_table)} "
+            f"SELECT id, resourceType, resource, patient_ref FROM {_RELATION_SQL} "
             "WHERE id = ? AND resourceType = ?",
             [rid, kind],
         ).fetchone()
@@ -364,20 +366,20 @@ class _Session:
 
     def write(self, rid: str, kind: str, resource: dict[str, _t.Any]) -> None:
         self.connection.execute(
-            f"UPDATE {quote_sql_identifier(self.source_table)} SET resource = ? WHERE id = ? AND resourceType = ?",
+            f"UPDATE {_RELATION_SQL} SET resource = ? WHERE id = ? AND resourceType = ?",
             [json.dumps(resource, ensure_ascii=False), rid, kind],
         )
 
     def insert(self, rid: str, kind: str, resource: dict[str, _t.Any], patient_ref: str) -> None:
         self.connection.execute(
-            f"INSERT INTO {quote_sql_identifier(self.source_table)} (id, resourceType, resource, patient_ref) "
+            f"INSERT INTO {_RELATION_SQL} (id, resourceType, resource, patient_ref) "
             "VALUES (?, ?, ?, ?)",
             [rid, kind, json.dumps(resource, ensure_ascii=False), patient_ref],
         )
 
     def delete(self, rid: str, kind: str) -> None:
         self.connection.execute(
-            f"DELETE FROM {quote_sql_identifier(self.source_table)} WHERE id = ? AND resourceType = ?",
+            f"DELETE FROM {_RELATION_SQL} WHERE id = ? AND resourceType = ?",
             [rid, kind],
         )
 
@@ -790,10 +792,16 @@ def _baseline(session: _Session, evaluator: _Evaluator, populations: _t.Mapping[
             + ", ".join(repr(url) for url in unloaded)
             + "; load them, or pass allow_unloaded_valuesets=True to accept unknown membership"
         )
+    patients = session.patient_ids()
     try:
-        flags = evaluator.evaluate(session.patient_ids())
+        flags = evaluator.evaluate(patients)
     except Exception as exc:  # the baseline is the ground the replays stand on: no default
         raise ReplayError(f"the baseline run failed: {type(exc).__name__}: {exc}") from exc
+    if patients and not flags:
+        raise ReplayError(
+            f"the baseline run returned no row for any of its {len(patients)} patients: the population "
+            "SQL does not read the snapshot's rows (an empty baseline is never recorded)"
+        )
     return PopulationRun(tuple(sorted(populations)), flags)
 
 

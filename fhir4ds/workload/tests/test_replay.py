@@ -376,3 +376,60 @@ define "Statuses": { 'final', 'amended' }
 define P: exists ([Observation] O where O.status in "Statuses") and exists (R)
 """)
     assert replay.referenced_valueset_urls(library, {}) == set()
+
+
+# ---------------------------------------------------------------------------
+# PR119-R05: the selected snapshot table is what the population SQL reads
+# ---------------------------------------------------------------------------
+def renamed_snapshot(path: Path, table: str, patient_column: str = "patient_id") -> Path:
+    """The fixture under another table name (any SQL identifier) and patient
+    column; a DIFFERENT ``resources`` table sits beside it as a sentinel."""
+    snapshot(path)
+    with duckdb.connect(str(path)) as con:
+        quoted = f'"{table}"'
+        con.execute("ALTER TABLE resources RENAME TO sentinel_rows")
+        con.execute(f"CREATE TABLE {quoted} AS SELECT * FROM sentinel_rows")
+        if patient_column != "patient_id":
+            con.execute(f"ALTER TABLE {quoted} RENAME COLUMN patient_id TO {patient_column}")
+        con.execute("DROP TABLE sentinel_rows")
+        con.execute("CREATE TABLE resources AS SELECT * FROM " + quoted + " WHERE false")
+        con.execute("INSERT INTO resources VALUES ('zz', 'Patient', "
+                    "'{\"resourceType\":\"Patient\",\"id\":\"zz\",\"active\":true}', 'zz')")
+    return path
+
+
+@pytest.mark.parametrize("table", ["custom_resources", "select", "Mixed Case"])
+def test_the_configured_source_table_is_what_the_population_sql_reads(tmp_path: Path, table: str):
+    db = renamed_snapshot(tmp_path / "renamed.duckdb", table)
+    before = digest(db)
+    run_ = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS, source_table=table)
+    assert run_.flags == {
+        "p1": {IP: True, NUM: False}, "p2": {IP: True, NUM: True}, "p3": {IP: False, NUM: False},
+    }  # the sentinel's patient zz is not read: the baseline is the selected table's rows
+    # an edit on the scratch copy reaches the population SQL (False -> True)
+    result = run_replay(
+        db, cql_text=CQL, library_loader=loader, populations=POPULATIONS, source_table=table,
+        findings=[ReplayFinding("f", "p1", True)],
+        edits={"f": [{"op": "set_field", "resource": "Encounter/e1", "path": "status", "value": "finished"}]},
+    )
+    assert result.impacts["f"] == {"state": "replay_confirmed", "before": {IP: True, NUM: False},
+                                   "after": {IP: True, NUM: True}}
+    assert digest(db) == before
+
+
+def test_a_patient_ref_layout_under_a_renamed_table_reads(tmp_path: Path):
+    db = renamed_snapshot(tmp_path / "pref.duckdb", "loader_output", patient_column="patient_ref")
+    run_ = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+                        source_table="loader_output")
+    assert run_.flags["p2"] == {IP: True, NUM: True}
+
+
+def test_a_baseline_that_returns_no_patient_row_is_a_failure_not_an_empty_baseline(db: Path, monkeypatch):
+    real = replay._Evaluator.evaluate
+
+    def no_rows(self, patient_ids):  # population SQL that lost every subject row
+        return {}
+
+    monkeypatch.setattr(replay._Evaluator, "evaluate", no_rows)
+    with pytest.raises(ReplayError, match="no row for any of its 3 patients"):
+        run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
