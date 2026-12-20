@@ -61,6 +61,13 @@ Python-layer conformance suites.
   `fhir4ds/cql/duckdb/udf/interval.py` (`_temporal_bounds` and the `_t_*`
   helpers); `fhir4ds/cql/duckdb/tests/probes/interval_native_parity_probe.py`
   exits 1 on any same-type disagreement.
-- Still NOT on the reference path, by owner decision: Date-vs-DateTime operands,
-  offsets combined with differing precision, and `overlaps after` (end-based
-  here, see CMS646).
+- Still NOT on the reference path, by owner decision: Date-vs-DateTime operands
+  and `overlaps after` (end-based here, see CMS646).
+- Timezone offsets (AMUX-297): `compare_bounds_nullable` compares two DateTime
+  bounds as INSTANTS whenever either carries one (`Z` is an offset, not "no
+  offset"; nothing strips it), deciding by the FINER precision and comparing in
+  the EVALUATION zone, as `DateTime.compareToPrecision` does. An offset-less
+  bound takes the evaluation-request offset and so never moves. Python's
+  `_t_compare_with_offsets` in `udf/interval.py` is the same rule; keep them in
+  step. `intervalContains` (point in interval, which `during` lowers to) is not
+  on this path and still compares written components.
