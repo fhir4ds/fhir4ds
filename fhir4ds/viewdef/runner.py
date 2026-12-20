@@ -122,6 +122,14 @@ def _referenced_views(sql: str, schema: str, known: Sequence[str]) -> set:
     return {ref for ref in refs if ref in set(known)}
 
 
+def referenced_tables(sql: str, schema: str, known: Sequence[str]) -> set:
+    """Public form of :func:`_referenced_views`: the ``<schema>.<name>`` tables a
+    SQL body reads, limited to ``known``. Renderers that keep SQL verbatim (the dbt
+    project template) declare dependencies from this, the same source the runner
+    orders SQLQuery tables by."""
+    return _referenced_views(sql, schema, known)
+
+
 def _order_sql_queries(entries: Dict[str, str], sql_dir: Path, schema: str,
                        materialized: Sequence[str]) -> List[str]:
     """Topologically order SQLQuery tables after the views they read.
