@@ -18,6 +18,7 @@ from fhir4ds.workload import (
     PredicateInfo,
     PredicateValue,
     RequirementKind,
+    Scalar,
     TerminologyInfo,
     TerminologyKind,
     assess_workload,
@@ -65,7 +66,7 @@ def test_a_value_set_condition_costs_one_extraction_per_row():
     )
     predicate = dataclasses.replace(
         requirement(RequirementKind.PREDICATE, "Observation", element_path="status",
-                    predicate=PredicateInfo("status", "=", PredicateValue("string", "'final'"))),
+                    predicate=PredicateInfo("status", "=", PredicateValue("string", "'final'", (Scalar("string", "final"),)))),
         id="pred",
     )
     assessment = contract(value_set, predicate)

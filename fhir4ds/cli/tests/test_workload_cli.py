@@ -70,7 +70,7 @@ def test_extract_then_assess_then_report_in_a_temporary_directory(tmp_path):
     assert "## IP" in listing and 'valueset "Office Visit" (http://x/vs-office)' in listing
     contract = json.loads(contract_file.read_text())
     assert all(f"requirement `{r['id']}`" in listing for r in contract["requirements"])
-    assert contract["schema_version"] == "1"
+    assert contract["schema_version"] == "2"
     assert contract["workload"] == {
         "id": "measure-x", "version": "1.0.0", "canonical": None, "kind": "measure",
         "library_name": "Main",

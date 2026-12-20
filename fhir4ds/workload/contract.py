@@ -1,4 +1,4 @@
-"""Workload contract, schema version 1 — pure data (plan §5.2).
+"""Workload contract, schema version 2 — pure data (plan §5.2).
 
 A :class:`WorkloadContract` states what FHIR data a CQL workload requires. It
 holds no SQL and no patient data (invariant INV-3); every field is derived from
@@ -9,11 +9,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import typing as _t
 from dataclasses import dataclass
 from enum import Enum
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
+#: schema 1 carried a predicate value as CQL text only; schema 2 adds the typed
+#: ``items`` the assessment reads (the text is kept for the listing)
+SCALAR_KINDS = frozenset({"string", "boolean", "integer", "decimal", "datetime", "time", "null", "symbol"})
+_DECIMAL_TEXT = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+_ISO_DATETIME = re.compile(
+    r"[0-9]{4}(-[0-9]{2}(-[0-9]{2}(T[0-9]{2}(:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?)?)?)?)?"
+    r"(Z|[+-][0-9]{2}:[0-9]{2})?"
+)
+_ISO_TIME = re.compile(r"T[0-9]{2}(:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?)?")
 
 
 class RequirementKind(str, Enum):
@@ -83,11 +93,51 @@ class TerminologyInfo:
 
 
 @dataclass(frozen=True)
+class Scalar:
+    """One typed value: what the element is compared with.
+
+    ``kind`` is ``string | boolean | integer | decimal | datetime | time |
+    null | symbol``; ``decimal`` keeps its authored digits as text, a
+    ``datetime`` / ``time`` is ISO text without the ``@``, a ``symbol`` is the
+    declaration name of a value set, code, code system or parameter. A value
+    that does not fit its kind is a ``ValueError`` at construction, so nothing
+    downstream re-validates or re-parses it.
+    """
+
+    kind: str
+    value: str | bool | int | None
+
+    def __post_init__(self) -> None:
+        value = self.value
+        valid = {
+            "string": isinstance(value, str),
+            "boolean": isinstance(value, bool),
+            "integer": isinstance(value, int) and not isinstance(value, bool),
+            "decimal": isinstance(value, str) and _DECIMAL_TEXT.fullmatch(value) is not None,
+            "datetime": isinstance(value, str) and _ISO_DATETIME.fullmatch(value) is not None,
+            "time": isinstance(value, str) and _ISO_TIME.fullmatch(value) is not None,
+            "null": value is None,
+            "symbol": isinstance(value, str) and bool(value),
+        }.get(self.kind, False)
+        if not valid:
+            raise ValueError(f"{self.kind} scalar cannot hold {value!r}")
+
+    def to_dict(self) -> dict[str, _t.Any]:
+        return {"kind": self.kind, "value": self.value}
+
+
+@dataclass(frozen=True)
 class PredicateValue:
-    """The right-hand side of a predicate: what the element is compared with."""
+    """The right-hand side of a predicate: what the element is compared with.
+
+    ``type`` is the CQL sort of the operand, ``text`` its rendering for the
+    listing, and ``items`` the typed values (one for a scalar operand, one per
+    element of a list operand; empty for an operand the assessment does not
+    evaluate)."""
 
     type: str
     text: str
+    items: tuple[Scalar, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -316,12 +366,18 @@ def _terminology_dict(terminology: TerminologyInfo | None) -> dict[str, _t.Any] 
 
 
 def _predicate_dict(predicate: PredicateInfo | None) -> dict[str, _t.Any] | None:
+    """The serialized form, including the typed values."""
     if predicate is None:
         return None
+    value = _predicate_value_dict(predicate.value)
+    return {"kind": predicate.kind, "operator": predicate.operator, "value": value}
+
+
+def _predicate_value_dict(value: PredicateValue) -> dict[str, _t.Any]:
     return {
-        "kind": predicate.kind,
-        "operator": predicate.operator,
-        "value": {"type": predicate.value.type, "text": predicate.value.text},
+        "type": value.type,
+        "text": value.text,
+        "items": [item.to_dict() for item in value.items],
     }
 
 
@@ -425,7 +481,7 @@ def _requirement_from_dict(item: _t.Mapping[str, _t.Any]) -> Requirement:
         element_path=item.get("element_path"),
         predicate=PredicateInfo(
             _need(predicate, "kind"), _need(predicate, "operator"),
-            PredicateValue(_need(_need(predicate, "value"), "type"), _need(predicate, "value")["text"]),
+            _predicate_value_from_dict(_need(predicate, "value")),
         ) if predicate is not None else None,
         dependency=tuple(
             Dependency(_need(dep, "library"), _need(dep, "definition"), dep.get("population"),
@@ -436,6 +492,15 @@ def _requirement_from_dict(item: _t.Mapping[str, _t.Any]) -> Requirement:
             _need(_need(item, "source"), "library"), item["source"]["statement"], item["source"]["path"]
         ),
         status=RequirementStatus(_need(item, "status")),
+    )
+
+
+def _predicate_value_from_dict(value: _t.Mapping[str, _t.Any]) -> PredicateValue:
+    return PredicateValue(
+        _need(value, "type"), _need(value, "text"),
+        tuple(
+            Scalar(_need(item, "kind"), item.get("value")) for item in _need(value, "items")
+        ),
     )
 
 

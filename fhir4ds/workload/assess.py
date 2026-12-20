@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from ..sources.base import quote_identifier, quote_sql_literal
-from .contract import Requirement, RequirementKind, TerminologyKind, WorkloadContract
+from .contract import Requirement, RequirementKind, Scalar, TerminologyKind, WorkloadContract
 
 __all__ = [
     "ASSESSMENT_SCHEMA_VERSION",
@@ -175,8 +175,8 @@ class WorkloadAssessment:
 # ---------------------------------------------------------------------------
 _SEGMENT = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 _NUMERIC_OPERATORS = frozenset({"<", "<=", ">", ">=", "=", "!="})
+#: the scalar kinds a predicate is evaluated on (``null`` and ``symbol`` are not)
 _SCALAR_VALUE_TYPES = frozenset({"string", "integer", "decimal", "boolean", "datetime", "time"})
-_ISO = re.compile(r"^[0-9]{4}(-[0-9]{2}(-[0-9]{2}(T[0-9]{2}(:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?)?)?)?)?(Z|[+-][0-9]{2}:[0-9]{2})?$|^T[0-9]{2}(:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?)?$")
 
 
 def _json_path(element_path: str) -> str:
@@ -239,35 +239,16 @@ def _profile_expr(resource_expr: str, url: str) -> str:
     return f"list_contains(COALESCE({profiles}, []::VARCHAR[]), {quote_sql_literal(url)})"
 
 
-def _unquote_string(text: str) -> str | None:
-    """The CQL string literal ``'it''s'`` -> ``it's``; ``None`` when not one."""
-    if len(text) >= 2 and text.startswith("'") and text.endswith("'"):
-        return text[1:-1].replace("''", "'")
-    return None
-
-
-def _list_items(text: str) -> list[str] | None:
-    """``{a, b}`` -> ``['a', 'b']``; ``None`` when not a list display."""
-    body = text.strip()
-    if not (body.startswith("{") and body.endswith("}")):
-        return None
-    inner = body[1:-1].strip()
-    return [item.strip() for item in inner.split(",")] if inner else []
-
-
-def _sql_scalar(value_type: str, text: str) -> str | None:
-    """A SQL literal for a predicate value, or ``None`` for a form not evaluated."""
-    if value_type == "string":
-        unquoted = _unquote_string(text)
-        return quote_sql_literal(unquoted) if unquoted is not None else None
-    if value_type == "boolean":
-        return "TRUE" if text == "true" else "FALSE" if text == "false" else None
-    if value_type in ("integer", "decimal"):
-        return quote_sql_literal(text) if re.fullmatch(r"-?\d+(\.\d+)?", text) else None
-    if value_type in ("datetime", "time"):
-        # CQL partial dateTimes order correctly as ISO text
-        body = text[1:] if text.startswith("@") else ""
-        return quote_sql_literal(body) if _ISO.match(body) else None
+def _sql_scalar(item: Scalar) -> str | None:
+    """A SQL literal for one typed predicate value (a ``decimal`` compares as
+    its authored digits, cast numerically by the comparison)."""
+    value = item.value
+    if item.kind in ("string", "decimal", "datetime", "time"):
+        return quote_sql_literal(str(value))
+    if item.kind == "boolean":
+        return "TRUE" if value else "FALSE"
+    if item.kind == "integer":
+        return quote_sql_literal(str(value))
     return None
 
 
@@ -297,8 +278,12 @@ def _predicate_expr(
     operator, value = predicate.operator, predicate.value
     if predicate.kind == "temporal":
         return None
+    items = value.items
     if value.type in ("valueset", "code") and operator in ("in", "~in", "=", "~"):
-        term = terms.get(value.text.strip('"'))
+        # the operand is named in the contract by its declaration name
+        if len(items) != 1 or items[0].kind != "symbol":
+            return None
+        term = terms.get(str(items[0].value))
         if term is None or term.kind.value != value.type:
             return None
         codings = columns.of(_codings_expr(_RESOURCE, element_path))
@@ -311,24 +296,25 @@ def _predicate_expr(
         if term.code is None:
             return None
         return f"len(list_filter({codings}, coding -> COALESCE({_coding_test(term)}, FALSE))) > 0"
-    test: str | None
+    test: str
+    element = "json_extract_string(element, '$')"
     if value.type == "list":
-        items = _list_items(value.text)
-        if items is None or operator not in ("in", "~in"):
+        if operator not in ("in", "~in") or not items or any(
+            item.kind not in _SCALAR_VALUE_TYPES for item in items
+        ):
             return None
-        literals = [_sql_scalar(_item_type(item), item) for item in items]
-        if any(literal is None for literal in literals):
+        literals = [literal for literal in (_sql_scalar(item) for item in items) if literal is not None]
+        if len(literals) != len(items):
             return None
-        element = "json_extract_string(element, '$')"
         test = "(" + " OR ".join(
-            _string_compare(element, literal, operator == "~in")
-            for literal in literals if literal is not None
+            _string_compare(element, literal, operator == "~in") for literal in literals
         ) + ")"
     elif value.type in _SCALAR_VALUE_TYPES:
-        literal = _sql_scalar(value.type, value.text)
+        if len(items) != 1 or items[0].kind != value.type:
+            return None
+        literal = _sql_scalar(items[0])
         if literal is None:
             return None
-        element = "json_extract_string(element, '$')"
         if value.type in ("datetime", "time"):
             if operator not in _NUMERIC_OPERATORS:
                 return None
@@ -347,14 +333,6 @@ def _predicate_expr(
         return None
     elements = columns.of(_elements_expr(_RESOURCE, element_path))
     return f"len(list_filter({elements}, element -> COALESCE({test}, FALSE))) > 0"
-
-
-def _item_type(text: str) -> str:
-    if _unquote_string(text) is not None:
-        return "string"
-    if text in ("true", "false"):
-        return "boolean"
-    return "decimal"
 
 
 def _coding_test(terminology: _t.Any) -> str:

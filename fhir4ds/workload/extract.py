@@ -9,6 +9,7 @@ used read-only (invariant INV-6); the translator's SQL layer is not imported.
 from __future__ import annotations
 
 import dataclasses
+import re
 import typing as _t
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ from .contract import (
     Requirement,
     RequirementKind,
     RequirementStatus,
+    Scalar,
     SourceRef,
     TerminologyInfo,
     TerminologyKind,
@@ -164,9 +166,9 @@ class _Resource:
     """A retrieve's type as the profile registry resolves it."""
 
     type_name: str
-    base_type: "str | None"
-    model: "str | None"
-    profile: "ProfileInfo | None"
+    base_type: str | None
+    model: str | None
+    profile: ProfileInfo | None
 
     @property
     def resolved(self) -> bool:
@@ -204,18 +206,18 @@ class _WalkContext:
     loc: _Loc
     depth: int
     #: definitions referenced below the nearest boolean operator or built-in call
-    collector: "list[tuple[str, str]] | None" = None
+    collector: list[tuple[str, str]] | None = None
     #: ``(alias, sink)`` set by a ``with`` / ``without`` clause to receive the
     #: element paths that the condition roots at the primary alias
     #: ``(alias, sink)``; ``sink(element_path, is_reference)`` receives the
     #: element paths that the condition roots at the primary alias
-    reference_sink: "tuple[str, _t.Callable[[str, bool], None]] | None" = None
+    reference_sink: tuple[str, _t.Callable[[str, bool], None]] | None = None
 
 
 @dataclass
 class _Lib:
     library: CqlNode
-    aliases: dict[str, "str | None"]
+    aliases: dict[str, str | None]
 
 
 @dataclass
@@ -274,7 +276,7 @@ def _chain_parts(node: CqlNode, path: str) -> tuple[list[str], CqlNode, str]:
     return segments, root, root_path
 
 
-def _split_function_name(name: str) -> "tuple[str | None, str]":
+def _split_function_name(name: str) -> tuple[str | None, str]:
     """``Alias."fn"`` -> (alias, fn); ``fn`` -> (None, fn)."""
     if "." in name:
         alias, _, rest = name.partition(".")
@@ -307,7 +309,7 @@ def _declared_types(type_specifier: CqlNode) -> list[str]:
 _Head: _t.TypeAlias = "tuple[CqlNode, str, str | None, list[tuple[CqlNode, str]]] | None"
 
 
-def _path_head(node: CqlNode, path: str) -> "_Head":
+def _path_head(node: CqlNode, path: str) -> _Head:
     """The property chain a comparison operand talks about, if any.
 
     ``start of E.period``, ``E.period.toInterval()``, ``E.performed as
@@ -315,7 +317,7 @@ def _path_head(node: CqlNode, path: str) -> "_Head":
     ``(chain node, its path, narrowing type, wrappers on the way down)``.
     """
     cname = _class_name(node)
-    inner: "_Head"
+    inner: _Head
     if _is_chain(node):
         return node, path, None, []
     if cname == "UnaryExpression" and node.operator in ("start of", "end of"):
@@ -338,6 +340,15 @@ def _path_head(node: CqlNode, path: str) -> "_Head":
     return (inner[0], inner[1], inner[2], [(node, path)] + inner[3])
 
 
+def _decimal_scalar(text: str) -> Scalar:
+    """A decimal literal as text; a form outside ``-?d+(.d+)?`` has no typed value."""
+    return Scalar("decimal", text) if _DECIMAL_TEXT.fullmatch(text) else Scalar("null", None)
+
+
+#: the decimal text an assessed predicate compares numerically
+_DECIMAL_TEXT = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+
+
 def _quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
@@ -353,14 +364,14 @@ class _Extractor:
         *,
         workload_id: str,
         workload_version: str,
-        canonical: "str | None",
+        canonical: str | None,
         kind: str,
-        library_path: "str | None",
-        populations: "_t.Mapping[str, str]",
+        library_path: str | None,
+        populations: _t.Mapping[str, str],
         profile_registry: ProfileRegistry,
         schema_registry: FHIRSchemaRegistry,
         max_call_depth: int,
-        code_paths: "_t.Mapping[str | None, str] | None" = None,
+        code_paths: _t.Mapping[str | None, str] | None = None,
     ) -> None:
         self._source = source
         self._loader = library_loader
@@ -373,7 +384,7 @@ class _Extractor:
         self._profiles = profile_registry
         self._schema = schema_registry
         self._max_depth = max_call_depth
-        self._code_paths: dict["str | None", str] = dict(
+        self._code_paths: dict[str | None, str] = dict(
             code_paths if code_paths is not None else TERMINOLOGY_PROPERTY_DEFAULTS
         )
         self._main_name = ""
@@ -385,7 +396,7 @@ class _Extractor:
         #: function bodies the walk entered (overloads are distinct objects)
         self._walked_functions: list[CqlNode] = []
         self._missing_includes: dict[tuple[str, str], set[str]] = {}
-        self._accounted: dict[str, list["str | None"]] = {}
+        self._accounted: dict[str, list[str | None]] = {}
         self._pending: dict[str, list[tuple[str, str]]] = {}
         self._requirements: dict[str, _Accumulated] = {}
         self._gaps: dict[str, CoverageGap] = {}
@@ -427,13 +438,13 @@ class _Extractor:
                 self._libs[lib.identifier] = _Lib(lib, self._alias_map(lib))
                 queue.append(lib.identifier)
 
-    def _alias_map(self, library: CqlNode) -> dict[str, "str | None"]:
-        out: dict[str, "str | None"] = {}
+    def _alias_map(self, library: CqlNode) -> dict[str, str | None]:
+        out: dict[str, str | None] = {}
         for inc in library.includes:
             out[inc.alias or inc.path] = inc.path if inc.path else None
         return out
 
-    def _declared_version(self, lib_name: str, alias: str) -> "str | None":
+    def _declared_version(self, lib_name: str, alias: str) -> str | None:
         for inc in self._libs[lib_name].library.includes:
             if (inc.alias or inc.path) == alias:
                 return str(inc.version) if inc.version is not None else None
@@ -526,7 +537,7 @@ class _Extractor:
             self._schema.load_resource(type_name)
         return type_name in self._schema.resources
 
-    def _resolve_resource(self, type_name: str, model: "str | None") -> _Resource:
+    def _resolve_resource(self, type_name: str, model: str | None) -> _Resource:
         """Resolve a retrieve type through the profile registry (plan §5.3 step 3).
 
         Never fails: an unresolvable type comes back with ``resolved`` False.
@@ -545,7 +556,7 @@ class _Extractor:
         base = type_name if self._is_resource(type_name) else None
         return _Resource(type_name, base, model, None)
 
-    def _profiled(self, name: str, model: "str | None", hit: tuple[str, "str | None"]) -> _Resource:
+    def _profiled(self, name: str, model: str | None, hit: tuple[str, str | None]) -> _Resource:
         base_type, url = hit
         info = ProfileInfo(
             name=name, model=model, url=url, base_type=base_type,
@@ -553,7 +564,7 @@ class _Extractor:
         )
         return _Resource(name, base_type, model, info)
 
-    def _profile_model(self, name: str) -> "str | None":
+    def _profile_model(self, name: str) -> str | None:
         for model in self._declared_models():
             if self._profiles.resolve_qualified_profile(model, name) is not None:
                 return model
@@ -569,7 +580,7 @@ class _Extractor:
         return sorted(names)
 
     def _schema_paths(
-        self, resource_type: str, segments: list[str], narrow: "tuple[int, str] | None",
+        self, resource_type: str, segments: list[str], narrow: tuple[int, str] | None,
     ) -> tuple[list[tuple[str, bool]], list[str]]:
         """Concrete element paths for ``segments`` below ``resource_type``.
 
@@ -581,10 +592,10 @@ class _Extractor:
         if not self._is_resource(resource_type):
             return [(".".join(segments), False)], []
         # a state is (segments so far, type of its last segment, still verifiable)
-        states: list[tuple[list[str], "str | None", bool]] = [([], resource_type, True)]
+        states: list[tuple[list[str], str | None, bool]] = [([], resource_type, True)]
         unknown: list[str] = []
         for i, seg in enumerate(segments):
-            nxt: list[tuple[list[str], "str | None", bool]] = []
+            nxt: list[tuple[list[str], str | None, bool]] = []
             for path, current, verified in states:
                 if current is None or not self._is_resource(current):
                     # inside a datatype: the registry holds no elements for it
@@ -597,7 +608,7 @@ class _Extractor:
                     else:
                         nxt.append((path + [seg], None, False))
                     continue
-                types: "list[str] | None" = None
+                types: list[str] | None = None
                 if narrow is not None and narrow[0] == i:
                     types = [narrow[1]]
                 elif (
@@ -626,7 +637,7 @@ class _Extractor:
     def _key(self, loc: _Loc, path: str) -> str:
         return f"{loc.library}|{loc.statement}|{path}"
 
-    def _account(self, loc: _Loc, path: str, ids: "Sequence[str | None]") -> None:
+    def _account(self, loc: _Loc, path: str, ids: Sequence[str | None]) -> None:
         bucket = self._accounted.setdefault(self._key(loc, path), [])
         for i in ids:
             if i is not None and i not in bucket:
@@ -651,11 +662,11 @@ class _Extractor:
     def _requirement(
         self, kind: RequirementKind, ctx: _WalkContext, path: str,
         *,
-        resource_type: "str | None" = None,
-        profile: "ProfileInfo | None" = None,
-        terminology: "TerminologyInfo | None" = None,
-        element_path: "str | None" = None,
-        predicate: "PredicateInfo | None" = None,
+        resource_type: str | None = None,
+        profile: ProfileInfo | None = None,
+        terminology: TerminologyInfo | None = None,
+        element_path: str | None = None,
+        predicate: PredicateInfo | None = None,
         status: RequirementStatus = RequirementStatus.SUPPORTED,
     ) -> str:
         req = Requirement(
@@ -769,7 +780,7 @@ class _Extractor:
 
     def _chain(
         self, node: CqlNode, path: str, env: _Env, ctx: _WalkContext,
-        narrow_type: "str | None", narrow_index: "int | None",
+        narrow_type: str | None, narrow_index: int | None,
     ) -> tuple[list[str], bool]:
         """Requirements for a property chain; the bool says whether its root is a resource."""
         segments, root, root_path = _chain_parts(node, path)
@@ -834,7 +845,7 @@ class _Extractor:
                 self._collector_add(ctx.collector, (target, name))
         return []
 
-    def _root_binding(self, root: CqlNode, env: _Env, ctx: _WalkContext) -> "tuple[_Binding | None, str]":
+    def _root_binding(self, root: CqlNode, env: _Env, ctx: _WalkContext) -> tuple[_Binding | None, str]:
         if _class_name(root) != "Identifier":
             return None, "expression"
         name = root.name
@@ -861,7 +872,7 @@ class _Extractor:
 
     def _elements_for(
         self, binding: _Binding, segments: list[str], path: str, env: _Env, ctx: _WalkContext,
-        narrow_type: "str | None", narrow_index: "int | None",
+        narrow_type: str | None, narrow_index: int | None,
     ) -> list[str]:
         if not segments:
             return []
@@ -1070,7 +1081,6 @@ class _Extractor:
             if elements:
                 value = self._value(other, ctx)
                 for req, element_path in elements:
-                    first_segment = element_path.split(".")[0]
                     if node.operator in _TEMPORAL_OPERATORS:
                         predicate_kind = "temporal"
                     else:
@@ -1155,8 +1165,8 @@ class _Extractor:
         return ids
 
     def _retrieve_filter(
-        self, operand: CqlNode, property_path: "str | None", resource: "_Resource | None",
-        path: str, ctx: _WalkContext, *, comparator: "str | None" = None,
+        self, operand: CqlNode, property_path: str | None, resource: _Resource | None,
+        path: str, ctx: _WalkContext, *, comparator: str | None = None,
     ) -> list[str]:
         """A retrieve's terminology filter: the terminology, the element it
         filters and the filter as a predicate (plan §5.3 step 3).
@@ -1170,9 +1180,9 @@ class _Extractor:
             return ids
         base_type = resource.base_type
         assert base_type is not None
-        element_path: "str | None" = None
-        operator: "str | None" = None
-        value: "PredicateValue | None" = None
+        element_path: str | None = None
+        operator: str | None = None
+        value: PredicateValue | None = None
         if _class_name(operand) == "BinaryExpression" and operand.operator in _RETRIEVE_COMPARATORS:
             element_path = getattr(operand.left, "name", None)
             operator = comparator = operand.operator
@@ -1215,7 +1225,7 @@ class _Extractor:
         return ids
 
     def _terminology(
-        self, operand: CqlNode, element_path: "str | None", resource: "_Resource | None",
+        self, operand: CqlNode, element_path: str | None, resource: _Resource | None,
         path: str, ctx: _WalkContext,
     ) -> list[str]:
         """One terminology requirement per terminology operand (plan §5.3 step 3)."""
@@ -1248,7 +1258,7 @@ class _Extractor:
 
     def _terminology_info(
         self, operand: CqlNode, *, allow_undeclared: bool,
-    ) -> "TerminologyInfo | None":
+    ) -> TerminologyInfo | None:
         """A named value set / code / code system, with the version from its declaration."""
         if _class_name(operand) != "Identifier":
             return None
@@ -1309,7 +1319,7 @@ class _Extractor:
 
     def _call(
         self, node: CqlNode, path: str, env: _Env, ctx: _WalkContext, arguments: list[CqlNode],
-        receiver: "CqlNode | None", callee: "tuple[str | None, str]", pre: list[str],
+        receiver: CqlNode | None, callee: tuple[str | None, str], pre: list[str],
     ) -> list[str]:
         """Resolve a call (plan §5.3 step 4): main library, then includes; the
         receiver of a method call is its first positional argument."""
@@ -1324,7 +1334,7 @@ class _Extractor:
         for i, arg in enumerate(arguments):
             arg_ids, _refs = self._collect(arg, f"{path}.arguments[{i}]", env, ctx)
             _union(ids, arg_ids)
-        gid: "str | None" = None
+        gid: str | None = None
         if status == "missing":
             gid = self._gap(ctx, path, f"include '{alias}'", GapReason.INCLUDE_MISSING)
         elif status == "unresolved":
@@ -1359,7 +1369,7 @@ class _Extractor:
             refs += arg_refs
         return ids, refs
 
-    def _functions_named(self, alias: "str | None", name: str, ctx: _WalkContext) -> list[CqlNode]:
+    def _functions_named(self, alias: str | None, name: str, ctx: _WalkContext) -> list[CqlNode]:
         if alias is not None:
             target = self._libs[ctx.library].aliases.get(alias)
             return list(self._functions.get((target, name), [])) if target else []
@@ -1372,9 +1382,9 @@ class _Extractor:
         return found
 
     def _callee_candidates(
-        self, alias: "str | None", name: str, arguments: list[CqlNode], receiver: "CqlNode | None",
+        self, alias: str | None, name: str, arguments: list[CqlNode], receiver: CqlNode | None,
         env: _Env, ctx: _WalkContext,
-    ) -> "tuple[list[CqlNode], str]":
+    ) -> tuple[list[CqlNode], str]:
         arity = len(arguments) + (1 if receiver is not None else 0)
         aliases = self._libs[ctx.library].aliases
         if alias is not None and alias not in aliases:
@@ -1400,7 +1410,7 @@ class _Extractor:
         return matched, "resolved"
 
     def _inline(
-        self, fn: CqlNode, path: str, arguments: list[CqlNode], receiver: "CqlNode | None",
+        self, fn: CqlNode, path: str, arguments: list[CqlNode], receiver: CqlNode | None,
         env: _Env, ctx: _WalkContext,
     ) -> list[str]:
         """Walk a callee's body under the call site's dependency (plan §5.3 step 4)."""
@@ -1418,9 +1428,9 @@ class _Extractor:
         )
         env2: _Env = {}
         positional = ([receiver] if receiver is not None else []) + list(arguments)
-        sink_alias: "str | None" = ctx.reference_sink[0] if ctx.reference_sink is not None else None
+        sink_alias: str | None = ctx.reference_sink[0] if ctx.reference_sink is not None else None
         for param, arg in zip(fn.parameters, positional, strict=False):
-            binding: "_Binding | str | None" = self._binding_of_source(arg, env, ctx)
+            binding: _Binding | str | None = self._binding_of_source(arg, env, ctx)
             declared = _declared_types(param.type)
             if binding is None and declared:
                 # the callee's contract says what the parameter is
@@ -1436,7 +1446,7 @@ class _Extractor:
                 new_ctx.reference_sink = (param.name, ctx.reference_sink[1])
         return self._visit(fn.expression, "expression", env2, new_ctx)
 
-    def _function_library(self, fn: CqlNode, ctx: "_WalkContext | None") -> str:
+    def _function_library(self, fn: CqlNode, ctx: _WalkContext | None) -> str:
         if id(fn) not in self._fn_library_cache:
             for lib_name, loaded in self._libs.items():
                 if any(f is fn for f in loaded.library.statements):
@@ -1513,7 +1523,7 @@ class _Extractor:
         return ids
 
     def _with_reference(
-        self, binding: "_Binding | None", paths: list[str], path: str, ctx: _WalkContext,
+        self, binding: _Binding | None, paths: list[str], path: str, ctx: _WalkContext,
     ) -> list[str]:
         """``with`` / ``without`` is a reference from the primary source to the related one."""
         if binding is None or not binding.resources:
@@ -1532,7 +1542,7 @@ class _Extractor:
         return ids
 
     # alias bindings
-    def _binding_of_source(self, expr: CqlNode, env: _Env, ctx: _WalkContext) -> "_Binding | None":
+    def _binding_of_source(self, expr: CqlNode, env: _Env, ctx: _WalkContext) -> _Binding | None:
         """What a query source, a let alias or a function argument stands for."""
         cname = _class_name(expr)
         if cname == "Retrieve":
@@ -1592,7 +1602,7 @@ class _Extractor:
             return self._binding_of_source(expr.source, env, ctx)
         return None
 
-    def _callee(self, call: CqlNode, env: _Env, ctx: _WalkContext) -> "CqlNode | None":
+    def _callee(self, call: CqlNode, env: _Env, ctx: _WalkContext) -> CqlNode | None:
         candidates, status = self._callee_candidates(
             None, call.method, call.arguments, call.source, env, ctx,
         )
@@ -1600,7 +1610,7 @@ class _Extractor:
 
     def _coalesce_binding(
         self, arguments: list[CqlNode], env: _Env, ctx: _WalkContext,
-    ) -> "_Binding | None":
+    ) -> _Binding | None:
         """``Coalesce(a.x, a.y)`` stands for either path of the same resource."""
         bindings = [b for b in (self._binding_of_source(a, env, ctx) for a in arguments)
                     if b is not None]
@@ -1614,7 +1624,7 @@ class _Extractor:
                     prefixes.append(p)
         return _Binding(resources, prefixes[0] if prefixes else (), tuple(prefixes[1:]))
 
-    def _binding_of_definition(self, key: tuple[str, str], ctx: _WalkContext) -> "_Binding | None":
+    def _binding_of_definition(self, key: tuple[str, str], ctx: _WalkContext) -> _Binding | None:
         """A definition that returns the rows of a retrieve binds like that retrieve."""
         if key not in self._reachable:
             return None
@@ -1622,37 +1632,43 @@ class _Extractor:
 
     # value rendering
     def _value(self, node: CqlNode, ctx: _WalkContext) -> PredicateValue:
+        """The right-hand side of a predicate: its CQL sort, its rendering for
+        the listing and, typed, the values the assessment compares with."""
         cname = _class_name(node)
         if cname == "Literal":
             if node.value is None:
-                return PredicateValue("null", "null")
+                return PredicateValue("null", "null", (Scalar("null", None),))
             if isinstance(node.value, bool):
-                return PredicateValue("boolean", "true" if node.value else "false")
+                return PredicateValue("boolean", "true" if node.value else "false",
+                                      (Scalar("boolean", bool(node.value)),))
             if isinstance(node.value, str):
-                return PredicateValue("string", _quote(node.value))
+                return PredicateValue("string", _quote(node.value), (Scalar("string", node.value),))
             if isinstance(node.value, float):
-                return PredicateValue("decimal", node.raw_str or repr(node.value))
-            return PredicateValue("integer", str(node.value))
+                text = node.raw_str or repr(node.value)
+                return PredicateValue("decimal", text, (_decimal_scalar(text),))
+            return PredicateValue("integer", str(node.value), (Scalar("integer", int(node.value)),))
         if cname == "ListExpression":
-            return PredicateValue("list", "{" + ", ".join(
-                self._value(e, ctx).text for e in node.elements) + "}")
+            elements = [self._value(e, ctx) for e in node.elements]
+            return PredicateValue(
+                "list", "{" + ", ".join(e.text for e in elements) + "}",
+                tuple(item for e in elements for item in e.items),
+            )
         if cname == "Quantity":
             return PredicateValue("quantity", f"{node.raw_text or node.value} '{node.unit}'")
         if cname == "DateTimeLiteral":
-            return PredicateValue("datetime", f"@{node.value}")
+            return PredicateValue("datetime", f"@{node.value}", (Scalar("datetime", str(node.value)),))
         if cname == "TimeLiteral":
-            return PredicateValue("time", f"@{node.value}")
+            return PredicateValue("time", f"@{node.value}", (Scalar("time", str(node.value)),))
         if cname == "Identifier":
-            return PredicateValue(self._symbol_type(node, ctx), self._text(node))
+            return PredicateValue(self._symbol_type(node, ctx), self._text(node),
+                                  (Scalar("symbol", str(node.name)),))
         if cname == "BinaryExpression" and node.operator == "precision of":
             left = node.left
             left_text = (
                 str(left.value) if _class_name(left) == "Literal" else self._text(left)
             )
-            return PredicateValue(
-                self._value(node.right, ctx).type,
-                f"{left_text} of {self._text(node.right)}",
-            )
+            inner = self._value(node.right, ctx)
+            return PredicateValue(inner.type, f"{left_text} of {self._text(node.right)}", inner.items)
         return PredicateValue("call" if cname in ("FunctionRef", "MethodInvocation") else "other",
                               self._text(node))
 
@@ -1768,7 +1784,7 @@ class _Extractor:
         labels = self._population_labels()
 
         def expand(lib: str, definition: str, via: tuple[str, ...]) -> tuple[Dependency, ...]:
-            pops: "list[str | None]" = list(labels.get((lib, definition), [])) or [None]
+            pops: list[str | None] = list(labels.get((lib, definition), [])) or [None]
             return tuple(sorted(
                 (Dependency(lib, definition, pop, via) for pop in pops),
                 key=lambda d: (d.library, d.definition, d.population or "", d.via),
@@ -1856,12 +1872,12 @@ def extract_workload(
     workload_version: str = "",
     canonical: str | None = None,
     kind: str = "library",
-    populations: "_t.Mapping[str, str] | None" = None,
+    populations: _t.Mapping[str, str] | None = None,
     library_path: str | None = None,
     profile_registry: ProfileRegistry | None = None,
     schema_registry: FHIRSchemaRegistry | None = None,
     max_call_depth: int = DEFAULT_MAX_CALL_DEPTH,
-    code_paths: "_t.Mapping[str | None, str] | None" = None,
+    code_paths: _t.Mapping[str | None, str] | None = None,
 ) -> WorkloadContract:
     """Derive the workload contract of a CQL library from its sources (plan §5.3).
 
@@ -1902,7 +1918,7 @@ def extract_workload(
     if max_call_depth < 1:
         raise ValueError("max_call_depth must be at least 1")
 
-    def loader(alias: str, version: "str | None") -> "str | None":
+    def loader(alias: str, version: str | None) -> str | None:
         if library_loader is None:
             return None
         try:

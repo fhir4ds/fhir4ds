@@ -21,6 +21,7 @@ from fhir4ds.workload import (
     Requirement,
     RequirementKind,
     RequirementStatus,
+    Scalar,
     SourceRef,
     TerminologyInfo,
     TerminologyKind,
@@ -109,11 +110,11 @@ def test_each_kind_counts_records_and_patients():
         requirement(RequirementKind.ELEMENT, element_path="period.start"),
         requirement(RequirementKind.ELEMENT, element_path="participant.individual"),
         requirement(RequirementKind.PREDICATE, element_path="status",
-                    predicate=PredicateInfo("status", "=", PredicateValue("string", "'finished'"))),
+                    predicate=PredicateInfo("status", "=", PredicateValue("string", "'finished'", (Scalar("string", "finished"),)))),
         requirement(RequirementKind.PREDICATE, element_path="status",
-                    predicate=PredicateInfo("status", "!=", PredicateValue("string", "'finished'"))),
+                    predicate=PredicateInfo("status", "!=", PredicateValue("string", "'finished'", (Scalar("string", "finished"),)))),
         requirement(RequirementKind.PREDICATE, element_path="period.start",
-                    predicate=PredicateInfo("comparison", ">=", PredicateValue("datetime", "@2025-01-01"))),
+                    predicate=PredicateInfo("comparison", ">=", PredicateValue("datetime", "@2025-01-01", (Scalar("datetime", "2025-01-01"),)))),
         requirement(RequirementKind.TERMINOLOGY, element_path="type",
                     terminology=TerminologyInfo(TerminologyKind.VALUESET, "OV", "http://vs/ov")),
         requirement(RequirementKind.TERMINOLOGY, element_path="type",
@@ -123,7 +124,7 @@ def test_each_kind_counts_records_and_patients():
         requirement(RequirementKind.TERMINOLOGY, element_path="type",
                     terminology=TerminologyInfo(TerminologyKind.CODE, "C", None, code="ov", system="http://sn")),
         requirement(RequirementKind.PREDICATE, element_path="type",
-                    predicate=PredicateInfo("category", "in", PredicateValue("valueset", '"OV"'))),
+                    predicate=PredicateInfo("category", "in", PredicateValue("valueset", '"OV"', (Scalar("symbol", "OV"),)))),
         requirement(RequirementKind.PREDICATE, element_path="period.start",
                     predicate=PredicateInfo("temporal", "during", PredicateValue("other", '"MP"'))),
     ]
@@ -210,11 +211,11 @@ def test_choice_paths_and_predicate_value_lists():
     qty = requirement(RequirementKind.ELEMENT, "Observation", element_path="valueQuantity.value")
     cls = requirement(RequirementKind.PREDICATE, "Observation", element_path="status",
                       predicate=PredicateInfo("status", "in",
-                                              PredicateValue("list", "{'final', 'corrected'}")))
+                                              PredicateValue("list", "{'final', 'corrected'}", (Scalar("string", "final"), Scalar("string", "corrected")))))
     eq = requirement(RequirementKind.PREDICATE, "Observation", element_path="status",
-                     predicate=PredicateInfo("status", "~", PredicateValue("string", "' Final '")))
+                     predicate=PredicateInfo("status", "~", PredicateValue("string", "' Final '", (Scalar("string", " Final "),))))
     num = requirement(RequirementKind.PREDICATE, "Observation", element_path="valueQuantity.value",
-                      predicate=PredicateInfo("comparison", ">=", PredicateValue("decimal", "5.0")))
+                      predicate=PredicateInfo("comparison", ">=", PredicateValue("decimal", "5.0", (Scalar("decimal", "5.0"),))))
     bad = requirement(RequirementKind.PREDICATE, "Observation", element_path="valueQuantity.value",
                       predicate=PredicateKindHelper())
     assessment = assess_workload(contract(qty, cls, eq, num, bad), db)
@@ -263,7 +264,7 @@ def test_contract_text_cannot_inject_sql():
                           profile=ProfileInfo("P", None, hostile_profile, "Encounter", True))
     assert by_id(assess_workload(contract(profile), db), profile)["matching_records"] == 0
     value = requirement(RequirementKind.PREDICATE, element_path="status",
-                        predicate=PredicateInfo("status", "=", PredicateValue("string", "'x'' OR 1=1 --'")))
+                        predicate=PredicateInfo("status", "=", PredicateValue("string", "'x'' OR 1=1 --'", (Scalar("string", "x' OR 1=1 --"),))))
     assert by_id(assess_workload(contract(value), db), value)["matching_records"] == 0
     vs = requirement(RequirementKind.TERMINOLOGY, element_path="type",
                      terminology=TerminologyInfo(TerminologyKind.VALUESET, "V", "x' OR 1=1 --"))
@@ -276,3 +277,32 @@ def test_contract_text_cannot_inject_sql():
     sql, = [build_grouped_query('res"ources', 'patient"_id', "Enc'ounter", ["TRUE"])]
     assert '"res""ources"' in sql and '"patient""_id"' in sql and "'Enc''ounter'" in sql
     assert db.execute("SELECT count(*) FROM resources").fetchone() == (len(ROWS),)
+
+
+def test_an_extracted_predicate_is_assessed_from_its_typed_value():
+    """The extractor hands the assessment the value, not CQL text to re-parse
+    (a comma or a doubled quote inside a string literal must not change the
+    answer)."""
+    from .test_extract_workload_contract import extract
+
+    cql = extract(
+        "define \"Pop\": [Encounter] E where E.status in {'a,b', 'it''s'}\n"
+        "define \"One\": [Encounter] E where E.status = 'it''s'\n",
+        kind="measure", populations={"pop": "Pop", "one": "One"},
+    )
+    db = connect([
+        ("e1", "Encounter", {"resourceType": "Encounter", "id": "e1", "status": "a,b"}, "p1"),
+        ("e2", "Encounter", {"resourceType": "Encounter", "id": "e2", "status": "it's"}, "p2"),
+        ("e3", "Encounter", {"resourceType": "Encounter", "id": "e3", "status": "finished"}, "p3"),
+    ])
+    rows = {r.requirement_id: r for r in assess_workload(cql, db).requirements}
+    predicates = [r for r in rows.values() if r.kind == "predicate"]
+    assert len(predicates) == 2
+    assert all(r.status.value == "assessed" for r in predicates)
+    # the list predicate matches both rows (the old text parser split 'a,b' in two)
+    assert sorted((r.matching_records, r.matching_patients) for r in predicates) == [
+        (1, ("p2",)), (2, ("p1", "p2"))]
+    # the contract carries the values typed; the text is only the rendering
+    values = [r.predicate.value for r in cql.requirements if r.predicate is not None]
+    assert sorted(tuple((i.kind, i.value) for i in v.items) for v in values) == [
+        (("string", "a,b"), ("string", "it's")), (("string", "it's"),)]
