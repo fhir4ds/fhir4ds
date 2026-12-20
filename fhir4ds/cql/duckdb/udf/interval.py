@@ -415,7 +415,11 @@ def _authored_datetime_format(raw_value: Any) -> str | None:
         return None
     offset = m.group(8) or ""
     if m.group(7):
-        if len(m.group(7)) == 4:
+        # Three or more fraction digits are millisecond precision.  Six occur
+        # for an OPEN millisecond bound written with an offset: the computed
+        # predecessor is rendered with %f.  Refusing that spelling stepped the
+        # bound's successor at SECOND precision (AMUX-297).
+        if len(m.group(7)) >= 4:
             return "%Y-%m-%dT%H:%M:%S.%f" + offset.replace("%", "%%")
         return None
     fmt = "%Y"
@@ -1961,7 +1965,10 @@ def _temporal_text_step(text: str, direction: int) -> str | None:
             stepped = _add_temporal_precision_step(date.fromisoformat(text[:-1]), text[:-1], direction)
             return None if stepped is None else _format_day_precision_datetime(stepped)
         if "T" in text:
-            value: Any = datetime.fromisoformat(text)
+            # ``fromisoformat`` rejects a trailing ``Z`` before Python 3.11;
+            # ``Z`` is UTC.
+            parsed_text = text[:-1] + "+00:00" if text.endswith("Z") else text
+            value: Any = datetime.fromisoformat(parsed_text)
         else:
             value = date.fromisoformat(text + "-01" * (2 - text.count("-")))
         stepped = _add_temporal_precision_step(value, text, direction)
@@ -1994,7 +2001,105 @@ def _temporal_bounds(iv1: dict | None, iv2: dict | None) -> tuple | None:
     return tuple(texts)
 
 
+def _in_evaluation_zone(comps: dict, minutes: int) -> dict:
+    """UTC components as wall-clock text in the evaluation zone.
+
+    The reference normalizes with ``atZoneSameInstant(evaluationZone)``: the
+    comparison then reads components in THAT zone, not in UTC.  For hour-or-
+    finer comparisons the two differ only by a constant shift of both operands;
+    for a DAY-precision comparison they can differ (a UTC day boundary is not
+    the evaluation zone's), so the shift is put back.
+    """
+    if not minutes:
+        return comps
+    from datetime import datetime, timedelta
+
+    moment = datetime(
+        comps["year"], comps["month"], comps["day"], comps["hour"], comps["minute"],
+        comps["second"], comps["millisecond"] * 1000,
+    ) + timedelta(minutes=minutes)
+    return {
+        "year": moment.year, "month": moment.month, "day": moment.day,
+        "hour": moment.hour, "minute": moment.minute, "second": moment.second,
+        "millisecond": moment.microsecond // 1000, "tz": "",
+    }
+
+
+class _NotWithOffset:
+    """Marker: the pair has no offset to respect; compare it as before."""
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostics only
+        return "<not with offset>"
+
+
+_NOT_WITH_OFFSET = _NotWithOffset()
+
+
+def _t_compare_with_offsets(a: str, b: str) -> int | None | _NotWithOffset:
+    """Compare two DateTime bound texts as INSTANTS when either carries an offset.
+
+    CQL 1.5 (2019May) Appendix B repeats for every temporal comparison:
+    "comparisons are performed respecting the timezone offset", and for a
+    value without one "the timezone offset of the evaluation request timestamp
+    is assumed" (ToDateTime).  The reference engine decides the normalization
+    by the FINER of the two precisions and only then drops to the coarser one
+    (DateTime.compareToPrecision), so a day-precision bound beside an
+    hour-precision offset-bearing one is normalized too.  Normalizing never
+    moves a value that has no offset (it already means the evaluation offset);
+    it only carries an offset-bearing value into the evaluation zone.
+
+    Returns -1 / 0 / 1, None when the values are equal only up to the coarser
+    precision, or ``_NOT_WITH_OFFSET`` when the pair is not this case (no
+    offset on either side, a Time value, or both coarser than hour) and the
+    caller compares the written components as before.
+
+    ``Z`` is an offset here (UTC), not a spelling of "no offset": the format
+    CQL gives for DateTime strings is ``hh:mm:ss.fff(Z | +/- hh:mm)``.
+    """
+    from .datetime import (
+        _HOUR_PRECISION_INDEX,
+        _PRECISION_INDEX,
+        _PRECISION_ORDER,
+        _evaluation_request_offset_minutes,
+        _infer_precision,
+        _is_time_only_text,
+        _normalize_to_utc,
+        _parse_components,
+    )
+
+    if not (isinstance(a, str) and isinstance(b, str)):
+        return _NOT_WITH_OFFSET
+    a = a.strip().replace(" ", "T")
+    b = b.strip().replace(" ", "T")
+    if _is_time_only_text(a) or _is_time_only_text(b):
+        return _NOT_WITH_OFFSET
+    try:
+        a_comps = _parse_components(a)
+        b_comps = _parse_components(b)
+    except ValueError:
+        return _NOT_WITH_OFFSET
+    if not (a_comps.get("tz") or b_comps.get("tz")):
+        return _NOT_WITH_OFFSET
+    a_rank = _PRECISION_INDEX[_infer_precision(a)]
+    b_rank = _PRECISION_INDEX[_infer_precision(b)]
+    if max(a_rank, b_rank) < _HOUR_PRECISION_INDEX:
+        return _NOT_WITH_OFFSET
+    shared = min(a_rank, b_rank)
+    assumed = _evaluation_request_offset_minutes()
+    a_comps = _in_evaluation_zone(_normalize_to_utc(a_comps, assumed), assumed)
+    b_comps = _in_evaluation_zone(_normalize_to_utc(b_comps, assumed), assumed)
+    for field in _PRECISION_ORDER[: shared + 1]:
+        if a_comps[field] < b_comps[field]:
+            return -1
+        if a_comps[field] > b_comps[field]:
+            return 1
+    return 0 if a_rank == b_rank else None
+
+
 def _t_cmp(a: str | None, b: str | None) -> int | None:
+    with_offsets = _t_compare_with_offsets(a, b)
+    if with_offsets is not _NOT_WITH_OFFSET:
+        return with_offsets
     return _precision_aware_compare(a, b)
 
 

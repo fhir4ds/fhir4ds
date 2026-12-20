@@ -492,21 +492,10 @@ static bool bound_is_date_value(const BoundValue &bound) {
 	       bound.dt_val->precision == DateTimeValue::Precision::Day;
 }
 
-// The Python authority's interval comparison pulls a trailing 'Z' designator
-// off a bound before comparing (udf/interval.py::_normalize_datetime_str), so a
-// Z-suffixed bound behaves exactly like an OFFSET-LESS one — including taking
-// the assumed evaluation-request offset when its peer carries a real offset.
-// Only an explicit ±hh:mm suffix counts as "carries an offset" here.
-static DateTimeValue strip_utc_designator(const BoundValue &bound, const DateTimeValue &value) {
-	if (bound.raw_str.empty() || bound.raw_str[bound.raw_str.size() - 1] != 'Z') {
-		return value;
-	}
-	DateTimeValue stripped = value;
-	stripped.has_tz = false;
-	stripped.tz_offset_minutes = 0;
-	return stripped;
-}
-
+// CQL 1.5 gives the DateTime format as hh:mm:ss.fff(Z | +/- hh:mm): 'Z' is an
+// offset (UTC), not a spelling of "no offset".  It used to be stripped here so
+// that a Z-suffixed bound behaved like an offset-less one; then a Z bound
+// beside a naive one compared wall clocks (AMUX-297).
 int compare_interval_points(const BoundValue &left, const BoundValue &right) {
 	if (left.type == BoundType::DateTime && right.type == BoundType::DateTime && left.dt_val && right.dt_val) {
 		const auto &a = *left.dt_val;
@@ -526,13 +515,24 @@ int compare_interval_points(const BoundValue &left, const BoundValue &right) {
 Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right) {
 	if ((left.type == BoundType::DateTime || left.type == BoundType::Time) &&
 	    left.type == right.type && left.dt_val && right.dt_val) {
-		DateTimeValue left_value = strip_utc_designator(left, *left.dt_val);
-		DateTimeValue right_value = strip_utc_designator(right, *right.dt_val);
+		DateTimeValue left_value = *left.dt_val;
+		DateTimeValue right_value = *right.dt_val;
 		const int left_rank = interval_precision_rank(left_value.precision);
 		const int right_rank = interval_precision_rank(right_value.precision);
+		const int hour_rank = interval_precision_rank(DateTimeValue::Precision::Hour);
 
 		if (left_rank == right_rank) {
-			// Same precision: compare the authored components.
+			// Same precision.  When either DateTime bound carries an offset the
+			// pair compares as INSTANTS: "comparisons are performed respecting
+			// the timezone offset" and an offset-less value takes the
+			// evaluation-request offset (CQL 1.5 Appendix B; AMUX-297).  It used
+			// to compare the written components, which ignored the offset
+			// whenever the two precisions happened to match.
+			if (left.type == BoundType::DateTime && left_rank >= hour_rank && (left_value.has_tz || right_value.has_tz)) {
+				const int32_t assumed_offset = evaluation_request_offset_minutes();
+				left_value = normalize_for_temporal_compare(left_value, assumed_offset);
+				right_value = normalize_for_temporal_compare(right_value, assumed_offset);
+			}
 			return Optional<int>(
 			    left_value.compare_at_precision(right_value, left_value.precision));
 		}
@@ -545,8 +545,25 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 		// The Python authority applies exactly that gate in
 		// udf/datetime.py::_compare_at_min_precision, reached from
 		// udf/interval.py::_precision_aware_compare. FHIR4-47.
-		const int hour_rank = interval_precision_rank(DateTimeValue::Precision::Hour);
 		const int millisecond_rank = interval_precision_rank(DateTimeValue::Precision::Millisecond);
+		// The reference normalizes with atZoneSameInstant(evaluationZone): the
+		// comparison then reads components in THAT zone.  normalize_for_temporal_compare
+		// lands in UTC, which is the same comparison at hour-or-finer precision
+		// (both operands shift alike) but not for a DAY-precision one, so the
+		// assumed offset is put back.
+		auto to_evaluation_zone = [&](const DateTimeValue &value, int32_t assumed_offset) {
+			// normalize_for_temporal_compare subtracts tz_offset_minutes, so the
+			// wall clock of the evaluation zone is the value less (its offset -
+			// the evaluation offset).  A value without an offset takes the
+			// evaluation offset and so does not move.
+			DateTimeValue shifted = value;
+			if (!shifted.has_tz) {
+				shifted.has_tz = true;
+				shifted.tz_offset_minutes = assumed_offset;
+			}
+			shifted.tz_offset_minutes -= assumed_offset;
+			return normalize_for_temporal_compare(shifted, 0);
+		};
 		auto normalize_pair = [&](int precision_rank) {
 			if (left.type != BoundType::DateTime || precision_rank < hour_rank) {
 				return;
@@ -555,12 +572,16 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 				return;
 			}
 			const int32_t assumed_offset = evaluation_request_offset_minutes();
-			left_value = normalize_for_temporal_compare(left_value, assumed_offset);
-			right_value = normalize_for_temporal_compare(right_value, assumed_offset);
+			left_value = to_evaluation_zone(left_value, assumed_offset);
+			right_value = to_evaluation_zone(right_value, assumed_offset);
 		};
 
+		// The reference decides normalization by the FINER precision
+		// (DateTime.compareToPrecision normalizes for the requested one and
+		// only then compares at the coarser one).  A value without an offset
+		// does not move: it already means the evaluation-request offset.
 		const int coarse_rank = std::min(left_rank, right_rank);
-		normalize_pair(coarse_rank);
+		normalize_pair(std::max(left_rank, right_rank));
 		int cmp = left_value.compare_at_precision(right_value, interval_precision_from_rank(coarse_rank));
 		if (cmp != 0) {
 			return Optional<int>(cmp);
