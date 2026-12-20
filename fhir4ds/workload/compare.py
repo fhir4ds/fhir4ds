@@ -35,14 +35,14 @@ def _name_of(definition: str) -> str:
     return name.strip('"')
 
 
-def is_pseudo_path(element_path: "str | None") -> bool:
+def is_pseudo_path(element_path: str | None) -> bool:
     """True for a path that is not a FHIR element path (``prevalenceInterval()``)."""
     if element_path is None:
         return False
     return any(ch in element_path for ch in "() ")
 
 
-def _paths_equal(expected: "str | None", extracted: "str | None") -> bool:
+def _paths_equal(expected: str | None, extracted: str | None) -> bool:
     """``value[x]`` and a choice spelled raw (``performed``) match every
     concrete choice spelling (``performedDateTime``): the contract expands a
     choice, the expected files may keep the choice's own name."""
@@ -56,7 +56,7 @@ def _paths_equal(expected: "str | None", extracted: "str | None") -> bool:
     return extracted.startswith(expected) and tail[:1].isupper() and "(" not in extracted
 
 
-def _profile_name(profile: "dict[str, _t.Any] | _t.Any | None") -> "str | None":
+def _profile_name(profile: dict[str, _t.Any] | _t.Any | None) -> str | None:
     if profile is None:
         return None
     if isinstance(profile, dict):
@@ -64,7 +64,7 @@ def _profile_name(profile: "dict[str, _t.Any] | _t.Any | None") -> "str | None":
     return getattr(profile, "name", str(profile))
 
 
-def _terminology_key(terminology: "_t.Any | None") -> tuple[str, ...] | None:
+def _terminology_key(terminology: _t.Any | None) -> tuple[str, ...] | None:
     """``("url", url)`` for a value set, ``("code", code, system)`` for a code."""
     if terminology is None:
         return None
@@ -79,7 +79,7 @@ def _terminology_key(terminology: "_t.Any | None") -> tuple[str, ...] | None:
     return (str(kind), url)
 
 
-def _predicate_key(kind: str, item: "_t.Any") -> tuple[str, str | None, str | None] | None:
+def _predicate_key(kind: str, item: _t.Any) -> tuple[str, str | None, str | None] | None:
     get = item.get if isinstance(item, dict) else (lambda k: getattr(item, k, None))
     predicate = get("predicate")
     if predicate is None:
@@ -94,7 +94,7 @@ def _predicate_key(kind: str, item: "_t.Any") -> tuple[str, str | None, str | No
     return (str(pred_kind), pred_path, str(operator) if operator is not None else None)
 
 
-def requirement_key(item: "_t.Any") -> tuple[_t.Any, ...]:
+def requirement_key(item: _t.Any) -> tuple[_t.Any, ...]:
     """The comparison key of an expected or an extracted requirement.
 
     ``(kind, resource_type, profile name, terminology key, element path,
@@ -115,7 +115,7 @@ def requirement_key(item: "_t.Any") -> tuple[_t.Any, ...]:
     return (kind, resource_type, profile, terminology, element_path, predicate)
 
 
-def _paths_overlap(expected: "str | None", extracted: "str | None") -> bool:
+def _paths_overlap(expected: str | None, extracted: str | None) -> bool:
     """Element paths name the same read when one extends the other: the
     expected files name the element (``dispenseRequest.quantity``), the
     contract may name the leaf inside it (``dispenseRequest.quantity.value``)."""
@@ -187,7 +187,7 @@ def _reached_from_population(requirement: Requirement) -> bool:
     return any(dep.population is not None for dep in requirement.dependency)
 
 
-def _describe(item: "_t.Any", key: tuple[_t.Any, ...]) -> dict[str, _t.Any]:
+def _describe(item: _t.Any, key: tuple[_t.Any, ...]) -> dict[str, _t.Any]:
     is_dict = isinstance(item, dict)
     get = item.get if is_dict else (lambda k: getattr(item, k, None))
     predicate = get("predicate")
@@ -224,8 +224,8 @@ class Disagreement:
     side: str
     #: the comparison key of the side that names the item
     key: tuple[_t.Any, ...]
-    expected: "dict[str, _t.Any] | None"
-    requirement: "Requirement | None"
+    expected: dict[str, _t.Any] | None
+    requirement: Requirement | None
     #: for ``misleading``: the contract dependencies no expected entry justifies
     unjustified: tuple[str, ...] = ()
 
@@ -264,7 +264,7 @@ class Comparison:
         }
 
 
-def compare_requirements(contract: WorkloadContract, expected: "_t.Mapping[str, _t.Any]") -> Comparison:
+def compare_requirements(contract: WorkloadContract, expected: _t.Mapping[str, _t.Any]) -> Comparison:
     """Match ``expected["requirements"]`` against ``contract.requirements``.
 
     Matching is by WHAT is required (see :func:`requirement_key`). A matched
