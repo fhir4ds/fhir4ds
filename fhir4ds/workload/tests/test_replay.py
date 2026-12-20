@@ -246,3 +246,56 @@ def test_valueset_resources_are_loaded_from_a_directory_for_the_baseline(tmp_pat
     with_vs = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
                            value_set_paths=[dirs])
     assert with_vs.flags["p2"][NUM] is True
+
+
+# Every CQL form that names a value set must reach the unloaded-value-set guard
+# (CR-014): a bare identifier, a property over a library alias, the argument of
+# ExpandValueSet, either operand of contains / ~contains, a retrieve's
+# terminology, and the same forms inside an included library and ITS include.
+FORM_CQL = """library Main version '1.0.0'
+using FHIR version '4.0.1'
+include Helper called HH
+valueset "Bare": 'http://x/bare'
+valueset "Expanded": 'http://x/expanded'
+valueset "Left": 'http://x/left'
+valueset "Qualified": 'http://x/qualified'
+valueset "Retrieve": 'http://x/retrieve'
+valueset "Unused": 'http://x/unused'
+context Patient
+define "Initial Population": Patient.active = true
+define "Numerator": O.code in "Bare" and O.code in ExpandValueSet("Expanded")
+  and "Left" contains O.code and HH."Qualified" contains O.status
+  and HH."Deep" and exists ([Observation: code in "Retrieve"])
+define O: [Observation]
+"""
+HELPER_CQL = """library Helper version '1.0.0'
+using FHIR version '4.0.1'
+include Deeper called DD
+valueset "Qualified": 'http://x/qualified'
+context Patient
+define "Deep": DD."Nested" contains Patient.active
+"""
+DEEPER_CQL = """library Deeper version '1.0.0'
+using FHIR version '4.0.1'
+valueset "Nested": 'http://x/nested'
+context Patient
+define "On": true
+"""
+
+
+def parsed_loader(alias: str, version: str | None = None):
+    sources = {"Main": FORM_CQL, "Helper": HELPER_CQL, "Deeper": DEEPER_CQL}
+    from fhir4ds.cql import parse_cql
+    return parse_cql(sources[alias]) if alias in sources else None
+
+
+def test_every_valueset_reference_form_reaches_the_unloaded_guard(db: Path):
+    with duckdb.connect(str(db)) as con:
+        con.execute("DELETE FROM valueset_codes")
+    with pytest.raises(ReplayError, match="unknown membership") as info:
+        run_baseline(db, cql_text=FORM_CQL, library_loader=parsed_loader, populations=POPULATIONS)
+    message = str(info.value)
+    for url in ("http://x/bare", "http://x/expanded", "http://x/left", "http://x/qualified",
+                "http://x/retrieve", "http://x/nested"):
+        assert repr(url) in message, url
+    assert "http://x/unused" not in message  # declared, never referenced

@@ -42,16 +42,16 @@ from ..sources.base import quote_sql_literal
 from .extract import iter_nodes
 
 if _t.TYPE_CHECKING:
-    from ..cql.parser.ast_nodes import Library
+    from ..cql.parser.ast_nodes import ASTNode, Library
     from ..cql.translator.context import LibraryInfo
 
 __all__ = [
     "EDIT_OPS",
     "REPLAY_STATES",
     "EditError",
+    "ParsedLibraryLoader",
     "PopulationRun",
     "ReplayError",
-    "ParsedLibraryLoader",
     "ReplayFinding",
     "ReplayResult",
     "load_valueset_resources",
@@ -73,10 +73,6 @@ _OP_KEYS: dict[str, frozenset[str]] = {
 }
 _SCRATCH = "fhir4ds_replay_scratch"
 _SNAPSHOT = "fhir4ds_replay_snapshot"
-
-
-#: ``(path, declared version) -> parsed Library`` or ``None`` when the library is missing
-ParsedLibraryLoader = _t.Callable[[str, "str | None"], "Library | None"]
 
 
 class EditError(ValueError):
@@ -214,6 +210,7 @@ class _Evaluator:
                 )
             self._populations[str(label)] = names[0]
         self._library = parse_cql(cql_text)
+        self._library_loader = library_loader
         self._translator = CQLToSQLTranslator(
             connection=connection, library_loader=library_loader, audit_mode=False,
             strict_profiles=True, _library_cache=library_cache,
@@ -230,7 +227,8 @@ class _Evaluator:
     @property
     def includes(self) -> dict[str, LibraryInfo]:
         """The main library's direct includes, by local alias (the context's
-        own public accessor)."""
+        own public accessor). Each carries the parsed library in
+        ``library_ast``."""
         return self._translator.context.get_all_libraries()
 
     def sql(self, patient_ids: _t.Sequence[str]) -> str:
@@ -282,6 +280,7 @@ class _Session:
         source_table: str,
         value_set_paths: _t.Sequence[Path],
         allow_unloaded_valuesets: bool = False,
+        library_loader: ParsedLibraryLoader | None = None,
     ) -> None:
         import duckdb
 
@@ -324,16 +323,15 @@ class _Session:
             loader.load_valuesets(from_files, "valueset_codes")
             self.loaded_valuesets.update(str(item["url"]) for item in from_files)
         self.allow_unloaded_valuesets = allow_unloaded_valuesets
+        self._library_loader = library_loader
 
-    def unloaded_valuesets(
-        self, library: Library, includes: _t.Mapping[str, LibraryInfo],
-    ) -> list[str]:
+    def unloaded_valuesets(self, library: Library, includes: _t.Mapping[str, LibraryInfo]) -> list[str]:
         """URLs of value sets the workload references that this connection was
         not given: their membership is unknown, so a population reading them
         is not ground truth."""
         if self.allow_unloaded_valuesets:
             return []
-        referenced = referenced_valueset_urls(library, includes)
+        referenced = referenced_valueset_urls(library, includes, library_loader=self._library_loader)
         return sorted(url for url in referenced if url not in self.loaded_valuesets)
 
     def _snapshot_has_table(self, name: str) -> bool:
@@ -545,7 +543,7 @@ def run_baseline(
     snapshot: Path,
     *,
     cql_text: str,
-    library_loader: ParsedLibraryLoader,
+    library_loader,
     populations: _t.Mapping[str, str | _t.Sequence[str]],
     parameters: _t.Mapping[str, _t.Any] | None = None,
     source_table: str = "resources",
@@ -566,40 +564,115 @@ def run_baseline(
         return _baseline(session, evaluator, populations)
 
 
-def referenced_valueset_urls(library: Library, includes: _t.Mapping[str, LibraryInfo]) -> set[str]:
-    """URLs of the value sets the libraries reference: every value-set
-    declaration a retrieve's terminology or a membership operator names.
-    Resolution is by name over each library's own declarations, as the
-    extractor and the translator resolve it."""
-    libraries = [library, *(item.library_ast for item in includes.values() if item.library_ast is not None)]
+#: ``(path, declared version) -> parsed Library`` or ``None`` when the library is missing
+ParsedLibraryLoader = _t.Callable[[str, "str | None"], "Library | None"]
+
+
+def referenced_valueset_urls(
+    library: Library,
+    includes: _t.Mapping[str, LibraryInfo],
+    *,
+    library_loader: ParsedLibraryLoader | None = None,
+) -> set[str]:
+    """URLs of the value sets the workload references.
+
+    A value set is referenced wherever its declaration name is read: a bare
+    identifier (a retrieve's terminology, the right operand of ``in`` / ``~in``
+    / ``=`` / ``~``, the left operand of ``contains`` / ``~contains``), a
+    property over a library alias (``HH."W"``) and the argument of
+    ``ExpandValueSet``. The rule is the name, not the operator, so a form this
+    list does not enumerate is still found. Resolution is by name over the
+    owning library's own declarations; the main library and every included
+    library are walked, the includes of includes through ``library_loader``
+    (a nested include that cannot be loaded is a ``ReplayError``: its value
+    sets cannot be known).
+    """
     urls: set[str] = set()
-    for owner in libraries:
-        valuesets = {vs.name: vs.id for vs in owner.valuesets}
-        for node in _walk(owner):
-            names: list[str] = []
-            cname = type(node).__name__
-            if cname == "Retrieve" and getattr(node, "terminology", None) is not None:
-                names = _terminology_names(node.terminology)
-            elif cname == "BinaryExpression" and getattr(node, "operator", None) in _MEMBERSHIP_OPERATORS:
-                names = _terminology_names(node.right)
-            for name in names:
-                if name in valuesets and valuesets[name]:
-                    urls.add(str(valuesets[name]))
+    for owner, libraries in _referencing_libraries(library, includes, library_loader):
+        for node in iter_nodes(owner):
+            url = _valueset_url(node, owner, libraries)
+            if url is not None:
+                urls.add(url)
     return urls
 
 
-_MEMBERSHIP_OPERATORS = frozenset({"in", "~in", "=", "~", "contains", "~contains"})
+def _referencing_libraries(
+    library: Library, includes: _t.Mapping[str, LibraryInfo], library_loader: ParsedLibraryLoader | None,
+) -> list[tuple[Library, dict[str, Library]]]:
+    """``(library, {local alias: included library})`` for the main library and
+    every library reachable through its includes."""
+    ordered: list[tuple[Library, dict[str, Library]]] = []
+    seen: set[tuple[str, str | None]] = set()
+    pending: list[tuple[Library, dict[str, Library]]] = [
+        (library, {alias: info.library_ast for alias, info in includes.items()
+                   if info.library_ast is not None})
+    ]
+    while pending:
+        owner, libraries = pending.pop(0)
+        key = (str(owner.identifier), owner.version)
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append((owner, libraries))
+        for include in owner.includes:
+            nested = _load_nested_include(owner, include, library_loader)
+            pending.append((nested, _loaded_includes(nested, library_loader)))
+    return ordered
 
 
-def _terminology_names(operand) -> list[str]:
-    if type(operand).__name__ == "Identifier":
-        return [str(operand.name)]
-    return []
+def _loaded_includes(library: Library, library_loader: ParsedLibraryLoader | None) -> dict[str, Library]:
+    """``{local alias: parsed library}`` for a library's own include declarations."""
+    return {str(include.alias): _load_nested_include(library, include, library_loader)
+            for include in library.includes}
 
 
-def _walk(root: Library) -> _t.Iterator[_t.Any]:
-    """Every AST node under ``root``."""
-    yield from iter_nodes(root)
+def _load_nested_include(owner: Library, include: ASTNode, library_loader: ParsedLibraryLoader | None) -> Library:
+    """The parsed library of one include declaration, as the translator loads it
+    (by path, by its short name, then by alias)."""
+    from ..cql.parser.ast_nodes import Library as ParsedLibrary
+
+    path = str(include.path)
+    candidates = list(dict.fromkeys([path, path.rsplit(".", 1)[-1], str(include.alias)]))
+    if library_loader is not None:
+        for candidate in candidates:
+            loaded = library_loader(candidate, include.version)
+            if loaded is not None:
+                if not isinstance(loaded, ParsedLibrary):
+                    raise ReplayError(
+                        f"the library loader returned {type(loaded).__name__} for {candidate!r}; "
+                        "replay needs a parsed Library"
+                    )
+                return loaded
+    raise ReplayError(
+        f"library {str(owner.identifier)!r} includes {path!r} (alias {str(include.alias)!r}), "
+        "which the library loader did not resolve; the value sets it references cannot be known"
+    )
+
+
+def _valueset_url(node: ASTNode, owner: Library, libraries: _t.Mapping[str, Library]) -> str | None:
+    """The URL of the value set ``node`` names in ``owner``, else ``None``.
+
+    A bare identifier names a declaration of its own library; a property whose
+    source is a library alias (``HH."W"``) names a declaration of that library;
+    ``ExpandValueSet`` names what its argument names."""
+    cname = type(node).__name__
+    if cname == "Property" and type(node.source).__name__ == "Identifier":
+        target = libraries.get(str(node.source.name))
+        if target is None:
+            return None
+        return _declared_valueset_url(target, str(node.path))
+    if cname == "FunctionRef" and node.name == "ExpandValueSet" and len(node.arguments) == 1:
+        return _valueset_url(node.arguments[0], owner, libraries)
+    if cname == "Identifier":
+        return _declared_valueset_url(owner, str(node.name))
+    return None
+
+
+def _declared_valueset_url(library: Library, name: str) -> str | None:
+    for valueset in library.valuesets:
+        if valueset.name == name:
+            return str(valueset.id) if valueset.id else None
+    return None
 
 
 @contextmanager
@@ -611,7 +684,7 @@ def _session(
     allow_unloaded_valuesets: bool = False,
 ) -> Iterator[tuple[_Session, _Evaluator | None]]:
     session = _Session(snapshot, source_table=source_table, value_set_paths=value_set_paths,
-                       allow_unloaded_valuesets=allow_unloaded_valuesets)
+                       allow_unloaded_valuesets=allow_unloaded_valuesets, library_loader=library_loader)
     try:
         evaluator = (
             _Evaluator(session.connection, cql_text=cql_text, library_loader=library_loader,
@@ -647,7 +720,7 @@ def run_replay(
     snapshot: Path,
     *,
     cql_text: str,
-    library_loader: ParsedLibraryLoader,
+    library_loader,
     populations: _t.Mapping[str, str | _t.Sequence[str]],
     findings: _t.Sequence[ReplayFinding],
     edits: _t.Mapping[str, _t.Sequence[_t.Mapping[str, _t.Any]]],
