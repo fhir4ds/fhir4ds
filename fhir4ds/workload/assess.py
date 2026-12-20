@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from ..sources.base import quote_identifier, quote_sql_literal
+from .replay import table_exists
 from .contract import (
     Requirement,
     RequirementKind,
@@ -441,14 +442,12 @@ def _patient_column(connection: _t.Any, source_table: str) -> str:
     )
 
 
-def _table_exists(connection: _t.Any, name: str) -> bool:
-    return bool(connection.execute(
-        "SELECT count(*) FROM duckdb_tables() WHERE table_name = ?", [name]
-    ).fetchone()[0])
-
-
 def _valueset_urls(connection: _t.Any, valueset_table: str) -> set[str]:
-    if not _table_exists(connection, valueset_table):
+    """URLs the ValueSet table holds rows for. ``valueset_table`` is the table the
+    caller loaded (a bare name is the connection's own table); it is looked up
+    by that identity only, never discovered under the same name in another
+    catalog. A table that is not there is an empty set: no value set is loaded."""
+    if not table_exists(connection, quote_identifier(valueset_table)):
         return set()
     return {
         row[0]

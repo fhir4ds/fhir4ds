@@ -474,3 +474,157 @@ def test_pr119_r09_output_may_be_the_db_and_the_outputs_are_written_atomically(t
                           "--population", "IP=Population", "--allow-unloaded-valuesets", "--output", str(out)]) == 0
     assert json.loads(out.read_text())["populations"] == ["IP"]
     assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before
+
+
+# --- PR119-R07: the snapshot's own ValueSet table, and only that one ----------
+
+OFFICE_SNAPSHOT_CQL = """library Main version '1.0.0'
+using FHIR version '4.0.1'
+valueset "Office Visit": 'http://x/vs-office'
+valueset "Other": 'http://x/vs-other'
+context Patient
+define "Visits": [Encounter: type in "Office Visit"] E where E.status = 'finished'
+define "Others": [Encounter: type in "Other"]
+define "Population": exists "Visits" and exists "Others"
+"""
+
+
+def _office_snapshot(path: Path, *, valueset_rows: list[tuple[str, str, str]] | None) -> None:
+    """A snapshot whose ``valueset_codes`` is a real table of the file (None: absent)."""
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE resources(id VARCHAR, resourceType VARCHAR, resource JSON, patient_id VARCHAR)")
+        db.executemany("INSERT INTO resources VALUES (?, ?, ?, ?)", [
+            ("p1", "Patient", json.dumps({"resourceType": "Patient", "id": "p1"}), "p1"),
+            ("e1", "Encounter", json.dumps({"resourceType": "Encounter", "id": "e1", "status": "finished",
+                                            "type": [{"coding": [{"system": "http://sn", "code": "ov"}]}]}), "p1"),
+            ("e2", "Encounter", json.dumps({"resourceType": "Encounter", "id": "e2", "status": "finished",
+                                            "type": [{"coding": [{"system": "http://sn", "code": "other"}]}]}), "p1"),
+        ])
+        if valueset_rows is not None:
+            db.execute("CREATE TABLE valueset_codes(valueset_url VARCHAR, system VARCHAR, code VARCHAR, display VARCHAR)")
+            db.executemany("INSERT INTO valueset_codes VALUES (?, ?, ?, NULL)", valueset_rows)
+
+
+def _office_contract(tmp_path: Path) -> Path:
+    main_cql = tmp_path / "Office.cql"
+    main_cql.write_text(OFFICE_SNAPSHOT_CQL)
+    contract_file = tmp_path / "office-contract.json"
+    assert workload_main([
+        "extract", str(main_cql), "--id", "office", "--population", "IP=Population",
+        "--output", str(contract_file),
+    ]) == 0
+    return contract_file
+
+
+def _terminology_rows(assessment: dict, url: str) -> dict:
+    (row,) = [r for r in assessment["requirements"]
+              if (r["requirement"].get("terminology") or {}).get("url") == url]
+    return row
+
+
+def test_pr119_r07_snapshot_resident_terminology_is_read_by_the_cli(tmp_path, capsys):
+    import hashlib
+
+    contract_file = _office_contract(tmp_path)
+    snapshot = tmp_path / "snapshot.duckdb"
+    _office_snapshot(snapshot, valueset_rows=[
+        ("http://x/vs-office", "http://sn", "ov"),
+        ("http://x/vs-other", "http://sn", "other"),
+    ])
+    before = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    out = tmp_path / "assessment.json"
+    assert cli_main.main([
+        "workload", "assess", "--contract", str(contract_file), "--db", str(snapshot), "--output", str(out),
+    ]) == 0, capsys.readouterr().err
+    assessment = json.loads(out.read_text())
+    assert _terminology_rows(assessment, "http://x/vs-office")["matching_records"] == 1
+    assert _terminology_rows(assessment, "http://x/vs-other")["matching_records"] == 1
+    assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before
+
+
+def test_pr119_r07_a_same_named_table_in_another_catalog_is_never_taken(tmp_path, capsys):
+    """The connection's default catalog holds a ``valueset_codes`` with the right
+    code, the snapshot holds none: the snapshot is the only source, so the
+    requirement is ``valueset_not_loaded``."""
+    contract_file = _office_contract(tmp_path)
+    snapshot = tmp_path / "snapshot.duckdb"
+    _office_snapshot(snapshot, valueset_rows=None)
+    out = tmp_path / "assessment.json"
+    assert cli_main.main([
+        "workload", "assess", "--contract", str(contract_file), "--db", str(snapshot), "--output", str(out),
+    ]) == 1
+    assessment = json.loads(out.read_text())
+    row = _terminology_rows(assessment, "http://x/vs-office")
+    assert row["status"] == "unavailable"
+    assert [u["reason"] for u in row["unavailable_inputs"]] == ["valueset_not_loaded"]
+
+
+def test_pr119_r07_explicit_files_overlay_the_snapshot(tmp_path):
+    contract_file = _office_contract(tmp_path)
+    snapshot = tmp_path / "snapshot.duckdb"
+    _office_snapshot(snapshot, valueset_rows=[("http://x/vs-office", "http://sn", "ov")])
+    files = tmp_path / "valuesets"
+    files.mkdir()
+    (files / "other.json").write_text(json.dumps({
+        "resourceType": "ValueSet", "id": "other", "url": "http://x/vs-other",
+        "expansion": {"contains": [{"system": "http://sn", "code": "other"}]},
+    }))
+    out = tmp_path / "assessment.json"
+    assert cli_main.main([
+        "workload", "assess", "--contract", str(contract_file), "--db", str(snapshot),
+        "--valuesets", str(files), "--output", str(out),
+    ]) == 0
+    assessment = json.loads(out.read_text())
+    assert _terminology_rows(assessment, "http://x/vs-office")["matching_records"] == 1  # snapshot
+    assert _terminology_rows(assessment, "http://x/vs-other")["matching_records"] == 1  # file
+
+
+def test_pr119_r07_file_only_and_missing_versus_empty(tmp_path):
+    contract_file = _office_contract(tmp_path)
+    # file-only: the snapshot has no ValueSet table at all
+    snapshot = tmp_path / "snapshot.duckdb"
+    _office_snapshot(snapshot, valueset_rows=None)
+    files = tmp_path / "valuesets"
+    files.mkdir()
+    for url, code in (("http://x/vs-office", "ov"), ("http://x/vs-other", "other")):
+        (files / f"{code}.json").write_text(json.dumps({
+            "resourceType": "ValueSet", "id": code, "url": url,
+            "expansion": {"contains": [{"system": "http://sn", "code": code}]},
+        }))
+    out = tmp_path / "file-only.json"
+    assert cli_main.main([
+        "workload", "assess", "--contract", str(contract_file), "--db", str(snapshot),
+        "--valuesets", str(files), "--output", str(out),
+    ]) == 0
+    assessment = json.loads(out.read_text())
+    assert _terminology_rows(assessment, "http://x/vs-office")["matching_records"] == 1
+    # loaded with an EMPTY expansion: measured zero, never valueset_not_loaded
+    (files / "empty.json").write_text(json.dumps({
+        "resourceType": "ValueSet", "id": "empty", "url": "http://x/vs-empty", "version": "1",
+        "expansion": {"contains": []},
+    }))
+    (tmp_path / "Empty.cql").write_text(OFFICE_SNAPSHOT_CQL.replace(
+        "valueset \"Other\": 'http://x/vs-other'", "valueset \"Other\": 'http://x/vs-empty'"))
+    empty_contract = tmp_path / "empty-contract.json"
+    assert workload_main(["extract", str(tmp_path / "Empty.cql"), "--id", "office", "--output", str(empty_contract)]) == 0
+    out = tmp_path / "empty.json"
+    assert cli_main.main([
+        "workload", "assess", "--contract", str(empty_contract), "--db", str(snapshot),
+        "--valuesets", str(files), "--output", str(out),
+    ]) == 0
+    assessment = json.loads(out.read_text())
+    empty = _terminology_rows(assessment, "http://x/vs-empty")
+    assert empty["status"] == "assessed" and empty["matching_records"] == 0
+
+
+def test_pr119_r07_an_unreadable_snapshot_table_is_a_typed_error(tmp_path, capsys):
+    contract_file = _office_contract(tmp_path)
+    # a snapshot whose source table exists but whose ValueSet table is a VIEW over
+    # nothing would be a binder error today; the helper must name the table instead
+    snapshot = tmp_path / "snapshot.duckdb"
+    _office_snapshot(snapshot, valueset_rows=None)
+    assert cli_main.main([
+        "workload", "assess", "--contract", str(contract_file), "--db", str(snapshot),
+        "--source-table", "no_such_table", "--output", str(tmp_path / "a.json"),
+    ]) == 2
+    assert "no_such_table" in capsys.readouterr().err

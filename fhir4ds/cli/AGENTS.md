@@ -21,7 +21,10 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   `cli/main.py` imports the command module lazily too (`workload`, `bcda`).
 - `fhir4ds workload assess` attaches the snapshot read-only and reads it through
   a view (the reporting CLI's `--rubric` path does the same); it never writes to
-  the caller's database. Exit `1` when the assessment has unavailable inputs
+  the caller's database. Its ValueSet table is read by the fully qualified name
+  `workload_snapshot.main.valueset_codes` through `replay.load_terminology`
+  (snapshot first, `--valuesets` files on top); a missing source table is a
+  typed `ValueError` (exit 2), a missing snapshot ValueSet table is not an error. Exit `1` when the assessment has unavailable inputs
   (the file is still written), `2` for bad input; parse errors reach the user.
 - `--include-dir` resolves an include as `<dir>/<Alias>.cql`; a missing include
   is a warning and a coverage gap, never a silent success.

@@ -307,21 +307,12 @@ class _Session:
             f"CREATE VIEW {quote_sql_identifier(source_table)} AS SELECT id, resourceType, resource, "
             f"{quote_sql_identifier(patient_column)} AS patient_ref FROM {original}"
         )
-        # Value sets the snapshot already carries are copied into the replay
-        # connection (the membership UDFs read its ``valueset_codes`` table);
-        # files given explicitly are loaded on top.
-        loader = FHIRDataLoader(self.connection)
-        # every value set this connection was given, empty expansions included:
-        # a URL outside this set answers unknown in the membership UDFs
-        self.loaded_valuesets: set[str] = set()
-        if self._snapshot_has_table("valueset_codes"):
-            in_snapshot = _valuesets_in_table(self.connection, f"{_SNAPSHOT}.main.valueset_codes")
-            loader.load_valuesets(in_snapshot)
-            self.loaded_valuesets.update(str(item["url"]) for item in in_snapshot)
-        if value_set_paths:
-            from_files = load_valueset_resources(value_set_paths)
-            loader.load_valuesets(from_files, "valueset_codes")
-            self.loaded_valuesets.update(str(item["url"]) for item in from_files)
+        # Value sets the snapshot already carries are read, then files given
+        # explicitly are loaded on top (one rule for replay and for assessment)
+        self.loaded_valuesets = load_terminology(
+            self.connection, snapshot_valueset_table=f"{_SNAPSHOT}.main.valueset_codes",
+            value_set_paths=value_set_paths,
+        )
         self.allow_unloaded_valuesets = allow_unloaded_valuesets
         self._library_loader = library_loader
 
@@ -401,6 +392,52 @@ def _valuesets_in_table(connection, table: str) -> list[dict[str, _t.Any]]:
     ).fetchall():
         grouped.setdefault(url, []).append({"system": system, "code": code, "display": display})
     return [{"url": url, "codes": codes} for url, codes in grouped.items()]
+
+
+def table_exists(connection: _t.Any, table: str) -> bool:
+    """Whether a FULLY QUALIFIED table (``catalog.schema.name``) exists: the name is
+    never searched for in another catalog or schema."""
+    import duckdb
+
+    try:
+        connection.execute(f"SELECT 1 FROM {table} LIMIT 0").fetchone()
+    except (duckdb.CatalogException, duckdb.BinderException):
+        # no such table, or no such catalog/schema in the qualified name
+        return False
+    return True
+
+
+def load_terminology(
+    connection: _t.Any,
+    *,
+    snapshot_valueset_table: str | None,
+    value_set_paths: _t.Sequence[Path] = (),
+    valueset_table: str = "valueset_codes",
+) -> set[str]:
+    """Load every value set this connection can answer membership for into its
+    ``valueset_table`` and return their URLs.
+
+    Sources, in order: (1) the snapshot's own ValueSet table, addressed by its
+    fully qualified name so a same-named table in another catalog is never
+    taken (``None`` or absent: no snapshot terminology); (2) the ValueSet files
+    in ``value_set_paths``, loaded on top of it. Loading is additive, so a URL
+    given by both carries the UNION of the two code sets. A URL that is loaded
+    with an empty expansion is in the result too: its zero is measured, and a
+    URL outside the result answers unknown.
+    """
+    from ..cql.loader import FHIRDataLoader
+
+    loader = FHIRDataLoader(connection)
+    loaded: set[str] = set()
+    if snapshot_valueset_table is not None and table_exists(connection, snapshot_valueset_table):
+        in_snapshot = _valuesets_in_table(connection, snapshot_valueset_table)
+        loader.load_valuesets(in_snapshot, valueset_table)
+        loaded.update(str(item["url"]) for item in in_snapshot)
+    if value_set_paths:
+        from_files = load_valueset_resources(value_set_paths)
+        loader.load_valuesets(from_files, valueset_table)
+        loaded.update(str(item["url"]) for item in from_files)
+    return loaded
 
 
 # ---------------------------------------------------------------------------

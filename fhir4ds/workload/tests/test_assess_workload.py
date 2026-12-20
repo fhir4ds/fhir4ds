@@ -361,3 +361,42 @@ def test_the_extractors_status_follows_the_assessments_evaluability(name: str):
                        and r.element_path == requirement.element_path
                        for r in contract.requirements):
                 assert requirement.status is RequirementStatus.SUPPORTED, name
+
+
+def test_pr119_r07_the_valueset_table_is_looked_up_by_identity_never_discovered(tmp_path):
+    """The fixture connection's own ``valueset_codes`` holds ``http://vs/ov``; a
+    second database with the SAME table name holds the office value set. The
+    bare name is the connection's own table only: the other catalog is never
+    discovered, and the office requirement says ``valueset_not_loaded``."""
+    from fhir4ds.workload.assess import _valueset_urls
+    from fhir4ds.workload.replay import load_terminology, table_exists
+
+    other = tmp_path / "other.duckdb"
+    with duckdb.connect(str(other)) as db:
+        db.execute("CREATE TABLE valueset_codes(valueset_url VARCHAR, system VARCHAR, code VARCHAR, display VARCHAR)")
+        db.execute("INSERT INTO valueset_codes VALUES ('http://x/vs-office', 'http://sn', 'ov', NULL)")
+    with connect([
+        ("e1", "Encounter", {"resourceType": "Encounter", "id": "e1", "status": "finished",
+                             "type": [{"coding": [{"system": "http://sn", "code": "ov"}]}]}, "p1"),
+    ]) as db:
+        db.execute(f"ATTACH '{other}' AS other_db (READ_ONLY)")
+        assert _valueset_urls(db, "valueset_codes") == {"http://vs/ov"}  # own table only
+        assert table_exists(db, '"valueset_codes"') is True
+        assert table_exists(db, 'other_db.main."valueset_codes"') is True
+        assert table_exists(db, 'no_such.main."valueset_codes"') is False
+        (row,) = assess_workload(contract(requirement(
+            RequirementKind.TERMINOLOGY, "Encounter", element_path="type",
+            terminology=TerminologyInfo(TerminologyKind.VALUESET, "Office Visit", "http://x/vs-office", None, None, None, None),
+        )), db).requirements
+        assert row.status.value == "unavailable"
+        assert [u.reason.value for u in row.unavailable_inputs] == ["valueset_not_loaded"]
+
+        # the ONE helper replay uses loads the snapshot table by its qualified identity,
+        # on top of what the connection already has (additive, disjoint URLs here)
+        assert load_terminology(db, snapshot_valueset_table='other_db.main."valueset_codes"') == {
+            "http://x/vs-office"}
+        assert _valueset_urls(db, "valueset_codes") == {"http://vs/ov", "http://x/vs-office"}
+        # a snapshot without the table, and no files: nothing loaded, no error
+        with duckdb.connect() as empty:
+            assert load_terminology(empty, snapshot_valueset_table=None) == set()
+            assert load_terminology(empty, snapshot_valueset_table="no_such.main.valueset_codes") == set()

@@ -413,30 +413,34 @@ def _run_assess(args: argparse.Namespace) -> int:
     import duckdb
 
     import fhir4ds.workload as workload
-    from fhir4ds.cql.loader import FHIRDataLoader
     from fhir4ds.sources.base import quote_identifier as quote_sql_identifier
     from fhir4ds.sources.base import quote_sql_literal
-    from fhir4ds.workload.replay import load_valueset_resources
+    from fhir4ds.workload.replay import load_terminology, table_exists
 
     contract = workload.contract_from_dict(
         json.loads(args.contract.read_text(encoding="utf-8"))
     )
+    connection = duckdb.connect(config={"allow_unsigned_extensions": "true"})
     if args.db is None:
-        connection = duckdb.connect()
+        snapshot_valueset_table = None
     else:
-        connection = duckdb.connect(config={"allow_unsigned_extensions": "true"})
-        snapshot = quote_sql_literal(str(args.db.resolve(strict=True)))
-        connection.execute(f"ATTACH {snapshot} AS workload_snapshot (READ_ONLY)")
+        connection.execute(f"ATTACH {quote_sql_literal(str(args.db.resolve(strict=True)))} AS workload_snapshot (READ_ONLY)")
         table = quote_sql_identifier(args.source_table)
-        connection.execute(
-            f"CREATE VIEW {table} AS SELECT * FROM workload_snapshot.main.{table}"
-        )
+        original = f"workload_snapshot.main.{table}"
+        if not table_exists(connection, original):
+            raise ValueError(
+                f"the snapshot {args.db} has no table {args.source_table!r} in its main schema "
+                "(--source-table names the table of id, resourceType, resource, patient_id|patient_ref)"
+            )
+        connection.execute(f"CREATE VIEW {table} AS SELECT * FROM {original}")
+        snapshot_valueset_table = f"workload_snapshot.main.{quote_sql_identifier(workload.assess.DEFAULT_VALUESET_TABLE)}"
     with connection:
-        loaded: list[str] = []
-        if args.valuesets:
-            resources = load_valueset_resources(args.valuesets)
-            FHIRDataLoader(connection).load_valuesets(resources, workload.assess.DEFAULT_VALUESET_TABLE)
-            loaded = [resource["url"] for resource in resources]
+        # the snapshot's own ValueSet table (by fully qualified identity), then
+        # the explicit files on top: the same rule replay uses
+        loaded = sorted(load_terminology(
+            connection, snapshot_valueset_table=snapshot_valueset_table,
+            value_set_paths=args.valuesets, valueset_table=workload.assess.DEFAULT_VALUESET_TABLE,
+        ))
         baseline = (
             json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline is not None else None
         )

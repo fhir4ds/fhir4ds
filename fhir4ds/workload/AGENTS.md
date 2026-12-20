@@ -99,6 +99,10 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   or the assessment raises `ValueError`. Contract text comes from CQL and is data.
 - Value sets come from the table `FHIRDataLoader.load_valuesets` writes;
   `loaded_valuesets=` names empty-expansion value sets so their zero is measured.
+  The table is addressed by identity (`replay.load_terminology`:
+  snapshot table by its fully qualified name, then explicit files on top,
+  additive; `assess._valueset_urls` quotes the name it is given). Never find a
+  table by bare name in `duckdb_tables()`: that sees every catalog.
   No subquery inside a lambda (DuckDB): value-set membership is an `EXISTS` over
   `list_contains(...)` of the row's codings.
 - Element paths are read with `[*]` at every level (`$.name[*].given[*]`), falling
@@ -120,6 +124,8 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   loader returns a parsed `Library`; `fhir4ds/cql` is read-only here too.
 - `_Session` attaches the file `READ_ONLY` (sha256 checked before and after) and
   replays on an in-memory copy; a patient with no baseline row is `undetermined`.
+  `load_terminology` is the one snapshot-terminology + file-overlay rule; the
+  CLI `assess` uses it too (a same-named table in another catalog is never taken).
 - A referenced value set neither in the snapshot nor given in `value_set_paths`
   answers unknown in the membership UDFs: the baseline raises `ReplayError`
   naming every such URL unless `allow_unloaded_valuesets=True`. "Referenced"
