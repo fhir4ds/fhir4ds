@@ -43,6 +43,10 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
 
 ## Traps
 
+- Write lambdas as `lambda x: ...`, never `x -> ...`: DuckDB 2.0 rejects the arrow
+  (`Binder Error: Deprecated lambda arrow`) and the py3.11 CI leg runs duckdb 2.0.1.
+  Test: `test_assess_scale.py::test_generated_sql_uses_lambda_syntax_only`.
+
 - `FHIRSchemaRegistry` holds resource-level elements only (no datatypes): a path
   that continues inside `Period`, `Coding`, `Reference` ... is a `partial`
   requirement, never a gap; a first segment the registry lacks is `unknown_element`.
