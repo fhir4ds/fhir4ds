@@ -20,6 +20,7 @@ from fhir4ds.cql.translator.profile_registry import (
     ProfileRegistry,
     get_default_profile_registry,
 )
+from fhir4ds.cql.translator.retrieve_config import TERMINOLOGY_PROPERTY_DEFAULTS
 
 from .contract import (
     SCHEMA_VERSION,
@@ -50,12 +51,25 @@ LibraryLoader = _t.Callable[[str, "str | None"], "str | None"]
 
 DEFAULT_MAX_CALL_DEPTH = 8
 
+#: ``Retrieve`` comparators that filter an element by a value set or a code.
+_RETRIEVE_COMPARATORS = frozenset({"in", "~in", "=", "~", "contains", "~contains"})
+
 #: Node classes the conservation check (INV-2) counts.
 COUNTED_CLASSES = ("Retrieve", "BinaryExpression", "MethodInvocation", "FunctionRef")
 
 #: Account entry for a counted node whose every operand is a definition
 #: reference that itself needs no data (e.g. ``Coalesce("CONSTANT", 5)``).
 NO_DATA_DEPENDENCY = "no-data-dependency"
+
+#: CQL 1.5 §8.2/§8.3: in Patient context the age operators are computed
+#: from the patient's birth date, which FHIR holds in ``Patient.birthDate``
+#: (the one FHIR element name the CQL standard itself names).
+_AGE_FUNCTIONS = frozenset({
+    "AgeInYears", "AgeInMonths", "AgeInWeeks", "AgeInDays", "AgeInHours", "AgeInMinutes",
+    "AgeInSeconds", "AgeInYearsAt", "AgeInMonthsAt", "AgeInWeeksAt", "AgeInDaysAt",
+    "AgeInHoursAt", "AgeInMinutesAt", "AgeInSecondsAt",
+})
+_PATIENT_BIRTH_DATE = "birthDate"
 
 #: operators that only combine their operands' values
 _BOOLEAN_OPERATORS = frozenset({"and", "or", "xor", "implies"})
@@ -70,9 +84,16 @@ _TEMPORAL_OPERATORS = frozenset({
 })
 #: first path segment -> predicate kind, for comparison operators.
 _PREDICATE_KIND_BY_ELEMENT = {
-    "status": "status", "class": "category", "type": "category",
-    "category": "category", "intent": "intent",
+    "status": "status", "verificationStatus": "status", "clinicalStatus": "status",
+    "class": "category", "type": "category", "category": "category", "intent": "intent",
+    "dischargeDisposition": "category",
 }
+
+def _predicate_kind(element_path: str) -> str:
+    """``status`` / ``category`` / ``intent`` from the first path segment, else
+    from the last (``hospitalization.dischargeDisposition``), else ``comparison``."""
+    segments = element_path.split(".")
+    return _PREDICATE_KIND_BY_ELEMENT.get(segments[0]) or _PREDICATE_KIND_BY_ELEMENT.get(segments[-1], "comparison")
 _REFERENCE_METHODS = frozenset({"resolve", "references", "getReference"})
 #: CQL 1.5 operators and FHIRPath-named methods the parser delivers as calls.
 #: They are structure to walk through, not user functions to inline.
@@ -157,7 +178,13 @@ class _Binding:
     """What a query alias, a let alias or a function parameter stands for."""
 
     resources: tuple[_Resource, ...]
+    #: the element path the alias was reached through (``X.a.b Y``)
     prefix: tuple[str, ...] = ()
+    #: other paths the alias may stand for (``Coalesce(a.x, a.y) Z``)
+    alternatives: tuple[tuple[str, ...], ...] = ()
+
+    def prefixes(self) -> tuple[tuple[str, ...], ...]:
+        return (self.prefix,) + self.alternatives
 
 
 @dataclass(frozen=True)
@@ -180,7 +207,9 @@ class _WalkContext:
     collector: "list[tuple[str, str]] | None" = None
     #: ``(alias, sink)`` set by a ``with`` / ``without`` clause to receive the
     #: element paths that the condition roots at the primary alias
-    reference_sink: "tuple[str, _t.Callable[[str], None]] | None" = None
+    #: ``(alias, sink)``; ``sink(element_path, is_reference)`` receives the
+    #: element paths that the condition roots at the primary alias
+    reference_sink: "tuple[str, _t.Callable[[str, bool], None]] | None" = None
 
 
 @dataclass
@@ -331,6 +360,7 @@ class _Extractor:
         profile_registry: ProfileRegistry,
         schema_registry: FHIRSchemaRegistry,
         max_call_depth: int,
+        code_paths: "_t.Mapping[str | None, str] | None" = None,
     ) -> None:
         self._source = source
         self._loader = library_loader
@@ -339,10 +369,13 @@ class _Extractor:
         self._canonical = canonical
         self._kind = kind
         self._library_path = library_path
-        self._populations = dict(populations)
+        self._populations = dict(populations)  # label -> definition name(s)
         self._profiles = profile_registry
         self._schema = schema_registry
         self._max_depth = max_call_depth
+        self._code_paths: dict["str | None", str] = dict(
+            code_paths if code_paths is not None else TERMINOLOGY_PROPERTY_DEFAULTS
+        )
         self._main_name = ""
         self._libs: dict[str, _Lib] = {}
         self._definitions: dict[tuple[str, str], CqlNode] = {}
@@ -765,7 +798,8 @@ class _Extractor:
                 for rid in ids:
                     entry = self._requirements.get(rid)
                     if entry is not None and entry.requirement.element_path:
-                        ctx.reference_sink[1](entry.requirement.element_path)
+                        is_reference = entry.requirement.kind is RequirementKind.REFERENCE
+                        ctx.reference_sink[1](entry.requirement.element_path, is_reference)
             return ids, True
         if kind == "unbound":  # a parameter whose argument and declared type say nothing
             return [self._gap(ctx, path, f"property over unbound '{root.name}'",
@@ -774,6 +808,15 @@ class _Extractor:
             return [], False
         if kind == "qualified":
             return self._qualified(ctx, root.name, segments[0], path), False
+        if _class_name(root) != "Identifier":
+            # the root is an expression that still names an element path
+            # (``(convert R.x to days).value``)
+            binding = self._binding_of_source(root, env, ctx)
+            if binding is not None and binding.prefixes() != ((),):
+                ids = self._elements_for(binding, segments, path, env, ctx, None, None)
+                if _class_name(root) in COUNTED_CLASSES:  # e.g. the ``convert`` under the path
+                    self._account(ctx.loc, root_path, ids or [NO_DATA_DEPENDENCY])
+                return ids, True
         # the root is not a resource (a value, a definition, a call result):
         # its own requirements are still collected, the path itself is a gap
         root_ids = self._visit(root, root_path, env, ctx)
@@ -826,27 +869,42 @@ class _Extractor:
         if not binding.resources:
             return [self._gap(ctx, path, "property over a source that is not a resolved resource",
                               GapReason.UNSUPPORTED_EXPRESSION)]
-        full = list(binding.prefix) + list(segments)
-        narrow = None if narrow_type is None or narrow_index is None else (
-            len(binding.prefix) + narrow_index, narrow_type,
-        )
-        for resource in binding.resources:
-            if not resource.resolved:
-                _union(ids, [self._gap(ctx, path, f"retrieve {resource.type_name}",
-                                       GapReason.UNKNOWN_PROFILE)])
-                continue
-            base_type = resource.base_type
-            assert base_type is not None  # guarded by ``resolved``
-            results, unknown = self._schema_paths(base_type, full, narrow)
-            for element in unknown:
-                _union(ids, [self._gap(ctx, path, f"element {element}", GapReason.UNKNOWN_ELEMENT)])
-            for element_path, verified in results:
-                kind = RequirementKind.REFERENCE if segments[-1] == "reference" else RequirementKind.ELEMENT
-                rid = self._requirement(
-                    kind, ctx, path, resource_type=resource.base_type, element_path=element_path,
-                    status=RequirementStatus.SUPPORTED if verified else RequirementStatus.PARTIAL,
-                )
-                ids.append(rid)
+        for full_prefix in binding.prefixes():
+            full = list(full_prefix) + list(segments)
+            narrow = None if narrow_type is None or narrow_index is None else (
+                len(full_prefix) + narrow_index, narrow_type,
+            )
+            for resource in binding.resources:
+                if not resource.resolved:
+                    _union(ids, [self._gap(ctx, path, f"retrieve {resource.type_name}",
+                                            GapReason.UNKNOWN_PROFILE)])
+                    continue
+                base_type = resource.base_type
+                assert base_type is not None  # guarded by ``resolved``
+                results, unknown = self._schema_paths(base_type, full, narrow)
+                for element in unknown:
+                    _union(ids, [self._gap(ctx, path, f"element {element}", GapReason.UNKNOWN_ELEMENT)])
+                for element_path, verified in results:
+                    kind = (RequirementKind.REFERENCE
+                            if segments and segments[-1] == "reference" else RequirementKind.ELEMENT)
+                    rid = self._requirement(
+                        kind, ctx, path, resource_type=resource.base_type, profile=resource.profile,
+                        element_path=element_path,
+                        status=RequirementStatus.SUPPORTED if verified else RequirementStatus.PARTIAL,
+                    )
+                    ids.append(rid)
+        return ids
+
+    def _prefix_elements(
+        self, binding: _Binding, path: str, env: _Env, ctx: _WalkContext,
+    ) -> list[str]:
+        """Element requirements for the path(s) an alias is bound to (``X.type T``,
+        ``Coalesce(a.x, a.y) Z``)."""
+        ids: list[str] = []
+        for prefix in binding.prefixes():
+            _union(ids, self._elements_for(
+                _Binding(binding.resources, ()), list(prefix), path, env, ctx, None, None,
+            ))
         return ids
 
     # binary expressions
@@ -862,8 +920,14 @@ class _Extractor:
             ids, refs = self._collect(node.right, f"{path}.right", env, ctx)
             self._composite(ctx, path, ids, refs)
             return ids
-        if op == "as":
+        if op in ("as", "is"):
+            # ``X is T`` types a choice path exactly as ``X as T`` narrows it
             return self._cast(node, path, env, ctx)
+        if op == "convert":
+            # a unit conversion keeps the operand's data dependency
+            ids = self._visit(node.left, f"{path}.left", env, ctx)
+            self._account(ctx.loc, path, ids or [NO_DATA_DEPENDENCY])
+            return ids
         if op in _LIST_OPERATORS:
             # a combining operator carries no data dependency of its own
             ids = self._descend(node, path, env, ctx)
@@ -872,7 +936,7 @@ class _Extractor:
         return self._comparison(node, path, env, ctx)
 
     def _cast(self, node: CqlNode, path: str, env: _Env, ctx: _WalkContext) -> list[str]:
-        """``<path> as <type>`` narrows a choice path to one concrete type."""
+        """``<path> as <type>`` (or ``is``) narrows a choice path to one concrete type."""
         type_name = (getattr(node.right, "name", None)
                      if _class_name(node.right) == "NamedTypeSpecifier" else None)
         if type_name is not None and _is_chain(node.left):
@@ -890,7 +954,89 @@ class _Extractor:
         self._account(ctx.loc, path, ids)
         return ids
 
+    def _operator_text(self, node: CqlNode, ctx: _WalkContext) -> str:
+        """The operator as authored: ``ends during day of X`` arrives as ``ends``
+        with a ``during`` unary on the right that wraps ``day of X``."""
+        right = node.right
+        text = node.operator
+        if _class_name(right) == "UnaryExpression" and right.operator in _TEMPORAL_OPERATORS:
+            text = f"{text} {right.operator}"
+            right = right.operand
+        if (_class_name(right) == "BinaryExpression" and right.operator == "precision of"
+                and _path_head(right.right, "") is None):
+            precision = (str(right.left.value) if _class_name(right.left) == "Literal"
+                         else self._text(right.left))
+            text = f"{text} {precision} of"
+        return text
+
+    def _age_head(self, expr: CqlNode, path: str, env: _Env, ctx: _WalkContext) -> list[str]:
+        """Element requirements for the birth date an implicit age operator reads."""
+        context = self._libs[ctx.library].library.context
+        if context is None or not context.name or context.name != "Patient":
+            return []
+        binding = self._context_binding(ctx)
+        if not binding.resources:
+            return []
+        return self._elements_for(binding, [_PATIENT_BIRTH_DATE], path, env, ctx, None, None)
+
     def _comparison(self, node: CqlNode, path: str, env: _Env, ctx: _WalkContext) -> list[str]:
+        operator = self._operator_text(node, ctx)
+        if _class_name(node.left) == "FunctionRef" and node.left.name.strip('"') in _AGE_FUNCTIONS:
+            # ``AgeInYearsAt(x) in Interval[..]``: a predicate on the birth date
+            side, other = node.left, node.right
+            side_path, other_path = f"{path}.left", f"{path}.right"
+            side_ids = self._age_head(side, side_path, env, ctx)
+            if side_ids:
+                value = self._value(other, ctx)
+                for rid in list(side_ids):
+                    req = self._requirements[rid].requirement
+                    if req.element_path is None:
+                        continue
+                    side_ids.append(self._requirement(
+                        RequirementKind.PREDICATE, ctx, side_path, resource_type=req.resource_type,
+                        profile=req.profile, element_path=req.element_path,
+                        predicate=PredicateInfo("comparison", operator, value), status=req.status,
+                    ))
+                for i, argument in enumerate(side.arguments):  # e.g. ``date from end of ...``
+                    arg_ids, _refs = self._collect(argument, f"{side_path}.arguments[{i}]", env, ctx)
+                    _union(side_ids, arg_ids)
+                self._account(ctx.loc, side_path, side_ids)
+                _union(side_ids, self._visit(other, other_path, env, ctx))
+                self._account(ctx.loc, path, side_ids)
+                return side_ids
+        for side in ("left", "right"):
+            # an alias bound to an element list (``EncDRC.type T``): a
+            # comparison on it is a predicate on that element
+            expr = getattr(node, side)
+            if _class_name(expr) == "Identifier" and isinstance(env.get(expr.name), _Binding):
+                binding: _Binding = env[expr.name]  # type: ignore[assignment]
+                if binding.prefix:
+                    other = getattr(node, "right" if side == "left" else "left")
+                    other_path = f"{path}." + ("right" if side == "left" else "left")
+                    side_ids = self._prefix_elements(binding, f"{path}.{side}", env, ctx)
+                    elements = [
+                        self._requirements[rid].requirement for rid in side_ids
+                        if rid in self._requirements
+                        and self._requirements[rid].requirement.element_path is not None
+                    ]
+                    value = self._value(other, ctx)
+                    for req in elements:
+                        ids = [
+                            self._requirement(
+                                RequirementKind.PREDICATE, ctx, f"{path}.{side}",
+                                resource_type=req.resource_type, profile=req.profile,
+                                element_path=req.element_path,
+                                predicate=PredicateInfo(_predicate_kind(str(req.element_path)),
+                                                       operator, value),
+                                status=req.status,
+                            )
+                        ]
+                        _union(ids, self._terminology_requirement(
+                            other, req, str(req.element_path), f"{path}.{side}", ctx))
+                        _union(side_ids, ids)
+                    _union(side_ids, self._visit(other, other_path, env, ctx))
+                    self._account(ctx.loc, path, side_ids or [NO_DATA_DEPENDENCY])
+                    return side_ids
         sides = (("left", "right"), ("right", "left"))
         for side, other_side in sides:
             expr = getattr(node, side)
@@ -928,15 +1074,15 @@ class _Extractor:
                     if node.operator in _TEMPORAL_OPERATORS:
                         predicate_kind = "temporal"
                     else:
-                        predicate_kind = _PREDICATE_KIND_BY_ELEMENT.get(first_segment, "comparison")
+                        predicate_kind = _predicate_kind(element_path)
                     partial = (
                         req.status is RequirementStatus.PARTIAL
                         or self._value_is_partial(other, ctx)
                     )
                     ids.append(self._requirement(
                         RequirementKind.PREDICATE, ctx, expr_path, resource_type=req.resource_type,
-                        element_path=element_path,
-                        predicate=PredicateInfo(predicate_kind, node.operator, value),
+                        profile=req.profile, element_path=element_path,
+                        predicate=PredicateInfo(predicate_kind, operator, value),
                         status=RequirementStatus.PARTIAL if partial else RequirementStatus.SUPPORTED,
                     ))
                 _union(ids, self._terminology_requirement(
@@ -959,7 +1105,10 @@ class _Extractor:
         info = self._terminology_info(other, allow_undeclared=False)
         if info is None:
             return []
-        resource = self._resolve_resource(req.resource_type or "", None)
+        resource = _Resource(
+            str(req.resource_type), req.resource_type, req.profile.model if req.profile else None,
+            req.profile,
+        )
         return self._terminology(other, element_path, resource, path, ctx)
 
     def _value_is_partial(self, other: CqlNode, ctx: _WalkContext) -> bool:
@@ -974,7 +1123,7 @@ class _Extractor:
         resource = self._resolve_resource(node.type, node.model)
         if resource.resolved:
             ids.append(self._requirement(RequirementKind.RESOURCE, ctx, path,
-                                         resource_type=resource.base_type))
+                                         resource_type=resource.base_type, profile=resource.profile))
             if resource.profile is not None:
                 ids.append(self._requirement(
                     RequirementKind.PROFILE, ctx, path, resource_type=resource.base_type,
@@ -988,17 +1137,81 @@ class _Extractor:
             ids.append(self._gap(ctx, f"{path}.navigation_path", "related context retrieve",
                                  GapReason.UNSUPPORTED_EXPRESSION))
         if node.terminology is not None:
-            term_ids = self._terminology(node.terminology, node.terminology_property, resource,
-                                         f"{path}.terminology", ctx)
-            for sub, sub_path in _iter_subtree(node.terminology, f"{path}.terminology"):
+            term_path = f"{path}.terminology"
+            term_ids = self._retrieve_filter(
+                node.terminology, node.terminology_property, resource, term_path, ctx,
+            )
+            for sub, sub_path in _iter_subtree(node.terminology, term_path):
                 if _class_name(sub) in COUNTED_CLASSES:
                     self._account(ctx.loc, sub_path, term_ids)
             _union(ids, term_ids)
         for i, extra in enumerate(node.additional_filters):
             filter_path = f"{path}.additional_filters[{i}]"
-            _union(ids, self._terminology(extra.terminology, extra.property, resource,
-                                          f"{filter_path}.terminology", ctx))
+            _union(ids, self._retrieve_filter(
+                extra.terminology, extra.property, resource, f"{filter_path}.terminology", ctx,
+                comparator=extra.comparator,
+            ))
         self._account(ctx.loc, path, ids)
+        return ids
+
+    def _retrieve_filter(
+        self, operand: CqlNode, property_path: "str | None", resource: "_Resource | None",
+        path: str, ctx: _WalkContext, *, comparator: "str | None" = None,
+    ) -> list[str]:
+        """A retrieve's terminology filter: the terminology, the element it
+        filters and the filter as a predicate (plan §5.3 step 3).
+
+        The element is the authored property (``type in <value set>``) or,
+        for the implicit form ``[Condition: "X"]``, the translator's default
+        terminology property for the resource type.
+        """
+        ids = self._terminology(operand, property_path, resource, path, ctx)
+        if resource is None or not resource.resolved:
+            return ids
+        base_type = resource.base_type
+        assert base_type is not None
+        element_path: "str | None" = None
+        operator: "str | None" = None
+        value: "PredicateValue | None" = None
+        if _class_name(operand) == "BinaryExpression" and operand.operator in _RETRIEVE_COMPARATORS:
+            element_path = getattr(operand.left, "name", None)
+            operator = comparator = operand.operator
+            value = self._value(operand.right, ctx)
+        elif _class_name(operand) == "Identifier" and comparator is not None:
+            element_path = property_path
+            operator = comparator
+            value = self._value(operand, ctx)
+        else:
+            # the implicit form: the translator's default code path, filtered
+            # by membership (a value set) or equivalence (a code)
+            element_path = self._code_paths.get(base_type, self._code_paths.get(None))
+            comparator = None
+            if _class_name(operand) == "Identifier":
+                value = self._value(operand, ctx)
+                named = _predicate_kind(str(element_path))
+                if named in ("status", "category", "intent"):
+                    operator = "~" if value.type == "code" else "in"
+        if element_path is None:
+            return ids
+        element_ids = self._prefix_elements(_Binding((resource,), tuple(element_path.split("."))),
+                                             path, {}, ctx)
+        _union(ids, element_ids)
+        for rid in element_ids if operator is not None else ():
+            entry = self._requirements.get(rid)
+            if entry is None or entry.requirement.element_path is None:
+                continue
+            partial = (
+                entry.requirement.status is RequirementStatus.PARTIAL
+                or self._value_is_partial(operand, ctx)
+            )
+            first_segment = entry.requirement.element_path.split(".")[0]
+            ids.append(self._requirement(
+                RequirementKind.PREDICATE, ctx, path, resource_type=base_type,
+                profile=resource.profile,
+                element_path=entry.requirement.element_path,
+                predicate=PredicateInfo(_predicate_kind(first_segment), operator, value),
+                status=RequirementStatus.PARTIAL if partial else RequirementStatus.SUPPORTED,
+            ))
         return ids
 
     def _terminology(
@@ -1020,10 +1233,16 @@ class _Extractor:
         if info is None:  # unreachable: allow_undeclared always answers for an identifier
             raise TypeError(f"no terminology info for {operand.name!r}")
         partial = info.url is None and info.system is None
+        if resource is not None and resource.resolved and element_path is None:
+            # the implicit form: name the element the translator filters by default
+            base_type = resource.base_type
+            assert base_type is not None
+            element_path = self._code_paths.get(base_type, self._code_paths.get(None))
         return [self._requirement(
             RequirementKind.TERMINOLOGY, ctx, path,
             resource_type=resource.base_type if resource is not None and resource.resolved else None,
             terminology=info, element_path=element_path,
+            profile=resource.profile if resource is not None else None,
             status=RequirementStatus.PARTIAL if partial else RequirementStatus.SUPPORTED,
         )]
 
@@ -1070,7 +1289,8 @@ class _Extractor:
             pre, _rooted = self._chain(receiver, source_path, env, ctx, None, None)
         else:
             pre = self._visit(receiver, source_path, env, ctx)
-        pre = _union(pre, self._reference_method_ids(pre, path, ctx))
+        if node.method in _REFERENCE_METHODS:
+            pre = _union(pre, self._reference_method_ids(pre, path, ctx))
         return self._call(node, path, env, ctx, node.arguments, receiver, (None, node.method), pre)
 
     def _reference_method_ids(self, pre: list[str], path: str, ctx: _WalkContext) -> list[str]:
@@ -1082,7 +1302,7 @@ class _Extractor:
                 continue
             req = entry.requirement
             ids.append(self._requirement(
-                RequirementKind.REFERENCE, ctx, path, resource_type=req.resource_type,
+                RequirementKind.REFERENCE, ctx, path, resource_type=req.resource_type, profile=req.profile,
                 element_path=req.element_path, status=req.status,
             ))
         return ids
@@ -1198,6 +1418,7 @@ class _Extractor:
         )
         env2: _Env = {}
         positional = ([receiver] if receiver is not None else []) + list(arguments)
+        sink_alias: "str | None" = ctx.reference_sink[0] if ctx.reference_sink is not None else None
         for param, arg in zip(fn.parameters, positional, strict=False):
             binding: "_Binding | str | None" = self._binding_of_source(arg, env, ctx)
             declared = _declared_types(param.type)
@@ -1208,6 +1429,11 @@ class _Extractor:
                 )
                 binding = _Binding(resources) if resources else _VALUE
             env2[param.name] = binding
+            if (sink_alias is not None and ctx.reference_sink is not None
+                    and _class_name(arg) == "Identifier" and arg.name == sink_alias):
+                # the ``with`` condition passes the primary alias into the
+                # callee: the paths it roots at the parameter are the same paths
+                new_ctx.reference_sink = (param.name, ctx.reference_sink[1])
         return self._visit(fn.expression, "expression", env2, new_ctx)
 
     def _function_library(self, fn: CqlNode, ctx: "_WalkContext | None") -> str:
@@ -1230,25 +1456,37 @@ class _Extractor:
             source_path = f"{path}.source[{i}]" if many else f"{path}.source"
             _union(ids, self._visit(source.expression, f"{source_path}.expression", env, ctx))
             env2[source.alias] = self._binding_of_source(source.expression, env, ctx) or _VALUE
-        for i, let in enumerate(node.let_clauses):
-            _union(ids, self._visit(let.expression, f"{path}.let_clauses[{i}].expression", env2, ctx))
-            env2[let.alias] = self._binding_of_source(let.expression, env2, ctx) or _VALUE
-        for i, rel in enumerate(list(node.relationships) + list(node.with_clauses)):
-            rel_path = (f"{path}.relationships[{i}]" if i < len(node.relationships)
-                        else f"{path}.with_clauses[{i - len(node.relationships)}]")
-            _union(ids, self._with_clause(rel, rel_path, env2, ctx, sources))
-        if node.where is not None:
-            _union(ids, self._visit(node.where.expression, f"{path}.where.expression", env2, ctx))
-        if node.aggregate is not None:
-            if node.aggregate.starting is not None:
-                _union(ids, self._visit(node.aggregate.starting, f"{path}.aggregate.starting", env2, ctx))
-            _union(ids, self._visit(node.aggregate.expression, f"{path}.aggregate.expression", env2, ctx))
-        if node.return_clause is not None:
-            _union(ids, self._visit(node.return_clause.expression, f"{path}.return_clause.expression", env2, ctx))
-        if node.sort is not None:
-            for i, item in enumerate(node.sort.by):
-                if item.expression is not None:
-                    _union(ids, self._visit(item.expression, f"{path}.sort.by[{i}].expression", env2, ctx))
+        saved_sink = ctx.reference_sink
+        if ctx.reference_sink is not None:
+            # a source rooted at the ``with`` sink hands its path on to its
+            # alias: ``task.basedOn T return ... T.reference``
+            for source in sources:
+                if (_is_chain(source.expression)
+                        and getattr(_chain_parts(source.expression, "")[1], "name", None)
+                        == ctx.reference_sink[0]):
+                    ctx.reference_sink = (source.alias, ctx.reference_sink[1])
+        try:
+            for i, let in enumerate(node.let_clauses):
+                    _union(ids, self._visit(let.expression, f"{path}.let_clauses[{i}].expression", env2, ctx))
+                    env2[let.alias] = self._binding_of_source(let.expression, env2, ctx) or _VALUE
+            for i, rel in enumerate(list(node.relationships) + list(node.with_clauses)):
+                rel_path = (f"{path}.relationships[{i}]" if i < len(node.relationships)
+                            else f"{path}.with_clauses[{i - len(node.relationships)}]")
+                _union(ids, self._with_clause(rel, rel_path, env2, ctx, sources))
+            if node.where is not None:
+                _union(ids, self._visit(node.where.expression, f"{path}.where.expression", env2, ctx))
+            if node.aggregate is not None:
+                if node.aggregate.starting is not None:
+                    _union(ids, self._visit(node.aggregate.starting, f"{path}.aggregate.starting", env2, ctx))
+                _union(ids, self._visit(node.aggregate.expression, f"{path}.aggregate.expression", env2, ctx))
+            if node.return_clause is not None:
+                _union(ids, self._visit(node.return_clause.expression, f"{path}.return_clause.expression", env2, ctx))
+            if node.sort is not None:
+                for i, item in enumerate(node.sort.by):
+                    if item.expression is not None:
+                        _union(ids, self._visit(item.expression, f"{path}.sort.by[{i}].expression", env2, ctx))
+        finally:
+            ctx.reference_sink = saved_sink
         return ids
 
     def _with_clause(
@@ -1259,14 +1497,17 @@ class _Extractor:
         ids, _refs = self._collect(clause.expression, f"{path}.expression", env, ctx)
         env3: _Env = dict(env)
         env3[clause.alias] = self._binding_of_source(clause.expression, env, ctx) or _VALUE
-        paths: list[str] = []
+        collected: list[tuple[str, bool]] = []
         saved = ctx.reference_sink
-        ctx.reference_sink = (sources[0].alias, paths.append)
+        ctx.reference_sink = (sources[0].alias, lambda p, r: collected.append((p, r)))
         try:
             condition_ids, _ = self._collect(clause.such_that, f"{path}.such_that", env3, ctx)
         finally:
             ctx.reference_sink = saved
         _union(ids, condition_ids)
+        # the join reads the primary rows' reference elements; when the
+        # condition names none, every element it reads is what it could be
+        paths = [p for p, is_reference in collected if is_reference] or [p for p, _ in collected]
         primary = env3.get(sources[0].alias)
         _union(ids, self._with_reference(primary if isinstance(primary, _Binding) else None, paths, path, ctx))
         return ids
@@ -1315,14 +1556,63 @@ class _Extractor:
         if _is_chain(expr):
             segments, root, _root_path = _chain_parts(expr, "")
             binding, _kind = self._root_binding(root, env, ctx)
+            if binding is None and _class_name(root) != "Identifier":
+                binding = self._binding_of_source(root, env, ctx)  # e.g. ``(convert X to days).value``
             if binding is not None:
-                return _Binding(binding.resources, binding.prefix + tuple(segments))
+                return _Binding(
+                    binding.resources, binding.prefix + tuple(segments),
+                    tuple(p + tuple(segments) for p in binding.alternatives),
+                )
             return None
+        if cname == "UnaryExpression" and expr.operator in ("singleton from", "first", "last",
+                                                             "start of", "end of"):
+            return self._binding_of_source(expr.operand, env, ctx)
+        if cname in ("FirstExpression", "LastExpression", "IndexerExpression"):
+            inner = getattr(expr, "source", None)
+            return self._binding_of_source(inner, env, ctx) if inner is not None else None
+        if cname == "BinaryExpression" and expr.operator in ("convert", "as"):
+            # ``X convert to days`` and ``X as Interval<DateTime>`` keep X's path
+            return self._binding_of_source(expr.left, env, ctx)
+        if cname == "FunctionRef" and expr.name.strip('"') == "Coalesce":
+            return self._coalesce_binding(expr.arguments, env, ctx)
         if cname == "Query" and not isinstance(expr.source, list) and expr.return_clause is None:
             return self._binding_of_source(expr.source.expression, env, ctx)
         if cname == "ExistsExpression":
             return self._binding_of_source(expr.source, env, ctx)
+        if cname == "MethodInvocation" and _class_name(expr.source) != "Identifier":
+            # a method on a source: the rows it returns when the callee declares
+            # no resource return type (the fluent filters of the included
+            # libraries), else what the callee declares
+            declared = _declared_types(getattr(self._callee(expr, env, ctx), "return_type", None))
+            resources = tuple(
+                r for r in (self._resolve_resource(t, None) for t in declared) if r.resolved
+            )
+            if resources:
+                return _Binding(resources)
+            return self._binding_of_source(expr.source, env, ctx)
         return None
+
+    def _callee(self, call: CqlNode, env: _Env, ctx: _WalkContext) -> "CqlNode | None":
+        candidates, status = self._callee_candidates(
+            None, call.method, call.arguments, call.source, env, ctx,
+        )
+        return candidates[0] if status == "resolved" else None
+
+    def _coalesce_binding(
+        self, arguments: list[CqlNode], env: _Env, ctx: _WalkContext,
+    ) -> "_Binding | None":
+        """``Coalesce(a.x, a.y)`` stands for either path of the same resource."""
+        bindings = [b for b in (self._binding_of_source(a, env, ctx) for a in arguments)
+                    if b is not None]
+        if not bindings:
+            return None
+        resources = tuple(r for b in bindings for r in b.resources)
+        prefixes: list[tuple[str, ...]] = []
+        for b in bindings:
+            for p in b.prefixes():
+                if p and p not in prefixes:
+                    prefixes.append(p)
+        return _Binding(resources, prefixes[0] if prefixes else (), tuple(prefixes[1:]))
 
     def _binding_of_definition(self, key: tuple[str, str], ctx: _WalkContext) -> "_Binding | None":
         """A definition that returns the rows of a retrieve binds like that retrieve."""
@@ -1461,9 +1751,9 @@ class _Extractor:
         for from_key, to_key in self._def_refs:
             successors.setdefault(from_key, set()).add(to_key)
         labels: dict[tuple[str, str], set[str]] = {}
-        for label, definition in sorted(self._populations.items()):
-            start: tuple[str, str] = (self._main_name, definition)
-            work: list[tuple[str, str]] = [start]
+        for label, definitions in sorted(self._populations.items()):
+            names = [definitions] if isinstance(definitions, str) else list(definitions)
+            work: list[tuple[str, str]] = [(self._main_name, d) for d in names]
             seen: set[tuple[str, str]] = set()
             while work:
                 key = work.pop()
@@ -1571,6 +1861,7 @@ def extract_workload(
     profile_registry: ProfileRegistry | None = None,
     schema_registry: FHIRSchemaRegistry | None = None,
     max_call_depth: int = DEFAULT_MAX_CALL_DEPTH,
+    code_paths: "_t.Mapping[str | None, str] | None" = None,
 ) -> WorkloadContract:
     """Derive the workload contract of a CQL library from its sources (plan §5.3).
 
@@ -1583,12 +1874,16 @@ def extract_workload(
         workload_id / workload_version / canonical: the workload's identity;
             id and version salt the content-addressed requirement ids.
         kind: ``measure`` or ``library``.
-        populations: optional ``{population label -> definition name}`` from the
-            Measure resource.
+        populations: optional ``{population label -> definition name or names}``
+            from the Measure resource (several supplemental-data entries can
+            share one label).
         library_path: where the main source came from; recorded in ``libraries``.
         profile_registry / schema_registry: injectable; default to the packaged registries.
         max_call_depth: function-call nesting the walk follows before it
             records a ``depth_exceeded`` gap.
+        code_paths: ``resource type -> element`` a retrieve filters when it
+            names no property (``[Condition: "X"]``); ``None`` keys the
+            default. Defaults to the translator's own retrieve configuration.
 
     Returns:
         The deterministic :class:`WorkloadContract`: requirements and gaps
@@ -1622,4 +1917,5 @@ def extract_workload(
         profile_registry=profile_registry if profile_registry is not None else get_default_profile_registry(),
         schema_registry=schema_registry if schema_registry is not None else FHIRSchemaRegistry(),
         max_call_depth=max_call_depth,
+        code_paths=code_paths,
     ).run()

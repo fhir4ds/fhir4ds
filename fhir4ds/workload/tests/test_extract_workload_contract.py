@@ -149,7 +149,13 @@ def test_terminology_requirement_valueset_code_and_additional_filter():
     assert code.terminology.code == "96112"
     assert code.terminology.system == "http://www.ama-assn.org/go/cpt"
     assert code.terminology.display == "developmental test"
-    assert code.element_path is None  # implicit primary code path
+    assert code.element_path == "code"  # the translator's default code path for Procedure
+    # a retrieve filter is also an element read and a predicate on that element
+    filters = {(p.element_path, p.predicate.operator, p.predicate.value.text) for p in by_kind(c, "predicate")}
+    assert ("type", "in", '"Office Visit"') in filters
+    assert ("class", "in", '"Versioned"') in filters
+    assert [p for p in by_kind(c, "predicate") if p.resource_type == "Procedure"] == []  # implicit form
+    assert paths_of(c, "element", "Encounter") == ["class", "type"]
 
 
 def test_undeclared_terminology_identifier_is_partial_with_null_url():
@@ -219,9 +225,9 @@ def test_predicate_kinds_follow_the_element_and_the_operator():
     assert (status.value.type, status.value.text) == ("list", "{'active', 'completed'}")
     assert intent.kind == "intent" and (intent.value.type, intent.value.text) == ("string", "'order'")
     assert priority.kind == "comparison"
-    assert authored.kind == "temporal" and authored.operator == "during"
+    assert authored.kind == "temporal" and authored.operator == "during day of"
     assert (authored.value.type, authored.value.text) == ("parameter", 'day of "Measurement Period"')
-    assert set(preds) == {"in", "=", "during"}
+    assert set(preds) == {"in", "=", "during day of"}
 
 
 def test_predicate_on_a_code_path_against_a_value_set_also_requires_the_terminology():
@@ -243,6 +249,16 @@ def test_reference_requirements_from_resolve_references_reference_and_with():
     assert ("Condition", "evidence.detail") in got      # resolve()
     assert ("Encounter", "subject") in got              # references() and the with clause
     assert all(r.predicate is None for r in refs)
+
+
+def test_only_reference_methods_turn_their_receiver_path_into_a_reference():
+    c = extract(
+        'define "A": [Procedure] P where P.code.zzz() is not null\n'
+        'define "B": [Procedure] Q where Q.basedOn.references(Patient) is not null'
+    )
+    refs = [(r.element_path, r.source.statement) for r in by_kind(c, "reference")]
+    assert refs == [("basedOn", "B")]
+    assert [r.element_path for r in by_kind(c, "element") if r.source.statement == "A"] == ["code"]
 
 
 def test_context_requirement_is_emitted_once():
@@ -491,7 +507,8 @@ def test_contract_serialises_with_schema_version_and_plain_types():
 def test_inv1_extractor_source_has_no_duckdb_and_no_connection():
     src = (PKG_DIR / "extract.py").read_text()
     assert not re.search(r"\bimport duckdb\b|\bfrom duckdb\b|\.connect\(|\.execute\(", src)
-    # and it imports nothing from the translator's SQL layer: only the two registries
+    # and it imports nothing from the translator's SQL layer: the two registries and the
+    # translator's retrieve default paths (read-only configuration)
     tree = ast.parse(src)
     imported = set()
     for node in ast.walk(tree):
@@ -502,6 +519,7 @@ def test_inv1_extractor_source_has_no_duckdb_and_no_connection():
     allowed = {
         "fhir4ds.cql.parser", "fhir4ds.cql.parser.ast_nodes",
         "fhir4ds.cql.translator.profile_registry", "fhir4ds.cql.translator.fhir_schema",
+        "fhir4ds.cql.translator.retrieve_config",
         ".contract",
     }
     assert {m for m in imported if m.startswith("fhir4ds")} <= allowed
@@ -518,6 +536,8 @@ def test_inv10_no_fhir_knowledge_literals_in_logic():
     for name in ("ConditionEncounterDiagnosis", "USCore.Procedure", "us-core-procedure",
                  "qicore-condition", "Office Visit"):
         assert name not in src
+    # the one FHIR element name the CQL standard itself names (age operators)
+    assert src.count('"birthDate"') == 1 and "_PATIENT_BIRTH_DATE" in src
 
 
 # ---------------------------------------------------------------------------
@@ -559,3 +579,130 @@ def test_chain_over_a_cast_narrows_the_choice_and_keeps_the_tail():
     kinds = {(p.element_path, p.predicate.kind) for p in by_kind(c, "predicate")}
     assert ("valueQuantity.value", "comparison") in kinds
     assert ("performedDateTime", "temporal") in kinds
+
+
+# ---------------------------------------------------------------------------
+# Defects found by comparing with the independent expected requirements (M2)
+# ---------------------------------------------------------------------------
+STATUS_LIB = """library Status version '1.0.0'
+using QICore
+context Patient
+define fluent function isPerformed(Proc List<Procedure>):
+  Proc P where P.status in {'completed', 'in-progress'}
+"""
+
+
+def test_profiled_retrieve_carries_its_profile_on_every_requirement_it_reaches():
+    c = extract(
+        'define "A": [ConditionEncounterDiagnosis: "Office Visit"] C\n'
+        '        where C.status = \'confirmed\' and C.bodySite ~ "C96112"'
+    )
+    kinds = {(r.kind.value, r.element_path): r.profile for r in c.requirements if r.kind.value != "context"}
+    assert all(p is not None and p.name == "ConditionEncounterDiagnosis" for p in kinds.values())
+    assert {k[0] for k in kinds} == {"resource", "profile", "terminology", "element", "predicate"}
+
+
+def test_retrieve_filter_on_a_named_property_is_element_predicate_and_terminology():
+    c = extract('define "A": [Encounter: type in "Office Visit"] E')
+    assert paths_of(c, "element", "Encounter") == ["type"]
+    (p,) = by_kind(c, "predicate")
+    assert (p.element_path, p.predicate.kind, p.predicate.operator) == ("type", "category", "in")
+    (t,) = by_kind(c, "terminology")
+    assert t.element_path == "type" and t.terminology.id == "Office Visit"
+
+
+def test_implicit_retrieve_filter_names_the_translator_default_code_path():
+    c = extract('define "A": [MedicationRequest: "Office Visit"] M\ndefine "B": [Encounter: "Office Visit"] E')
+    assert paths_of(c, "element", "MedicationRequest") == ["medicationCodeableConcept"]
+    assert paths_of(c, "element", "Encounter") == ["type"]
+    assert sorted(t.element_path for t in by_kind(c, "terminology")) == ["medicationCodeableConcept", "type"]
+    # the implicit form names no operator; the encounter type is a category predicate
+    assert [(p.element_path, p.predicate.operator) for p in by_kind(c, "predicate")] == [("type", "in")]
+    custom = extract_workload(HEADER + 'define "A": [Encounter: "Office Visit"] E', None,
+                              workload_id="w", code_paths={None: "class"})
+    assert [r.element_path for r in custom.requirements if r.kind.value == "element"] == ["class"]
+
+
+def test_temporal_operator_text_keeps_the_qualifier():
+    c = extract(
+        'define "A": [Task] T where T.executionPeriod ends during day of "Measurement Period"\n'
+        '        and T.executionPeriod ends after T.authoredOn\n'
+        'define "B": [Encounter] E where E.period.toInterval() during day of "Measurement Period"\n'
+        '        and E.period starts on or before end of "Measurement Period"'
+    )
+    ops = sorted(p.predicate.operator for p in by_kind(c, "predicate"))
+    assert ops == ["during day of", "ends after", "ends during day of", "starts on or before"]
+
+
+def test_comparison_on_an_alias_bound_to_an_element_list_is_a_predicate_on_that_element():
+    c = extract('define "A": exists ([Encounter] E where exists (E.type T where T ~ "C96112"))')
+    assert paths_of(c, "element", "Encounter") == ["type"]
+    (p,) = by_kind(c, "predicate")
+    assert (p.element_path, p.predicate.operator, p.predicate.value.text) == ("type", "~", '"C96112"')
+    assert [t.terminology.code for t in by_kind(c, "terminology")] == ["96112"]
+
+
+def test_with_clause_names_the_reference_path_the_join_reads():
+    c = extract(
+        'define "A": exists ([Task] C with [ServiceRequest] R such that R.id in "FirstId"(C))',
+        {"Common": COMMON},
+    )
+    refs = {(r.element_path, r.status.value, d.via) for r in by_kind(c, "reference") for d in r.dependency}
+    assert ("basedOn.reference", "partial", ("FirstId",)) in refs
+    assert all(path == "basedOn.reference" for path, _s, via in refs if via == ())
+    assert gaps(c, "unsupported_expression") == []
+
+
+def test_let_aliases_bound_to_element_paths_keep_the_path():
+    c = extract(
+        'define "A": [MedicationRequest] R\n'
+        '        let d: singleton from R.dosageInstruction, t: d.timing,\n'
+        '            f: Coalesce(t.repeat.frequencyMax, t.repeat.frequency), b: t.repeat.bounds\n'
+        '        where f > 3 and b is not null and (convert R.dispenseRequest.expectedSupplyDuration'
+        " to days).value > 10"
+    )
+    paths = paths_of(c, "element", "MedicationRequest")
+    assert "dosageInstruction.timing.repeat.frequency" in paths
+    assert "dosageInstruction.timing.repeat.frequencyMax" in paths
+    assert "dosageInstruction.timing.repeat.bounds" in paths
+    assert "dispenseRequest.expectedSupplyDuration.value" in paths
+    assert paths_of(c, "predicate", "MedicationRequest") == [
+        "dispenseRequest.expectedSupplyDuration.value",
+        "dosageInstruction.timing.repeat.frequency", "dosageInstruction.timing.repeat.frequencyMax",
+    ]
+    assert gaps(c, "unsupported_expression") == []
+
+
+def test_is_types_a_choice_path_like_as_and_adds_no_predicate():
+    c = extract('define "A": [Observation] O where O.effective is FHIR.dateTime')
+    assert paths_of(c, "element", "Observation") == ["effectiveDateTime"]
+    assert by_kind(c, "predicate") == []
+
+
+def test_age_operators_read_the_patient_birth_date():
+    c = extract('define "A": AgeInYearsAt(date from end of "Measurement Period") in Interval[42, 74]')
+    assert paths_of(c, "element", "Patient") == ["birthDate"]
+    (p,) = by_kind(c, "predicate")
+    assert (p.element_path, p.predicate.kind, p.predicate.operator) == ("birthDate", "comparison", "in")
+    assert gaps(c, "unsupported_expression") == []
+
+
+def test_population_label_may_name_several_definitions():
+    c = extract(
+        'define "A": [Coverage] C\ndefine "B": [Task] T',
+        kind="measure", populations={"sde": ["A", "B"], "numerator": "A"},
+    )
+    coverage = [r for r in by_kind(c, "resource") if r.resource_type == "Coverage"][0]
+    assert sorted(d.population for d in coverage.dependency) == ["numerator", "sde"]
+    task = [r for r in by_kind(c, "resource") if r.resource_type == "Task"][0]
+    assert sorted(d.population for d in task.dependency) == ["sde"]
+
+
+def test_a_method_on_a_source_keeps_the_sources_resource_binding():
+    c = extract(
+        'define "A": exists ( ([Procedure: "C96112"]).isPerformed() P where P.performed during day of "Measurement Period")',
+        {"Status": STATUS_LIB},
+    )
+    assert "performedDateTime" in paths_of(c, "element", "Procedure")
+    assert any(p.predicate.kind == "temporal" and p.predicate.operator == "during day of"
+               for p in by_kind(c, "predicate"))

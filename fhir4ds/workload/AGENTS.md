@@ -14,7 +14,9 @@ Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
 
 - `extract.py` imports no DuckDB, opens no connection, does no I/O of its own: it
   takes the source and a `library_loader(alias, version) -> text` and imports only
-  the parser, `ProfileRegistry` and `FHIRSchemaRegistry`.
+  the parser, `ProfileRegistry`, `FHIRSchemaRegistry` and the translator's
+  `TERMINOLOGY_PROPERTY_DEFAULTS` (read-only configuration, the element an
+  implicit retrieve filter `[T: "VS"]` reads; injectable as `code_paths`).
 - `fhir4ds/cql` is read-only here (INV-6).
 - Conservation (INV-2): every `Retrieve`, `BinaryExpression`, `MethodInvocation`
   and `FunctionRef` in a reachable definition maps to a requirement, a gap or the
@@ -41,6 +43,26 @@ Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
   (QI-Core model extensions such as `Patient.race` land here).
 - A trailing `.value` on a lower-case (primitive) type is dropped; on a complex
   type (`valueQuantity.value`) it is kept (the FHIR naming rule, not a table).
+- A retrieve's filter is three requirements: the terminology, the element it
+  filters (`type in "VS"`, or the default code path) and a predicate on it; a
+  profiled retrieve puts its profile on every requirement it reaches (resource,
+  terminology, element, predicate).
+- `X is T` types a choice path exactly as `X as T`; neither adds a predicate.
+- The operator text is what the CQL says: `during day of X` and `ends during day
+  of X` arrive as `during` plus `precision of` / a `during` unary on the right.
+- An alias bound to an element path (`X.type T`, `let d: singleton from R.a`,
+  `Coalesce(a.x, a.y) Z`, `convert X to days`, `X as Interval<T>`) keeps that
+  path: a chain or a comparison on it is an element / predicate on the full path.
+- A `with` clause names the reference element the join reads: the paths the
+  condition roots at the primary alias, following the alias into an inlined
+  callee's parameter and into a query alias; reference-kind paths win.
+- Only `resolve` / `references` / `getReference` turn their receiver into a
+  `reference` requirement.
+- In Patient context the age operators (`AgeInYearsAt` ...) read the context
+  resource's birth date; it is the one FHIR element name in the logic
+  (`_PATIENT_BIRTH_DATE`, CQL 1.5 §8.2).
+- `populations` maps a label to one definition name or several (supplemental
+  data entries share one label).
 - A method call's receiver is the callee's first positional argument, fluent or
   not; `Alias."fn"(x)` is a library-qualified call, not a receiver (FHIR4-56).
 - A parameter whose argument cannot be followed is bound from its declared type
@@ -56,6 +78,20 @@ Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
   identity, not by name.
 - Importing the registries pulls `fhir4ds.cql.translator` (and DuckDB) into
   `sys.modules` transitively; the extractor itself never touches it.
+
+## Comparing with expected requirements
+
+- `compare.py` (pure, no pytest): `compare_requirements(contract, expected_file)`
+  matches by kind, resource type, profile, terminology (a predicate's terminology
+  and value are informational), element path (`value[x]` and a raw choice name
+  match every concrete spelling; one path may extend the other) and, for
+  predicates, (kind, path, operator) with `day of` folded into the operator.
+  A dependency is justified by ANY expected item naming the same thing: the
+  contract merges one requirement's dependencies over every path that reaches it.
+- Contract `context` requirements are outside the expected format
+  (`outside_format`); requirements no population reaches are `unreached`, not
+  misleading (the expected files list only what the populations use).
+- A pseudo-path (`prevalenceInterval()`) is never matched.
 
 ## Tests
 
