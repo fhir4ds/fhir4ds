@@ -42,6 +42,10 @@ ASSESSMENT_SCHEMA_VERSION = "1"
 DEFAULT_VALUESET_TABLE = "valueset_codes"
 #: alias of the snapshot rows inside the grouped query
 _ROWS = '"fhir4ds_workload_rows"'
+#: the resource column of the snapshot row, inside an extraction
+_RESOURCE = f'{_ROWS}.{quote_identifier("resource")}'
+#: alias of the per-row subquery (one column per condition) the grouped counts read
+_AGG = '"fhir4ds_workload_conditions"'
 
 
 class AssessmentStatus(str, Enum):
@@ -279,7 +283,7 @@ def _numeric_compare(element: str, literal: str, operator: str) -> str:
 
 
 def _predicate_expr(
-    resource_expr: str, element_path: str, predicate: _t.Any, terms: _t.Mapping[str, _t.Any],
+    columns: _Columns, element_path: str, predicate: _t.Any, terms: _t.Mapping[str, _t.Any],
     vs_table: str, urls: set[str],
 ) -> str | InputReason | None:
     """The condition a record satisfies this predicate alone; ``None`` when the
@@ -297,7 +301,7 @@ def _predicate_expr(
         term = terms.get(value.text.strip('"'))
         if term is None or term.kind.value != value.type:
             return None
-        codings = _codings_expr(resource_expr, element_path)
+        codings = columns.of(_codings_expr(_RESOURCE, element_path))
         if term.kind is TerminologyKind.VALUESET:
             if not term.url:
                 return InputReason.VALUESET_WITHOUT_URL
@@ -341,7 +345,7 @@ def _predicate_expr(
             test = _numeric_compare(element, literal, operator)
     else:
         return None
-    elements = _elements_expr(resource_expr, element_path)
+    elements = columns.of(_elements_expr(_RESOURCE, element_path))
     return f"len(list_filter({elements}, element -> COALESCE({test}, FALSE))) > 0"
 
 
@@ -397,36 +401,76 @@ def _reference_test(table: str, resource_expr: str, element_path: str) -> str:
     )
 
 
+class _Columns:
+    """Names each distinct extraction from the resource once.
+
+    The grouped query materializes one row per record of the type with one
+    column per extraction (``_Columns.of``); the conditions read those columns,
+    so an extraction costs one pass over the document, whatever the number of
+    conditions and value-set codes that read it.
+    """
+
+    def __init__(self) -> None:
+        self._names: dict[str, str] = {}
+        self.expressions: list[str] = []
+
+    def of(self, expression: str) -> str:
+        name = self._names.get(expression)
+        if name is None:
+            name = f"{_ROWS}.{quote_identifier(f'x_{len(self.expressions)}')}"
+            self._names[expression] = name
+            self.expressions.append(expression)
+        return name
+
+
 def build_grouped_query(
     source_table: str, patient_column: str, resource_type: str, conditions: _t.Sequence[str],
+    extractions: _t.Sequence[str] = (),
 ) -> str:
     """The one grouped query for a resource type (plan §5.4).
 
-    ``conditions`` are boolean SQL fragments over the resource; each gets a
-    matching-record count and a distinct-patient count in a single pass. The
-    table, the patient column and every literal are quoted (INV-5).
+    ``extractions`` are JSON read from the resource: each becomes one column
+    of a materialized row set, evaluated once per record. ``conditions`` are
+    boolean SQL fragments over those columns; each is evaluated once per record
+    inside the row subquery, and the three grouped counts over it (records,
+    distinct patients, the patients) read that column. A condition's extraction
+    is therefore never repeated per count nor per value-set code of a
+    membership test. The table, the patient column and every literal are quoted
+    (INV-5).
     """
     table = quote_identifier(source_table)
-    patient = f"{_ROWS}.{quote_identifier(patient_column)}"
+    patient = f"{_AGG}.{quote_identifier(patient_column)}"
+    row = _RESOURCE
+    extracted = ",\n  ".join(
+        f"{expression} AS {quote_identifier(f'x_{index}')}"
+        for index, expression in enumerate(extractions)
+    )
+    cte = (
+        f"WITH {_ROWS} AS MATERIALIZED (\n  SELECT {row}"
+        + (",\n  " + extracted if extracted else "")
+        + f",\n  {_ROWS}.0"  # placeholder, replaced below
+    )
+    cte = (
+        f"WITH {_ROWS} AS MATERIALIZED (\n  SELECT {row}"
+        + (",\n  " + extracted if extracted else "")
+        + f",\n  {quote_identifier(patient_column)} AS {quote_identifier('patient')}\n"
+        f"  FROM {table} AS {_ROWS} WHERE {_ROWS}.{quote_identifier('resourceType')} = "
+        f"{quote_sql_literal(resource_type)}\n)"
+    )
+    patient = f"{_AGG}.{quote_identifier('patient')}"
+    row_columns = [f"{_ROWS}.{quote_identifier('patient')}"]
     columns = ["count(*) AS total", f"count(DISTINCT {patient}) AS total_patients"]
     for index, condition in enumerate(conditions):
-        columns.append(f"count(*) FILTER (WHERE {condition}) AS m_{index}")
-        columns.append(
-            f"count(DISTINCT CASE WHEN {condition} THEN {patient} END) AS p_{index}"
-        )
+        row_columns.append(f"({condition}) AS c_{index}")
+        columns.append(f"count(*) FILTER (WHERE c_{index}) AS m_{index}")
+        columns.append(f"count(DISTINCT CASE WHEN c_{index} THEN {patient} END) AS p_{index}")
         # which patients: what the report's relevance projection reads
         columns.append(
-            f"COALESCE(list(DISTINCT CASE WHEN {condition} THEN {patient} END) "
-            f"FILTER (WHERE {condition}), []) AS l_{index}"
+            f"COALESCE(list(DISTINCT CASE WHEN c_{index} THEN {patient} END) "
+            f"FILTER (WHERE c_{index}), []) AS l_{index}"
         )
-    # the rows are aliased: a fragment's subqueries (reference resolution,
-    # value sets) carry their own FROM, and an unqualified column would
-    # resolve to the innermost scope
-    return (
-        "SELECT " + ",\n  ".join(columns) + "\n"
-        f"FROM {table} AS {_ROWS} WHERE {_ROWS}.{quote_identifier('resourceType')} = "
-        f"{quote_sql_literal(resource_type)}"
-    )
+    rows = f"SELECT {', '.join(row_columns)} FROM {_ROWS}"
+    return cte + "\n" + "SELECT " + ",\n  ".join(columns) + f"\nFROM ({rows}) AS {_AGG}"
 
 
 def _patient_column(connection: _t.Any, source_table: str) -> str:
@@ -478,7 +522,7 @@ def _plan(
     terms: _t.Mapping[str, _t.Any],
     table: str,
     vs_table: str,
-    resource_expr: str,
+    columns: _Columns,
 ) -> _Planned | RequirementAssessment:
     """Decide what answers a requirement; build its SQL condition when it has one."""
     def unavailable(reason: InputReason, detail: str = "") -> RequirementAssessment:
@@ -510,7 +554,7 @@ def _plan(
             requirement.id, kind.value, resource_type, AssessmentStatus.ASSESSED,
             matching_records=None, distinct_patients=None,
             informational=not profile.meta_profile_filter, **base)
-        return _Planned(assessment, _profile_expr(resource_expr, profile.url))
+        return _Planned(assessment, columns.of(_profile_expr(_RESOURCE, profile.url)))
     if kind is RequirementKind.TERMINOLOGY:
         terminology = requirement.terminology
         if terminology is None:
@@ -527,7 +571,7 @@ def _plan(
             test = None
         elif terminology.kind is TerminologyKind.CODE:
             test = _coding_test(terminology)
-        codings = _codings_expr(resource_expr, element_path)
+        codings = columns.of(_codings_expr(_RESOURCE, element_path))
         if test is None:
             condition = _valueset_test(vs_table, str(terminology.url), codings)
         else:
@@ -541,12 +585,12 @@ def _plan(
         return _Planned(RequirementAssessment(
             requirement.id, kind.value, resource_type, AssessmentStatus.ASSESSED,
             matching_records=None, distinct_patients=None, **base),
-            _populated_expr(resource_expr, element_path))
+            columns.of(_populated_expr(_RESOURCE, element_path)))
     if kind is RequirementKind.PREDICATE:
         if not element_path or requirement.predicate is None:
             return unavailable(InputReason.NO_ELEMENT_PATH, "predicate element")
         outcome = _predicate_expr(
-            resource_expr, element_path, requirement.predicate, terms, vs_table, urls)
+            columns, element_path, requirement.predicate, terms, vs_table, urls)
         if outcome is None:
             return unavailable(
                 InputReason.PREDICATE_NOT_EVALUABLE,
@@ -564,8 +608,8 @@ def _plan(
         return _Planned(RequirementAssessment(
             requirement.id, kind.value, resource_type, AssessmentStatus.ASSESSED,
             matching_records=None, distinct_patients=None, **base),
-            _populated_expr(resource_expr, element_path),
-            _reference_test(table, resource_expr, element_path))
+            columns.of(_populated_expr(_RESOURCE, element_path)),
+            _reference_test(table, _RESOURCE, element_path))
     return RequirementAssessment(
         requirement.id, kind.value, resource_type, AssessmentStatus.NOT_APPLICABLE,
         None, (UnavailableInput(InputReason.CONTEXT_NOT_ASSESSED, kind.value),),
@@ -600,7 +644,6 @@ def assess_workload(
 
     vs_table = quote_identifier(valueset_table)
     patient_column = _patient_column(connection, source_table)
-    resource_expr = f"{_ROWS}.{quote_identifier('resource')}"
     urls = _valueset_urls(connection, valueset_table) | set(loaded_valuesets)
     terms = {
         requirement.terminology.id: requirement.terminology
@@ -608,16 +651,21 @@ def assess_workload(
         if requirement.terminology is not None
     }
     results: dict[str, RequirementAssessment] = {}
-    planned: dict[str, list[_Planned]] = {}
+    planned: dict[str, tuple[_Columns, list[_Planned]]] = {}
+    columns_of = {
+        resource_type: _Columns()
+        for resource_type in sorted({str(r.resource_type) for r in contract.requirements})
+    }
     for requirement in contract.requirements:
-        outcome = _plan(requirement, urls, terms, source_table, vs_table, resource_expr)
+        outcome = _plan(
+            requirement, urls, terms, source_table, vs_table, columns_of[str(requirement.resource_type)])
         if isinstance(outcome, _Planned):
             results[requirement.id] = outcome.assessment
-            planned.setdefault(str(requirement.resource_type), []).append(outcome)
+            planned.setdefault(str(requirement.resource_type), (columns_of[str(requirement.resource_type)], []))[1].append(outcome)
         else:
             results[requirement.id] = outcome
     for resource_type in sorted(planned):
-        entries = planned[resource_type]
+        columns, entries = planned[resource_type]
         conditions: list[str] = []
         owners: list[tuple[_Planned, bool]] = []
         for entry in entries:
@@ -626,7 +674,8 @@ def assess_workload(
             if entry.resolved_condition is not None:
                 conditions.append(entry.resolved_condition)
                 owners.append((entry, True))
-        sql = build_grouped_query(source_table, patient_column, resource_type, conditions)
+        sql = build_grouped_query(
+            source_table, patient_column, resource_type, conditions, columns.expressions)
         row = connection.execute(sql).fetchone()
         total = int(row[0])
         for entry in entries:

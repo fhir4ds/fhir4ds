@@ -245,7 +245,8 @@ def test_one_grouped_query_per_resource_type_and_determinism():
     first = assess_workload(contract(*reqs), Spy(db))
     grouped = [sql for sql in seen if "count(*) FILTER" in sql]
     assert len(grouped) == 3
-    assert sum("WHERE \"fhir4ds_workload_rows\".\"resourceType\" = 'Encounter'" in sql for sql in grouped) == 1
+    assert sum("FROM \"resources\" AS \"fhir4ds_workload_rows\" WHERE \"fhir4ds_workload_rows\".\"resourceType\" = 'Encounter'"
+               in sql for sql in grouped) == 1
     encounters = next(sql for sql in grouped if "\"resourceType\" = 'Encounter'" in sql)
     assert encounters.count("count(*) FILTER") == 2  # resource + status element
     second = assess_workload(contract(*reversed(reqs)), db)
