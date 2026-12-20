@@ -116,6 +116,6 @@ professional/institutional/pharmacy profiles through `claim_type_codings` and
 ## Learn more
 
 - Package docs: `fhir4ds/claims/README.md`
-- For claims that are *already* FHIR, see the [CMS BCDA connector](/docs/integrations/cms-bcda)
+- For claims that are *already* FHIR, see the [CMS BCDA connector](/docs/integrations/cms-bcda/)
   — both land through the same loader, so clinical and claims data can be
   analyzed together.
