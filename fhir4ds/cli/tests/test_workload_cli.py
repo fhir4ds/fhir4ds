@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import duckdb
+import pytest
 
 import fhir4ds.cli.main as cli_main
 from fhir4ds.cli.workload import main as workload_main
@@ -207,6 +208,15 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys):
     assert cli_main.main(["workload", "baseline", str(main_cql), "--db", str(snapshot),
                          "--population", "IP", "--output", str(tmp_path / "b2.json")]) == 2
     assert "LABEL=DEFINITION" in capsys.readouterr().err
+    # a referenced value set nobody loaded is unknown membership: exit 2, the URL named
+    unloaded = ["workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
+                "--population", "IP=Population", "--output", str(tmp_path / "b3.json")]
+    assert cli_main.main(unloaded) == 2
+    assert "http://x/vs-office" in capsys.readouterr().err
+    assert not (tmp_path / "b3.json").exists()
+    assert cli_main.main([*unloaded, "--allow-unloaded-valuesets"]) == 0
+    accepted = json.loads((tmp_path / "b3.json").read_text())
+    assert set(accepted["flags"]) == {"p1", "p2"}  # accepted, so the baseline is written
 
     # the assessment carries the baseline; the report says who is in the population
     contract_file = tmp_path / "contract.json"
@@ -267,6 +277,9 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys):
     (after,) = json.loads((output / "findings.json").read_text())["findings"]
     assert after["finding_id"] == finding["finding_id"]  # INV-4: the identity does not move
     assert json.loads(after["measure_impact"]) == result[finding["finding_id"]]
+    # --workload-id naming no finding's workload is a typo, not "not potentially relevant"
+    assert cli_main.main([*replay, "--workload-id", "no-such-workload"]) == 2
+    assert "no-such-workload" in capsys.readouterr().err
 
     edits.write_text(json.dumps([{"finding_id": finding["finding_id"], "ops": [
         {"op": "guess", "resource": "Encounter/e1"}]}]))
@@ -274,3 +287,50 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys):
     (impact,) = json.loads(impacts.read_text()).values()
     assert impact["state"] == "undetermined" and "edit outside the vocabulary" in impact["error"]
     assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before
+
+
+def test_populations_append_and_come_from_the_measure_resource(tmp_path, capsys):
+    from fhir4ds.cli.workload import _populations
+
+    measure = tmp_path / "Measure.json"
+    measure.write_text(json.dumps({
+        "resourceType": "Measure", "id": "M", "group": [{
+            "id": "g1",
+            "population": [
+                {"code": {"coding": [{"code": "initial-population", "display": "Initial Population"}]},
+                 "criteria": {"expression": "Initial Population"}},
+                {"code": {"coding": [{"code": "numerator"}]}, "criteria": {"expression": "Numerator"}},
+            ],
+            "stratifier": [{"id": "by-payer", "criteria": {"expression": "Payer"}}],
+        }],
+        "supplementalData": [
+            {"id": "sde-sex", "description": "SDO Sex", "usage": [], "criteria": {"expression": "SDO Sex"}},
+        ],
+    }))
+    assert _populations([], [measure]) == {
+        "Initial Population": ["Initial Population"], "numerator": ["Numerator"],
+        "stratifier:by-payer": ["Payer"], "SDO Sex": ["SDO Sex"],
+    }
+    # a label given twice keeps both definitions (supplemental data shares one label)
+    assert _populations(["sde=A", "sde=B"], []) == {"sde": ["A", "B"]}
+    assert _populations(["Initial Population=A"], [measure])["Initial Population"] == [
+        "A", "Initial Population"]
+    with pytest.raises(ValueError, match="no populations"):
+        _populations([], [])
+    not_measure = tmp_path / "Patient.json"
+    not_measure.write_text(json.dumps({"resourceType": "Patient"}))
+    with pytest.raises(ValueError, match="not a Measure resource"):
+        _populations([], [not_measure])
+
+    main_cql, libs = _sources(tmp_path)
+    snapshot = tmp_path / "snapshot.duckdb"
+    _snapshot(snapshot)
+    (tmp_path / "Extra.cql").write_text(MAIN + (
+        'define "Initial Population": Patient.active\ndefine "Numerator": exists "Visits"\n'
+        'define "Payer": Patient.active\ndefine "SDO Sex": Patient.active\n'))
+    assert cli_main.main([
+        "workload", "baseline", str(tmp_path / "Extra.cql"), "--db", str(snapshot), "--include-dir", str(libs),
+        "--measure", str(measure), "--allow-unloaded-valuesets", "--output", str(tmp_path / "b.json"),
+    ]) == 0
+    flags = json.loads((tmp_path / "b.json").read_text())["flags"]
+    assert set(flags["p1"]) == {"Initial Population", "numerator", "stratifier:by-payer", "SDO Sex"}

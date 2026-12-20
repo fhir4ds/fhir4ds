@@ -30,10 +30,19 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   assessment. `baseline` writes per-patient population flags; `replay` writes
   `{finding_id: {state, before, after[, error]}}` for the reporting
   `--measure-impacts` and exits `1` when a finding is `undetermined` (the file is
-  still written). Both take `--db FILE` (read-only), `--population LABEL=DEF`,
+  still written). Both take `--db FILE` (read-only), `--population LABEL=DEF`
+  (repeatable; a label keeps every definition given for it), `--measure FILE`
+  (populations, stratifiers and supplemental data of a Measure resource),
   `--parameter NAME=START..END`, `--valuesets`; `replay` also `--findings
   findings.json --edits EDITS.json --workload-id ID`. Their loaders return a
   parsed library (`_parsed_library_loader`).
+- `baseline` / `replay` exit `2` when the CQL references a value set that is
+  neither in the snapshot nor in `--valuesets` (membership would be unknown,
+  so the baseline would not be ground truth); `--allow-unloaded-valuesets`
+  accepts it. `replay` exits `2` when no finding names `--workload-id`.
+- `--population` is never collapsed: `dict(...)` over the pairs used to keep
+  only the last definition of a shared label (supplemental data). Replay
+  itself needs one Boolean definition per label and says so otherwise.
 - Keep the top-level command thin. Feature-specific parsing should live in the
   feature module, not in `main.py`.
 - CLI arguments should translate into the same dataclasses used by the Python

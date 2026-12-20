@@ -225,8 +225,24 @@ def test_valueset_resources_are_loaded_from_a_directory_for_the_baseline(tmp_pat
         "resourceType": "ValueSet", "id": "office", "url": "http://x/vs-office",
         "expansion": {"contains": [{"system": "http://sn", "code": "ov"}]},
     }) + "\n")
-    without = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
-    assert without.flags["p2"][NUM] is False  # membership unknown is not membership
+    # a value set the CQL references and nobody loaded is unknown membership:
+    # the baseline is the ground truth, so it raises instead of recording False
+    with pytest.raises(ReplayError, match=r"http://x/vs-office") as info:
+        run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
+    assert "http://x/vs-office" in str(info.value) and "http://x/vs-unreferenced" not in str(info.value)
+    allowed = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+                           allow_unloaded_valuesets=True)
+    assert allowed.flags["p2"][NUM] is False  # the caller accepted unknown membership
+    # a value set loaded with an empty expansion is loaded: its zero is measured
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / "vs.ndjson").write_text(json.dumps({
+        "resourceType": "ValueSet", "id": "office", "url": "http://x/vs-office", "expansion": {},
+    }) + "\n")
+    with_empty = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+                              value_set_paths=[empty])
+    assert with_empty.flags == {"p1": {IP: True, NUM: False}, "p2": {IP: True, NUM: False},
+                                "p3": {IP: False, NUM: False}}
     with_vs = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
                            value_set_paths=[dirs])
     assert with_vs.flags["p2"][NUM] is True

@@ -8,13 +8,13 @@
                                [--valuesets FILE_OR_DIR ...] [--baseline BASELINE.json]
                                --output ASSESSMENT.json
     fhir4ds workload baseline LIBRARY.cql --db FILE --population LABEL=DEFINITION ...
-                               [--include-dir DIR ...] [--parameter "NAME=START..END" ...]
-                               [--valuesets FILE_OR_DIR ...] --output BASELINE.json
+                               [--measure FILE ...] [--include-dir DIR ...] [--parameter "NAME=START..END" ...]
+                               [--valuesets FILE_OR_DIR ...] [--allow-unloaded-valuesets] --output BASELINE.json
     fhir4ds workload replay LIBRARY.cql --db FILE --population LABEL=DEFINITION ...
                                --findings FINDINGS.json --edits EDITS.json --workload-id ID
                                --output IMPACTS.json
-                               [--include-dir DIR ...] [--parameter ...] [--valuesets ...]
-                               [--baseline-out BASELINE.json]
+                               [--measure FILE ...] [--include-dir DIR ...] [--parameter ...] [--valuesets ...]
+                               [--allow-unloaded-valuesets] [--baseline-out BASELINE.json]
 
 ``baseline`` evaluates the workload on the snapshot (opened read-only) and
 records per-patient population flags; ``replay`` runs that baseline and then
@@ -23,6 +23,10 @@ vocabulary in ``fhir4ds.workload.replay``) to an in-memory copy, writing
 ``IMPACTS.json`` = ``{finding_id: {state, before, after[, error]}}`` for the
 reporting ``--measure-impacts``. ``assess --baseline`` carries a baseline into
 the assessment so the report can say whether a patient is in each population.
+``baseline`` and ``replay`` raise (exit 2) when the CQL references a value set
+neither in the snapshot nor in ``--valuesets``: its membership is unknown and
+the baseline would not be ground truth. ``--allow-unloaded-valuesets`` accepts
+that. ``replay`` also exits 2 when no finding names ``--workload-id``.
 
 ``extract`` is pure: it reads the CQL text and its includes and writes the
 contract (``fhir4ds.workload``); ``--listing`` additionally renders it for a
@@ -95,8 +99,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         command.add_argument("--db", required=True, type=Path, help="Snapshot database file (opened read-only)")
         command.add_argument("--source-table", default="resources", help="Snapshot table name")
         command.add_argument(
-            "--population", action="append", required=True, metavar="LABEL=DEFINITION",
-            help="A population label and the Boolean definition that counts it (repeatable)",
+            "--population", action="append", default=[], metavar="LABEL=DEFINITION",
+            help="A population label and the Boolean definition that counts it (repeatable; "
+                 "a label given twice keeps both definitions)",
         )
         command.add_argument(
             "--include-dir", action="append", default=[], type=Path, metavar="DIR",
@@ -109,6 +114,16 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         command.add_argument(
             "--valuesets", action="append", default=[], type=Path, metavar="FILE_OR_DIR",
             help="ValueSet resources to load (a JSON file, an NDJSON file or a directory; repeatable)",
+        )
+        command.add_argument(
+            "--measure", action="append", default=[], type=Path, metavar="FILE",
+            help="A Measure resource whose populations, stratifiers and supplemental data are taken "
+                 "as populations (repeatable); `--population` adds to them",
+        )
+        command.add_argument(
+            "--allow-unloaded-valuesets", action="store_true",
+            help="Accept that a referenced value set nobody loaded answers unknown (the baseline is "
+                 "then not ground truth); the default exits 2 and names each such value set",
         )
         return command
 
@@ -130,6 +145,57 @@ def _population(text: str) -> tuple[str, str]:
     if not separator or not label.strip() or not definition.strip():
         raise ValueError(f"--population expects LABEL=DEFINITION, got {text!r}")
     return label.strip(), definition.strip()
+
+
+def _populations(items: list[str], measure_files: list[Path]) -> dict[str, list[str]]:
+    """``{label -> [definition names]}`` from every ``--population`` and every
+    ``--measure``: a label keeps all the definitions given for it."""
+    populations: dict[str, list[str]] = {}
+    for label, definition in (_population(item) for item in items):
+        populations.setdefault(label, []).append(definition)
+    for path in measure_files:
+        for label, definition in _measure_populations(path):
+            populations.setdefault(label, []).append(definition)
+    if not populations:
+        raise ValueError("no populations: pass --population LABEL=DEFINITION or --measure FILE")
+    return populations
+
+
+def _measure_populations(path: Path) -> list[tuple[str, str]]:
+    """``(label, definition)`` for every population, stratifier and supplemental
+    data entry of a Measure resource. The label is the code's text, then its
+    display, then its code; a stratifier's label is prefixed ``stratifier:``."""
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or document.get("resourceType") != "Measure":
+        raise ValueError(f"{path} is not a Measure resource")
+    entries: list[tuple[str, dict]] = []
+    for index, group in enumerate(document.get("group", []) or []):
+        for population in group.get("population", []) or []:
+            entries.append((str(_code_label(population.get("code")) or f"group-{index + 1}"), population))
+        for stratifier in group.get("stratifier", []) or []:
+            entries.append((f"stratifier:{_code_label(stratifier.get('code')) or stratifier.get('id') or ''}",
+                            stratifier))
+    for data in document.get("supplementalData", []) or []:
+        entries.append((str(_code_label(data.get("code")) or data.get("description") or data.get("id") or ""),
+                        data))
+    result: list[tuple[str, str]] = []
+    for label, entry in entries:
+        expression = entry.get("criteria", {}).get("expression")
+        if isinstance(expression, str) and expression.strip() and label:
+            result.append((label, expression.strip()))
+    return result
+
+
+def _code_label(code: object) -> str | None:
+    if not isinstance(code, dict):
+        return None
+    if isinstance(code.get("text"), str) and code["text"].strip():
+        return code["text"].strip()
+    for coding in code.get("coding", []) or []:
+        for key in ("display", "code"):
+            if isinstance(coding.get(key), str) and coding[key].strip():
+                return coding[key].strip()
+    return None
 
 
 def _library_loader(include_dirs: list[Path]):
@@ -183,9 +249,9 @@ def _run_baseline(args: argparse.Namespace) -> int:
     return run_baseline(
         args.db, cql_text=args.cql.read_text(encoding="utf-8"),
         library_loader=_parsed_library_loader(args.include_dir),
-        populations=dict(_population(item) for item in args.population),
+        populations=_populations(args.population, args.measure),
         parameters=_parameters(args.parameter) or None, source_table=args.source_table,
-        value_set_paths=args.valuesets,
+        value_set_paths=args.valuesets, allow_unloaded_valuesets=args.allow_unloaded_valuesets,
     )
 
 
@@ -201,21 +267,30 @@ def _run_measure(args: argparse.Namespace) -> int:
     document = json.loads(args.findings.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or not isinstance(document.get("findings"), list):
         raise ValueError(f"{args.findings} is not a findings.json (no 'findings' list)")
-    findings = [
-        ReplayFinding(
+    named = 0
+    findings = []
+    for item in document["findings"]:
+        matches = [
+            match for match in json.loads(item.get("workloads") or "[]")
+            if match.get("workload") == args.workload_id
+        ]
+        named += bool(matches)
+        findings.append(ReplayFinding(
             item["finding_id"], item.get("patient_id"),
-            any(match.get("relevance") == "potential" for match in json.loads(item.get("workloads") or "[]")
-                if match.get("workload") == args.workload_id),
+            any(match.get("relevance") == "potential" for match in matches),
+        ))
+    if not named:
+        raise ValueError(
+            f"no finding in {args.findings} names workload {args.workload_id!r} in its `workloads` column; "
+            "pass the workload id the report was given (`--workload` on the reporting command)"
         )
-        for item in document["findings"]
-    ]
     edits = read_edits(json.loads(args.edits.read_text(encoding="utf-8")))
     result = run_replay(
         args.db, cql_text=args.cql.read_text(encoding="utf-8"),
         library_loader=_parsed_library_loader(args.include_dir),
-        populations=dict(_population(item) for item in args.population), findings=findings, edits=edits,
+        populations=_populations(args.population, args.measure), findings=findings, edits=edits,
         parameters=_parameters(args.parameter) or None, source_table=args.source_table,
-        value_set_paths=args.valuesets,
+        value_set_paths=args.valuesets, allow_unloaded_valuesets=args.allow_unloaded_valuesets,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result.measure_impacts(), sort_keys=True, indent=1) + "\n", encoding="utf-8")

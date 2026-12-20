@@ -50,6 +50,7 @@ __all__ = [
     "ReplayResult",
     "load_valueset_resources",
     "read_edits",
+    "referenced_valueset_urls",
     "run_baseline",
     "run_replay",
 ]
@@ -186,14 +187,22 @@ class _Evaluator:
         *,
         cql_text: str,
         library_loader,
-        populations: _t.Mapping[str, str],
+        populations: _t.Mapping[str, str | _t.Sequence[str]],
         parameters: _t.Mapping[str, _t.Any] | None,
         library_cache: dict | None = None,
     ) -> None:
         from ..cql import CQLToSQLTranslator, parse_cql
 
         self._connection = connection
-        self._populations = dict(populations)
+        self._populations = {}
+        for label, definitions in populations.items():
+            names = [definitions] if isinstance(definitions, str) else [str(d) for d in definitions]
+            if len(names) != 1:
+                raise ReplayError(
+                    f"population {label!r} names {len(names)} definitions {names!r}; the baseline needs "
+                    "one Boolean definition per label (supplemental data is not replayable as a population)"
+                )
+            self._populations[str(label)] = names[0]
         self._library = parse_cql(cql_text)
         self._translator = CQLToSQLTranslator(
             connection=connection, library_loader=library_loader, audit_mode=False,
@@ -202,6 +211,14 @@ class _Evaluator:
         self._translator.prepare_population_metadata(self._library)
         self._parameters = dict(parameters or {})
         self._cache: dict[tuple[str, ...], str] = {}
+
+    @property
+    def library(self):
+        return self._library
+
+    @property
+    def includes(self):
+        return self._translator._context.includes
 
     def sql(self, patient_ids: _t.Sequence[str]) -> str:
         key = tuple(sorted(patient_ids))
@@ -251,6 +268,7 @@ class _Session:
         *,
         source_table: str,
         value_set_paths: _t.Sequence[Path],
+        allow_unloaded_valuesets: bool = False,
     ) -> None:
         import duckdb
 
@@ -281,10 +299,27 @@ class _Session:
         # connection (the membership UDFs read its ``valueset_codes`` table);
         # files given explicitly are loaded on top.
         loader = FHIRDataLoader(self.connection)
+        # every value set this connection was given, empty expansions included:
+        # a URL outside this set answers unknown in the membership UDFs
+        self.loaded_valuesets: set[str] = set()
         if self._snapshot_has_table("valueset_codes"):
-            loader.load_valuesets(_valuesets_in_table(self.connection, f"{_SNAPSHOT}.main.valueset_codes"))
+            in_snapshot = _valuesets_in_table(self.connection, f"{_SNAPSHOT}.main.valueset_codes")
+            loader.load_valuesets(in_snapshot)
+            self.loaded_valuesets.update(str(item["url"]) for item in in_snapshot)
         if value_set_paths:
-            loader.load_valuesets(load_valueset_resources(value_set_paths), "valueset_codes")
+            from_files = load_valueset_resources(value_set_paths)
+            loader.load_valuesets(from_files, "valueset_codes")
+            self.loaded_valuesets.update(str(item["url"]) for item in from_files)
+        self.allow_unloaded_valuesets = allow_unloaded_valuesets
+
+    def unloaded_valuesets(self, library, includes) -> list[str]:
+        """URLs of value sets the workload references that this connection was
+        not given: their membership is unknown, so a population reading them
+        is not ground truth."""
+        if self.allow_unloaded_valuesets:
+            return []
+        referenced = referenced_valueset_urls(library, includes)
+        return sorted(url for url in referenced if url not in self.loaded_valuesets)
 
     def _snapshot_has_table(self, name: str) -> bool:
         found = self.connection.execute(
@@ -496,25 +531,73 @@ def run_baseline(
     *,
     cql_text: str,
     library_loader,
-    populations: _t.Mapping[str, str],
+    populations: _t.Mapping[str, str | _t.Sequence[str]],
     parameters: _t.Mapping[str, _t.Any] | None = None,
     source_table: str = "resources",
     value_set_paths: _t.Sequence[Path] = (),
+    allow_unloaded_valuesets: bool = False,
 ) -> PopulationRun:
     """Evaluate the workload on the original snapshot (opened read-only) and
-    return per-patient population flags. A failure raises ``ReplayError``."""
+    return per-patient population flags. A failure raises ``ReplayError``.
+
+    A value set the CQL references that was neither in the snapshot nor in
+    ``value_set_paths`` answers unknown in the membership UDFs, so the run
+    raises ``ReplayError`` naming each such URL unless the caller passes
+    ``allow_unloaded_valuesets=True`` and accepts unknown membership."""
     with _session(
-        snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters
+        snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters,
+        allow_unloaded_valuesets,
     ) as (session, evaluator):
         return _baseline(session, evaluator, populations)
+
+
+def referenced_valueset_urls(library, includes) -> set[str]:
+    """URLs of the value sets the libraries reference: every value-set
+    declaration a retrieve's terminology or a membership operator names.
+    Resolution is by name over each library's own declarations, as the
+    extractor and the translator resolve it."""
+    libraries = [library, *(item.library_ast for item in includes.values() if item.library_ast is not None)]
+    urls: set[str] = set()
+    for owner in libraries:
+        valuesets = {vs.name: vs.id for vs in owner.valuesets}
+        for node in _walk(owner):
+            names: list[str] = []
+            cname = type(node).__name__
+            if cname == "Retrieve" and getattr(node, "terminology", None) is not None:
+                names = _terminology_names(node.terminology)
+            elif cname == "BinaryExpression" and getattr(node, "operator", None) in _MEMBERSHIP_OPERATORS:
+                names = _terminology_names(node.right)
+            for name in names:
+                if name in valuesets and valuesets[name]:
+                    urls.add(str(valuesets[name]))
+    return urls
+
+
+_MEMBERSHIP_OPERATORS = frozenset({"in", "~in", "=", "~", "contains", "~contains"})
+
+
+def _terminology_names(operand) -> list[str]:
+    if type(operand).__name__ == "Identifier":
+        return [str(operand.name)]
+    return []
+
+
+def _walk(root):
+    """Every AST node under ``root`` (the extractor's child iteration)."""
+    from .extract import _iter_subtree
+
+    for node, _path in _iter_subtree(root, "root"):
+        yield node
 
 
 @contextmanager
 def _session(
     snapshot: Path, source_table: str, value_set_paths: _t.Sequence[Path],
     cql_text: str | None = None, library_loader=None, populations=None, parameters=None,
+    allow_unloaded_valuesets: bool = False,
 ) -> Iterator[tuple[_Session, _Evaluator | None]]:
-    session = _Session(snapshot, source_table=source_table, value_set_paths=value_set_paths)
+    session = _Session(snapshot, source_table=source_table, value_set_paths=value_set_paths,
+                       allow_unloaded_valuesets=allow_unloaded_valuesets)
     try:
         evaluator = (
             _Evaluator(session.connection, cql_text=cql_text, library_loader=library_loader,
@@ -531,6 +614,14 @@ def _baseline(session: _Session, evaluator: _Evaluator, populations: _t.Mapping[
         raise ReplayError("no populations given; the baseline has nothing to record")
     if evaluator is None:
         raise ReplayError("internal: the session has no evaluator")
+    unloaded = session.unloaded_valuesets(evaluator.library, evaluator.includes)
+    if unloaded:
+        raise ReplayError(
+            "the baseline would not be ground truth: the workload references value sets that were "
+            "neither in the snapshot nor given as value-set files (membership is unknown): "
+            + ", ".join(repr(url) for url in unloaded)
+            + "; load them, or pass allow_unloaded_valuesets=True to accept unknown membership"
+        )
     try:
         flags = evaluator.evaluate(session.patient_ids())
     except Exception as exc:  # the baseline is the ground the replays stand on: no default
@@ -543,12 +634,13 @@ def run_replay(
     *,
     cql_text: str,
     library_loader,
-    populations: _t.Mapping[str, str],
+    populations: _t.Mapping[str, str | _t.Sequence[str]],
     findings: _t.Sequence[ReplayFinding],
     edits: _t.Mapping[str, _t.Sequence[_t.Mapping[str, _t.Any]]],
     parameters: _t.Mapping[str, _t.Any] | None = None,
     source_table: str = "resources",
     value_set_paths: _t.Sequence[Path] = (),
+    allow_unloaded_valuesets: bool = False,
 ) -> ReplayResult:
     """Baseline on the original, then one replay per edited finding on a scratch copy.
 
@@ -563,7 +655,8 @@ def run_replay(
         raise ValueError(f"edits name findings the run was not given: {unknown}")
 
     with _session(
-        snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters
+        snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters,
+        allow_unloaded_valuesets,
     ) as (session, evaluator):
         before = file_digest(snapshot)
         baseline = _baseline(session, evaluator, populations)
