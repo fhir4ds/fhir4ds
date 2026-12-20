@@ -225,3 +225,28 @@ def test_dqm_measure_evaluator_tests_a_forward_referenced_resource_define(tmp_pa
         con.close()
     flags = dict(zip(frame["patient_id"].astype(str), frame["initial_population"].astype(str)))
     assert flags == {"p-female": "True", "p-male": "False"}
+
+
+def test_a_translator_reused_for_another_library_prepares_again(loaded):
+    """The prepared state belongs to one library, not to the translator.
+
+    A translator that translated library A (``"L"`` is a resource list) and is
+    then asked for library B, which defines the SAME names with ``"L"`` a Boolean,
+    must classify B's reference from B's metadata, not from A's stale entry: the
+    SQL must equal a fresh translator's.
+    """
+    _suite, conn, _config = loaded["CMS50"]
+    header = "library T version '1'\nusing FHIR version '4.0.1'\ncontext Patient\n"
+    first = header + (
+        'define "IP": "L" is not null\n'
+        'define "L": [Patient] P where P.gender = \'female\'\n'
+    )
+    second = header + 'define "IP": "L"\ndefine "L": true\n'
+    kwargs = dict(output_columns={"ip": "IP"}, parameters={}, patient_ids=None)
+    reused = CQLToSQLTranslator(connection=conn, audit_mode=False)
+    reused.translate_library_to_population_sql(library=parse_cql(first), **kwargs)
+    fresh = CQLToSQLTranslator(connection=conn, audit_mode=False)
+    assert (
+        reused.translate_library_to_population_sql(library=parse_cql(second), **kwargs)
+        == fresh.translate_library_to_population_sql(library=parse_cql(second), **kwargs)
+    )

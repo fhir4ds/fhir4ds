@@ -381,6 +381,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # diamond dependencies (e.g. FHIRHelpers included by many libraries)
         # are translated only once instead of once per include path.
         self._library_cache: dict = _library_cache if _library_cache is not None else {}
+        # The library `prepare_population_metadata` last prepared (None = none).
+        self._prepared_library: Library | None = None
         self._library_ast_cache: dict = _library_ast_cache if _library_ast_cache is not None else {}
         self._resolving_stack: Set[tuple] = _resolving_stack if _resolving_stack is not None else set()
         self._included_definitions: Dict[str, SQLExpression] = {}
@@ -606,14 +608,15 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         """Populate definition metadata without optimizing disposable SQL.
 
         Optional before ``translate_library_to_population_sql``: that method calls
-        this itself when the library's definitions have no metadata yet, so every
-        caller gets the same SQL. Call it yourself only to read definition metadata
+        this itself for a library the translator has not prepared, so every caller
+        gets the same SQL. Call it yourself only to read definition metadata
         (``context.definition_meta``) before translating.
         """
         self._prepare_library_translation(library)
         run_optimization_phases(library, self._context, self, metadata_only=True)
         from .type_map import TypeMapBuilder
         TypeMapBuilder(self._context).attach()
+        self._prepared_library = library
 
     def translate_library(self, library: Library) -> Dict[str, SQLExpression]:
         """
@@ -623,6 +626,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         1. Translate definitions with retrieve placeholders
         2. Build retrieve CTEs with precomputed columns
         3. Resolve placeholders in definition ASTs
+
+        A reference to a definition that is defined later in the library is
+        classified from definition metadata; call ``prepare_population_metadata``
+        first to have it for every definition, as ``translate_library_to_population_sql``
+        does for itself.
 
         Args:
             library: The parsed CQL library AST.
@@ -996,23 +1004,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 "patient_scope='target_table'"
             )
 
-        # AMUX-322: the population SQL needs every definition's metadata (row shape,
-        # value column) BEFORE it classifies references to definitions. The lowering
-        # below goes in library order, so a reference to a LATER definition (CMS50
-        # "Initial Population" -> "Has Intervention during Measurement Period") found no
-        # entry and `_classify_definition_ref` fell back to a default shape: Initial
-        # Population and Denominator came out True for 6 of 33 CMS50 patients where the
-        # fixtures say False. Only callers that ran `prepare_population_metadata` first
-        # (the DQM conformance runner) were correct; `fhir4ds.evaluate_measure` was not.
-        # The method now prepares the metadata itself when the caller has not, so it is
-        # self-sufficient and every caller gets the same SQL.
-        # A translator reused for another library keeps the previous metadata, so the
-        # test is per library: every definition of THIS library must have an entry.
-        unprepared = any(
-            isinstance(stmt, Definition) and stmt.name not in self._context.definition_meta
-            for stmt in library.statements
-        )
-        if unprepared:
+        # AMUX-322: the population SQL classifies references to definitions from
+        # their metadata (row shape, value column), and the lowering below goes in
+        # library order. A forward reference therefore needs the metadata of EVERY
+        # definition before this method lowers anything; without it
+        # `_classify_definition_ref` falls back to a default shape. The method
+        # prepares the metadata itself for a library it has not prepared, so no
+        # caller depends on `prepare_population_metadata`.
+        if self._prepared_library is not library:
             self.prepare_population_metadata(library)
 
         # Reset and initialize context from library declarations
