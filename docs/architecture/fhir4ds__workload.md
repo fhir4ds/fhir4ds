@@ -18,14 +18,14 @@ model.
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `contract.py` | Schema version 1 of the contract: requirements, gaps, coverage summary; content-addressed ids; JSON round trip | `WorkloadContract`, `Requirement`, `CoverageGap`, `RequirementKind`, `GapReason`, `Dependency`, `requirement_id`, `contract_from_dict` |
+| `contract.py` | Schema version 2 of the contract: requirements, gaps, coverage summary; content-addressed ids; typed predicate values; JSON round trip (a schema-1 file is refused with its version named) | `WorkloadContract`, `Requirement`, `PredicateValue`, `Scalar`, `CoverageGap`, `RequirementKind`, `GapReason`, `Dependency`, `requirement_id`, `contract_from_dict` |
 | `extract.py` | Pure extractor: CQL sources -> contract. One AST walker dispatched by node class, with function inlining, conservation and determinism checks | `extract_workload`, `ConservationError`, `LibraryLoader` |
 | `assess.py` | Assessment on a snapshot table: one grouped query per resource type, per-requirement status and counts, optional population flags | `assess_workload`, `WorkloadAssessment`, `RequirementAssessment`, `AssessmentStatus`, `InputReason`, `UnavailableInput`, `build_grouped_query` |
-| `compare.py` | Comparison of a contract with reviewed expected requirements | `compare_requirements`, `Comparison`, `Match`, `Disagreement` |
+| `compare.py` | Comparison of a contract with the agent-written expected requirements (adjudicated in the loop's `m2_adjudication.md`; human review pending) | `compare_requirements`, `Comparison`, `Match`, `Disagreement` |
 | `listing.py` | The contract rendered for a measure author (Markdown or HTML) | `render_listing`, `LISTING_FORMATS` |
 | `replay.py` | Baseline population flags on the original snapshot; replay of proposed edits on an in-memory copy; the edit vocabulary | `run_baseline`, `run_replay`, `PopulationRun`, `ReplayFinding`, `ReplayResult`, `ReplayError`, `EditError`, `EDIT_OPS`, `REPLAY_STATES`, `read_edits`, `load_valueset_resources` |
 | `__main__.py` | `python -m fhir4ds.workload` = `fhir4ds workload` (`fhir4ds/cli/workload.py`) | — |
-| `tests/` | Extractor (table-driven CQL snippets, the two QI-Core measures), assessment on synthetic rows, comparison against the agent-written expected files, listing, replay | `test_extract_workload_contract.py`, `test_assess_workload.py`, `test_compare_expected_requirements.py`, `test_listing.py`, `test_replay.py` |
+| `tests/` | Extractor (table-driven CQL snippets, the two QI-Core measures), assessment on synthetic rows and a 200k-row scale bound, comparison against the agent-written expected files, listing, replay | `test_extract_workload_contract.py`, `test_assess_workload.py`, `test_assess_scale.py`, `test_compare_expected_requirements.py`, `test_listing.py`, `test_replay.py` |
 
 ## How it fits together
 
@@ -45,15 +45,21 @@ model.
 2. **Assess (DuckDB).** `assess_workload(contract, connection, source_table=,
    loaded_valuesets=, population_flags=)` answers every requirement on the
    snapshot table (`id, resourceType, resource, patient_id|patient_ref`): one
-   grouped query per resource type, each condition a `count(*) FILTER` /
-   distinct-patient / matching-patients triple. A requirement is `assessed`,
-   `unavailable` (with the `InputReason`) or `not_applicable`; a number is never
-   defaulted to zero. `population_flags` carries a baseline run unchanged.
+   grouped query per resource type. Each distinct JSON extraction is one column
+   of a materialized row set and each condition is evaluated once per record;
+   the three counts (records, distinct patients, the patients) read those
+   columns. A requirement is `assessed`, `unavailable` (with the `InputReason`)
+   or `not_applicable`; a number is never defaulted to zero. `population_flags`
+   carries a baseline run unchanged.
 3. **Compare.** `compare_requirements(contract, expected_file)` reports correct /
-   missing / misleading items against a reviewed expected-requirements file.
+   missing / misleading items against an agent-written expected-requirements
+   file (adjudicated in the loop's `m2_adjudication.md`; human review pending).
+   As of 2026-12-20: CMS125 166 correct / 20 missing / 10 misleading, CMS50 47 /
+   9 / 11, every disagreement named in the comparison test's allowlist.
 4. **Project.** `fhir4ds/piqi/reporting.py` reads the assessment mappings
    duck-typed: each finding gains a `workloads` projection
-   (`{workload, version, requirement_id, kind, relevance, membership}`) and the
+   (`{workload, version, requirement_id, kind, relevance, membership}`; relevance
+   is `potential`, `no_matching_record`, `unscoped` or `unavailable`) and the
    report gains `workload_coverage.csv` / `.json` and an HTML section.
    `piqi` never imports `workload`.
 5. **List.** `render_listing(contract, format=)` writes the contract for a
@@ -69,7 +75,8 @@ model.
    the rows — and compares the flags: `replay_confirmed`, `no_change`, or
    `undetermined` with the error recorded; a finding with no edit proposed stays
    `potential` when it is potentially relevant. The result is the report's
-   `measure_impacts` mapping.
+   `measure_impacts` mapping. A value set the CQL references that nobody loaded
+   makes the baseline raise `ReplayError` (its membership would be unknown).
 
 ## Dependencies
 
@@ -112,8 +119,13 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
   patients in the contract; INV-5 every identifier and literal in assessment
   SQL passes `quote_identifier` / `quote_sql_literal` and every element-path
   segment must be an element name; INV-6 `fhir4ds/cql` untouched; INV-7 the
-  relevance is a projection on findings; INV-8 no silent zero; INV-9 nothing
-  workload-specific in logic; INV-10 no new FHIR-knowledge table.
+  relevance is a projection on findings; INV-8 no silent zero (an unassessed
+  requirement is `unavailable` on the finding, and replay refuses an unloaded
+  value set); INV-9 nothing workload-specific in logic; INV-10 no new
+  FHIR-knowledge table — the FHIR names the logic uses are a pinned set.
+- Expected requirements are agent-written, not human-reviewed (plan decision
+  3): AC2 as written ("zero misleading") is not met — CMS125 20 missing / 10
+  misleading, CMS50 9 / 11 — all adjudicated in the comparison test.
 - The requirement id hashes WHAT is required, never the structural path or the
   dependency: the same requirement reached through two definitions is one
   requirement with two dependency paths.
@@ -125,8 +137,9 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
   continues inside a datatype is `partial`, never a gap; a first segment the
   registry lacks is `unknown_element`.
 - Replay never uses the public `fhir4ds.evaluate_measure`: it gives wrong flags
-  for 6 of 33 CMS50 patients (it skips `prepare_population_metadata`; a
-  pre-existing defect, not fixed here). The library loader must return a
+  on the CMS50 case set (the M0 record in
+  [docs/history/2026-12-20-amux-308-workload-contract.md](../history/2026-12-20-amux-308-workload-contract.md);
+  a pre-existing defect, not fixed here). The library loader must return a
   parsed `Library`.
 - The generated population SQL counts a patient per `Patient` resource and
   reads the snapshot as `resources(id, resourceType, resource, patient_ref)`;
@@ -135,8 +148,8 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
 - The membership UDFs read the replay connection's `valueset_codes`, not the
   snapshot's: `_Session` reloads the snapshot's table through
   `FHIRDataLoader.load_valuesets` (which fills the native cache) and then any
-  files given. A value set nobody loaded answers unknown and a population
-  silently reads False.
+  files given. A value set nobody loaded answers unknown, so the baseline
+  refuses to run rather than record False.
 - Edit vocabulary (`EDIT_OPS`): `set_field` (replace; the field must exist),
   `add_coding`, `delete_field`, `add_resource` (must not exist; its patient
   comes from the loader's attribution doctrine and must be the finding's
@@ -149,9 +162,11 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
 - The listing is generated from the contract only and escapes every value that
   comes from the CQL for its format; tests compare against the text with the
   Markdown escapes removed.
-- The listing's assessment cost is not bounded by the number of requirements
-  (one grouped query per resource type) but by the rows of that type times the
-  conditions on it: see the M5 evidence note for the measured times.
+- The assessment's cost is bounded by the rows of each resource type (each
+  extraction runs once per record), not by the number of requirements. Measured
+  2026-12-20 on the MIMIC demo: CMS125 22.8 s for 813,540 Observations (it was
+  4,034 s when a value-set condition re-extracted the document per code); the
+  scale test bounds the shape.
 
 ## Open questions
 
@@ -163,5 +178,5 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
   target set — AC7).
 - Whether replay should also take an AutoCoder output as the edit source (plan
   5.6 names it; v0 takes the JSON edit file only).
-- Who maintains the reviewed expected-requirements files after the agent pass
-  (decision 3: a human review is a later card).
+- Who maintains the agent-written expected-requirements files, and when the
+  human review happens (decision 3: a later card).
