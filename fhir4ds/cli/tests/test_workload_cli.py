@@ -1,0 +1,176 @@
+"""Tests for ``fhir4ds workload`` (extract, assess) and the reporting ``--workload``."""
+
+from __future__ import annotations
+
+import csv
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import duckdb
+
+import fhir4ds.cli.main as cli_main
+from fhir4ds.cli.workload import main as workload_main
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+MAIN = """library Main version '1.0.0'
+using FHIR version '4.0.1'
+include Common version '2.0.0' called Common
+valueset "Office Visit": 'http://x/vs-office'
+context Patient
+define "Visits": [Encounter: type in "Office Visit"] E
+  where Common.IsFinished(E) and E.status = 'finished'
+define "Population": exists "Visits"
+"""
+
+COMMON = """library Common version '2.0.0'
+using FHIR version '4.0.1'
+context Patient
+define function IsFinished(encounter Encounter): encounter.status is not null
+"""
+
+
+def _snapshot(path: Path) -> None:
+    rows = [
+        ("e1", "Encounter", {"resourceType": "Encounter", "id": "e1", "status": "finished",
+                             "type": [{"coding": [{"system": "http://sn", "code": "ov"}]}]}, "p1"),
+        ("e2", "Encounter", {"resourceType": "Encounter", "id": "e2", "status": "planned"}, "p2"),
+    ]
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE resources(id VARCHAR, resourceType VARCHAR, resource JSON, patient_id VARCHAR)")
+        db.executemany(
+            "INSERT INTO resources VALUES (?, ?, ?, ?)",
+            [(rid, kind, json.dumps(resource), pat) for rid, kind, resource, pat in rows],
+        )
+
+
+def _sources(tmp_path: Path) -> tuple[Path, Path]:
+    (tmp_path / "libs").mkdir()
+    (tmp_path / "libs" / "Common.cql").write_text(COMMON)
+    main_cql = tmp_path / "Main.cql"
+    main_cql.write_text(MAIN)
+    return main_cql, tmp_path / "libs"
+
+
+def test_extract_then_assess_then_report_in_a_temporary_directory(tmp_path):
+    main_cql, libs = _sources(tmp_path)
+    contract_file = tmp_path / "out" / "contract.json"
+    assert cli_main.main([
+        "workload", "extract", str(main_cql), "--id", "measure-x", "--kind", "measure",
+        "--population", "IP=Population", "--include-dir", str(libs), "--output", str(contract_file),
+    ]) == 0
+    contract = json.loads(contract_file.read_text())
+    assert contract["schema_version"] == "1"
+    assert contract["workload"] == {
+        "id": "measure-x", "version": "1.0.0", "canonical": None, "kind": "measure",
+        "library_name": "Main",
+    }
+    kinds = {(r["kind"], r["resource_type"]) for r in contract["requirements"]}
+    assert ("resource", "Encounter") in kinds and ("predicate", "Encounter") in kinds
+    assert all(dep["population"] in (None, "IP") for r in contract["requirements"] for dep in r["dependency"])
+    assert contract_file.read_text() == contract_file.read_text().strip("\n") + "\n"
+
+    snapshot = tmp_path / "snapshot.duckdb"
+    _snapshot(snapshot)
+    valuesets = tmp_path / "valuesets"
+    valuesets.mkdir()
+    (valuesets / "ValueSet-office.json").write_text(json.dumps({
+        "resourceType": "ValueSet", "id": "office", "url": "http://x/vs-office", "version": "1",
+        "expansion": {"contains": [{"system": "http://sn", "code": "ov"}]},
+    }))
+    assessment_file = tmp_path / "out" / "assessment.json"
+    assert cli_main.main([
+        "workload", "assess", "--contract", str(contract_file), "--db", str(snapshot),
+        "--valuesets", str(valuesets), "--output", str(assessment_file),
+    ]) == 0
+    assessment = json.loads(assessment_file.read_text())
+    assert assessment["contract"] == contract
+    statuses = {row["status"] for row in assessment["requirements"]}
+    assert "unavailable" not in statuses
+    valueset_rows = [row for row in assessment["requirements"] if row["requirement"]["kind"] == "terminology"]
+    assert valueset_rows[0]["matching_records"] == 1 and valueset_rows[0]["matching_patients"] == ["p1"]
+    status_rows = [row for row in assessment["requirements"]
+                   if row["requirement"]["kind"] == "predicate"
+                   and row["requirement"]["element_path"] == "status"]
+    assert status_rows and status_rows[0]["matching_records"] == 1
+
+    output = tmp_path / "report"
+    from fhir4ds.piqi.reporting import main as reporting_main
+
+    checks = tmp_path / "checks.json"
+    checks.write_text(json.dumps([
+        {"rule": "encounter-status", "resource_type": "Encounter", "field": "$.status",
+         "owner": "registry", "action": "Verify", "allowed": ["planned"]},
+    ]))  # e1 (finished) is the finding
+    sys.argv = [
+        "reporting", str(snapshot), str(output), "--feed", "f", "--export-id", "1",
+        "--checks", str(checks), "--workload", str(assessment_file),
+    ]
+    try:
+        reporting_main()
+    finally:
+        del sys.argv[:]
+    assert (output / "workload_coverage.csv").exists()
+    with (output / "findings.csv").open() as file:
+        findings = list(csv.DictReader(file))
+    assert [row["resource"] for row in findings] == ["Encounter/e1"]
+    relevance = {item["requirement_id"]: item["relevance"] for item in json.loads(findings[0]["workloads"])}
+    status_requirement = status_rows[0]["requirement"]["id"]
+    assert relevance[status_requirement] == "potential"  # e1 satisfies the status requirement
+    with duckdb.connect(str(snapshot), read_only=True) as db:
+        assert db.execute("SHOW TABLES").fetchall() == [("resources",)]  # the snapshot is untouched
+
+
+def test_assess_reports_unavailable_inputs_with_exit_code_1(tmp_path, capsys):
+    main_cql, libs = _sources(tmp_path)
+    contract_file = tmp_path / "contract.json"
+    assert workload_main([
+        "extract", str(main_cql), "--id", "w", "--include-dir", str(libs), "--output", str(contract_file),
+    ]) == 0
+    assessment_file = tmp_path / "assessment.json"
+    assert workload_main([
+        "assess", "--contract", str(contract_file), "--db", str(tmp_path / "missing.duckdb"),
+        "--output", str(assessment_file),
+    ]) == 2  # the snapshot must exist
+    assert "fhir4ds workload:" in capsys.readouterr().err
+
+    snapshot = tmp_path / "snapshot.duckdb"
+    _snapshot(snapshot)
+    assert workload_main([
+        "assess", "--contract", str(contract_file), "--db", str(snapshot), "--output", str(assessment_file),
+    ]) == 1  # the value set is not loaded
+    assessment = json.loads(assessment_file.read_text())
+    reasons = {item["reason"] for row in assessment["requirements"] for item in row["unavailable_inputs"]}
+    assert "valueset_not_loaded" in reasons
+    assert "unavailable" in capsys.readouterr().out
+    assert workload_main([
+        "extract", str(main_cql), "--id", "w", "--include-dir", str(libs),
+        "--population", "IP", "--output", str(tmp_path / "c2.json"),
+    ]) == 2
+    assert "LABEL=DEFINITION" in capsys.readouterr().err
+    assert not (tmp_path / "c2.json").exists()
+
+
+def test_module_form_and_top_level_import_stay_cheap():
+    env = {"PYTHONPATH": str(REPO_ROOT), "PATH": "/usr/bin:/bin"}
+    # ``import fhir4ds`` must not pay for the workload package (the root
+    # AGENTS.md rule: lazy imports for heavy subpackages); it is a separate
+    # assertion that the package itself imports from the top level
+    code = "import sys; import fhir4ds; print('fhir4ds.workload' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env)
+    assert out.stdout.strip() == "False"
+    code = "import fhir4ds; print(fhir4ds.__version__); import fhir4ds.workload as w; print(sorted(w.__all__))"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env)
+    exported = out.stdout.splitlines()[-1]
+    assert "assess_workload" in exported and "extract_workload" in exported and "contract_from_dict" in exported
+    out = subprocess.run(
+        [sys.executable, "-m", "fhir4ds.workload", "--help"], capture_output=True, text=True, check=True, env=env,
+    )
+    assert "extract" in out.stdout and "assess" in out.stdout
+    out = subprocess.run(
+        [sys.executable, "-m", "fhir4ds.cli", "workload", "extract", "--help"],
+        capture_output=True, text=True, check=True, env=env,
+    )
+    assert "--include-dir" in out.stdout

@@ -7,11 +7,24 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
 
 - `main.py` defines the top-level `fhir4ds` parser and dispatches subcommands.
 - `dqm.py` defines the `fhir4ds dqm` command group.
+- `workload.py` defines `fhir4ds workload extract|assess` (plan
+  FEATURE_WORKLOAD_AWARE_QUALITY_REPORTING §5.1); `python -m fhir4ds.workload`
+  is the same command (`fhir4ds/workload/__main__.py`).
 - `tests/` contains CLI-focused tests. Add tests here when changing parser
   behavior, exit codes, config translation, or user-visible output.
 
 ## Design Rules
 
+- Command modules import their heavy packages INSIDE the command functions
+  (`workload.py::_run_extract` imports `fhir4ds.workload` and the CQL parser
+  there), so `fhir4ds <other command>` and `import fhir4ds` never pay for them;
+  `cli/main.py` imports the command module lazily too (`workload`, `bcda`).
+- `fhir4ds workload assess` attaches the snapshot read-only and reads it through
+  a view (the reporting CLI's `--rubric` path does the same); it never writes to
+  the caller's database. Exit `1` when the assessment has unavailable inputs
+  (the file is still written), `2` for bad input; parse errors reach the user.
+- `--include-dir` resolves an include as `<dir>/<Alias>.cql`; a missing include
+  is a warning and a coverage gap, never a silent success.
 - Keep the top-level command thin. Feature-specific parsing should live in the
   feature module, not in `main.py`.
 - CLI arguments should translate into the same dataclasses used by the Python
