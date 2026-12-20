@@ -22,7 +22,7 @@ _KIND_ORDER = (
     "resource", "profile", "terminology", "element", "predicate", "reference", "context",
 )
 _NO_POPULATION = "Not reached from any population"
-_ID = _t.Tuple[str, str]  # (library, definition)
+_ID = tuple[str, str]  # (library, definition)
 
 
 def _sections(contract: WorkloadContract) -> list[tuple[str, _t.Callable[[_ID, str | None], bool]]]:
@@ -53,7 +53,7 @@ def _sections(contract: WorkloadContract) -> list[tuple[str, _t.Callable[[_ID, s
 
 
 def _members(
-    items: _t.Sequence[_t.Tuple[tuple[_ID, str | None], ...], _t.Any],
+    items: _t.Sequence[tuple[tuple[_ID, str | None], ...], _t.Any],
     belongs: _t.Callable[[_ID, str | None], bool],
 ) -> list[_t.Any]:
     return sorted(
