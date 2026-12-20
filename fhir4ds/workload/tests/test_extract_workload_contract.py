@@ -17,7 +17,14 @@ import pytest
 
 import fhir4ds.workload.extract as extract_module
 from fhir4ds.workload import extract_workload
-from fhir4ds.workload.contract import SCHEMA_VERSION
+from fhir4ds.workload.contract import (
+    SCHEMA_VERSION,
+    PredicateInfo,
+    PredicateValue,
+    RequirementStatus,
+    Scalar,
+    predicate_is_evaluable,
+)
 from fhir4ds.workload.extract import ConservationError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -847,3 +854,82 @@ def test_union_and_convert_over_definition_references_keep_the_dependency():
     assert extract_module.NO_DATA_DEPENDENCY not in accounted["Main|C|expression"]
     populations = {r.element_path: {d.population for d in r.dependency} for r in contract.requirements}
     assert populations["id"] == {"u", "c"} and populations["status"] == {"u"}
+
+
+# ---------------------------------------------------------------------------
+# CR-019: a predicate the assessment cannot evaluate is a ``partial`` requirement
+# ---------------------------------------------------------------------------
+
+#: CQL whose population predicate has the value form named by the key. The
+#: second element is whether the assessment can evaluate that value form.
+PREDICATE_VALUE_FORMS: dict[str, tuple[str, bool]] = {
+    "string": ("E.status = 'finished'", True),
+    "string_equivalent": ("E.status ~ 'finished'", True),
+    "string_not_equal": ("E.status != 'finished'", True),
+    "list_of_strings": ("E.status in {'a', 'b'}", True),
+    "integer": ("P.multipleBirthInteger >= 1", True),
+    "boolean": ("P.active = true", True),
+    "valueset": ("E.type in \"Office Visit\"", True),
+    "code": ("E.type in \"C96112\"", True),
+    "definition": ("E.status = A", False),
+    "call": ("E.status = F('x')", False),
+    "quantity": ("O.valueQuantity.value > 5 'mg'", False),
+    "list_of_codes": ("E.type in {\"C96112\"}", False),
+    "code_system": ("E.type in \"CPT\"", False),
+    "null": ("E.status = null", False),
+    "empty_list": ("E.status in {}", False),
+    "string_ordered": ("E.status > 'x'", False),
+    "temporal": ("E.period.start during \"Measurement Period\"", False),
+}
+
+
+def _predicate_form_contract(name: str) -> _t.Any:
+    body, _evaluable = PREDICATE_VALUE_FORMS[name]
+    resource = "Patient" if body.startswith("P.") else "Observation" if body.startswith("O.") else "Encounter"
+    prefix = (
+        "define A: 'x'\ndefine function F(s String): s\n"
+        if name in ("definition", "call") else ""
+    )
+    return extract(prefix + f"define \"P\": [{resource}] {body[0]} where {body}\n",
+                  kind="measure", populations={"p": "P"})
+
+
+def _predicate_form_predicates(name: str) -> list[_t.Any]:
+    contract = _predicate_form_contract(name)
+    predicates = by_kind(contract, "predicate")
+    assert predicates, f"{name}: the snippet must produce a predicate requirement"
+    return predicates
+
+
+@pytest.mark.parametrize("name", sorted(PREDICATE_VALUE_FORMS))
+def test_a_predicate_value_the_assessment_cannot_evaluate_is_a_partial_requirement(name: str):
+    """CR-019: ``supported`` claims the assessment can answer the predicate."""
+    _, evaluable = PREDICATE_VALUE_FORMS[name]
+    statuses = {r.status for r in _predicate_form_predicates(name)}
+    assert statuses == {RequirementStatus.PARTIAL if not evaluable else RequirementStatus.SUPPORTED}, (
+        f"{name}: value form is {'evaluable' if evaluable else 'not evaluable'} but got {statuses}")
+
+
+@pytest.mark.parametrize("name", sorted(n for n, (_b, ok) in PREDICATE_VALUE_FORMS.items() if not ok))
+def test_a_definition_with_an_unevaluable_predicate_is_never_fully_supported(name: str):
+    contract = _predicate_form_contract(name)
+    assert contract.coverage.partial >= 1
+    assert contract.coverage.fully_supported + contract.coverage.partial + contract.coverage.unsupported \
+        == contract.coverage.definitions_total
+    supported = [
+        r for r in contract.requirements
+        if r.predicate is not None and r.status is RequirementStatus.SUPPORTED
+    ]
+    assert all(predicate_is_evaluable(r.predicate) for r in supported)
+
+
+def test_predicate_is_evaluable_is_the_named_rule_for_every_value_form():
+    """The rule answers on the predicate alone: kind, operator and typed items."""
+    assert predicate_is_evaluable(PredicateInfo("comparison", "in", PredicateValue(
+        "list", "{'a'}", (Scalar("string", "a"),))))
+    assert not predicate_is_evaluable(PredicateInfo("comparison", "=", PredicateValue(
+        "string", "'a'", (Scalar("integer", 1),)))), "item kind must be the value type"
+    assert not predicate_is_evaluable(PredicateInfo("comparison", "in", PredicateValue(
+        "list", "{A}", (Scalar("symbol", "A"),)))), "a list of codes is not evaluated"
+    assert not predicate_is_evaluable(PredicateInfo("temporal", "=", PredicateValue(
+        "string", "'a'", (Scalar("string", "a"),)))), "temporal kinds are not evaluated"

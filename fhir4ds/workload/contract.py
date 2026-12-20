@@ -44,7 +44,9 @@ class RequirementStatus(str, Enum):
     """``supported``: every part of the requirement is resolved.
 
     ``partial``: some part could not be resolved from the registries (an
-    undeclared value set, a path beyond what the schema registry can verify).
+    undeclared value set, a path beyond what the schema registry can verify),
+    or the requirement is a predicate whose value form the assessment cannot
+    evaluate (:func:`predicate_is_evaluable`).
     """
 
     SUPPORTED = "supported"
@@ -149,6 +151,53 @@ class PredicateInfo:
     kind: str
     operator: str
     value: PredicateValue
+
+
+#: operators a numeric, dateTime or time value is compared with
+_NUMERIC_PREDICATE_OPERATORS = frozenset({"<", "<=", ">", ">=", "=", "!="})
+#: operators a string or Boolean value is compared with
+_TEXT_PREDICATE_OPERATORS = frozenset({"=", "!=", "~", "!~"})
+#: operators a list or a value set / code is tested with
+_MEMBERSHIP_PREDICATE_OPERATORS = frozenset({"in", "~in"})
+#: the scalar value types a predicate is evaluated on (``null`` and ``symbol`` are not)
+_EVALUABLE_SCALAR_TYPES = frozenset({"string", "integer", "decimal", "boolean", "datetime", "time"})
+_EVALUABLE_TERMINOLOGY_TYPES = frozenset({"valueset", "code"})
+
+
+def predicate_is_evaluable(predicate: PredicateInfo) -> bool:
+    """Whether a predicate can be evaluated from its typed value alone.
+
+    ``True`` for a comparison of a literal scalar, a non-empty list of
+    literal scalars with ``in`` / ``~in``, or ONE named value set or code with
+    ``in`` / ``~in`` / ``=``, each with an operator its type takes.
+    ``False`` for every other value form: a definition or parameter reference,
+    a function call, a quantity, a null, a list of codes, a code system, and
+    every temporal-kind predicate.
+
+    This is the ONE statement of which value forms are evaluated. The
+    assessment consults it before planning a predicate (a ``False`` answer is
+    ``predicate_not_evaluable``), and the extractor gives such a requirement
+    ``RequirementStatus.PARTIAL`` (CR-019: a ``supported`` status claimed the
+    assessment could measure what it cannot). Whether a named value set is
+    LOADED is the assessment's question, not this one's.
+    """
+    operator, value = predicate.operator, predicate.value
+    if predicate.kind == "temporal":
+        return False
+    items = value.items
+    if value.type in _EVALUABLE_TERMINOLOGY_TYPES:
+        return (operator in _MEMBERSHIP_PREDICATE_OPERATORS | _TEXT_PREDICATE_OPERATORS
+                and len(items) == 1 and items[0].kind == "symbol")
+    if value.type == "list":
+        return (operator in _MEMBERSHIP_PREDICATE_OPERATORS and bool(items)
+                and all(item.kind in _EVALUABLE_SCALAR_TYPES for item in items))
+    if value.type not in _EVALUABLE_SCALAR_TYPES:
+        return False
+    if len(items) != 1 or items[0].kind != value.type:
+        return False
+    if value.type in ("datetime", "time", "integer", "decimal"):
+        return operator in _NUMERIC_PREDICATE_OPERATORS
+    return operator in _TEXT_PREDICATE_OPERATORS
 
 
 @dataclass(frozen=True)

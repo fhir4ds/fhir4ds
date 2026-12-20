@@ -31,6 +31,13 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   `_PREDICATE_KIND_BY_ELEMENT` elements, the `meta.profile` / `coding` / `system`
   / `code` / `reference` JSON shape and the snapshot columns in `assess.py`.
   `test_inv10_...` pins it exactly; another element name fails it first.
+- A predicate whose value form the assessment cannot evaluate (anything but a literal
+  scalar, a non-empty list of literal scalars with `in` / `~in`, or ONE named value set or
+  code: a definition or parameter reference, a call, a quantity, a null, a list of codes, a
+  code system, every temporal kind) is a `partial` requirement, so its definition is never
+  `fully_supported`. `contract.predicate_is_evaluable` is the one statement of that set: the
+  assessment consults it first, the extractor cites it in `_predicate_for`; extend it there
+  and `PREDICATE_VALUE_FORMS` keeps both in step.
 - No silent defaults: an unresolvable thing is a `CoverageGap` with a fixed
   `GapReason`, or the run raises (`ConservationError`, `ParseError`, `ValueError`).
 

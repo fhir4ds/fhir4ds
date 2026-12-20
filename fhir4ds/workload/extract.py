@@ -43,6 +43,7 @@ from .contract import (
     WorkloadContract,
     WorkloadInfo,
     gap_id,
+    predicate_is_evaluable,
     requirement_id,
 )
 
@@ -1115,7 +1116,13 @@ class _Extractor:
         predicate: PredicateInfo, status: RequirementStatus,
     ) -> str:
         """A predicate requirement on ``element_path`` of the resource, profile
-        and status of the element requirement it is compared on."""
+        and status of the element requirement it is compared on.
+
+        A value form the assessment cannot evaluate is ``partial`` whatever the
+        element's status (CR-019): ``supported`` would claim a measurement the
+        assessment answers ``predicate_not_evaluable``."""
+        if not predicate_is_evaluable(predicate):
+            status = RequirementStatus.PARTIAL
         return self._requirement(
             RequirementKind.PREDICATE, ctx, path, resource_type=source.resource_type,
             profile=source.profile, element_path=element_path, predicate=predicate, status=status,

@@ -26,7 +26,14 @@ from dataclasses import dataclass
 from enum import Enum
 
 from ..sources.base import quote_identifier, quote_sql_literal
-from .contract import Requirement, RequirementKind, Scalar, TerminologyKind, WorkloadContract
+from .contract import (
+    Requirement,
+    RequirementKind,
+    Scalar,
+    TerminologyKind,
+    WorkloadContract,
+    predicate_is_evaluable,
+)
 
 __all__ = [
     "ASSESSMENT_SCHEMA_VERSION",
@@ -175,10 +182,6 @@ class WorkloadAssessment:
 # Per-requirement SQL fragments (all literals quoted, INV-5)
 # ---------------------------------------------------------------------------
 _SEGMENT = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
-_NUMERIC_OPERATORS = frozenset({"<", "<=", ">", ">=", "=", "!="})
-#: the scalar kinds a predicate is evaluated on (``null`` and ``symbol`` are not)
-_SCALAR_VALUE_TYPES = frozenset({"string", "integer", "decimal", "boolean", "datetime", "time"})
-
 
 def _json_path(element_path: str) -> str:
     """``$.a[*].b[*]`` for ``a.b``: every level may be multi-valued in the data.
@@ -276,14 +279,12 @@ def _predicate_expr(
     name; ``terms`` (the contract's terminology requirements by name) supplies
     the URL or the code.
     """
-    operator, value = predicate.operator, predicate.value
-    if predicate.kind == "temporal":
+    if not predicate_is_evaluable(predicate):
         return None
+    operator, value = predicate.operator, predicate.value
     items = value.items
-    if value.type in ("valueset", "code") and operator in ("in", "~in", "=", "~"):
+    if value.type in ("valueset", "code"):
         # the operand is named in the contract by its declaration name
-        if len(items) != 1 or items[0].kind != "symbol":
-            return None
         term = terms.get(str(items[0].value))
         if term is None or term.kind.value != value.type:
             return None
@@ -297,41 +298,19 @@ def _predicate_expr(
         if term.code is None:
             return None
         return f"len(list_filter({codings}, coding -> COALESCE({_coding_test(term)}, FALSE))) > 0"
-    test: str
     element = "json_extract_string(element, '$')"
     if value.type == "list":
-        if operator not in ("in", "~in") or not items or any(
-            item.kind not in _SCALAR_VALUE_TYPES for item in items
-        ):
-            return None
-        literals = [literal for literal in (_sql_scalar(item) for item in items) if literal is not None]
-        if len(literals) != len(items):
-            return None
         test = "(" + " OR ".join(
-            _string_compare(element, literal, operator == "~in") for literal in literals
+            _string_compare(element, _sql_scalar(item), operator == "~in") for item in items
         ) + ")"
-    elif value.type in _SCALAR_VALUE_TYPES:
-        if len(items) != 1 or items[0].kind != value.type:
-            return None
-        literal = _sql_scalar(items[0])
-        if literal is None:
-            return None
-        if value.type in ("datetime", "time"):
-            if operator not in _NUMERIC_OPERATORS:
-                return None
-            test = f"{element} {operator} {literal}"
-        elif value.type in ("string", "boolean"):
-            if operator not in ("=", "!=", "~", "!~"):
-                return None
-            test = _string_compare(element, literal, operator in ("~", "!~"))
-            if operator in ("!=", "!~"):
-                test = f"(NOT {test})"
-        else:
-            if operator not in _NUMERIC_OPERATORS:
-                return None
-            test = _numeric_compare(element, literal, operator)
+    elif value.type in ("datetime", "time"):
+        test = f"{element} {operator} {_sql_scalar(items[0])}"
+    elif value.type in ("string", "boolean"):
+        test = _string_compare(element, _sql_scalar(items[0]), operator in ("~", "!~"))
+        if operator in ("!=", "!~"):
+            test = f"(NOT {test})"
     else:
-        return None
+        test = _numeric_compare(element, _sql_scalar(items[0]), operator)
     elements = columns.of(_elements_expr(_RESOURCE, element_path))
     return f"len(list_filter({elements}, element -> COALESCE({test}, FALSE))) > 0"
 

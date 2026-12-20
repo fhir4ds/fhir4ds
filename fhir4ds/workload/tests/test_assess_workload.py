@@ -32,6 +32,8 @@ from fhir4ds.workload import (
 from fhir4ds.workload.assess import build_grouped_query
 from fhir4ds.workload.contract import requirement_id
 
+from .test_extract_workload_contract import PREDICATE_VALUE_FORMS, _predicate_form_contract
+
 ROWS: list[tuple[str, str, dict, str | None]] = [
     ("e1", "Encounter", {
         "resourceType": "Encounter", "id": "e1", "status": "finished",
@@ -327,3 +329,35 @@ def test_an_extracted_predicate_is_assessed_from_its_typed_value():
     values = [r.predicate.value for r in cql.requirements if r.predicate is not None]
     assert sorted(tuple((i.kind, i.value) for i in v.items) for v in values) == [
         (("string", "a,b"), ("string", "it's")), (("string", "it's"),)]
+
+
+# ---------------------------------------------------------------------------
+# CR-019: the extractor's status and the assessment's evaluability agree
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", sorted(PREDICATE_VALUE_FORMS))
+def test_the_extractors_status_follows_the_assessments_evaluability(name: str):
+    """For every predicate the extractor emits, the assessment's own answer
+    decides: ``predicate_not_evaluable`` means ``partial``; an evaluable value
+    form is ``supported``. The rule the extractor cites is the one this
+    module's planner consults first."""
+    from fhir4ds.workload.contract import predicate_is_evaluable
+
+    contract = _predicate_form_contract(name)
+    predicates = [r for r in contract.requirements if r.predicate is not None]
+    assert predicates
+    rows = {r.requirement_id: r for r in assess_workload(contract, connect()).requirements}
+    for requirement in predicates:
+        row = rows[requirement.id]
+        reasons = [u.reason for u in (row.unavailable_inputs or ())]
+        if "predicate_not_evaluable" in reasons:
+            assert requirement.status is RequirementStatus.PARTIAL, name
+            assert not predicate_is_evaluable(requirement.predicate)
+        elif row.status.value == "assessed":
+            # the element path may itself be beyond the schema registry: only
+            # the value form is under test here
+            assert predicate_is_evaluable(requirement.predicate), name
+            if not any(r.status is RequirementStatus.PARTIAL and r.predicate is None
+                       and r.element_path == requirement.element_path
+                       for r in contract.requirements):
+                assert requirement.status is RequirementStatus.SUPPORTED, name
