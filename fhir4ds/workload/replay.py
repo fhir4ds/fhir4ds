@@ -323,6 +323,8 @@ class _Session:
         )
         self.allow_unloaded_valuesets = allow_unloaded_valuesets
         self._library_loader = library_loader
+        #: the loader whose attribution and identity rules replay reuses (lazy)
+        self.loader: _t.Any = None
 
     def unloaded_valuesets(self, library: Library, includes: _t.Mapping[str, LibraryInfo]) -> list[str]:
         """URLs of value sets the workload references that this connection was
@@ -524,6 +526,53 @@ def _validate(op: _t.Any) -> dict[str, _t.Any]:
     return op
 
 
+def _patient_ref(session: _Session, resource: dict[str, _t.Any]) -> str | None:
+    """The patient a resource belongs to, by the loader's own attribution
+    (``FHIRDataLoader._extract_patient_ref``: the Patient's id, or a Patient-typed
+    ``subject`` / ``patient`` / ``beneficiary`` / ``for`` reference)."""
+    from ..cql.loader import FHIRDataLoader
+
+    if session.loader is None:
+        session.loader = FHIRDataLoader(session.connection)  # the relation exists: nothing is created
+    return session.loader._extract_patient_ref(resource)
+
+
+def _identity_change(
+    session: _Session, kind: str, rid: str, resource: dict[str, _t.Any],
+    attributed: str | None, owner: str | None,
+) -> str | None:
+    """Why an edit's result cannot be replayed, else ``None``.
+
+    The scratch row keeps its ``id`` / ``resourceType`` / ``patient_ref``; the
+    edit vocabulary is single-patient and has no operation that moves a resource
+    between rows or patients. So the edited resource must still be the resource
+    the row names (identity by the loader's ``_validate_resource_identity``) and
+    must not have moved to another patient: its attribution, re-derived by the
+    loader, either is what it was before the edit (``attributed``) or is the
+    patient the row already names (``owner``). A row may carry a ``patient_ref``
+    its resource does not state; an edit is not refused for leaving that so, but
+    it may not start naming somebody else."""
+    from ..cql.loader.fhir_loader import _validate_resource_identity
+
+    try:
+        new_kind, new_id = _validate_resource_identity(resource)
+    except ValueError as exc:
+        return f"the edit leaves {kind}/{rid} without its identity ({exc})"
+    if new_kind != kind or new_id != rid:
+        return (
+            f"the edit changes the identity of {kind}/{rid} to {new_kind}/{new_id}; the replay "
+            "vocabulary corrects a resource's fields, it never renames or retypes it"
+        )
+    new_owner = _patient_ref(session, resource)
+    if new_owner not in (attributed, owner):
+        return (
+            f"the edit moves {kind}/{rid} to another patient: the resource now belongs to "
+            f"{new_owner!r} and the snapshot attributes it to {owner!r}; the replay vocabulary "
+            "has no multi-patient operation"
+        )
+    return None
+
+
 def _apply(session: _Session, op: dict[str, _t.Any], patient_id: str | None) -> str:
     """Apply one validated op to the scratch copy; return what it changed."""
     kind, rid = _resource_key(op)
@@ -533,9 +582,7 @@ def _apply(session: _Session, op: dict[str, _t.Any], patient_id: str | None) -> 
         if found is not None:
             raise EditError(f"{kind}/{rid} already exists; remove it first to replace it")
         resource = op["resource"]
-        from ..cql.loader import FHIRDataLoader
-
-        owner = FHIRDataLoader(session.connection)._extract_patient_ref(resource)
+        owner = _patient_ref(session, resource)
         if owner is None or (patient_id is not None and owner != patient_id):
             raise EditError(
                 f"{kind}/{rid} belongs to patient {owner!r}, not to the finding's patient {patient_id!r}"
@@ -550,25 +597,36 @@ def _apply(session: _Session, op: dict[str, _t.Any], patient_id: str | None) -> 
     if name == "remove_resource":
         session.delete(rid, kind)
         return f"removed {kind}/{rid}"
+    attributed = _patient_ref(session, resource)  # who the resource says it belongs to
     segments = _segments(op)
     if name == "delete_field":
         parent, last = _locate_parent(resource, segments)
         del parent[last]
-        session.write(rid, kind, resource)
+        _write_kept(session, kind, rid, resource, attributed, owner)
         return f"deleted {'.'.join(str(s) for s in segments)} on {kind}/{rid}"
     if name == "set_field":
         _locate(resource, segments)  # replace: the field must be there
         parent, last = _locate_parent(resource, segments)
         parent[last] = op["value"]
-        session.write(rid, kind, resource)
+        _write_kept(session, kind, rid, resource, attributed, owner)
         return f"set {'.'.join(str(s) for s in segments)} on {kind}/{rid}"
     # add_coding
     concept = _locate(resource, segments)
     if not isinstance(concept, dict) or not isinstance(concept.get("coding"), list):
         raise EditError(f"{'.'.join(str(s) for s in segments)!r} is not a CodeableConcept with a coding array")
     concept["coding"].append(dict(op["coding"]))
-    session.write(rid, kind, resource)
+    _write_kept(session, kind, rid, resource, attributed, owner)
     return f"added a coding to {'.'.join(str(s) for s in segments)} on {kind}/{rid}"
+
+
+def _write_kept(session: _Session, kind: str, rid: str, resource: dict[str, _t.Any],
+                attributed: str | None, owner: str | None) -> None:
+    """Write an edited resource whose identity and patient did not change (the
+    row's ``id`` / ``resourceType`` / ``patient_ref`` stay what they are)."""
+    change = _identity_change(session, kind, rid, resource, attributed, owner)
+    if change is not None:
+        raise EditError(change)
+    session.write(rid, kind, resource)
 
 
 def _undetermined(error: str, before: dict[str, bool] | None) -> dict[str, _t.Any]:

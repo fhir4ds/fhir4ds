@@ -433,3 +433,110 @@ def test_a_baseline_that_returns_no_patient_row_is_a_failure_not_an_empty_baseli
     monkeypatch.setattr(replay._Evaluator, "evaluate", no_rows)
     with pytest.raises(ReplayError, match="no row for any of its 3 patients"):
         run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
+
+
+# ---------------------------------------------------------------------------
+# PR119-R06: an edit never changes a resource's identity or patient
+# ---------------------------------------------------------------------------
+def owned_snapshot(path: Path, **ownership: _t.Any) -> Path:
+    """The fixture with ``ownership`` fields on Encounter/e1 (a patient of p1)."""
+    snapshot(path)
+    with duckdb.connect(str(path)) as con:
+        con.execute("UPDATE resources SET resource = json_merge_patch(resource, ?::JSON) WHERE id = 'e1'",
+                    [json.dumps(ownership)])
+    return path
+
+
+SUBJECT = {"subject": {"reference": "Patient/p1"}}
+EDIT = {"op": "set_field", "resource": "Encounter/e1", "path": "status", "value": "finished"}
+
+
+@pytest.mark.parametrize("ownership, path, value", [
+    (SUBJECT, "subject.reference", "Patient/p2"),
+    ({"patient": {"reference": "Patient/p1"}}, "patient.reference", "Patient/p2"),
+    ({"beneficiary": {"reference": "Patient/p1"}}, "beneficiary.reference", "Patient/p2"),
+    (SUBJECT, "subject.reference", "Group/g7"),  # no longer a patient's resource
+    (SUBJECT, "subject.reference", "p2"),  # a bare id attributes nobody
+])
+def test_an_edit_that_moves_a_resource_to_another_patient_is_undetermined(
+    tmp_path: Path, ownership: dict, path: str, value: str,
+):
+    db = owned_snapshot(tmp_path / "owned.duckdb", **ownership)
+    before = digest(db)
+    result = run(db, [ReplayFinding("f", "p1", True)], {"f": [
+        {"op": "set_field", "resource": "Encounter/e1", "path": path, "value": value}, EDIT,
+        # a later op cannot put it back: every op's result must keep the patient
+        {"op": "set_field", "resource": "Encounter/e1", "path": path, "value": "Patient/p1"},
+    ]})
+    impact = result.impacts["f"]
+    assert impact["state"] == "undetermined", impact
+    assert impact["after"] is None and impact["before"] == {IP: True, NUM: False}
+    assert "moves Encounter/e1 to another patient" in impact["error"], impact["error"]
+    assert digest(db) == before
+
+
+@pytest.mark.parametrize("ops, reason", [
+    ([{"op": "set_field", "resource": "Encounter/e1", "path": "id", "value": "e9"}], "changes the identity"),
+    ([{"op": "set_field", "resource": "Encounter/e1", "path": "resourceType", "value": "Procedure"}],
+     "changes the identity"),
+    ([{"op": "delete_field", "resource": "Encounter/e1", "path": "id"}], "identity"),
+    ([{"op": "delete_field", "resource": "Encounter/e1", "path": "resourceType"}], "identity"),
+    # evasions across several ops: each op's result is checked, not only the last
+    ([{"op": "delete_field", "resource": "Encounter/e1", "path": "resourceType"}, EDIT], "identity"),
+    ([{"op": "set_field", "resource": "Encounter/e1", "path": "id", "value": "e9"},
+      {"op": "set_field", "resource": "Encounter/e1", "path": "id", "value": "e1"}], "changes the identity"),
+])
+def test_an_edit_that_changes_or_removes_the_identity_is_undetermined(db: Path, ops: list, reason: str):
+    before = digest(db)
+    result = run(db, [ReplayFinding("f", "p1", True)], {"f": ops})
+    impact = result.impacts["f"]
+    assert impact["state"] == "undetermined" and impact["after"] is None, impact
+    assert reason in impact["error"] and "Encounter/e1" in impact["error"], impact["error"]
+    assert digest(db) == before
+
+
+def test_deleting_the_ownership_field_is_undetermined(tmp_path: Path):
+    db = owned_snapshot(tmp_path / "owned.duckdb", **SUBJECT)
+    result = run(db, [ReplayFinding("f", "p1", True)], {
+        "f": [{"op": "delete_field", "resource": "Encounter/e1", "path": "subject"}]})
+    impact = result.impacts["f"]
+    assert impact["state"] == "undetermined" and "moves Encounter/e1 to another patient" in impact["error"]
+
+
+def test_an_edit_that_changes_the_ownership_path_but_keeps_the_patient_replays(tmp_path: Path):
+    # subject -> an absolute, versioned reference to the SAME patient: fine
+    db = owned_snapshot(tmp_path / "same.duckdb", **SUBJECT,
+                        **{"patient": {"reference": "Patient/p1"}})
+    result = run(db, [ReplayFinding("f", "p1", True)], {"f": [
+        {"op": "set_field", "resource": "Encounter/e1", "path": "subject.reference",
+         "value": "http://host/fhir/Patient/p1/_history/2"},
+        {"op": "delete_field", "resource": "Encounter/e1", "path": "patient"}, EDIT,
+    ]})
+    assert result.impacts["f"] == {"state": "replay_confirmed", "before": {IP: True, NUM: False},
+                                   "after": {IP: True, NUM: True}}, result.impacts["f"]
+    # a status-only correction is replayed as before
+    plain = run(db, [ReplayFinding("f", "p1", True)], {"f": [EDIT]})
+    assert plain.impacts["f"]["state"] == "replay_confirmed"
+    kept = run(db, [ReplayFinding("f", "p1", True)], {
+        "f": [{"op": "set_field", "resource": "Encounter/e1", "path": "status", "value": "arrived"}]})
+    assert kept.impacts["f"]["state"] == "no_change"
+
+
+def test_an_edit_may_make_a_resource_state_its_rows_patient_never_another(db: Path):
+    """The fixture's Encounter/e1 row is p1's (``patient_ref``) though the resource
+    has no subject. Adding the subject p1 is a correction; adding p2 is not."""
+    with duckdb.connect(str(db)) as con:
+        con.execute("ALTER TABLE resources ADD COLUMN extra VARCHAR")  # no-op: keep the file the test's own
+        con.execute("ALTER TABLE resources DROP COLUMN extra")
+    with duckdb.connect(str(db)) as con:
+        con.execute("UPDATE resources SET resource = json_merge_patch(resource, "
+                    "'{\"subject\":{\"reference\":\"Patient/x\"}}') WHERE id = 'e1'")
+    findings = [ReplayFinding("f", "p1", True)]
+
+    def edit(reference: str) -> dict:
+        return {"f": [{"op": "set_field", "resource": "Encounter/e1", "path": "subject.reference",
+                       "value": reference}, EDIT]}
+
+    assert run(db, findings, edit("Patient/p1")).impacts["f"]["state"] == "replay_confirmed"
+    moved = run(db, findings, edit("Patient/p2")).impacts["f"]
+    assert moved["state"] == "undetermined" and "another patient" in moved["error"]
