@@ -299,3 +299,80 @@ def test_every_valueset_reference_form_reaches_the_unloaded_guard(db: Path):
                 "http://x/retrieve", "http://x/nested"):
         assert repr(url) in message, url
     assert "http://x/unused" not in message  # declared, never referenced
+
+
+# A value set reached through a DEFINITION ALIAS is referenced too: `define A:
+# "W"`, then `in A`; an alias of that alias; and the same in an included
+# library, used through the include alias (`L."AliasInLib"`). A definition that
+# is not a value-set reference (a retrieve) names nothing.
+ALIAS_CQL = """library Main version '1.0.0'
+using FHIR version '4.0.1'
+include Lib version '1.0.0' called L
+valueset "W1": 'http://x/W1'
+context Patient
+define A: "W1"
+define B: A
+define C: L."AliasInLib"
+define R: [Observation]
+define "Initial Population": Patient.active = true
+define "Numerator": exists ([Observation] O where O.code in B and O.code in C and O.code in L.AliasOfAlias)
+  and exists (R R where R.status = 'final')
+"""
+ALIAS_LIB_CQL = """library Lib version '1.0.0'
+using FHIR version '4.0.1'
+valueset "W2": 'http://x/W2'
+valueset "W3": 'http://x/W3'
+context Patient
+define "AliasInLib": "W2"
+define "Second": "W3"
+define AliasOfAlias: "Second"
+"""
+
+
+def test_a_valueset_reached_through_a_definition_alias_is_referenced(db: Path):
+    sources = {"Main": ALIAS_CQL, "Lib": ALIAS_LIB_CQL}
+    from fhir4ds.cql import parse_cql
+    def loader(alias: str, version: str | None = None):
+        return parse_cql(sources[alias]) if alias in sources else None
+    with duckdb.connect(str(db)) as con:
+        con.execute("DELETE FROM valueset_codes")
+    with pytest.raises(ReplayError, match="unknown membership") as info:
+        run_baseline(db, cql_text=ALIAS_CQL, library_loader=loader, populations=POPULATIONS)
+    message = str(info.value)
+    for url in ("http://x/W1", "http://x/W2", "http://x/W3"):
+        assert repr(url) in message, url
+
+
+def test_an_alias_chain_that_loops_or_exceeds_its_depth_is_an_error_not_a_skip():
+    from fhir4ds.cql import parse_cql
+    sources = {
+        "Main": """library Main version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define A: B
+define B: A
+define P: true and A
+""",
+        "Deep": "library Deep version '1.0.0'\nusing FHIR version '4.0.1'\ncontext Patient\n"
+        + "".join(f"define D{i}: D{i + 1}\n" for i in range(40)) + "define D40: true\n",
+    }
+    def loader(alias: str, version: str | None = None):
+        return parse_cql(sources[alias]) if alias in sources else None
+    for name in ("Main", "Deep"):
+        library = parse_cql(sources[name])
+        with pytest.raises(ReplayError, match="definition") as info:
+            replay.referenced_valueset_urls(library, {}, library_loader=loader)
+        assert name in str(info.value), name
+
+
+def test_a_definition_that_is_not_a_valueset_reference_is_ignored():
+    from fhir4ds.cql import parse_cql
+    library = parse_cql("""library Main version '1.0.0'
+using FHIR version '4.0.1'
+valueset "W": 'http://x/W'
+context Patient
+define R: [Observation]
+define "Statuses": { 'final', 'amended' }
+define P: exists ([Observation] O where O.status in "Statuses") and exists (R)
+""")
+    assert replay.referenced_valueset_urls(library, {}) == set()

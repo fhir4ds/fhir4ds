@@ -585,12 +585,14 @@ def referenced_valueset_urls(
     owning library's own declarations; the main library and every included
     library are walked, the includes of includes through ``library_loader``
     (a nested include that cannot be loaded is a ``ReplayError``: its value
-    sets cannot be known).
+    sets cannot be known). A definition alias (``define A: "W"``) is followed
+    through its expression, chains included (a loop or a chain past
+    ``_ALIAS_DEPTH_CAP`` is a ``ReplayError``).
     """
     urls: set[str] = set()
     for owner, libraries in _referencing_libraries(library, includes, library_loader):
         for node in iter_nodes(owner):
-            url = _valueset_url(node, owner, libraries)
+            url = _valueset_url(node, owner, libraries, (), library_loader)
             if url is not None:
                 urls.add(url)
     return urls
@@ -649,29 +651,71 @@ def _load_nested_include(owner: Library, include: ASTNode, library_loader: Parse
     )
 
 
-def _valueset_url(node: ASTNode, owner: Library, libraries: _t.Mapping[str, Library]) -> str | None:
+_ALIAS_DEPTH_CAP = 32
+
+
+def _valueset_url(
+    node: ASTNode, owner: Library, libraries: _t.Mapping[str, Library], chain: tuple[str, ...],
+    library_loader: ParsedLibraryLoader | None,
+) -> str | None:
     """The URL of the value set ``node`` names in ``owner``, else ``None``.
 
     A bare identifier names a declaration of its own library; a property whose
     source is a library alias (``HH."W"``) names a declaration of that library;
-    ``ExpandValueSet`` names what its argument names."""
+    ``ExpandValueSet`` names what its argument names. A name that is a
+    DEFINITION and not a value-set declaration is followed through that
+    definition's expression (``define A: "W"``, ``define B: A``), so the alias
+    chain counts as a reference. ``chain`` is the definition names followed so
+    far: a chain that revisits one (a cycle) or grows past ``_ALIAS_DEPTH_CAP``
+    is a ``ReplayError`` — whether a value set hides at its end cannot be
+    known, and that is never skipped silently."""
     cname = type(node).__name__
     if cname == "Property" and type(node.source).__name__ == "Identifier":
         target = libraries.get(str(node.source.name))
         if target is None:
             return None
-        return _declared_valueset_url(target, str(node.path))
+        return _named_valueset_url(target, str(node.path), chain, library_loader)
     if cname == "FunctionRef" and node.name == "ExpandValueSet" and len(node.arguments) == 1:
-        return _valueset_url(node.arguments[0], owner, libraries)
+        return _valueset_url(node.arguments[0], owner, libraries, chain, library_loader)
     if cname == "Identifier":
-        return _declared_valueset_url(owner, str(node.name))
+        return _named_valueset_url(owner, str(node.name), chain, library_loader)
     return None
 
 
-def _declared_valueset_url(library: Library, name: str) -> str | None:
+def _named_valueset_url(
+    library: Library, name: str, chain: tuple[str, ...], library_loader: ParsedLibraryLoader | None,
+) -> str | None:
+    """The URL of the value set ``name`` declares in ``library``; ``None`` when
+    ``name`` is not a value-set reference (not declared there, or a definition
+    whose expression names no value set)."""
     for valueset in library.valuesets:
         if valueset.name == name:
             return str(valueset.id) if valueset.id else None
+    expression = _definition_expression(library, name)
+    if expression is None:
+        return None
+    step = f"{library.identifier}.{name}"
+    if step in chain:
+        raise ReplayError(
+            "cannot know the value sets the workload references: the definition alias chain loops at "
+            + " -> ".join((*chain, step))
+        )
+    if len(chain) >= _ALIAS_DEPTH_CAP:
+        raise ReplayError(
+            f"cannot know the value sets the workload references: the definition alias chain is deeper "
+            f"than {_ALIAS_DEPTH_CAP} (" + " -> ".join(chain) + " -> ...)"
+        )
+    return _valueset_url(expression, library, _loaded_includes(library, library_loader), (*chain, step), library_loader)
+
+
+def _definition_expression(library: Library, name: str) -> ASTNode | None:
+    """The expression of the expression definition called ``name`` in ``library``
+    (a function definition is not a value: it names no value set)."""
+    from ..cql.parser.ast_nodes import Definition
+
+    for statement in library.statements:
+        if type(statement) is Definition and str(statement.name) == name:
+            return statement.expression
     return None
 
 

@@ -111,7 +111,12 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   replays on an in-memory copy; a patient with no baseline row is `undetermined`.
 - A referenced value set neither in the snapshot nor given in `value_set_paths`
   answers unknown in the membership UDFs: the baseline raises `ReplayError`
-  naming every such URL unless `allow_unloaded_valuesets=True`.
+  naming every such URL unless `allow_unloaded_valuesets=True`. "Referenced"
+  includes a value set reached through a definition alias (`define A: "W"`,
+  `in A`, an alias of that alias, `Lib."A"`): the guard follows the definition's
+  expression, so a one-hop alias is found TWICE (its own statement and the use
+  site) and only the second hop proves the rule — an alias-chain loop or a chain
+  past 32 is a `ReplayError`, never a skipped name.
 - Edit vocabulary (`EDIT_OPS`): `set_field` (the field must exist), `add_coding`,
   `delete_field`, `add_resource` (must not exist, same patient), `remove_resource`;
   an edit on another patient's resource, or any other op, is `EditError`.
