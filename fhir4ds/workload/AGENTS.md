@@ -39,8 +39,14 @@ Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
   same requirement reached twice is one requirement with two dependency paths.
 - Output is sorted by id and includes load in alias order: two extractions of
   the same inputs are byte-identical (`to_json`, `sort_keys=True`).
-- Nothing workload-specific or FHIR-knowledge-specific in `*.py` outside tests
-  (INV-9, INV-10): types, profiles and paths come from the two registries only.
+- Nothing workload-specific in the logic (INV-9: no measure id, no profile name).
+  The FHIR knowledge the logic names is a sanctioned, pinned set (INV-10):
+  `birthDate` (CQL 1.5 §8.2, the age operators), the `_PREDICATE_KIND_BY_ELEMENT`
+  elements (plan §5.3), the `meta.profile` / `coding` / `system` / `code` /
+  `reference` JSON shape and the snapshot columns in `assess.py` (plan §4).
+  `test_inv10_...` pins that set exactly: another FHIR element name in the logic
+  fails it and must be adjudicated first. Types, profiles and paths otherwise
+  come from `ProfileRegistry`, `FHIRSchemaRegistry` and PIQI view metadata.
 - No silent defaults: an unresolvable thing is a `CoverageGap` with a fixed
   `GapReason`, or the run raises (`ConservationError`, `ParseError`, `ValueError`).
 

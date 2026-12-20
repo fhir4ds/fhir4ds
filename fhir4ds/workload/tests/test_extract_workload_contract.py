@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import fhir4ds.workload.extract as extract_module
 from fhir4ds.workload import extract_workload
 from fhir4ds.workload.contract import SCHEMA_VERSION
 from fhir4ds.workload.extract import ConservationError
@@ -525,19 +526,50 @@ def test_inv1_extractor_source_has_no_duckdb_and_no_connection():
     assert {m for m in imported if m.startswith("fhir4ds")} <= allowed
 
 
+#: every module of the feature that is logic (INV-9) or names FHIR knowledge (INV-10)
+LOGIC_FILES = (
+    *sorted(PKG_DIR.glob("*.py")),
+    REPO_ROOT / "fhir4ds" / "cli" / "workload.py",
+    REPO_ROOT / "fhir4ds" / "piqi" / "view_metadata.py",
+    REPO_ROOT / "fhir4ds" / "piqi" / "reporting.py",
+)
+
+
 def test_inv9_nothing_workload_specific_in_logic():
-    for f in PKG_DIR.glob("*.py"):
+    for f in LOGIC_FILES:
         src = f.read_text()
-        assert not re.search(r"CMS\d+|ConditionEncounterDiagnosis|CMS50", src), f
+        assert not re.search(r"CMS\d+|ConditionEncounterDiagnosis|ObservationScreeningAssessment", src), f
+        assert "measure-x" not in src, f
 
 
-def test_inv10_no_fhir_knowledge_literals_in_logic():
-    src = (PKG_DIR / "extract.py").read_text()
+def test_inv10_the_fhir_knowledge_in_logic_is_the_sanctioned_set():
+    """Plan §4 names ``meta.profile``, ``Reference.reference`` and
+    ``resourceType``; §5.3 names the predicate kinds' elements; CQL 1.5 §8.2
+    names ``birthDate``. The test pins that set EXACTLY, so another FHIR
+    element name in the logic fails here and has to be adjudicated."""
+    extract_src = (PKG_DIR / "extract.py").read_text()
+    assess_src = (PKG_DIR / "assess.py").read_text()
     for name in ("ConditionEncounterDiagnosis", "USCore.Procedure", "us-core-procedure",
-                 "qicore-condition", "Office Visit"):
-        assert name not in src
+                 "qicore-condition", "Office Visit", "Observation.status", "Patient.race"):
+        assert name not in extract_src and name not in assess_src, name
     # the one FHIR element name the CQL standard itself names (age operators)
-    assert src.count('"birthDate"') == 1 and "_PATIENT_BIRTH_DATE" in src
+    assert extract_src.count('"birthDate"') == 1 and "_PATIENT_BIRTH_DATE" in extract_src
+    # the elements a predicate kind is read from (plan §5.3: status / category / intent)
+    assert set(extract_module._PREDICATE_KIND_BY_ELEMENT) == {
+        "status", "verificationStatus", "clinicalStatus",
+        "class", "type", "category", "dischargeDisposition", "intent",
+    }
+    assert set(extract_module._PREDICATE_KIND_BY_ELEMENT.values()) == {"status", "category", "intent"}
+    # the FHIR JSON shape the assessment reads: meta.profile, CodeableConcept.coding
+    # with Coding.system / Coding.code, and Reference.reference
+    assert set(re.findall(r"'(\$\.[A-Za-z._\[\]*]+)'", assess_src)) == {
+        "$.code", "$.coding", "$.meta.profile[*]", "$.system",
+    }
+    assert assess_src.count("'.reference'") == 1
+    # the snapshot columns the report already reads (plan §2)
+    assert set(re.findall(r"""quote_identifier\(['"](\w+)['"]\)""", assess_src)) == {
+        "resource", "resourceType", "id", "patient",  # ``patient``: the CTE's alias of the patient column
+    }
 
 
 # ---------------------------------------------------------------------------
