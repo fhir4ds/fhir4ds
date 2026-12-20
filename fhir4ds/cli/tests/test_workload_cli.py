@@ -58,7 +58,7 @@ def _sources(tmp_path: Path) -> tuple[Path, Path]:
     return main_cql, tmp_path / "libs"
 
 
-def test_extract_then_assess_then_report_in_a_temporary_directory(tmp_path):
+def test_extract_then_assess_then_report_in_a_temporary_directory(tmp_path, monkeypatch):
     main_cql, libs = _sources(tmp_path)
     contract_file = tmp_path / "out" / "contract.json"
     assert cli_main.main([
@@ -112,14 +112,11 @@ def test_extract_then_assess_then_report_in_a_temporary_directory(tmp_path):
         {"rule": "encounter-status", "resource_type": "Encounter", "field": "$.status",
          "owner": "registry", "action": "Verify", "allowed": ["planned"]},
     ]))  # e1 (finished) is the finding
-    sys.argv = [
+    monkeypatch.setattr(sys, "argv", [
         "reporting", str(snapshot), str(output), "--feed", "f", "--export-id", "1",
         "--checks", str(checks), "--workload", str(assessment_file),
-    ]
-    try:
-        reporting_main()
-    finally:
-        del sys.argv[:]
+    ])
+    reporting_main()
     assert (output / "workload_coverage.csv").exists()
     with (output / "findings.csv").open() as file:
         findings = list(csv.DictReader(file))
@@ -184,7 +181,7 @@ def test_module_form_and_top_level_import_stay_cheap():
     assert "--include-dir" in out.stdout
 
 
-def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys):
+def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys, monkeypatch):
     import hashlib
 
     main_cql, libs = _sources(tmp_path)
@@ -239,12 +236,11 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys):
     from fhir4ds.piqi.reporting import main as reporting_main
 
     def report(*extra: str) -> None:
-        sys.argv = ["reporting", str(snapshot), str(output), "--feed", "f", "--export-id", "1",
-                    "--checks", str(checks), "--workload", str(assessment_file), *extra]
-        try:
-            reporting_main()
-        finally:
-            del sys.argv[:]
+        monkeypatch.setattr(sys, "argv", [
+            "reporting", str(snapshot), str(output), "--feed", "f", "--export-id", "1",
+            "--checks", str(checks), "--workload", str(assessment_file), *extra,
+        ])
+        reporting_main()
 
     report()
     document = json.loads((output / "findings.json").read_text())
@@ -334,3 +330,20 @@ def test_populations_append_and_come_from_the_measure_resource(tmp_path, capsys)
     ]) == 0
     flags = json.loads((tmp_path / "b.json").read_text())["flags"]
     assert set(flags["p1"]) == {"Initial Population", "numerator", "stratifier:by-payer", "SDO Sex"}
+
+
+@pytest.mark.parametrize("test", [
+    test_extract_then_assess_then_report_in_a_temporary_directory,
+    test_baseline_assess_report_and_replay_end_to_end,
+])
+def test_the_reporting_calls_leave_sys_argv_as_they_found_it(test, tmp_path, capsys):
+    """CR-020: these tests used to replace ``sys.argv`` and then empty it, so the next test in the
+    worker saw ``argparse`` fail on ``sys.argv[0]``."""
+    import inspect
+
+    original = sys.argv
+    content = list(original)
+    with pytest.MonkeyPatch.context() as inner_monkeypatch:  # the inner test's own fixture lifecycle
+        arguments = {"tmp_path": tmp_path, "capsys": capsys, "monkeypatch": inner_monkeypatch}
+        test(**{name: arguments[name] for name in inspect.signature(test).parameters})
+    assert sys.argv is original and sys.argv == content
