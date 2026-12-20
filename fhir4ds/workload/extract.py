@@ -935,14 +935,18 @@ class _Extractor:
             # ``X is T`` types a choice path exactly as ``X as T`` narrows it
             return self._cast(node, path, env, ctx)
         if op == "convert":
-            # a unit conversion keeps the operand's data dependency
-            ids = self._visit(node.left, f"{path}.left", env, ctx)
-            self._account(ctx.loc, path, ids or [NO_DATA_DEPENDENCY])
+            # a unit conversion keeps the operand's data dependency, through a
+            # definition reference as through an expression
+            ids, refs = self._collect(node.left, f"{path}.left", env, ctx)
+            self._composite(ctx, path, ids, refs)
             return ids
         if op in _LIST_OPERATORS:
-            # a combining operator carries no data dependency of its own
-            ids = self._descend(node, path, env, ctx)
-            self._account(ctx.loc, path, ids or [NO_DATA_DEPENDENCY])
+            # a combining operator adds no requirement of its own; what its
+            # operands read (directly or through a definition) is reached through it
+            left_ids, left_refs = self._collect(node.left, f"{path}.left", env, ctx)
+            right_ids, right_refs = self._collect(node.right, f"{path}.right", env, ctx)
+            ids = _union(left_ids, right_ids)
+            self._composite(ctx, path, ids, left_refs + right_refs)
             return ids
         return self._comparison(node, path, env, ctx)
 

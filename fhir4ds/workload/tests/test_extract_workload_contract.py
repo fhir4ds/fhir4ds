@@ -781,3 +781,37 @@ def test_the_walker_reads_every_child_field_of_every_node_it_visits(name: str):
             else:
                 skipped.add((type(node).__name__, field))
     assert not skipped, f"child fields no handler visits: {sorted(skipped)}"
+
+
+def test_union_and_convert_over_definition_references_keep_the_dependency():
+    """A combining operator over two definition references is not "no data
+    dependency": the conservation accounting maps it to what its operands
+    read, and the population behind it reaches their requirements."""
+    import fhir4ds.workload.extract as extract_module
+
+    captured = []
+    original = extract_module._Extractor.run
+
+    def run(self):  # type: ignore[no-untyped-def]
+        contract = original(self)
+        captured.append((self, contract))
+        return contract
+
+    extract_module._Extractor.run = run  # type: ignore[method-assign]
+    try:
+        contract = extract(
+            'define "A": [Task] T return T.id\n'
+            'define "B": [Task] T return T.status\n'
+            'define "U": "A" union "B"\n'
+            'define "C": convert "A" to List<String>\n',
+            kind="measure", populations={"u": "U", "c": "C"},
+        )
+    finally:
+        extract_module._Extractor.run = original  # type: ignore[method-assign]
+        extractor = captured[0][0]
+    accounted = extractor._accounted  # type: ignore[attr-defined]
+    assert "Main|U|expression" in accounted and "Main|C|expression" in accounted
+    assert extract_module.NO_DATA_DEPENDENCY not in accounted["Main|U|expression"]
+    assert extract_module.NO_DATA_DEPENDENCY not in accounted["Main|C|expression"]
+    populations = {r.element_path: {d.population for d in r.dependency} for r in contract.requirements}
+    assert populations["id"] == {"u", "c"} and populations["status"] == {"u"}
