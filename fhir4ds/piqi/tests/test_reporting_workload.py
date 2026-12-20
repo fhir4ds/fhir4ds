@@ -23,6 +23,7 @@ from fhir4ds.piqi.reporting import (
     DEFAULT_CHECKS,
     RELEVANCE_NO_MATCHING_RECORD,
     RELEVANCE_POTENTIAL,
+    RELEVANCE_UNAVAILABLE,
     RELEVANCE_UNSCOPED,
     Check,
     SourceContext,
@@ -352,3 +353,26 @@ def test_population_membership_is_a_separate_field_and_needs_a_baseline_run():
         with pytest.raises(ValueError, match="population_flags"):
             build_quality_report(db, "sample", SourceContext("f", "1"), checks=CHECKS,
                                  workload_assessments=[bad])
+
+
+def test_an_unassessed_requirement_is_unavailable_never_no_matching_record(tmp_path):
+    """INV-8 on the finding: a requirement the assessment could not answer (its
+    value set not loaded) is `unavailable`, not "measured, no match"."""
+    with connect() as db:
+        mapping = assessment_mapping(db, req("element", "Observation", "status"))
+        (row,) = mapping["requirements"]
+        row["status"] = "unavailable"
+        row["unavailable_inputs"] = [{"reason": "valueset_not_loaded", "detail": "http://vs/x"}]
+        row["matching_records"] = row["distinct_patients"] = row["matching_patients"] = None
+        report = build_quality_report(
+            db, "sample", SourceContext("<feed>", "1"), checks=CHECKS, dedup_linkage=[LINKAGE],
+            workload_assessments=[mapping],
+        )
+    finding = next(f for f in report.findings if f.rule == "observation-status")
+    assert json.loads(finding.workloads) == [{
+        "workload": "measure-x", "version": "1", "requirement_id": row["requirement_id"],
+        "kind": "element", "relevance": RELEVANCE_UNAVAILABLE, "membership": None,
+    }]
+    write_quality_report(report, tmp_path)
+    text = (tmp_path / "index.html").read_text()
+    assert "unavailable" in text

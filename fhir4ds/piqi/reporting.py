@@ -102,10 +102,14 @@ RELEVANCE_NOT_IN_POPULATION = "not_in_population"
 RELEVANCE_NO_MATCHING_RECORD = "no_matching_record"
 #: the finding names no element a requirement could be matched on
 RELEVANCE_UNSCOPED = "unscoped"
+#: the assessment could not answer the requirement (an input was unavailable):
+#: not measured, which is not "measured, no match"
+RELEVANCE_UNAVAILABLE = "unavailable"
 RELEVANCE_STATES = (
     RELEVANCE_POTENTIAL,
     RELEVANCE_NO_MATCHING_RECORD,
     RELEVANCE_UNSCOPED,
+    RELEVANCE_UNAVAILABLE,
 )
 COVERAGE_COLUMNS = (
     "feed",
@@ -617,7 +621,7 @@ def _relevance(
     if requirement["kind"] not in ("element", "predicate", "terminology", "reference"):
         return None
     if requirement["status"] != "assessed":
-        return RELEVANCE_NO_MATCHING_RECORD
+        return RELEVANCE_UNAVAILABLE
     if not scope.element_paths:
         return RELEVANCE_UNSCOPED
     if requirement["resource_type"] not in scope.resource_types:

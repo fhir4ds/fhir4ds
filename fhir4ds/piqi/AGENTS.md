@@ -93,9 +93,11 @@
   adds `membership` = `{population: in_population|not_in_population}` to every
   matched `workloads` item; without a baseline run, or for a patient with no
   baseline row, it is `None`. It is a separate field: `relevance` never changes.
-- Relevance states: `potential`, `no_matching_record`, `unscoped`. `potential`
-  means the patient has a record satisfying the requirement ALONE on the same
-  resource type with a related element path; it is not population membership.
+- Relevance states: `potential`, `no_matching_record`, `unscoped`, `unavailable`.
+  `potential` means the patient has a record satisfying the requirement ALONE on
+  the same resource type with a related element path; it is not population
+  membership. `unavailable` is for a requirement whose assessment status is not
+  `assessed`: never report "not measured" as "no match" (INV-8).
   Dedup (`duplicate-event`) findings are never matched; resource/profile/context
   requirements name no element and match nothing.
 - Finding scope: `Check` findings take the check's resource type and the JSONPaths

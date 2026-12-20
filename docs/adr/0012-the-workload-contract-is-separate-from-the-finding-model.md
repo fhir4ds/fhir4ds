@@ -34,10 +34,13 @@ on 6 of 33 CMS50 patients (the conformance-harness shape is faithful).
    reads its assessment as mappings and **projects** it onto findings
    (`Finding.workloads`); nothing merges into the finding model. One contract
    answers on many snapshots; one finding is projected onto many workloads.
-2. **Relevance is a projection with three states** (`potential`,
-   `no_matching_record`, `unscoped`) and is computed from the patient, the
-   resource type and the element path alone. A predicate row is "records
-   satisfying this requirement alone" and is never called eligibility.
+2. **Relevance is a projection with four states** (`potential`,
+   `no_matching_record`, `unscoped`, `unavailable`) and is computed from the
+   patient, the resource type and the element path alone. A predicate row is
+   "records satisfying this requirement alone" and is never called eligibility.
+   `unavailable` is written when the assessment could not answer the
+   requirement (its value set was not loaded, its predicate is not evaluable):
+   "not measured" must never be reported as "measured, no match" (INV-8).
 3. **Population membership is a separate field** (`membership`:
    `in_population` / `not_in_population`) that exists only when a **baseline
    run** evaluated the workload's populations on the snapshot. Without a

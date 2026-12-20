@@ -98,7 +98,7 @@ never hand-edit (staleness guard in `fhir4ds/piqi/tests/test_amux152_batch4.py`)
    `fhir4ds workload assess` writes; see
    [fhir4ds.workload](fhir4ds__workload.md)) every finding also gains a
    `workloads` projection — per requirement whether it may matter to that
-   workload (`relevance`: `potential` / `no_matching_record` / `unscoped`) and,
+   workload (`relevance`: `potential` / `no_matching_record` / `unscoped` / `unavailable`) and,
    when the assessment carries a baseline run, whether the patient is in each
    population (`membership`: `in_population` / `not_in_population`) — and the
    report gains `workload_coverage.csv` / `.json` and a "Workload coverage"
