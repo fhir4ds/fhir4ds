@@ -155,6 +155,14 @@ class TestMetric:
             Metric(1, "guessed", "src")
         assert measured(0, "src").value == 0  # a real zero is a measurement
 
+    def test_provisional_is_not_a_status(self) -> None:
+        """REV-003: nothing produces ``provisional`` (the noise band is ``measured``); the reader refuses it."""
+        with pytest.raises(ProfileSchemaError, match="not one of"):
+            Metric(1, "provisional", "src")
+        with pytest.raises(ProfileSchemaError, match="not one of"):
+            Metric.from_dict({"value": 1, "status": "provisional", "source": "src"})
+        assert STATUSES == (MEASURED, UNAVAILABLE)
+
 
 class TestProfileRoundTrip:
     def test_round_trip_through_dict_and_json_text(self) -> None:

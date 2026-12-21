@@ -26,7 +26,6 @@ __all__ = [
     "PROFILE_VERSION",
     "MEASURED",
     "UNAVAILABLE",
-    "PROVISIONAL",
     "ProfileSchemaError",
     "Metric",
     "Profile",
@@ -80,11 +79,10 @@ ESTIMATED_ATTRIBUTION = "estimated"
 UNAVAILABLE_ATTRIBUTION = "unavailable"
 ATTRIBUTION_STATUSES = (MEASURED_ATTRIBUTION, SHARED_ATTRIBUTION, ESTIMATED_ATTRIBUTION, UNAVAILABLE_ATTRIBUTION)
 
-#: Metric statuses. ``provisional``: a value set before it was measured (the noise band).
+#: Metric statuses: a number is either ``measured`` on this capture or ``unavailable``.
 MEASURED = "measured"
 UNAVAILABLE = "unavailable"
-PROVISIONAL = "provisional"
-STATUSES = (MEASURED, UNAVAILABLE, PROVISIONAL)
+STATUSES = (MEASURED, UNAVAILABLE)
 
 Number = int | float
 MetricValue = int | float | str | bool | None
@@ -132,10 +130,9 @@ class ProfileSchemaError(ValueError):
 class Metric:
     """One number with its provenance.
 
-    ``status`` is ``measured`` (taken from ``source`` on this capture),
-    ``provisional`` (a value set before it was measured; ``source`` says where
-    it comes from) or ``unavailable`` (``value`` is None and ``reason`` says
-    why). ``unit`` names the unit when the field name does not (``ms``, ``bytes``).
+    ``status`` is ``measured`` (taken from ``source`` on this capture) or
+    ``unavailable`` (``value`` is None and ``reason`` says why). There is no
+    third status: a number nobody measured is ``unavailable``. ``unit`` names the unit when the field name does not (``ms``, ``bytes``).
     """
 
     value: MetricValue
