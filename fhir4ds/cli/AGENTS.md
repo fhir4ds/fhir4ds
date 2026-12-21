@@ -7,11 +7,58 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
 
 - `main.py` defines the top-level `fhir4ds` parser and dispatches subcommands.
 - `dqm.py` defines the `fhir4ds dqm` command group.
+- `workload.py` defines `fhir4ds workload extract|assess|baseline|replay` (plan
+  FEATURE_WORKLOAD_AWARE_QUALITY_REPORTING §5.1); `python -m fhir4ds.workload`
+  is the same command (`fhir4ds/workload/__main__.py`).
 - `tests/` contains CLI-focused tests. Add tests here when changing parser
   behavior, exit codes, config translation, or user-visible output.
 
 ## Design Rules
 
+- Command modules import their heavy packages INSIDE the command functions
+  (`workload.py::_run_extract` imports `fhir4ds.workload` and the CQL parser
+  there), so `fhir4ds <other command>` and `import fhir4ds` never pay for them;
+  `cli/main.py` imports the command module lazily too (`workload`, `bcda`).
+- `fhir4ds workload assess` attaches the snapshot read-only and reads it through
+  a view (the reporting CLI's `--rubric` path does the same); it never writes to
+  the caller's database. Its ValueSet table is read by the fully qualified name
+  `workload_snapshot.main.valueset_codes` through `replay.load_terminology`
+  (snapshot first, `--valuesets` files on top); a missing source table is a
+  typed `ValueError` (exit 2), a missing snapshot ValueSet table is not an error. Exit `1` when the assessment has unavailable inputs
+  (the file is still written), `2` for bad input; parse errors reach the user.
+- `--include-dir` resolves an include by the version the `include` declares:
+  `<dir>/<Name>-<version>.cql`, then `<dir>/<version>/<Name>.cql`, and only
+  then `<dir>/<Name>.cql` (CR-004: the unversioned file may be another
+  version's text). A fallback is a stderr warning naming the alias, the
+  declared version and the file loaded, printed AFTER the extraction (the
+  loader learns it while walking); the contract's `declared_version` still
+  records the mismatch. A missing include is a warning and a coverage gap,
+  never a silent success.
+- `assess` requires `--db`: the assessment is bound to the snapshot file's
+  sha256, so there is no in-memory default (CR-006).
+- `extract --listing FILE [--listing-format markdown|html]` renders the contract
+  for a measure author; `assess --baseline FILE` carries a baseline run into the
+  assessment. `baseline` writes per-patient population flags; `replay` writes
+  `{finding_id: {state, before, after[, error]}}` for the reporting
+  `--measure-impacts` and exits `1` when a finding is `undetermined` (the file is
+  still written). Both take `--db FILE` (read-only), `--population LABEL=DEF`
+  (repeatable; a label keeps every definition given for it), `--measure FILE`
+  (populations, stratifiers and supplemental data of a Measure resource),
+  `--parameter NAME=START..END`, `--valuesets`; `replay` also `--findings
+  findings.json --edits EDITS.json --workload-id ID`. Their loaders return a
+  parsed library (`_parsed_library_loader`).
+- `baseline` / `replay` exit `2` when the CQL references a value set that is
+  neither in the snapshot nor in `--valuesets` (membership would be unknown,
+  so the baseline would not be ground truth); `--allow-unloaded-valuesets`
+  accepts it. `replay` exits `2` when no finding names `--workload-id`.
+- `--population` is never collapsed: `dict(...)` over the pairs used to keep
+  only the last definition of a shared label (supplemental data). Replay
+  itself needs one Boolean definition per label and says so otherwise.
+- No output aliases an input: `_check_paths` runs `validate_output_paths` (resolved
+  paths, plus `os.path.samefile` for hard links) against every input and against the
+  other outputs BEFORE any evaluation; a hit is `OutputPathError` (exit 2) and nothing
+  is written. JSON goes through `write_json_atomic` (temp file in the target directory,
+  then `os.replace`). `--listing` is an output, not an input.
 - Keep the top-level command thin. Feature-specific parsing should live in the
   feature module, not in `main.py`.
 - CLI arguments should translate into the same dataclasses used by the Python

@@ -15,8 +15,10 @@
   (Concept_* SAMs, `COULD_NOT_ASSESS`).
 - Code systems: `fhir4ds/piqi/codesystems.py` — derives everything from
   `fhir4ds/cql/terminology/system_mappings.py`.
-- Reporting: `fhir4ds/piqi/reporting.py` (feed checks → CSV/HTML) and
+- Reporting: `fhir4ds/piqi/reporting.py` (feed checks → CSV/HTML/JSON) and
   `fhir4ds/piqi/reporting_notes.py` (mammography shadow JSONL).
+  `fhir4ds/piqi/view_metadata.py` maps a rubric data class / entity to its
+  resource type and element path from the packaged SAMs and views.
 - Public API: `fhir4ds/piqi/__init__.py` re-exports only — put nothing there.
 - Generated data: `fhir4ds/piqi/resources/` (`fhir4ds/piqi/resources/views/`, `fhir4ds/piqi/resources/sams/`, `fhir4ds/piqi/resources/rubrics/`,
   `codesystems.json`) — committed, regenerated in place by the authoring
@@ -80,6 +82,48 @@
   starting `=`/`+`/`-`/`@` get an apostrophe prefix.
 - `reporting_notes.py` span offsets point into extracted plain text, not the
   raw FHIR `conclusion`.
+- `reporting.py` never imports `fhir4ds.workload`: workload assessments cross
+  as duck-typed mappings (`workload_assessments=`), validated to a typed
+  `ValueError`; a malformed one is never skipped.
+- INV-4 identity: without workloads `findings.csv` and every `finding_id` equal
+  `tests/fixtures/findings_baseline.csv` (written by the pre-workload code;
+  regenerate it only with a deliberate format change). `Finding.workloads` is
+  the last column and empty without a workload. A finding keeps one entry per
+  workload in the order the assessments were given (`items_of`, never an
+  overwrite per workload loop); the coverage count reads those same items; the
+  same workload id AND version twice is a `ValueError`.
+- `population_flags` on an assessment (a baseline run, `PopulationRun.to_dict()`)
+  adds `membership` = `{population: in_population|not_in_population}` to every
+  matched `workloads` item; without a baseline run, or for a patient with no
+  baseline row, it is `None`. It is a separate field: `relevance` never changes.
+- Relevance states: `potential`, `no_matching_record`, `unscoped`, `unavailable`.
+  `potential` means the patient has a record satisfying the requirement ALONE on
+  the same resource type with a related element path; it is not population
+  membership. `unavailable` is for a requirement whose assessment status is not
+  `assessed`: never report "not measured" as "no match" (INV-8).
+  Dedup (`duplicate-event`) findings are never matched; resource/profile/context
+  requirements name no element and match nothing.
+- Finding scope: `Check` findings take the check's resource type and the JSONPaths
+  in `field`; rubric findings take `piqi/<data_class>/<entity>/<mnemonic>` through
+  `view_metadata.rubric_element_scope` (Medication spans four views/types; a
+  computed column such as `resultValue_type` is `unscoped`). Never add a
+  hand-written data-class table.
+- `view_metadata.data_class_views` reads each SAM's FIRST `FROM` (one view, or
+  the parenthesised UNION ALL of a union class); a view that is another class's
+  whole set is dropped (Condition joins Demographics first in one SAM).
+- `write_quality_report` always writes `findings.json`; `workload_coverage.csv`
+  and `.json` only with a workload. Both CSVs pass every string through
+  `_spreadsheet_safe`.
+- `findings.json` carries `input` = `QualityReport.input_identity` (PR119-CR-005):
+  the `SourceContext` (`feed`, `export_id`) and the ONE
+  `snapshot` the workload assessments' identity envelopes name (`None`
+  without an assessment). Two assessments naming two snapshots are a
+  `ValueError`: a report has one input. `fhir4ds workload replay` refuses a
+  findings file whose `input.snapshot` is not its `--db` file's sha256, one
+  that names no snapshot, and one without `input` (`FindingsIdentityError`).
+- `view_metadata.py` scans every packaged SAM once (lru_cached): a new SAM with
+  no `FROM view_...` or no `'X' AS data_class` raises at the first rubric
+  projection.
 
 ## Tests
 
