@@ -1,0 +1,322 @@
+"""``fhir4ds profile`` — capture a workload profile and render it (AMUX-312, plan 5.7).
+
+    fhir4ds profile run --suite qi-core-2025 --measure CMS50 [--engine native|fallback]
+                        [--repeats N] --output PROFILE.json
+    fhir4ds profile run --snapshot FILE LIBRARY.cql --workload-id ID [--version V] [--canonical URL]
+                        [--kind measure|library] [--source-table NAME] [--population LABEL=DEF ...]
+                        [--include-dir DIR ...] [--parameter "NAME=START..END" ...]
+                        [--valuesets FILE_OR_DIR ...] [--engine native|fallback] [--repeats N]
+                        --output PROFILE.json
+    fhir4ds profile report PROFILE.json [--output-dir DIR]
+
+``run`` captures ONE profile of one CQL library on one dataset and writes the
+schema-1 artifact (``fhir4ds.profile``). The dataset is a conformance suite
+fixture (``--suite`` / ``--measure``, loaded by the conformance harness's own
+loader; the profile covers the fixture's patients and every non-SDE
+definition) or a DuckDB snapshot file (``--snapshot``: a table of ``id,
+resourceType, resource, patient_id|patient_ref``, attached READ-ONLY and read
+through a view, as ``fhir4ds workload`` does; the profile covers every patient
+in the table, and its populations are the ``--population`` labels).
+``--engine`` is ``native`` (default: what ``fhir4ds.register`` loads) or
+``fallback`` (the documented version spoof). Two engine profiles are two
+invocations: a ``LOAD`` ed extension is permanent in a process.
+
+A statement that fails does not exit 2: the artifact is written with the
+failure recorded and every later figure ``unavailable``, and the command exits
+``1``.
+
+``report`` reads an artifact and writes ``profile.md`` and a self-contained
+``index.html`` (``--output-dir``, default the artifact's directory); it never
+re-runs anything.
+
+Exit codes: ``0`` success · ``1`` the profile records a failed statement ·
+``2`` invalid command-line input or a file that cannot be read.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+import typing as _t
+from pathlib import Path
+
+from .workload import write_json_atomic
+
+__all__ = ["ENGINES", "configure_parser", "run", "main"]
+
+#: ``--engine`` value -> the ``capture_profile`` engine argument.
+ENGINES = {"native": "as-is", "fallback": "fallback"}
+_SDE_PREFIX = "SDE"
+_SNAPSHOT = "profile_snapshot"
+
+
+def configure_parser(parser: argparse.ArgumentParser) -> None:
+    sub = parser.add_subparsers(dest="profile_command", required=True)
+
+    run_parser = sub.add_parser("run", help="Capture a profile of a CQL library on a dataset")
+    dataset = run_parser.add_mutually_exclusive_group(required=True)
+    dataset.add_argument("--suite", help="Conformance suite of the fixture (e.g. qi-core-2025)")
+    dataset.add_argument("--snapshot", type=Path, help="Snapshot database file (opened read-only)")
+    run_parser.add_argument("--measure", help="With --suite: the measure id of the fixture")
+    run_parser.add_argument("cql", nargs="?", type=Path, help="With --snapshot: the main library")
+    run_parser.add_argument("--workload-id", help="With --snapshot: workload id of the identity")
+    run_parser.add_argument("--version", help="With --snapshot: workload version (default: the library's)")
+    run_parser.add_argument("--canonical", help="With --snapshot: workload canonical URL")
+    run_parser.add_argument("--kind", choices=("measure", "library"), default="library")
+    run_parser.add_argument("--source-table", default="resources", help="Snapshot table name")
+    run_parser.add_argument("--population", action="append", default=[], metavar="LABEL=DEFINITION",
+                            help="With --snapshot: a population label and its Boolean definition (repeatable)")
+    run_parser.add_argument("--include-dir", action="append", default=[], type=Path, metavar="DIR",
+                            help="With --snapshot: a directory of included libraries (repeatable)")
+    run_parser.add_argument("--parameter", action="append", default=[], metavar="NAME=START..END",
+                            help="With --snapshot: an interval parameter (repeatable)")
+    run_parser.add_argument("--valuesets", action="append", default=[], type=Path, metavar="FILE_OR_DIR",
+                            help="With --snapshot: ValueSet resources to load (repeatable)")
+    run_parser.add_argument("--engine", choices=tuple(ENGINES), default="native",
+                            help="native (default) or fallback; two engines are two invocations")
+    run_parser.add_argument("--repeats", type=int, default=5,
+                            help="Timed executions after the warm-up (default 5; 0 plans and stops)")
+    run_parser.add_argument("--output", required=True, type=Path, help="Profile JSON to write")
+
+    report = sub.add_parser("report", help="Render a profile as Markdown and HTML")
+    report.add_argument("profile", type=Path, help="A PROFILE.json written by `fhir4ds profile run`")
+    report.add_argument("--output-dir", type=Path,
+                        help="Directory for profile.md and index.html (default: the profile's directory)")
+
+
+class _Inputs(_t.TypedDict, total=False):
+    """What ``capture_profile`` is called with, plus ``connection`` / ``close``."""
+
+    connection: _t.Any
+    close: _t.Callable[[], None]
+
+
+def _canonical(parameters: dict[str, _t.Any] | None) -> dict[str, _t.Any] | None:
+    return json.loads(json.dumps(parameters, sort_keys=True)) if parameters else None
+
+
+# -- the suite fixture -----------------------------------------------------------------
+
+
+def _suite_inputs(suite: str, measure_id: str | None, engine: str) -> _Inputs:
+    """The harness's inputs of one fixture measure (its loader, its patients and
+    the measurement period), on a ``BenchmarkDatabase`` that holds that measure.
+    The database registers the UDFs itself, so ``fallback`` goes through the
+    harness's own switch ``USE_CPP_EXTENSIONS=0`` (this command runs one
+    profile per process)."""
+    from fhir4ds.cql.parser import parse_cql
+    from fhir4ds.cql.parser.ast_nodes import Definition
+    from fhir4ds.dqm.tests.conformance.cli import _discover_measures
+    from fhir4ds.dqm.tests.conformance.database import BenchmarkDatabase
+    from fhir4ds.dqm.tests.conformance.loader import load_test_suite
+    from fhir4ds.workload.identity import WorkloadIdentity
+
+    if not measure_id:
+        raise ValueError("--suite needs --measure ID")
+    configs = [c for c in _discover_measures(suite) if c.id == measure_id]
+    if not configs:
+        raise ValueError(f"the suite {suite!r} has no measure {measure_id!r}")
+    config = configs[0]
+    text = config.cql_path.read_text(encoding="utf-8")
+    library = parse_cql(text)
+    populations = {
+        statement.name: statement.name
+        for statement in library.statements
+        if isinstance(statement, Definition) and not statement.name.startswith(_SDE_PREFIX)
+    }
+    if not populations:
+        raise ValueError(f"{measure_id} declares no non-SDE definition to profile")
+    suite_data = load_test_suite(config)
+    parameters = {"Measurement Period": suite_data.measurement_period} if suite_data.measurement_period else None
+    include_paths = list(config.include_paths)
+
+    def loader(alias: str, version: str | None = None) -> str | None:
+        for path in include_paths:
+            if (path / f"{alias}.cql").exists():
+                return (path / f"{alias}.cql").read_text(encoding="utf-8")
+        return None
+
+    os.environ["USE_CPP_EXTENSIONS"] = "0" if engine == "fallback" else "1"
+    database = BenchmarkDatabase()
+    database.load_all_test_data([config])
+    database.load_all_valuesets(list(config.valueset_paths))
+    terminology: list[str] = []
+    if database.conn.execute(
+        "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'valueset_codes'"
+    ).fetchone()[0]:
+        terminology = sorted(
+            str(row[0])
+            for row in database.conn.execute(
+                "SELECT DISTINCT valueset_url FROM valueset_codes WHERE valueset_url IS NOT NULL ORDER BY 1"
+            ).fetchall()
+        )
+    return {
+        "connection": database.conn,
+        "close": database.conn.close,
+        "identity": WorkloadIdentity(
+            measure_id, suite, hashlib.sha256(text.encode()).hexdigest(),
+            {"kind": "named", "name": f"{suite} fixture"}, tuple(terminology),
+            {label: (name,) for label, name in populations.items()}, _canonical(parameters),
+        ),
+        "cql_text": text,
+        "library_loader": loader,
+        "populations": populations,
+        "parameters": parameters,
+        "patient_ids": [case.patient_id for case in suite_data.test_cases],
+    }
+
+
+# -- the snapshot ------------------------------------------------------------------------
+
+
+def _open_snapshot(snapshot: Path, source_table: str, value_set_paths: list[Path]) -> tuple[_t.Any, list[str]]:
+    """``(connection, loaded value-set URLs)``: an in-memory connection with the
+    snapshot attached read-only and its table exposed as ``resources``
+    (``patient_ref`` whatever it is called), as ``fhir4ds.workload.replay``
+    does. NOT registered: the capture registers, so ``--engine fallback`` still
+    takes effect."""
+    import duckdb
+
+    from fhir4ds.sources.base import quote_identifier as quote_sql_identifier
+    from fhir4ds.sources.base import quote_sql_literal
+    from fhir4ds.workload.replay import load_terminology, table_exists
+
+    connection = duckdb.connect(":memory:", config={"allow_unsigned_extensions": True})
+    try:
+        connection.execute(
+            f"ATTACH {quote_sql_literal(str(snapshot.resolve(strict=True)))} AS {_SNAPSHOT} (READ_ONLY)"
+        )
+        original = f"{_SNAPSHOT}.main.{quote_sql_identifier(source_table)}"
+        if not table_exists(connection, original):
+            raise ValueError(f"the snapshot {snapshot} has no table {source_table!r} in its main schema")
+        columns = [row[0] for row in connection.execute(f"DESCRIBE {original}").fetchall()]
+        patient_column = next((c for c in ("patient_id", "patient_ref") if c in columns), None)
+        if patient_column is None:
+            raise ValueError(f"{source_table} has neither a patient_id nor a patient_ref column")
+        connection.execute(
+            "CREATE VIEW resources AS SELECT id, resourceType, resource, "
+            f"{quote_sql_identifier(patient_column)} AS patient_ref FROM {original}"
+        )
+        loaded = load_terminology(
+            connection, snapshot_valueset_table=f"{_SNAPSHOT}.main.valueset_codes",
+            value_set_paths=value_set_paths,
+        )
+    except Exception:
+        connection.close()
+        raise
+    return connection, sorted(loaded)
+
+
+def _snapshot_inputs(args: argparse.Namespace) -> _Inputs:
+    """The library on a snapshot: the workload's own loaders (include
+    directories, populations, parameters), its contract hash in the identity."""
+    from fhir4ds.cli.workload import _contract, _library_loader, _parameters, _populations
+    from fhir4ds.workload.identity import WorkloadIdentity, file_snapshot_identity
+
+    if not args.cql or not args.workload_id:
+        raise ValueError("--snapshot needs LIBRARY.cql and --workload-id")
+    if args.measure:
+        raise ValueError("--measure names a fixture measure; it goes with --suite, not --snapshot")
+    if args.repeats < 0:
+        raise ValueError("--repeats must be >= 0")
+    loader = _library_loader(args.include_dir)[0]
+    source = args.cql.read_text(encoding="utf-8")
+    populations = _populations(args.population, [])
+    contract = _contract(source, args, loader, populations)
+    single = {label: names[0] for label, names in populations.items()}
+    parameters = _parameters(args.parameter) or None
+    connection, loaded = _open_snapshot(args.snapshot, args.source_table, list(args.valuesets))
+    patients = [
+        row[0]
+        for row in connection.execute(
+            "SELECT DISTINCT patient_ref FROM resources WHERE patient_ref IS NOT NULL ORDER BY 1"
+        ).fetchall()
+    ]
+    return {
+        "connection": connection,
+        "close": connection.close,
+        "identity": WorkloadIdentity(
+            contract.workload.id, contract.workload.version, contract.contract_hash,
+            file_snapshot_identity(args.snapshot), tuple(loaded),
+            {label: (name,) for label, name in single.items()}, _canonical(parameters),
+        ),
+        "cql_text": source,
+        "library_loader": loader,
+        "populations": single,
+        "parameters": parameters,
+        "patient_ids": patients,
+    }
+
+
+# -- the commands ------------------------------------------------------------------------
+
+
+def _inputs(args: argparse.Namespace) -> _Inputs:
+    if args.snapshot is not None:
+        if args.suite:
+            raise ValueError("--suite and --snapshot are different datasets; pass one")
+        return _snapshot_inputs(args)
+    return _suite_inputs(args.suite, args.measure, args.engine)
+
+
+def _check_paths(args: argparse.Namespace) -> None:
+    from fhir4ds.cli.workload import validate_output_paths
+
+    inputs = [p for p in (args.snapshot, args.cql, *args.valuesets, *args.include_dir) if p is not None]
+    validate_output_paths([args.output], inputs)
+
+
+def _run_capture(args: argparse.Namespace) -> int:
+    from fhir4ds.profile.capture import capture_profile
+
+    _check_paths(args)
+    inputs = _inputs(args)
+    connection = inputs.pop("connection")
+    close = inputs.pop("close", connection.close)
+    try:
+        profile = capture_profile(connection, **inputs, repeats=args.repeats, engine=ENGINES[args.engine])
+    finally:
+        close()
+    _check_paths(args)
+    write_json_atomic(args.output, json.dumps(profile.to_dict(), sort_keys=True, indent=1) + "\n")
+    engine = profile.identity.engine
+    print(f"{profile.identity.workload['workload_id']!r} on {engine.mode} engine (DuckDB {engine.duckdb_version}); "
+          f"{profile.mapping_status.value}; profile written to {args.output}")
+    if profile.error is not None:
+        print(f"fhir4ds profile: the statement failed at {profile.error.stage}: "
+              f"{profile.error.exception_type}: {profile.error.message[:300]}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _run_report(args: argparse.Namespace) -> int:
+    from fhir4ds.profile.report import HTML_NAME, MARKDOWN_NAME, render_reports
+    from fhir4ds.profile.schema import Profile
+
+    profile = Profile.from_dict(json.loads(args.profile.read_text(encoding="utf-8")))
+    directory = args.output_dir or args.profile.parent
+    markdown, page = render_reports(profile)
+    write_json_atomic(directory / MARKDOWN_NAME, markdown)
+    write_json_atomic(directory / HTML_NAME, page)
+    print(f"report written to {directory / MARKDOWN_NAME} and {directory / HTML_NAME}")
+    return 0
+
+
+def run(args: argparse.Namespace) -> int:
+    """Entry for the top-level ``fhir4ds`` parser."""
+    try:
+        if args.profile_command == "run":
+            return _run_capture(args)
+        return _run_report(args)
+    except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError) as exc:
+        print(f"fhir4ds profile: {exc}", file=sys.stderr)
+        return 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="fhir4ds profile", description=__doc__)
+    configure_parser(parser)
+    return run(parser.parse_args(argv))

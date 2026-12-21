@@ -52,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import claims as claims_cmd
     from . import dev as dev_cmd
     from . import package as package_cmd
+    from . import profile as profile_cmd
     from . import workload as workload_cmd
 
     dev_parser = subparsers.add_parser(
@@ -76,6 +77,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Extract what a CQL workload requires and assess it on a snapshot",
     )
     workload_cmd.configure_parser(workload_parser)
+
+    profile_parser = subparsers.add_parser(
+        "profile",
+        help="Capture a workload profile and render it as Markdown and HTML",
+    )
+    profile_cmd.configure_parser(profile_parser)
 
     package_parser = subparsers.add_parser(
         "package",
@@ -125,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
         return dbt_cmd.run(args)
     if args.command == "workload":
         return workload_cmd.run(args)
+    if args.command == "profile":
+        return profile_cmd.run(args)
 
     if args.command == "package":
         return package_cmd.run(args)

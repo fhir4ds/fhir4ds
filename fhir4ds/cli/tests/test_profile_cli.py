@@ -1,0 +1,124 @@
+"""``fhir4ds profile run|report`` on a snapshot and on a suite fixture (AMUX-312 M4)."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from pathlib import Path
+
+import duckdb
+import pytest
+
+import fhir4ds.cli.main as cli_main
+from fhir4ds.profile.schema import FailureInfo, Profile
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+FIXTURE = REPO_ROOT / "tests" / "data" / "ecqm-content-qicore-2025"
+
+TRIVIAL_CQL = """library T version '1'
+using FHIR
+context Patient
+define "IP": Patient.gender = 'female'
+"""
+PATIENT = {"resourceType": "Patient", "id": "p1", "gender": "female"}
+
+
+def _snapshot(path: Path) -> Path:
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE resources(id VARCHAR, resourceType VARCHAR, resource JSON, patient_ref VARCHAR)")
+        db.execute("INSERT INTO resources VALUES (?, ?, ?, ?)", ["p1", "Patient", json.dumps(PATIENT), "p1"])
+    return path
+
+
+def _library(tmp_path: Path) -> Path:
+    path = tmp_path / "T.cql"
+    path.write_text(TRIVIAL_CQL)
+    return path
+
+
+def _run_snapshot(tmp_path: Path, *extra: str) -> int:
+    snapshot = _snapshot(tmp_path / "snap.duckdb")
+    return cli_main.main([
+        "profile", "run", "--snapshot", str(snapshot), str(_library(tmp_path)), "--workload-id", "tiny-1",
+        "--population", "IP=IP", "--repeats", "1", "--output", str(tmp_path / "out" / "profile.json"), *extra,
+    ])
+
+
+def test_run_then_report_in_a_temporary_directory(tmp_path: Path, capsys) -> None:
+    assert _run_snapshot(tmp_path) == 0
+    artifact = tmp_path / "out" / "profile.json"
+    profile = Profile.from_dict(json.loads(artifact.read_text()))
+    assert profile.error is None
+    assert profile.identity.workload["workload_id"] == "tiny-1"
+    assert profile.identity.workload["snapshot"]["kind"] == "file"
+    assert profile.identity.engine.mode == "native"
+    assert profile.results.status.value == 1
+    assert "on native engine" in capsys.readouterr().out
+    assert cli_main.main(["profile", "report", str(artifact)]) == 0
+    markdown = (tmp_path / "out" / "profile.md").read_text()
+    html = (tmp_path / "out" / "index.html").read_text()
+    assert markdown.startswith("Profile of 'tiny-1'")
+    assert "<script" not in html and "<style" not in html
+    # --output-dir writes the two files elsewhere
+    assert cli_main.main(["profile", "report", str(artifact), "--output-dir", str(tmp_path / "elsewhere")]) == 0
+    assert (tmp_path / "elsewhere" / "index.html").is_file()
+
+
+def test_engine_fallback_is_stated_in_the_artifact(tmp_path: Path) -> None:
+    assert _run_snapshot(tmp_path, "--engine", "fallback") == 0
+    profile = Profile.from_dict(json.loads((tmp_path / "out" / "profile.json").read_text()))
+    assert profile.identity.run.requested_engine == "fallback"
+    assert profile.identity.engine.mode == "fallback"
+    assert profile.identity.engine.native.fhirpath_cpp is False
+    assert profile.error is None
+
+
+def test_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = _snapshot(tmp_path / "snap.duckdb")
+    library = _library(tmp_path)
+    base = ["profile", "run", "--snapshot", str(snapshot), str(library), "--workload-id", "w"]
+    out = str(tmp_path / "p.json")
+    # 2: no population, no workload id, two datasets, a negative repeat count, an output that is the snapshot
+    assert cli_main.main([*base, "--output", out]) == 2
+    with pytest.raises(SystemExit) as raised:  # the parser refuses both datasets at once
+        cli_main.main([*base, "--population", "IP=IP", "--output", out, "--suite", "qi-core-2025", "--measure", "CMS50"])
+    assert raised.value.code == 2
+    assert cli_main.main([*base, "--population", "IP=IP", "--output", out, "--repeats", "-1"]) == 2
+    assert cli_main.main([*base, "--population", "IP=IP", "--output", str(snapshot)]) == 2
+    assert cli_main.main(["profile", "run", "--suite", "qi-core-2025", "--output", out]) == 2
+    assert cli_main.main(["profile", "report", str(tmp_path / "missing.json")]) == 2
+    (tmp_path / "not-a-profile.json").write_text("{}")
+    assert cli_main.main(["profile", "report", str(tmp_path / "not-a-profile.json")]) == 2
+    assert not (tmp_path / "p.json").exists()
+    # 1: the statement failed; the artifact is still written with the failure recorded
+    from fhir4ds.profile import capture as capture_module
+    from fhir4ds.profile.tests.test_capture import _TINY_IDENTITY, _tiny
+
+    good, connection = _tiny(_TINY_IDENTITY)
+    connection.close()
+    failed = dataclasses.replace(good, error=FailureInfo("execute", "BinderException", "nope"),
+                                 sql=None, definitions=[], ctes=[])
+    monkeypatch.setattr(capture_module, "capture_profile", lambda *a, **k: failed)
+    assert cli_main.main([*base, "--population", "IP=IP", "--output", out]) == 1
+    written = Profile.from_dict(json.loads((tmp_path / "p.json").read_text()))
+    assert written.error is not None and written.error.stage == "execute"
+
+
+@pytest.mark.skipif(not FIXTURE.is_dir(), reason="tests/data/ecqm-content-qicore-2025 is absent")
+@pytest.mark.parametrize("engine", ["native", "fallback"])
+def test_a_suite_fixture_measure(tmp_path: Path, engine: str) -> None:
+    out = tmp_path / "cms50.json"
+    assert cli_main.main([
+        "profile", "run", "--suite", "qi-core-2025", "--measure", "CMS50", "--engine", engine,
+        "--repeats", "1", "--output", str(out),
+    ]) == 0
+    profile = Profile.from_dict(json.loads(out.read_text()))
+    assert profile.error is None, profile.error
+    assert profile.identity.workload["workload_id"] == "CMS50"
+    assert profile.identity.workload["snapshot"] == {"kind": "named", "name": "qi-core-2025 fixture"}
+    assert profile.identity.engine.mode == engine
+    assert len(profile.definitions) == 17 and profile.identity.run.patient_count.value == 33
+    assert profile.identity.workload["terminology"]
+    assert cli_main.main(["profile", "report", str(out)]) == 0
+    first = (tmp_path / "profile.md").read_text().splitlines()[0]
+    assert ("NATIVE engine" if engine == "native" else "FALLBACK engine") in first

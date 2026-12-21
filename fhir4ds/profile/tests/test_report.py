@@ -1,0 +1,133 @@
+"""The Markdown and HTML report (plan 5.7): section order, escaping, AC3 and INV-4."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+
+from fhir4ds.profile import report
+from fhir4ds.profile.backends import PYTHON_ONLY
+from fhir4ds.profile.report import (
+    PYTHON_MACRO,
+    PYTHON_UDF,
+    figure,
+    render_html,
+    render_markdown,
+    render_reports,
+)
+from fhir4ds.profile.schema import MEASURED, TIMING_NOTE, CteRow, FunctionBackend, Metric, Profile
+
+from .test_capture import _TINY_IDENTITY, _tiny
+
+HOSTILE = 'A <b> & "x" </script>'
+SECTIONS = [
+    "## Stages", "## Input sizes", "## Memory", "## Operator families", "## Top operators",
+    "## Repeated predicates", "## Function backends", "## Definitions and attribution", "## CTE SQL",
+    "## Limitations",
+]
+
+
+def _profile() -> Profile:
+    profile, connection = _tiny(_TINY_IDENTITY)
+    connection.close()
+    sql = profile.sql or ""
+    cte = CteRow(
+        name=HOSTILE, kind="definition", start=0, end=min(len(sql), 40),
+        bytes=Metric(40, MEASURED, "len"), plan_node=True, consumers=["<main query>"],
+        cpu_ms=Metric(1.5, MEASURED, "x", unit="ms"), cpu_share=Metric(0.25, MEASURED, "y", unit="share"),
+        rows=Metric(3, MEASURED, "z", unit="rows"),
+    )
+    row = dataclasses.replace(profile.definitions[0], name=HOSTILE, ctes=[HOSTILE], consumers=["<main query>"])
+    backends = [
+        FunctionBackend("py_udf_x", PYTHON_ONLY, "s", "scalar", Metric(2, MEASURED, "n")),
+        FunctionBackend("a_macro_x", PYTHON_ONLY, "s", "macro", Metric(5, MEASURED, "n")),
+        *profile.function_backends,
+    ]
+    return dataclasses.replace(profile, ctes=[cte, *profile.ctes], definitions=[row, *profile.definitions[1:]],
+                               function_backends=backends)
+
+
+def test_the_banner_is_the_first_line_and_names_the_engine() -> None:
+    profile = _profile()
+    for text in (render_markdown(profile), render_html(profile)):
+        first = text[text.index("Profile of"):].splitlines()[0]
+        assert "NATIVE engine" in first and "tiny" in first and "DuckDB " in first
+    html = render_html(profile)
+    assert html.startswith("<!doctype html>")
+    assert "<h1>Profile of &#x27;tiny&#x27;" in html  # the banner is the document's first text after the title
+    fallback = dataclasses.replace(profile, identity=dataclasses.replace(
+        profile.identity, engine=dataclasses.replace(profile.identity.engine, mode="fallback")))
+    assert "FALLBACK engine" in render_markdown(fallback).splitlines()[0]
+
+
+def test_sections_are_in_the_plan_order() -> None:
+    markdown = render_markdown(_profile())
+    positions = [markdown.index(s) for s in SECTIONS]
+    assert positions == sorted(positions)
+    html = render_html(_profile())
+    assert [html.index(f"<h2>{s[3:]}</h2>") for s in SECTIONS] == sorted(html.index(f"<h2>{s[3:]}</h2>") for s in SECTIONS)
+
+
+def test_every_text_is_escaped_and_the_file_is_self_contained() -> None:
+    html = render_html(_profile())
+    assert "&lt;b&gt; &amp; &quot;x&quot; &lt;/script&gt;" in html
+    assert "<b>" not in html and "</script>" not in html
+    assert "<script" not in html and "<style" not in html and "<link" not in html
+    assert "<details><summary>" in html and "</summary><pre>" in html
+    # the statement's own text is data too
+    assert ("<pre>" + __import__("html").escape((_profile().sql or "")[:40])) in html
+
+
+def test_every_figure_shows_its_status_and_equals_the_artifact() -> None:
+    """AC3: every metric of the artifact appears in the report with its status
+    label; the report carries no figure the artifact does not."""
+    profile = _profile()
+    markdown, html = render_reports(profile)
+    metrics = list(profile.iter_metrics())
+    assert len(metrics) > 60
+    for _, metric in metrics:
+        text = figure(metric)
+        assert text in markdown, (text, metric)
+        assert __import__("html").escape(text) in html, text
+        if metric.status != "unavailable":
+            assert f"({metric.status})" in text
+    assert TIMING_NOTE in markdown and TIMING_NOTE.count("thread") >= 1
+    # the same text from the artifact file
+    again = Profile.from_dict(json.loads(json.dumps(profile.to_dict(), sort_keys=True)))
+    assert render_reports(again) == (markdown, html)
+
+
+def test_wall_time_appears_only_in_the_stage_table() -> None:
+    """INV-4: the execution timings occur before '## Input sizes' and nowhere after."""
+    profile = _profile()
+    markdown = render_markdown(profile)
+    html = render_html(profile)
+    cut = markdown.index("## Input sizes")
+    stages = profile.stages
+    for metric in (stages.execute_ms.median, stages.execute_ms.max, stages.profile_run_ms, stages.latency_ms,
+                   stages.execute_ms.samples[0]):
+        text = figure(metric)
+        assert text in markdown[:cut], text
+        assert text not in markdown[cut:], text
+        assert __import__("html").escape(text) not in html[html.index("<h2>Input sizes</h2>"):], text
+    definitions = markdown[markdown.index("## Definitions and attribution"):markdown.index("## CTE SQL")]
+    assert "wall time" not in definitions.replace("never wall time", "")
+    assert "thread-summed cpu_time" in definitions
+
+
+def test_a_python_only_macro_is_not_shown_as_python_execution() -> None:
+    profile = _profile()
+    markdown = render_markdown(profile)
+    rows = {b.name: report.backend_label(b) for b in profile.function_backends}
+    assert rows["py_udf_x"] == PYTHON_UDF and rows["a_macro_x"] == PYTHON_MACRO
+    assert "no Python at run time" in markdown
+    assert not re.search(r"\| a_macro_x \| python_only \| Python UDF \|", markdown)
+
+
+def test_unavailable_figures_say_why_and_are_never_zero() -> None:
+    profile = _profile()
+    offline = dataclasses.replace(profile, sql=None, ctes=[], definitions=[])
+    markdown = render_markdown(offline)
+    assert "unavailable (" in markdown
+    assert "None" not in markdown.replace("None)", "")
