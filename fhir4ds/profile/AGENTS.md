@@ -66,6 +66,25 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   `Mapping[str, object]` for a parameters/JSON document.
 - A statement that fails is recorded (`Profile.error`), not raised; bad
   arguments raise `CaptureInputError` before anything runs.
+- PR124-R02: `capture_profile` checks the identity's `populations` and `parameters`
+  against its own arguments before the engine registers (`capture.verify_identity_arguments`:
+  one definition per label, the one evaluated; equal parameter sets; empty = None).
+  `snapshot`, `terminology` and `contract_hash` stay caller-attested
+  (`run.identity_verification` says so). `Profile` refuses an artifact whose
+  `identity.workload` contradicts its `identity.run` (`schema.identity_contradiction`),
+  and `compare` refuses it by field `identity`; the schema major is 2 (no schema-1
+  artifact was released).
+- PR124-R03: a failure after the first timed sample keeps the samples and the first
+  result, labelled: `stages.execute_ms.completion` is `incomplete` with
+  `samples_requested` / `samples_completed`, and median/min/max (still `measured`) carry
+  `incomplete: N of M samples` in `reason` (`figure` prints a measured figure's reason).
+  `run.mode` is `execute`, `plan-only` or `translate-only`; `results.stable_across_samples`
+  digests every execution that returned rows (warm-up and timed samples; 8 to 35 ms per
+  execution on CMS125/CMS0334 fixture rows, about 0.7 of its fetchall) while rows are stored
+  once. `compare.not_comparable_reason` makes a capture `error`, a non-`complete` execute
+  stage, an unstable result or a non-`execute` mode exit 1 with no equivalence and no cost
+  table (`Comparison.not_comparable`), before `classify` runs; the report keeps the
+  structural sections of a translate-only profile.
 
 ## Traps
 

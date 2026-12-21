@@ -28,6 +28,11 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
 - `profile run --snapshot` refuses a `--population` label given twice (exit 2, nothing
   written): one output column maps to one definition, as workload replay requires
   (PR124-R02); the workload CLI's own `--population` keeps every definition.
+- `compare` prints `not comparable: ...` (naming the profile, the failed stage or the
+  mode) and exits `1` with no cost table when either profile has a capture `error`, an
+  incomplete execute stage, an unstable result, or a `plan-only` / `translate-only` mode
+  (PR124-R03); `run` exits `1` on a capture error and the artifact still says
+  `incomplete: N of M samples`.
 - `tests/` contains CLI-focused tests. Add tests here when changing parser
   behavior, exit codes, config translation, or user-visible output.
 

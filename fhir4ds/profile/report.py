@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from .backends import NATIVE_OR_BUILTIN, PYTHON_ONLY, PYTHON_PREFERRED
 from .operators import SHAPE_15
 from .schema import (
+    INCOMPLETE,
     UNAVAILABLE,
     FunctionBackend,
     Metric,
@@ -129,6 +130,8 @@ def figure(metric: Metric) -> str:
         text = _number(value, digits=2 if unit in ("%", "KiB", "MiB", "GiB") else 3)
     else:
         text = _fmt(value, unit)
+    if metric.reason:  # a measured figure with a qualification (an incomplete sample set, PR124-R03)
+        return f"{text} {unit}".strip() + f" ({metric.status}; {metric.reason})"
     return f"{text} {unit}".strip() + f" ({metric.status})"
 
 
@@ -236,11 +239,28 @@ def sections(profile: Profile) -> list[Section]:
     out: list[Section] = []
     run = profile.identity.run
 
+    execute = profile.stages.execute_ms
+    stability = profile.results.stable_across_samples
+    extra: list[str] = []
+    if execute.completion == INCOMPLETE:
+        extra.append(f"The execution stage is INCOMPLETE: {execute.samples_completed.value} of "
+                     f"{execute.samples_requested.value} samples; its median, min and max are kept for "
+                     "diagnosis and are not a complete measurement.")
+    if stability.status != UNAVAILABLE and stability.value is False:
+        extra.append(f"Results across the executions that returned rows: UNSTABLE ({stability.reason}). "
+                     "The stored result is the first timed sample's; this profile measured more than one answer.")
     out.append(Section("Stages", paragraphs=[
         f"{len(run.populations)} population column(s); {figure(run.patient_count)}; "
         f"repeats {run.repeats} (warm-up {run.warmup}). Every stage is wall time, measured "
         "around exactly one call; a difference within noise_band_ms is within noise.",
-    ], tables=[_table(
+        *extra,
+    ], tables=[
+        _table("Completion of the execution stage and stability of the result (PR124-R03)", ("figure", "value"), [
+            ("execute stage completion (complete, incomplete, not run)", execute.completion),
+            ("execute samples requested", figure(execute.samples_requested)),
+            ("execute samples completed", figure(execute.samples_completed)),
+            ("results stable across the executions that returned rows", figure(stability)),
+        ]),_table(
         "Stage timings (wall time)",
         ("stage", "wall time (ms)"),
         _stage_rows(profile),

@@ -31,6 +31,11 @@ Rules, each held by a test:
    named); ``content`` = results differ, the moved columns and cells are
    listed, ``costs`` is ``None`` ("not comparable") and the exit code is 1;
    ``missing`` = exit 1 and no costs either.
+   Before any of that (PR124-R03) each profile must be a COMPLETE, successful,
+   executed capture: a capture ``error``, an execute stage that is not
+   ``complete``, a result that changed across the executions, or a ``plan-only`` /
+   ``translate-only`` profile is "not comparable" - the statement names the profile,
+   the failed stage or the mode - exit 1, no equivalence, no cost table.
 4. **Cost differences** only when the results are equivalent: stage medians
    with deltas (``within noise`` when the absolute delta is not above
    ``noise_band_ms``; ``no noise band`` when neither profile has one, so no
@@ -55,7 +60,9 @@ from dataclasses import dataclass, field
 
 from .report import Table, figure, md_cell
 from .schema import (
+    COMPLETE,
     MEASURED,
+    MODE_EXECUTE,
     PROFILE_SCHEMA_VERSION,
     UNAVAILABLE,
     FamilyRow,
@@ -81,6 +88,7 @@ __all__ = [
     "MovedColumn",
     "MovedCell",
     "Equivalence",
+    "not_comparable_reason",
     "StageDelta",
     "ShareDelta",
     "OperatorDelta",
@@ -93,7 +101,8 @@ __all__ = [
     "render_markdown",
 ]
 
-COMPARE_SCHEMA_VERSION = "1"
+#: 2 (PR124-R03): ``not_comparable``; no schema-1 comparison document was released.
+COMPARE_SCHEMA_VERSION = "2"
 COMPARE_JSON_NAME = "compare.json"
 COMPARE_MARKDOWN_NAME = "compare.md"
 
@@ -267,6 +276,10 @@ class Comparison:
     refusal: Refusal | None
     warnings: list[Difference]
     settings_differ: bool
+    #: Why nothing is claimed (PR124-R03): ``None``, else a sentence naming the profile
+    #: (``before_name`` / ``after_name``), its capture error and failed stage, its incomplete
+    #: stage, its unstable result or its mode. Then ``equivalence`` and ``costs`` are ``None``.
+    not_comparable: str | None
     equivalence: Equivalence | None
     costs: Costs | None
     exit_code: int
@@ -394,6 +407,48 @@ def _moved_cells(before: Profile, after: Profile) -> tuple[list[MovedCell], int]
         if len(moved) < CELL_LIMIT:
             moved.append(MovedCell(key[0], key[1], " | ".join(one), " | ".join(two)))
     return moved, total
+
+
+def not_comparable_reason(profile: Profile, label: str) -> str | None:
+    """PR124-R03: why ``compare`` claims nothing about ``profile`` (``label`` is its file or
+    the word before/after); ``None`` when it is a complete, stable, executed capture. The
+    first reason found is returned: an error, then the mode, then an incomplete execute
+    stage, then a result that changed across the executions."""
+    error = profile.error
+    if error is not None:
+        return (
+            f"the profile {label!r} records a failed capture: the statement failed at "
+            f"{error.stage} ({error.exception_type}: {error.message[:300]}); its first result "
+            "and completed samples are kept for diagnosis only, so no equivalence and no cost "
+            "is claimed"
+        )
+    mode = profile.identity.run.mode
+    if mode != MODE_EXECUTE:
+        return (
+            f"the profile {label!r} is a {mode} capture (identity.run.mode), not an executed "
+            "one: no equivalence and no cost is claimed against it; its report keeps its "
+            "structural diagnostics"
+        )
+    execute = profile.stages.execute_ms
+    if execute.completion != COMPLETE:
+        return (
+            f"the profile {label!r} has an execute stage that is {execute.completion} "
+            f"({figure(execute.samples_completed)} of {figure(execute.samples_requested)}): "
+            "its timings are not a complete measurement, so no cost is claimed"
+        )
+    stability = profile.results.stable_across_samples
+    if stability.status == MEASURED and stability.value is False:
+        return (
+            f"the profile {label!r} gave an unstable result: {stability.reason} "
+            "(results.stable_across_samples is false), so no equivalence and no cost is claimed"
+        )
+    return None
+
+
+def _not_comparable(before: Profile, after: Profile, before_name: str, after_name: str, reason: str) -> Comparison:
+    return Comparison(
+        COMPARE_SCHEMA_VERSION, before_name, after_name, None, [], False, reason, None, None, EXIT_NOT_EQUIVALENT
+    )
 
 
 def _equivalence(before: Profile, after: Profile, classify: Classifier) -> Equivalence:
@@ -579,7 +634,7 @@ def compare_profiles(
             return Comparison(
                 COMPARE_SCHEMA_VERSION, before_name, after_name,
                 Refusal("identity", "", "", f"the profile {label!r} contradicts itself: {contradiction}"),
-                [], False, None, None, EXIT_REFUSED,
+                [], False, None, None, None, EXIT_REFUSED,
             )
     for name in REFUSED_FIELDS:
         try:
@@ -590,13 +645,17 @@ def compare_profiles(
                 name, json_text(one.get(name)), json_text(two.get(name)),
                 f"the two profiles were not computed for the same {name}: {exc}",
             )
-            return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, refusal, [], False, None, None, EXIT_REFUSED)
+            return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, refusal, [], False, None, None, None, EXIT_REFUSED)
+    for profile, label in ((before, before_name), (after, after_name)):
+        reason = not_comparable_reason(profile, label)
+        if reason is not None:
+            return _not_comparable(before, after, before_name, after_name, reason)
     warnings = _workload_differences(before, after) + _engine_differences(before, after) + _setting_differences(before, after)
     settings_differ = any(d.area == "settings" and d.field in ("threads", "memory_limit") for d in warnings)
     equivalence = _equivalence(before, after, classify)
     costs = _costs(before, after) if equivalence.comparable else None
     code = EXIT_OK if equivalence.comparable else EXIT_NOT_EQUIVALENT
-    return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, None, warnings, settings_differ, equivalence, costs, code)
+    return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, None, warnings, settings_differ, None, equivalence, costs, code)
 
 
 def json_text(value: object) -> str:
@@ -653,6 +712,10 @@ def render_markdown(comparison: Comparison) -> str:
     if comparison.refusal is not None:
         r = comparison.refusal
         lines += ["", f"**REFUSED ({r.field})**: {r.reason}", "", f"- before: `{r.before}`", f"- after: `{r.after}`", ""]
+        return "\n".join(lines)
+    if comparison.not_comparable is not None:  # PR124-R03: no equivalence, no cost table
+        lines += ["", f"**{NOT_COMPARABLE.title()}**: {comparison.not_comparable}", "",
+                  f"Cost tables are {NOT_COMPARABLE}: no equivalence and no cost is claimed.", ""]
         return "\n".join(lines)
     for d in comparison.warnings:
         effect = f" ({d.effect})" if d.effect else ""

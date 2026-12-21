@@ -37,6 +37,14 @@ __all__ = [
     "PROFILE_VERSION",
     "MEASURED",
     "UNAVAILABLE",
+    "COMPLETE",
+    "INCOMPLETE",
+    "NOT_RUN",
+    "COMPLETIONS",
+    "MODE_EXECUTE",
+    "MODE_PLAN_ONLY",
+    "MODE_TRANSLATE_ONLY",
+    "CAPTURE_MODES",
     "ProfileSchemaError",
     "Metric",
     "Profile",
@@ -93,6 +101,23 @@ SHARED_ATTRIBUTION = "shared"
 ESTIMATED_ATTRIBUTION = "estimated"
 UNAVAILABLE_ATTRIBUTION = "unavailable"
 ATTRIBUTION_STATUSES = (MEASURED_ATTRIBUTION, SHARED_ATTRIBUTION, ESTIMATED_ATTRIBUTION, UNAVAILABLE_ATTRIBUTION)
+
+#: Completion of the execution stage (PR124-R03): ``complete`` (every requested timed sample
+#: returned rows), ``incomplete`` (fewer: the statement failed after the first one), ``not run``
+#: (``repeats=0``, a translate-only capture, or a failure before the stage). An ``incomplete``
+#: stage keeps its samples and, when there are any, its median/min/max as ``measured`` metrics
+#: whose ``reason`` says ``incomplete: N of M samples``; they are not a complete measurement.
+COMPLETE = "complete"
+INCOMPLETE = "incomplete"
+NOT_RUN = "not run"
+COMPLETIONS = (COMPLETE, INCOMPLETE, NOT_RUN)
+
+#: What the capture did (``RunInfo.mode``): executed the statement (``repeats`` timed samples
+#: after a warm-up), stopped after ``PREPARE`` (``repeats=0``) or stopped after translation.
+MODE_EXECUTE = "execute"
+MODE_PLAN_ONLY = "plan-only"
+MODE_TRANSLATE_ONLY = "translate-only"
+CAPTURE_MODES = (MODE_EXECUTE, MODE_PLAN_ONLY, MODE_TRANSLATE_ONLY)
 
 #: Metric statuses: a number is either ``measured`` on this capture or ``unavailable``.
 MEASURED = "measured"
@@ -388,6 +413,8 @@ class RunInfo(_Record):
     populations: dict[str, str]
     requested_engine: str
     execution_prefixes: dict[str, str]
+    #: What the capture did: ``execute``, ``plan-only`` or ``translate-only`` (:data:`CAPTURE_MODES`).
+    mode: str
     #: What the capture verified against its arguments and what stays the caller's word
     #: (PR124-R02); ``capture.IDENTITY_VERIFICATION``.
     identity_verification: str
@@ -395,6 +422,10 @@ class RunInfo(_Record):
     #: plan); ``prepared_statement_cleanup`` says it was deallocated, or why not.
     prepared_statement: str
     prepared_statement_cleanup: str
+
+    def __post_init__(self) -> None:
+        if self.mode not in CAPTURE_MODES:
+            raise ProfileSchemaError(f"run.mode {self.mode!r} is not one of {CAPTURE_MODES}")
 
 
 @dataclass(frozen=True)
@@ -408,11 +439,23 @@ class Identity(_Record):
 
 @dataclass(frozen=True)
 class ExecuteStage(_Record):
+    """The timed executions. ``samples_requested`` / ``samples_completed`` count them and
+    ``completion`` (:data:`COMPLETIONS`) says whether the set is whole (PR124-R03): after a
+    failure the completed samples stay, and ``median`` / ``min`` / ``max`` over them carry
+    ``incomplete: N of M samples`` in their ``reason``."""
+
     samples: list[Metric]
     median: Metric
     min: Metric
     max: Metric
     first_run_ms: Metric
+    samples_requested: Metric
+    samples_completed: Metric
+    completion: str
+
+    def __post_init__(self) -> None:
+        if self.completion not in COMPLETIONS:
+            raise ProfileSchemaError(f"execute_ms.completion {self.completion!r} is not one of {COMPLETIONS}")
 
 
 @dataclass(frozen=True)
@@ -607,12 +650,16 @@ class CteRow(_Record):
 @dataclass(frozen=True)
 class Results(_Record):
     """The rows of the first timed execution. ``rows[i][j]`` is the JSON text of a
-    cell (``null`` for SQL NULL); ``content`` is the harness's digest of them."""
+    cell (``null`` for SQL NULL); ``content`` is the harness's digest of them.
+    ``stable_across_samples`` (PR124-R03) is ``measured`` true/false when at least two
+    executions returned rows (the warm-up run and every completed timed sample): whether
+    their content digests are all equal. Rows are stored once; every execution is digested."""
 
     columns: list[str]
     rows: list[list[str]]
     content: JsonObject | None
     status: Metric
+    stable_across_samples: Metric
 
 
 @dataclass(frozen=True)

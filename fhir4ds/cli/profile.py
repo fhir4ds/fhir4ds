@@ -32,7 +32,10 @@ another schema major version or another workload identity (snapshot, contract
 hash, terminology, populations, parameters); it warns in the header and goes on
 when the workload id or version, the engine or a setting differs; it decides whether the RESULTS are
 equivalent before any cost is compared, and prints no cost table when they are
-not (exit 1).
+not (exit 1). A profile with a capture ``error``, an incomplete execute stage, an
+unstable result or a ``plan-only`` / ``translate-only`` mode is "not comparable" with
+either of the others: exit 1, the statement names the profile, the failed stage or
+the mode, and no cost table is printed (PR124-R03).
 
 ``--translate-only`` translates and stops: no plan, no execution. ``--repeats 0``
 plans (``PREPARE``) and stops. Both are for a statement that is too slow to run;
@@ -446,6 +449,9 @@ def _compare(args: argparse.Namespace) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     write_json_atomic(args.out / COMPARE_JSON_NAME, json.dumps(result_to_dict(comparison), sort_keys=True, indent=1) + "\n")
     write_json_atomic(args.out / COMPARE_MARKDOWN_NAME, render_markdown(comparison))
+    if comparison.not_comparable is not None:
+        print(f"fhir4ds profile compare: not comparable: {comparison.not_comparable}", file=sys.stderr)
+        return comparison.exit_code
     equivalence = comparison.equivalence
     print(f"results: {equivalence.statement} (class {equivalence.cls}); "
           f"{len(comparison.warnings)} workload, engine or setting difference(s); written to {args.out}")

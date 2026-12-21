@@ -337,7 +337,7 @@ def test_ctes_added_removed_and_a_definition_status_on_each_side(base: Profile) 
 
 def test_the_result_is_json(base: Profile) -> None:
     document = json.loads(json.dumps(result_to_dict(_compare(base, _read(base))), sort_keys=True))
-    assert document["exit_code"] == 0 and document["schema_version"] == "1"
+    assert document["exit_code"] == 0 and document["schema_version"] == "2"
     assert document["costs"]["stages"][0]["delta"]["status"] == MEASURED
 
 

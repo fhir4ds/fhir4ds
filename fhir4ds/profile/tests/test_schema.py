@@ -78,6 +78,7 @@ def _profile_document(version: str = PROFILE_SCHEMA_VERSION, **overrides: _t.Any
             "run": {
                 "repeats": 0,
                 "warmup": 0,
+                "mode": "translate-only",
                 "patient_count": _metric(UNAVAILABLE),
                 "parameters": None,
                 "populations": {"IP": "IP"},
@@ -100,6 +101,9 @@ def _profile_document(version: str = PROFILE_SCHEMA_VERSION, **overrides: _t.Any
                 "min": _metric(UNAVAILABLE),
                 "max": _metric(UNAVAILABLE),
                 "first_run_ms": _metric(UNAVAILABLE),
+                "samples_requested": _metric(),
+                "samples_completed": _metric(),
+                "completion": "not run",
             },
             "profile_run_ms": _metric(UNAVAILABLE),
             "latency_ms": _metric(UNAVAILABLE),
@@ -129,7 +133,7 @@ def _profile_document(version: str = PROFILE_SCHEMA_VERSION, **overrides: _t.Any
         "mapping_status": _metric(UNAVAILABLE),
         "unattributed_cpu_share": _metric(UNAVAILABLE),
         "sql": None,
-        "results": {"columns": [], "rows": [], "content": None, "status": _metric(UNAVAILABLE)},
+        "results": {"columns": [], "rows": [], "content": None, "status": _metric(UNAVAILABLE), "stable_across_samples": _metric(UNAVAILABLE)},
         "limitations": list(LIMITATIONS),
         "error": {"stage": "parse", "exception_type": "ParseError", "message": "unexpected token"},
     }

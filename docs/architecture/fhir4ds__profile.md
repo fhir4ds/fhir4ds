@@ -22,7 +22,7 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
 | `operators.py` | `EXPLAIN ANALYZE` JSON (1.5 and 2.0 shapes) -> families, top nodes, repeated filters, fanout, plan CTE nodes | `analyze`, `detect_shape`, `read_query_totals`, `plan_ctes`, `total_own_time_ms`, `UnsupportedProfileError` |
 | `ctemap.py` | Statement -> CTE ranges (INV-8), kinds, consumers; definition -> attribution status; the unattributed share | `split_ctes`, `reconstruct`, `map_ctes`, `DefinitionInfo`, `CteMapping` |
 | `backends.py` | Function name -> `python_only` / `python_preferred` / `native_or_builtin` (by presence in a bundles-only connection) | `classify`, `plan_function_names` |
-| `compare.py` | Two profiles -> refusal, warnings, equivalence class, then cost differences; pure, takes its comparator and identity check as arguments | `compare_profiles`, `render_markdown`, `result_to_dict` |
+| `compare.py` | Two profiles -> refusal, not-comparable, warnings, equivalence class, then cost differences; pure, takes its comparator and identity check as arguments | `compare_profiles`, `not_comparable_reason`, `render_markdown`, `result_to_dict` |
 | `_sqlscan.py` | Paren-, string- and comment-aware scanner of ONE statement | `tokenize`, `cte_entries`, `base_tables`, `mask_literals` |
 | `report.py` | Markdown and one self-contained escaped `index.html` from an artifact | `render_markdown`, `render_html`, `sections`, `md_cell` |
 | `fhir4ds/cli/profile.py` | `fhir4ds profile run|compare|report` | `configure_parser`, `run` |
@@ -39,7 +39,13 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    and `contract_hash` are what the caller attests, and `run.identity_verification` says so.
    The schema (major 2) records what ran in `identity.run`: the loader refuses an artifact
    whose `identity.workload` contradicts it (`identity_contradiction`), and `compare`
-   refuses it by the field `identity`. Two stop
+   refuses it by the field `identity`.
+   A failure after the first timed sample keeps the completed samples and the first result,
+   labelled: `stages.execute_ms.completion` (`complete`, `incomplete`, `not run`) with
+   `samples_requested` / `samples_completed`; the median, min and max over a partial set carry
+   `incomplete: N of M samples`. `run.mode` says `execute`, `plan-only` or `translate-only`.
+   `results.stable_across_samples` digests the rows of every execution that returned rows
+   (warm-up and timed samples) and says whether they all answered the same; rows are stored once. Two stop
    modes for a statement too slow to run, each leaving what it did not measure `unavailable` with
    the reason: `repeats=0` stops after `PREPARE`; `plan=False` (with `repeats=0`; CLI
    `--translate-only`) stops after translation, for a statement whose PLAN is the problem.
@@ -67,7 +73,12 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    version, mode; settings: threads, memory limit, temp directory; threads or memory limit also
    label the timing table). Then equivalence with the harness's `classify` over
    `results.content`: `same` / `order` are equivalent, `content` lists the moved columns and
-   cells, `missing` says which side has no result; both exit 1 with no cost table. Only then the
+   cells, `missing` says which side has no result; both exit 1 with no cost table. Before the
+   comparator runs, each profile must be a complete, stable, executed capture
+   (`compare.not_comparable_reason`, PR124-R03): a capture `error`, an execute stage that is
+   not `complete`, a result that changed across the executions, or a `plan-only` / `translate-only`
+   profile is "not comparable" - the sentence names the profile, the failed stage or the mode -
+   exit 1, no equivalence, no cost table (`Comparison.not_comparable`). Only then the
    costs: stage medians with deltas against `noise_band_ms`, family shares, top operators by
    change, function occurrences, per definition the CTE bytes and cpu share with the status on
    each side, CTEs added or removed.

@@ -29,6 +29,13 @@ raise (``CaptureInputError``) before anything is executed.
 its execution stages, its operator section, the engine's rows-scanned and
 query-memory figures all carry ``unavailable`` with that reason.
 
+A failure AFTER the first timed sample keeps the completed samples and the first
+result for diagnosis, labelled as such (PR124-R03): ``stages.execute_ms.completion``
+is ``incomplete`` with ``samples_requested`` / ``samples_completed``, the median, min
+and max over the partial set carry ``incomplete: N of M samples`` in their reason, and
+``results.stable_across_samples`` says whether every execution that returned rows
+(warm-up and timed samples) answered the same.
+
 ``plan=False`` (with ``repeats=0``) is the translate-only mode: the statement
 is neither planned nor executed. It exists for a statement whose PLAN stage
 is itself the problem: the PERF-01 "before" translation of CMS0334 (2 MB, the
@@ -66,8 +73,14 @@ from . import backends as _backends
 from . import ctemap as _ctemap
 from . import operators as _operators
 from .schema import (
+    COMPLETE,
+    INCOMPLETE,
     LIMITATIONS,
     MEASURED,
+    MODE_EXECUTE,
+    MODE_PLAN_ONLY,
+    MODE_TRANSLATE_ONLY,
+    NOT_RUN,
     PROFILE_SCHEMA_VERSION,
     PROFILE_VERSION,
     TIMING_NOTE,
@@ -186,6 +199,13 @@ _ELIGIBLE_REASON = (
     "CTE_SCAN cardinality) is the closest engine figure"
 )
 _NATIVE_NAMES_CACHE: dict[str, set[str]] = {}
+
+#: Source of ``results.stable_across_samples`` (PR124-R03).
+_STABILITY_SOURCE = (
+    "content_digest.measure_content of the rows of every execution that returned rows (the "
+    "warm-up run and each completed timed sample); rows are stored once, from the first timed sample"
+)
+_STABILITY_NEEDS_TWO = "stability needs two executions that returned rows"
 
 
 class CaptureInputError(ValueError):
@@ -501,6 +521,8 @@ class _Capture:
         self.stage_ms: dict[str, float | None] = {}
         self.samples: list[float] = []
         self.first_run_ms: float | None = None
+        self.sample_digests: list[dict[str, object]] = []
+        self.digest_errors: list[str] = []
         self.result_columns: list[str] = []
         self.result_rows: list[tuple] = []
         self.result_records: list[dict[str, object]] = []
@@ -698,7 +720,9 @@ class _Capture:
             return
 
         def warm_up() -> None:
-            _execute(self.connection, self.sql).fetchall()
+            cursor = _execute(self.connection, self.sql)
+            rows = cursor.fetchall()
+            self._digest(cursor, rows)
 
         self.first_run_ms = self._timed("execute", warm_up)
         for _ in range(self.repeats):
@@ -711,12 +735,23 @@ class _Capture:
             except Exception as exc:  # noqa: BLE001 - recorded, see _timed
                 self.fail("execute", exc)
                 break
-            self.samples.append(_ms(start))
-            if not self.samples or len(self.samples) == 1:
+            self.samples.append(_ms(start))  # timed BEFORE the digest: the digest is not the statement
+            if len(self.samples) == 1:
                 self.result_rows = rows
                 self.result_columns = [column[0] for column in cursor.description]
-        if self.result_columns:
-            self.result_records = [dict(zip(self.result_columns, row, strict=True)) for row in self.result_rows]
+                self.result_records = [dict(zip(self.result_columns, row, strict=True)) for row in rows]
+            self._digest(cursor, rows)
+
+    def _digest(self, cursor: duckdb.DuckDBPyConnection, rows: list[tuple]) -> None:
+        """The content digest of one execution's rows (``results.stable_across_samples``).
+        A failing digest is recorded, never raised: it is a measurement, not the statement."""
+        columns = [column[0] for column in cursor.description]
+        try:
+            self.sample_digests.append(
+                measure_content([dict(zip(columns, row, strict=True)) for row in rows])
+            )
+        except Exception as exc:  # noqa: BLE001 - recorded in the artifact (INV-3)
+            self.digest_errors.append(_error_text(exc))
 
     def _profile(self) -> None:
         if self.failure is not None or self.repeats == 0:
@@ -924,16 +959,39 @@ class _Capture:
         else:
             translate = unavailable(self.reason("translate"), "prepare_metadata_ms + generate_sql_ms", unit="ms")
         samples = [Metric(sample, MEASURED, src, unit="ms") for sample in self.samples]
+        # PR124-R03: a failure after the first sample leaves the completed samples in the
+        # artifact for diagnosis; they are labelled incomplete, never read as a measurement.
+        completed, requested = len(samples), self.repeats
+        if requested == 0:
+            completion = NOT_RUN
+        elif completed == requested:
+            completion = COMPLETE
+        else:
+            completion = INCOMPLETE
+        incomplete = (
+            f"incomplete: {completed} of {requested} samples; "
+            + (self.reason("execute").capitalize() if self.failure is not None else "fewer samples than requested")
+            if completion == INCOMPLETE
+            else None
+        )
+
+        def of_samples(function: _t.Callable[[list[float]], float], source: str) -> Metric:
+            metric = _of_samples(function, source, samples, self.reason("execute"))
+            return Metric(metric.value, metric.status, metric.source, incomplete, unit="ms") if incomplete else metric
+
         execute = ExecuteStage(
             samples=samples,
-            median=_of_samples(statistics.median, "statistics.median of the samples", samples, self.reason("execute")),
-            min=_of_samples(min, "min of the samples", samples, self.reason("execute")),
-            max=_of_samples(max, "max of the samples", samples, self.reason("execute")),
+            median=of_samples(statistics.median, "statistics.median of the samples"),
+            min=of_samples(min, "min of the samples"),
+            max=of_samples(max, "max of the samples"),
             first_run_ms=(
                 measured(self.first_run_ms, _WARM_UP_SOURCE, unit="ms")
                 if self.first_run_ms is not None
                 else unavailable(self.reason("execute"), _WARM_UP_SOURCE, unit="ms")
             ),
+            samples_requested=measured(requested, "identity.run.repeats (the timed executions asked for)"),
+            samples_completed=measured(completed, "the timed executions that returned rows"),
+            completion=completion,
         )
         profile_run = stage("profile")
         totals = _operators.read_query_totals(self.doc) if self.doc is not None else None
@@ -987,12 +1045,31 @@ class _Capture:
             },
             settings_changed_by_capture=list(self.settings_changed),
         )
+        digests = self.sample_digests
+        if self.digest_errors:
+            stability: Metric = unavailable(
+                f"the content digest of {len(self.digest_errors)} execution(s) failed: {self.digest_errors[0]}",
+                _STABILITY_SOURCE,
+            )
+        elif len(digests) >= 2:
+            differing = sum(1 for digest in digests if digest != digests[0])
+            stability = Metric(
+                differing == 0, MEASURED, _STABILITY_SOURCE,
+                f"{differing} of {len(digests)} executions answered differently (their content digests differ)"
+                if differing else None,
+            )
+        else:
+            stability = unavailable(
+                f"only {len(digests)} execution(s) returned rows ({self.reason('execute')}); {_STABILITY_NEEDS_TWO}",
+                _STABILITY_SOURCE,
+            )
         if self.result_columns:
             results = Results(
                 columns=self.result_columns,
                 rows=[[_cell_json(cell) for cell in row] for row in self.result_rows],
                 content=measure_content(self.result_records),
                 status=measured(len(self.result_rows), "the first timed execution (fetchall)", unit="rows"),
+                stable_across_samples=stability,
             )
         else:
             results = Results(
@@ -1000,6 +1077,7 @@ class _Capture:
                 rows=[],
                 content=None,
                 status=unavailable(self.reason("execute"), "the first timed execution (fetchall)", unit="rows"),
+                stable_across_samples=stability,
             )
         mapping, mapping_status = self._mapping()
         return Profile(
@@ -1027,6 +1105,11 @@ class _Capture:
                     populations=dict(sorted(self.populations.items())),
                     requested_engine=self.engine,
                     execution_prefixes={"plan": self.plan_prefix, "profile": PROFILE_PREFIX},
+                    mode=(
+                        MODE_EXECUTE if self.repeats
+                        else MODE_PLAN_ONLY if self.plan
+                        else MODE_TRANSLATE_ONLY
+                    ),
                     prepared_statement=self.plan_name,
                     prepared_statement_cleanup=self.plan_cleanup or (
                         "the plan stage did not run: translate-only capture"
