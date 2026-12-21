@@ -175,6 +175,24 @@ def test_the_same_workload_is_not_refused(base: Profile) -> None:
     assert _compare(base, _read(base)).refusal is None
 
 
+# -- REV-008: workload id and version are not a refusal, but a warning ---------------------
+
+
+def test_another_workload_id_or_version_is_a_warning_not_a_refusal(base: Profile) -> None:
+    """Plan 5.6 step 1 does not refuse on ``workload_id`` / ``workload_version``; step 2
+    says any identity difference that is not a refusal is reported."""
+    for key in ("workload_id", "workload_version"):
+        workload = dict(base.identity.workload, **{key: "other"})
+        other = _read(dataclasses.replace(base, identity=dataclasses.replace(base.identity, workload=workload)))
+        comparison = _compare(base, other)
+        assert comparison.refusal is None and comparison.exit_code == EXIT_OK, (key, comparison.refusal)
+        assert [(d.area, d.field) for d in comparison.warnings] == [("workload", key)], key
+        warning = next(d for d in comparison.warnings if d.field == key)
+        assert (warning.before, warning.after) == (base.identity.workload[key], "other") and warning.effect
+        assert f"WARNING, workload: {key} differs" in render_markdown(comparison)
+    assert _compare(base, base).warnings == []
+
+
 # -- step 2: warnings --------------------------------------------------------------------
 
 

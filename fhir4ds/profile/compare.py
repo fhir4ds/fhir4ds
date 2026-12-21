@@ -20,9 +20,11 @@ Rules, each held by a test:
    ``parameters`` (INV-5). A profile of another schema MAJOR version never
    reaches this module: ``Profile.from_dict`` refuses it, naming the version,
    and the command line exits 2 on that.
-2. **Warn** (listed in ``warnings``; the comparison continues) on any engine
-   or setting difference: DuckDB version, native flags, bundles, fhir4ds
-   version, threads, memory limit, temp directory. A threads or memory-limit
+2. **Warn** (listed in ``warnings``; the comparison continues) on any identity
+   difference that is not a refusal (``workload_id``, ``workload_version``:
+   ``WARNED_IDENTITY_FIELDS``) and on any engine or setting difference: DuckDB
+   version, native flags, bundles, fhir4ds version, threads, memory limit,
+   temp directory. A threads or memory-limit
    difference also labels the timing table "settings differ".
 3. **Equivalence first** (INV-6): ``classify(before.results.content,
    after.results.content)``. ``same`` / ``order`` = results equivalent (order
@@ -60,6 +62,7 @@ __all__ = [
     "EXIT_NOT_EQUIVALENT",
     "EXIT_REFUSED",
     "REFUSED_FIELDS",
+    "WARNED_IDENTITY_FIELDS",
     "Classifier",
     "FieldVerifier",
     "Difference",
@@ -287,6 +290,24 @@ def _delta(before: Metric, after: Metric, *, unit: str, source: str) -> Delta:
 
 def _absent(unit: str, source: str) -> Metric:
     return unavailable(ABSENT, source, unit=unit)
+
+
+#: Identity fields that are reported but not refused (plan 5.6 step 1 against step 2).
+WARNED_IDENTITY_FIELDS = ("workload_id", "workload_version")
+
+
+def _workload_differences(before: Profile, after: Profile) -> list[Difference]:
+    """Another workload id or version is not a refusal (``REFUSED_FIELDS`` are), but the
+    reader must see that the two profiles were not made for the same named workload."""
+    out: list[Difference] = []
+    one, two = before.identity.workload, after.identity.workload
+    for name in WARNED_IDENTITY_FIELDS:
+        if one.get(name) != two.get(name):
+            out.append(Difference(
+                "workload", name, _text(one.get(name)), _text(two.get(name)),
+                "the two profiles name different workloads: check that this is the comparison you meant",
+            ))
+    return out
 
 
 def _engine_differences(before: Profile, after: Profile) -> list[Difference]:
@@ -543,7 +564,7 @@ def compare_profiles(
                 f"the two profiles were not computed for the same {name}: {exc}",
             )
             return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, refusal, [], False, None, None, EXIT_REFUSED)
-    warnings = _engine_differences(before, after) + _setting_differences(before, after)
+    warnings = _workload_differences(before, after) + _engine_differences(before, after) + _setting_differences(before, after)
     settings_differ = any(d.area == "settings" and d.field in ("threads", "memory_limit") for d in warnings)
     equivalence = _equivalence(before, after, classify)
     costs = _costs(before, after) if equivalence.comparable else None

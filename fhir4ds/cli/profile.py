@@ -30,7 +30,7 @@ failure recorded and every later figure ``unavailable``, and the command exits
 and ``compare.md`` to ``--out``. It refuses (exit 2, no cost table) profiles of
 another schema major version or another workload identity (snapshot, contract
 hash, terminology, populations, parameters); it warns in the header and goes on
-when the engine or a setting differs; it decides whether the RESULTS are
+when the workload id or version, the engine or a setting differs; it decides whether the RESULTS are
 equivalent before any cost is compared, and prints no cost table when they are
 not (exit 1).
 
@@ -372,7 +372,7 @@ def _compare(args: argparse.Namespace) -> int:
     write_json_atomic(args.out / COMPARE_MARKDOWN_NAME, render_markdown(comparison))
     equivalence = comparison.equivalence
     print(f"results: {equivalence.statement} (class {equivalence.cls}); "
-          f"{len(comparison.warnings)} engine or setting difference(s); written to {args.out}")
+          f"{len(comparison.warnings)} workload, engine or setting difference(s); written to {args.out}")
     return comparison.exit_code
 
 
