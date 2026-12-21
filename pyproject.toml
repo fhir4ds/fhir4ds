@@ -84,6 +84,12 @@ duckdb2 = [
     # together with a slot in fhir4ds/extension_bundles.json.
     "duckdb>=2.0.1,<2.0.2; python_version >= '3.11'",
 ]
+# dbt pilot (AMUX-313): opt-in. dbt-duckdb requires duckdb>=1.0.0, which is
+# satisfied by both bundled slots on their Python lines; dbt-duckdb's own "md"
+# extra pins duckdb 1.5.5 and must NOT be combined with fhir4ds (FHIR4-151).
+dbt = [
+    "dbt-duckdb>=1.9,<2",
+]
 # FHIR R4 / SQL-on-FHIR HTTP surface (``fhir4ds serve``).
 # The engine already depends on duckdb + pyarrow, so parquet output needs
 # nothing extra; fastapi/uvicorn are the only additions.
