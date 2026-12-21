@@ -1,0 +1,653 @@
+"""Compare two profiles: equivalence first, cost differences second (plan 5.6).
+
+Pure analysis (INV-7): this module imports neither DuckDB nor the translator.
+Two things it needs live in packages that do, so they are passed in (one
+comparator, no copy; nothing here re-implements them):
+
+* ``classify``: ``fhir4ds.dqm.tests.conformance.content_digest.classify``,
+  the plan's comparator. That FILE imports the standard library only, but
+  ``fhir4ds.dqm``'s package ``__init__`` imports the engine and the
+  translator, so importing the module here would break INV-7.
+* ``verify_field``: ``WorkloadIdentity.verify_identity`` restricted to one
+  field (``fhir4ds.workload``'s ``__init__`` imports DuckDB the same way).
+
+:fhir4ds.profile.bindings: hands both to the command line and the tests.
+
+Rules, each held by a test:
+
+1. **Refuse** (exit 2, no cost computed) when the identity check fails on
+   ``snapshot``, ``contract_hash``, ``terminology``, ``populations`` or
+   ``parameters`` (INV-5). A profile of another schema MAJOR version never
+   reaches this module: ``Profile.from_dict`` refuses it, naming the version,
+   and the command line exits 2 on that.
+2. **Warn** (listed in ``warnings``; the comparison continues) on any engine
+   or setting difference: DuckDB version, native flags, bundles, fhir4ds
+   version, threads, memory limit, temp directory. A threads or memory-limit
+   difference also labels the timing table "settings differ".
+3. **Equivalence first** (INV-6): ``classify(before.results.content,
+   after.results.content)``. ``same`` / ``order`` = results equivalent (order
+   named); ``content`` = results differ, the moved columns and cells are
+   listed, ``costs`` is ``None`` ("not comparable") and the exit code is 1;
+   ``missing`` = exit 1 and no costs either.
+4. **Cost differences** only when the results are equivalent: stage medians
+   with deltas (``within noise`` when the absolute delta is not above
+   ``noise_band_ms``), family shares, top operators by change, CTE bytes and
+   cpu share per definition with its attribution status on each side, CTEs
+   added or removed, function occurrence counts. No function name is special
+   to the logic (INV-9).
+
+Every number of the result is a ``Metric`` with its status and source; the
+exit code, the names and the equivalence class are structure.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import typing as _t
+from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from .report import Table, figure, md_cell
+from .schema import MEASURED, PROFILE_SCHEMA_VERSION, UNAVAILABLE, Metric, Profile, unavailable
+
+__all__ = [
+    "COMPARE_SCHEMA_VERSION",
+    "COMPARE_JSON_NAME",
+    "COMPARE_MARKDOWN_NAME",
+    "EXIT_OK",
+    "EXIT_NOT_EQUIVALENT",
+    "EXIT_REFUSED",
+    "REFUSED_FIELDS",
+    "Classifier",
+    "FieldVerifier",
+    "Difference",
+    "Refusal",
+    "MovedColumn",
+    "MovedCell",
+    "Equivalence",
+    "StageDelta",
+    "ShareDelta",
+    "OperatorDelta",
+    "FunctionDelta",
+    "DefinitionDelta",
+    "Costs",
+    "Comparison",
+    "compare_profiles",
+    "result_to_dict",
+    "render_markdown",
+]
+
+COMPARE_SCHEMA_VERSION = "1"
+COMPARE_JSON_NAME = "compare.json"
+COMPARE_MARKDOWN_NAME = "compare.md"
+
+EXIT_OK = 0
+EXIT_NOT_EQUIVALENT = 1
+EXIT_REFUSED = 2
+
+#: The identity fields two profiles must share (plan 5.6 step 1).
+REFUSED_FIELDS = ("snapshot", "contract_hash", "terminology", "populations", "parameters")
+
+WITHIN_NOISE = "within noise"
+ABOVE_NOISE = "above noise"
+NOT_COMPARED = "not compared"
+NOT_COMPARABLE = "not comparable"
+ABSENT = "not in this profile"
+SETTINGS_DIFFER = "settings differ"
+EQUIVALENT = "results equivalent"
+DIFFER = "results differ"
+MISSING = "results missing"
+
+_PATIENT_KEY = "patient_id"
+#: The stage metrics compared by their median (wall time; ``execute`` is the stage median).
+_STAGES: tuple[tuple[str, str], ...] = (
+    ("parse_ms", "parse"),
+    ("prepare_metadata_ms", "prepare_metadata"),
+    ("generate_sql_ms", "generate_sql"),
+    ("translate_ms", "translate"),
+    ("plan_ms", "plan (PREPARE)"),
+    ("execute_median", "execute (median)"),
+    ("profile_run_ms", "profile_run (EXPLAIN ANALYZE)"),
+)
+
+#: How many moved cells and changed operators the result lists at most.
+CELL_LIMIT = 200
+OPERATOR_LIMIT = 15
+_TRUNCATED = "the list is cut at this many; total counted"
+
+Delta = Metric | None
+
+Classifier = Callable[[_t.Any, _t.Any], str]
+#: Raises (any exception) when the second profile's identity ``field`` differs
+#: from the first's; returns otherwise.
+FieldVerifier = Callable[[Profile, Profile, str], None]
+
+
+def _source(*parts: str) -> str:
+    return "; ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Parts of the result
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Difference:
+    """One engine or setting field that differs. ``before`` / ``after`` are the
+    values as text (``None``: unavailable on that side). ``effect`` is empty
+    unless the difference changes what a table may be read to say."""
+
+    area: str  # "engine" or "settings"
+    field: str
+    before: str | None
+    after: str | None
+    effect: str = ""
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why the two profiles are not compared at all (exit 2)."""
+
+    field: str
+    before: str
+    after: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class MovedColumn:
+    name: str
+    cls: str  # the comparator's class for this column: "order" or "content"
+
+
+@dataclass(frozen=True)
+class MovedCell:
+    patient: str
+    column: str
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
+class Equivalence:
+    cls: str  # same | order | content | missing
+    statement: str
+    comparable: bool
+    moved_columns: list[MovedColumn] = field(default_factory=list)
+    moved_cells: list[MovedCell] = field(default_factory=list)
+    moved_cells_total: Metric | None = None
+
+
+@dataclass(frozen=True)
+class StageDelta:
+    name: str
+    label: str
+    before: Metric
+    after: Metric
+    delta: Delta
+    verdict: str  # within noise | above noise | not compared
+
+
+@dataclass(frozen=True)
+class ShareDelta:
+    name: str
+    before: Metric
+    after: Metric
+    delta: Delta
+
+
+@dataclass(frozen=True)
+class OperatorDelta:
+    type: str
+    before: Metric
+    after: Metric
+    delta: Delta
+
+
+@dataclass(frozen=True)
+class FunctionDelta:
+    name: str
+    before_backend: str
+    after_backend: str
+    before: Metric
+    after: Metric
+    delta: Delta
+
+
+@dataclass(frozen=True)
+class DefinitionDelta:
+    name: str
+    before_status: str
+    after_status: str
+    before_bytes: Metric
+    after_bytes: Metric
+    before_share: Metric
+    after_share: Metric
+
+
+@dataclass(frozen=True)
+class Costs:
+    noise_band_ms: Metric
+    stages: list[StageDelta]
+    families: list[ShareDelta]
+    operators: list[OperatorDelta]
+    functions: list[FunctionDelta]
+    definitions: list[DefinitionDelta]
+    ctes_added: list[str]
+    ctes_removed: list[str]
+    sql_bytes: ShareDelta
+    statement_identical: bool | None
+
+
+@dataclass(frozen=True)
+class Comparison:
+    schema_version: str
+    before: str
+    after: str
+    refusal: Refusal | None
+    warnings: list[Difference]
+    settings_differ: bool
+    equivalence: Equivalence | None
+    costs: Costs | None
+    exit_code: int
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+
+def _text(value: _t.Any) -> str | None:
+    """A value as text for a difference; ``None`` when it is not known."""
+    if isinstance(value, Metric):
+        if value.status == UNAVAILABLE or value.value is None:
+            return None
+        value = value.value
+    if value is None:
+        return None
+    return str(value)
+
+
+def _metric_value(metric: Metric) -> float | None:
+    if metric.status == UNAVAILABLE or not isinstance(metric.value, (int, float)) or isinstance(metric.value, bool):
+        return None
+    return float(metric.value)
+
+
+def _delta(before: Metric, after: Metric, *, unit: str, source: str) -> Delta:
+    """``after - before`` when both sides are measured numbers, else ``None``."""
+    first, second = _metric_value(before), _metric_value(after)
+    if first is None or second is None:
+        return None
+    return Metric(round(second - first, 6), MEASURED, source, unit=unit)
+
+
+def _absent(unit: str, source: str) -> Metric:
+    return unavailable(ABSENT, source, unit=unit)
+
+
+def _engine_differences(before: Profile, after: Profile) -> list[Difference]:
+    out: list[Difference] = []
+    first, second = before.identity.engine, after.identity.engine
+    for name in ("duckdb_version", "platform"):
+        if getattr(first, name) != getattr(second, name):
+            out.append(Difference("engine", name, getattr(first, name), getattr(second, name)))
+    for name in ("fhirpath_cpp", "cql_cpp"):
+        if getattr(first.native, name) != getattr(second.native, name):
+            out.append(Difference("engine", f"native.{name}", str(getattr(first.native, name)), str(getattr(second.native, name)),
+                                  "the two profiles were not run on the same engine"))
+    for name in sorted(set(first.bundles) | set(second.bundles)):
+        one, two = first.bundles.get(name), second.bundles.get(name)
+        for part in ("slot", "sha256"):
+            a = _text(getattr(one, part)) if one else None
+            b = _text(getattr(two, part)) if two else None
+            if a != b:
+                out.append(Difference("engine", f"bundle {name} {part}", a, b))
+    if before.tool.fhir4ds_version != after.tool.fhir4ds_version:
+        out.append(Difference("engine", "fhir4ds_version", before.tool.fhir4ds_version, after.tool.fhir4ds_version))
+    if first.mode != second.mode:
+        out.append(Difference("engine", "mode", first.mode, second.mode,
+                              "one profile ran the fallback engine: its costs are another engine's"))
+    return out
+
+
+def _setting_differences(before: Profile, after: Profile) -> list[Difference]:
+    out: list[Difference] = []
+    first, second = before.identity.settings, after.identity.settings
+    for name in ("threads", "memory_limit", "temp_directory"):
+        a, b = _text(getattr(first, name)), _text(getattr(second, name))
+        if a != b:
+            effect = f"the timing table is labelled '{SETTINGS_DIFFER}'" if name in ("threads", "memory_limit") else ""
+            out.append(Difference("settings", name, a, b, effect))
+    return out
+
+
+def _plain(cell: str) -> str:
+    """A cell's JSON text as it reads (a string without its quotes)."""
+    value = json.loads(cell)
+    return value if isinstance(value, str) else cell
+
+
+def _moved_cells(before: Profile, after: Profile) -> tuple[list[MovedCell], int]:
+    """Cells whose values differ for a patient, in any order (the digest's
+    normalisation): ``(listed, total)``."""
+
+    def cells(profile: Profile) -> dict[tuple[str, str], list[str]]:
+        columns = profile.results.columns
+        out: dict[tuple[str, str], list[str]] = defaultdict(list)
+        if _PATIENT_KEY not in columns:
+            patient_at = -1
+        else:
+            patient_at = columns.index(_PATIENT_KEY)
+        for row in profile.results.rows:
+            patient = _plain(row[patient_at]) if patient_at >= 0 else ""
+            for index, name in enumerate(columns):
+                out[(patient, name)].append(row[index])
+        return out
+
+    first, second = cells(before), cells(after)
+    moved: list[MovedCell] = []
+    total = 0
+    for key in sorted(set(first) | set(second)):
+        one, two = sorted(first.get(key, [])), sorted(second.get(key, []))
+        if one == two:
+            continue
+        total += 1
+        if len(moved) < CELL_LIMIT:
+            moved.append(MovedCell(key[0], key[1], " | ".join(one), " | ".join(two)))
+    return moved, total
+
+
+def _equivalence(before: Profile, after: Profile, classify: Classifier) -> Equivalence:
+    cls = classify(before.results.content, after.results.content)
+    src = "content_digest.classify over results.content of the two profiles"
+    if cls == "same":
+        return Equivalence(cls, f"{EQUIVALENT}: the exact digests are equal", True)
+    if cls == "order":
+        return Equivalence(cls, f"{EQUIVALENT}: only the order of rows, columns or list elements differs", True)
+    if cls == "content":
+        moved: list[MovedColumn] = []
+        one = before.results.content or {}
+        two = after.results.content or {}
+        for name in sorted(set(one.get("by_column", {})) | set(two.get("by_column", {}))):
+            column_cls = classify(one.get("by_column", {}).get(name), two.get("by_column", {}).get(name))
+            if column_cls != "same":
+                moved.append(MovedColumn(name, column_cls))
+        cells, total = _moved_cells(before, after)
+        return Equivalence(
+            cls, f"{DIFFER}: at least one value, count or membership is not the same", False, moved, cells,
+            Metric(total, MEASURED, _source(src, "cells counted by patient and column"), unit="cells"),
+        )
+    if cls == "missing":
+        which = [label for label, profile in (("before", before), ("after", after)) if profile.results.content is None]
+        return Equivalence(cls, f"{MISSING} ({', '.join(which)}): no result to compare, so no equivalence", False)
+    raise ValueError(f"the comparator returned {cls!r}; expected same, order, content or missing")
+
+
+def _stage_value(profile: Profile, name: str) -> Metric:
+    if name == "execute_median":
+        return profile.stages.execute_ms.median
+    return getattr(profile.stages, name)  # type: ignore[no-any-return]
+
+
+def _stages(before: Profile, after: Profile, band: float | None) -> list[StageDelta]:
+    out: list[StageDelta] = []
+    for name, label in _STAGES:
+        one, two = _stage_value(before, name), _stage_value(after, name)
+        delta = _delta(one, two, unit="ms", source="after - before of the stage medians (wall time)")
+        if delta is None:
+            verdict = NOT_COMPARED
+        elif band is not None and abs(float(delta.value)) > band:
+            verdict = ABOVE_NOISE
+        else:
+            verdict = WITHIN_NOISE
+        out.append(StageDelta(name, label, one, two, delta, verdict))
+    return out
+
+
+def _shares(first: list[_t.Any], second: list[_t.Any], *, source: str) -> list[ShareDelta]:
+    by_name = {row.family: row for row in second}
+    out: list[ShareDelta] = []
+    for row in first:
+        other = by_name.get(row.family)
+        out.append(ShareDelta(
+            row.family, row.cpu_share, other.cpu_share if other else _absent("share", source),
+            _delta(row.cpu_share, other.cpu_share, unit="share", source="after - before") if other else None,
+        ))
+    return out
+
+
+def _operators(before: Profile, after: Profile) -> list[OperatorDelta]:
+    """Own thread time per operator TYPE, summed over each profile's top nodes
+    (only those are recorded), by absolute change."""
+
+    def summed(profile: Profile) -> dict[str, Metric]:
+        totals: dict[str, float] = defaultdict(float)
+        counts: dict[str, int] = defaultdict(int)
+        for row in profile.operators.top:
+            value = _metric_value(row.exclusive_ms)
+            if value is not None:
+                totals[row.type] += value
+                counts[row.type] += 1
+        return {
+            kind: Metric(round(value, 6), MEASURED,
+                         f"own thread time summed over the {count} node(s) of this type among the profile's top nodes",
+                         unit="ms")
+            for kind, value, count in ((k, v, counts[k]) for k, v in totals.items())
+        }
+
+    one, two = summed(before), summed(after)
+    src = "profile top nodes by own thread time, summed per operator type"
+    out: list[OperatorDelta] = []
+    for kind in sorted(set(one) | set(two)):
+        first, second = one.get(kind, _absent("ms", src)), two.get(kind, _absent("ms", src))
+        out.append(OperatorDelta(kind, first, second, _delta(first, second, unit="ms", source="after - before")))
+    out.sort(key=lambda d: -(abs(float(d.delta.value)) if d.delta is not None else 0.0))
+    return out[:OPERATOR_LIMIT]
+
+
+def _functions(before: Profile, after: Profile) -> list[FunctionDelta]:
+    one = {row.name: row for row in before.function_backends}
+    two = {row.name: row for row in after.function_backends}
+    src = "textual occurrences of ``name(`` in each profile's statement"
+    out: list[FunctionDelta] = []
+    for name in sorted(set(one) | set(two)):
+        first, second = one.get(name), two.get(name)
+        a: Metric = first.occurrences_in_plan if first else _absent("occurrences", src)
+        b: Metric = second.occurrences_in_plan if second else _absent("occurrences", src)
+        out.append(FunctionDelta(
+            name,
+            first.backend if first else ABSENT,
+            second.backend if second else ABSENT,
+            a, b,
+            _delta(a, b, unit="occurrences", source="after - before") if first and second else None,
+        ))
+    return out
+
+
+def _definitions(before: Profile, after: Profile) -> list[DefinitionDelta]:
+    one = {row.name: row for row in before.definitions}
+    two = {row.name: row for row in after.definitions}
+    src = "the profile's definition rows"
+    out: list[DefinitionDelta] = []
+    for name in sorted(set(one) | set(two)):
+        first, second = one.get(name), two.get(name)
+        out.append(DefinitionDelta(
+            name,
+            first.attribution_status if first else ABSENT,
+            second.attribution_status if second else ABSENT,
+            first.bytes if first else _absent("bytes", src),
+            second.bytes if second else _absent("bytes", src),
+            first.cpu_share if first else _absent("share", src),
+            second.cpu_share if second else _absent("share", src),
+        ))
+    return out
+
+
+def _costs(before: Profile, after: Profile) -> Costs:
+    first_band, second_band = before.stages.noise_band_ms, after.stages.noise_band_ms
+    a, b = _metric_value(first_band), _metric_value(second_band)
+    if a is None and b is None:
+        band: Metric = unavailable("neither profile carries a noise band", first_band.source, unit="ms")
+    else:
+        width = max(a or 0.0, b or 0.0)
+        note = "the larger of the two profiles' noise_band_ms" if a != b else "the noise_band_ms both profiles carry"
+        band = Metric(width, MEASURED, note, unit="ms")
+    width = _metric_value(band)
+    names_one = {row.name for row in before.ctes}
+    names_two = {row.name for row in after.ctes}
+    sql_one, sql_two = before.identity.sql.bytes, after.identity.sql.bytes
+    hash_one, hash_two = _text(before.identity.sql.raw_sha256), _text(after.identity.sql.raw_sha256)
+    return Costs(
+        noise_band_ms=band,
+        stages=_stages(before, after, width),
+        families=_shares(before.operators.families, after.operators.families, source="the family tables of the profiles"),
+        operators=_operators(before, after),
+        functions=_functions(before, after),
+        definitions=_definitions(before, after),
+        ctes_added=sorted(names_two - names_one),
+        ctes_removed=sorted(names_one - names_two),
+        sql_bytes=ShareDelta("statement bytes", sql_one, sql_two, _delta(sql_one, sql_two, unit="bytes", source="after - before")),
+        statement_identical=(hash_one == hash_two) if hash_one is not None and hash_two is not None else None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# the comparison
+# ---------------------------------------------------------------------------
+
+
+def compare_profiles(
+    before: Profile,
+    after: Profile,
+    *,
+    classify: Classifier,
+    verify_field: FieldVerifier,
+    before_name: str = "before",
+    after_name: str = "after",
+) -> Comparison:
+    """Compare two profiles (plan 5.6). The refusal is decided before anything
+    else is read into a cost; equivalence is decided before any cost. Both
+    profiles are of the schema major version this package reads (its loader
+    refuses any other, naming the version)."""
+    for name in REFUSED_FIELDS:
+        try:
+            verify_field(before, after, name)
+        except Exception as exc:  # noqa: BLE001 - any failure of the check refuses, the type is the caller's
+            one, two = before.identity.workload, after.identity.workload
+            refusal = Refusal(
+                name, json_text(one.get(name)), json_text(two.get(name)),
+                f"the two profiles were not computed for the same {name}: {exc}",
+            )
+            return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, refusal, [], False, None, None, EXIT_REFUSED)
+    warnings = _engine_differences(before, after) + _setting_differences(before, after)
+    settings_differ = any(d.area == "settings" and d.field in ("threads", "memory_limit") for d in warnings)
+    equivalence = _equivalence(before, after, classify)
+    costs = _costs(before, after) if equivalence.comparable else None
+    code = EXIT_OK if equivalence.comparable else EXIT_NOT_EQUIVALENT
+    return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, None, warnings, settings_differ, equivalence, costs, code)
+
+
+def json_text(value: _t.Any) -> str:
+    """An identity field's value as canonical text (the refusal shows both)."""
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def result_to_dict(comparison: Comparison) -> dict[str, _t.Any]:
+    """The ``compare.json`` document (``sort_keys`` is the writer's)."""
+    return dataclasses.asdict(comparison)
+
+
+# ---------------------------------------------------------------------------
+# Markdown
+# ---------------------------------------------------------------------------
+
+
+def _signed(metric: Delta) -> str:
+    """``+12.3 ms`` without the status (the two figures it comes from carry theirs)."""
+    if metric is None:
+        return NOT_COMPARED
+    return _format(float(metric.value), metric.unit)
+
+
+def _format(delta: float, unit: str | None) -> str:
+    """A delta in display units: shares as percentage points, bytes as KiB/MiB."""
+    if unit == "share":
+        return f"{delta * 100.0:+,.3f}".rstrip("0").rstrip(".") + " pp"
+    if unit == "bytes":
+        size = float(abs(delta))
+        for factor, name in ((1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")):
+            if size >= factor:
+                return f"{delta / factor:+,.2f} {name}"
+        return f"{delta:+,.0f} B"
+    return f"{delta:+,.3f}".rstrip("0").rstrip(".") + (f" {unit}" if unit else "")
+
+
+def _table(title: str, header: tuple[str, ...], rows: list[tuple[str, ...]], note: str | None = None) -> Table:
+    return Table(title, header, tuple(rows), note)
+
+
+def render_markdown(comparison: Comparison) -> str:
+    """``compare.md``: the header with every warning, the equivalence statement
+    (with the moved columns and cells when the results differ), then the cost
+    tables (none when the results are not equivalent)."""
+    lines = [
+        f"# Comparison of {comparison.before} (before) and {comparison.after} (after)",
+        "",
+        f"- profiles of schema major version {PROFILE_SCHEMA_VERSION}; exit code {comparison.exit_code}",
+    ]
+    if comparison.refusal is not None:
+        r = comparison.refusal
+        lines += ["", f"**REFUSED ({r.field})**: {r.reason}", "", f"- before: `{r.before}`", f"- after: `{r.after}`", ""]
+        return "\n".join(lines)
+    for d in comparison.warnings:
+        effect = f" ({d.effect})" if d.effect else ""
+        lines.append(f"- WARNING, {d.area}: {md_cell(d.field)} differs: {d.before!r} before, {d.after!r} after{effect}")
+    if not comparison.warnings:
+        lines.append("- engine and settings: identical on both sides")
+    eq = comparison.equivalence
+    lines += ["", f"**{eq.statement}** (class `{eq.cls}`).", ""]
+    if eq.moved_columns or eq.moved_cells:
+        lines += ["**Moved columns**", ""]
+        lines += [f"- {md_cell(c.name)}: {c.cls}" for c in eq.moved_columns]
+        lines += ["", "**Moved cells** (per patient and column; the values of both sides)", "",
+                  "| patient | column | before | after |", "|---|---|---|---|"]
+        lines += ["| " + " | ".join(md_cell(c) for c in (c.patient, c.column, c.before, c.after)) + " |" for c in eq.moved_cells]
+        total = figure(eq.moved_cells_total) if eq.moved_cells_total is not None else "not counted"
+        lines += ["", f"_Cells moved in total: {total}._", ""]
+    if not eq.comparable or comparison.costs is None:
+        lines += [f"Cost tables are {NOT_COMPARABLE}: the results are not equivalent.", ""]
+        return "\n".join(lines)
+    costs = comparison.costs
+    label = f" ({SETTINGS_DIFFER})" if comparison.settings_differ else ""
+    lines += [f"## Stages{label}", "", f"Noise band: {figure(costs.noise_band_ms)}; a stage whose delta is not above it is '{WITHIN_NOISE}'.", "",
+              "| stage | before | after | delta | verdict |", "|---|---|---|---|---|"]
+    lines += [f"| {s.label} | {figure(s.before)} | {figure(s.after)} | {_signed(s.delta)} | {s.verdict} |" for s in costs.stages]
+    note = "Wall time of the whole statement. Shares below are of thread-summed own time, not comparable to them."
+    lines += ["", f"_{note}_", "", "## Operator families", "", "| family | cpu share before | cpu share after | delta |", "|---|---|---|---|"]
+    lines += [f"| {f.name} | {figure(f.before)} | {figure(f.after)} | {_signed(f.delta)} |" for f in costs.families]
+    lines += ["", f"## Top operators by change (own thread time per operator type among each profile's top nodes, at most {OPERATOR_LIMIT})",
+              "", "| operator type | before | after | delta |", "|---|---|---|---|"]
+    lines += [f"| {md_cell(o.type)} | {figure(o.before)} | {figure(o.after)} | {_signed(o.delta)} |" for o in costs.operators]
+    lines += ["", "## Functions", "",
+              "| function | backend before | backend after | occurrences before | occurrences after | delta |", "|---|---|---|---|---|---|"]
+    lines += [f"| {md_cell(f.name)} | {f.before_backend} | {f.after_backend} | {figure(f.before)} | {figure(f.after)} | {_signed(f.delta)} |"
+              for f in costs.functions]
+    lines += ["", "## Definitions", "",
+              "cpu share is the thread-summed own time of the definition's CTE subtree and its share of the statement's; "
+              "never wall time. The attribution status is each profile's own.", "",
+              "| definition | attribution before | attribution after | CTE bytes before | CTE bytes after | cpu share before | cpu share after |",
+              "|---|---|---|---|---|---|---|"]
+    lines += [f"| {md_cell(d.name)} | {d.before_status} | {d.after_status} | {figure(d.before_bytes)} | {figure(d.after_bytes)} | "
+              f"{figure(d.before_share)} | {figure(d.after_share)} |" for d in costs.definitions]
+    same = costs.statement_identical
+    statement = ("the same statement text on both sides" if same is True
+                 else "different statement text" if same is False else "statement text not known on both sides")
+    lines += ["", "## CTEs", "",
+              f"- added: {', '.join(md_cell(n) for n in costs.ctes_added) or 'none'}",
+              f"- removed: {', '.join(md_cell(n) for n in costs.ctes_removed) or 'none'}",
+              f"- statement: {figure(costs.sql_bytes.before)} before, {figure(costs.sql_bytes.after)} after ({_signed(costs.sql_bytes.delta)}); {statement}"]
+    return "\n".join(lines).rstrip() + "\n"

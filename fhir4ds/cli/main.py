@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
 
     profile_parser = subparsers.add_parser(
         "profile",
-        help="Capture a workload profile and render it as Markdown and HTML",
+        help="Capture a workload profile, render it, compare two profiles",
     )
     profile_cmd.configure_parser(profile_parser)
 

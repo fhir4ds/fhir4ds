@@ -20,6 +20,7 @@ PURE_MODULES = (
     "fhir4ds.profile.backends",
     "fhir4ds.profile.ctemap",
     "fhir4ds.profile.report",
+    "fhir4ds.profile.compare",
     "fhir4ds.profile",
 )
 
@@ -30,7 +31,7 @@ profile.__path__ = [{path!r}]
 sys.modules["fhir4ds.profile"] = profile
 for name in {modules!r}:
     importlib.import_module(name)
-print(sorted(m for m in sys.modules if m == "fhir4ds" or m == "duckdb" or m.startswith(("duckdb.", "fhir4ds.cql", "fhir4ds.dqm"))))
+print(sorted(m for m in sys.modules if m == "fhir4ds" or m == "duckdb" or m.startswith(("duckdb.", "fhir4ds.cql", "fhir4ds.dqm", "fhir4ds.workload"))))
 """
 
 

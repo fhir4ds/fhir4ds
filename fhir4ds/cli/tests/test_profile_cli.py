@@ -1,4 +1,4 @@
-"""``fhir4ds profile run|report`` on a snapshot and on a suite fixture (AMUX-312 M4)."""
+"""``fhir4ds profile run|compare|report`` on a snapshot and on a suite fixture (AMUX-312 M4, M5)."""
 
 from __future__ import annotations
 
@@ -122,3 +122,77 @@ def test_a_suite_fixture_measure(tmp_path: Path, engine: str) -> None:
     assert cli_main.main(["profile", "report", str(out)]) == 0
     first = (tmp_path / "profile.md").read_text().splitlines()[0]
     assert ("NATIVE engine" if engine == "native" else "FALLBACK engine") in first
+
+
+def _two_profiles(tmp_path: Path) -> tuple[Path, Path]:
+    assert _run_snapshot(tmp_path) == 0
+    first = tmp_path / "out" / "profile.json"
+    second = tmp_path / "second.json"
+    second.write_text(first.read_text())
+    return first, second
+
+
+def _compare(tmp_path: Path, before: Path, after: Path) -> int:
+    return cli_main.main(["profile", "compare", str(before), str(after), "--out", str(tmp_path / "cmp")])
+
+
+def test_compare_run_report_compare_in_a_temporary_directory(tmp_path: Path, capsys) -> None:
+    """Exit 0: the same profile twice, after run and report; no stage above the noise band."""
+    before, after = _two_profiles(tmp_path)
+    assert cli_main.main(["profile", "report", str(before)]) == 0
+    assert _compare(tmp_path, before, after) == 0
+    out = capsys.readouterr().out
+    assert "results: results equivalent" in out
+    document = json.loads((tmp_path / "cmp" / "compare.json").read_text())
+    markdown = (tmp_path / "cmp" / "compare.md").read_text()
+    assert document["exit_code"] == 0 and document["equivalence"]["cls"] == "same"
+    assert document["warnings"] == [] and document["costs"] is not None
+    assert all(stage["verdict"] == "within noise" for stage in document["costs"]["stages"]), document["costs"]["stages"]
+    assert "within noise" in markdown and "WARNING" not in markdown
+    assert (tmp_path / "out" / "index.html").is_file()
+
+
+def test_compare_exit_2_refuses_without_a_cost_table(tmp_path: Path, capsys) -> None:
+    before, after = _two_profiles(tmp_path)
+    out = tmp_path / "cmp"
+    # another workload identity: the snapshot
+    doc = json.loads(after.read_text())
+    doc["identity"]["workload"]["snapshot"] = {"kind": "named", "name": "other"}
+    after.write_text(json.dumps(doc))
+    assert _compare(tmp_path, before, after) == 2
+    assert "REFUSED, snapshot" in capsys.readouterr().err
+    assert not out.exists()  # no compare.md, no cost table
+    # a profile of another schema major version is refused by the reader, its version named
+    after.write_text(json.dumps({**json.loads(before.read_text()), "schema_version": "2.0"}))
+    assert _compare(tmp_path, before, after) == 2
+    assert "schema version '2.0'" in capsys.readouterr().err
+    assert not out.exists()
+    assert _compare(tmp_path, before, tmp_path / "missing.json") == 2
+    assert not out.exists()
+
+
+def test_compare_exit_1_when_the_results_differ(tmp_path: Path) -> None:
+    before, after = _two_profiles(tmp_path)
+    doc = json.loads(after.read_text())
+    # another result for the same workload: a patient who is not in the initial population
+    doc["results"]["rows"][0][doc["results"]["columns"].index("IP")] = "false"
+    from fhir4ds.dqm.tests.conformance.content_digest import measure_content
+
+    columns = doc["results"]["columns"]
+    doc["results"]["content"] = measure_content(
+        [dict(zip(columns, (json.loads(c) for c in row), strict=True)) for row in doc["results"]["rows"]]
+    )
+    after.write_text(json.dumps(doc))
+    assert _compare(tmp_path, before, after) == 1
+    document = json.loads((tmp_path / "cmp" / "compare.json").read_text())
+    markdown = (tmp_path / "cmp" / "compare.md").read_text()
+    assert document["exit_code"] == 1 and document["equivalence"]["cls"] == "content"
+    assert document["costs"] is None and [c["name"] for c in document["equivalence"]["moved_columns"]] == ["IP"]
+    assert "not comparable" in markdown and "## Stages" not in markdown
+
+
+def test_compare_output_may_not_be_an_input(tmp_path: Path) -> None:
+    before, after = _two_profiles(tmp_path)
+    assert cli_main.main(["profile", "compare", str(before), str(after), "--out", str(tmp_path / "out")]) == 0
+    snapshot = tmp_path / "snap.duckdb"
+    assert cli_main.main(["profile", "compare", str(snapshot), str(after), "--out", str(tmp_path / "cmp")]) == 2

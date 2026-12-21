@@ -8,6 +8,7 @@
                         [--valuesets FILE_OR_DIR ...] [--engine native|fallback] [--repeats N]
                         --output PROFILE.json
     fhir4ds profile report PROFILE.json [--output-dir DIR]
+    fhir4ds profile compare BEFORE.json AFTER.json --out DIR
 
 ``run`` captures ONE profile of one CQL library on one dataset and writes the
 schema-1 artifact (``fhir4ds.profile``). The dataset is a conformance suite
@@ -25,12 +26,21 @@ A statement that fails does not exit 2: the artifact is written with the
 failure recorded and every later figure ``unavailable``, and the command exits
 ``1``.
 
+``compare`` reads two artifacts of the same workload and writes ``compare.json``
+and ``compare.md`` to ``--out``. It refuses (exit 2, no cost table) profiles of
+another schema major version or another workload identity (snapshot, contract
+hash, terminology, populations, parameters); it warns in the header and goes on
+when the engine or a setting differs; it decides whether the RESULTS are
+equivalent before any cost is compared, and prints no cost table when they are
+not (exit 1).
+
 ``report`` reads an artifact and writes ``profile.md`` and a self-contained
 ``index.html`` (``--output-dir``, default the artifact's directory); it never
 re-runs anything.
 
-Exit codes: ``0`` success · ``1`` the profile records a failed statement ·
-``2`` invalid command-line input or a file that cannot be read.
+Exit codes: ``0`` success · ``1`` the profile records a failed statement (``run``)
+or the two profiles' results are not equivalent (``compare``) · ``2`` invalid
+command-line input, a file that cannot be read, or profiles ``compare`` refuses.
 """
 
 from __future__ import annotations
@@ -80,6 +90,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     run_parser.add_argument("--repeats", type=int, default=5,
                             help="Timed executions after the warm-up (default 5; 0 plans and stops)")
     run_parser.add_argument("--output", required=True, type=Path, help="Profile JSON to write")
+
+    cmp = sub.add_parser("compare", help="Compare two profiles: equivalence first, then cost")
+    cmp.add_argument("before", type=Path, help="PROFILE.json of the state before the change")
+    cmp.add_argument("after", type=Path, help="PROFILE.json of the state after the change")
+    cmp.add_argument("--out", required=True, type=Path, help="Directory for compare.json and compare.md")
 
     report = sub.add_parser("report", help="Render a profile as Markdown and HTML")
     report.add_argument("profile", type=Path, help="A PROFILE.json written by `fhir4ds profile run`")
@@ -305,11 +320,49 @@ def _run_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_profile(path: Path) -> _t.Any:
+    from fhir4ds.profile.schema import Profile
+
+    return Profile.from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _compare(args: argparse.Namespace) -> int:
+    from fhir4ds.cli.workload import validate_output_paths
+    from fhir4ds.profile import bindings
+    from fhir4ds.profile.compare import (
+        COMPARE_JSON_NAME,
+        COMPARE_MARKDOWN_NAME,
+        compare_profiles,
+        render_markdown,
+        result_to_dict,
+    )
+
+    validate_output_paths([args.out / COMPARE_JSON_NAME, args.out / COMPARE_MARKDOWN_NAME], [args.before, args.after])
+    comparison = compare_profiles(
+        _read_profile(args.before), _read_profile(args.after),
+        classify=bindings.classify_results, verify_field=bindings.verify_identity_field,
+        before_name=str(args.before), after_name=str(args.after),
+    )
+    if comparison.refusal is not None:
+        refusal = comparison.refusal
+        print(f"fhir4ds profile compare: REFUSED, {refusal.field}: {refusal.reason}", file=sys.stderr)
+        return comparison.exit_code
+    args.out.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(args.out / COMPARE_JSON_NAME, json.dumps(result_to_dict(comparison), sort_keys=True, indent=1) + "\n")
+    write_json_atomic(args.out / COMPARE_MARKDOWN_NAME, render_markdown(comparison))
+    equivalence = comparison.equivalence
+    print(f"results: {equivalence.statement} (class {equivalence.cls}); "
+          f"{len(comparison.warnings)} engine or setting difference(s); written to {args.out}")
+    return comparison.exit_code
+
+
 def run(args: argparse.Namespace) -> int:
     """Entry for the top-level ``fhir4ds`` parser."""
     try:
         if args.profile_command == "run":
             return _run_capture(args)
+        if args.profile_command == "compare":
+            return _compare(args)
         return _run_report(args)
     except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError) as exc:
         print(f"fhir4ds profile: {exc}", file=sys.stderr)

@@ -45,6 +45,7 @@ __all__ = [
     "render_markdown",
     "render_html",
     "render_reports",
+    "md_cell",
 ]
 
 #: The file names ``fhir4ds profile run`` / ``report`` write.
@@ -297,7 +298,10 @@ def sections(profile: Profile) -> list[Section]:
 # ---------------------------------------------------------------------------
 
 
-def _md_cell(text: str) -> str:
+def md_cell(text: str) -> str:
+    """A text as a Markdown table cell: a pipe is escaped as ``\\|`` (a
+    ``function_type`` such as ``macro|scalar`` stays one cell) and a newline
+    becomes a space."""
     return text.replace("|", "\\|").replace("\n", " ")
 
 
@@ -334,7 +338,7 @@ def render_markdown(profile: Profile) -> str:
             lines.append("| " + " | ".join(t.header) + " |")
             lines.append("|" + "---|" * len(t.header))
             for row in t.rows:
-                lines.append("| " + " | ".join(_md_cell(c) for c in row) + " |")
+                lines.append("| " + " | ".join(md_cell(c) for c in row) + " |")
             if t.note:
                 lines += ["", f"_{t.note}_"]
             lines.append("")

@@ -9,8 +9,9 @@ fanout; ``backends`` says which engine runs each function the statement uses; ``
 statement's CTEs to its CQL definitions with an attribution status.
 
 Importing this package imports neither DuckDB nor the translator; only
-``capture`` does (INV-7). The command line (``fhir4ds profile run|compare|
-report``); the comparison and report modules are later milestones.
+``capture`` and ``bindings`` do (INV-7). The command line is ``fhir4ds profile
+run|compare|report``; ``compare`` (``fhir4ds.profile.compare``) is pure and takes
+its comparator and identity check from ``fhir4ds.profile.bindings``.
 """
 
 from .backends import (
