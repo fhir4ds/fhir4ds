@@ -16,6 +16,7 @@ from fhir4ds.profile.operators import (
     analyze,
     detect_shape,
     family_of,
+    plan_ctes,
     read_query_totals,
 )
 
@@ -195,3 +196,20 @@ def test_a_document_without_any_time_has_no_zero_share() -> None:
     doc = {"latency": 0.0, "cpu_time": 0.0, "children": [_node("SEQ_SCAN", 0.0, 0)]}
     section = analyze(doc)
     assert all(row.cpu_share.status == "unavailable" for row in section.families)
+
+
+def test_a_nested_with_is_excluded_from_the_enclosing_cte_and_pinned_as_such() -> None:
+    """REV-005 (disclosed in ``PlanCte``): a ``WITH`` inside a CTE body makes the inner CTE a
+    child ``CTE`` node of the outer one, and the outer CTE's subtree time excludes the inner
+    body. Not reachable from the translator's flat ``WITH`` list; pinned, not changed."""
+    inner = _node("CTE", 0.0325, 0, [_node("SEQ_SCAN", 0.001, 10)])
+    inner["extra_info"] = {"CTE Name": "inner", "Table Index": 1}
+    outer_body = _node("SEQ_SCAN", 0.0104, 10)
+    outer = _node("CTE", 0.0, 10, [outer_body, inner])
+    outer["extra_info"] = {"CTE Name": "outer", "Table Index": 0}
+    doc = {"latency": 0.043, "cpu_time": 0.043, "children": [outer]}
+    ctes = {c.name: c for c in plan_ctes(doc)}
+    assert set(ctes) == {"outer", "inner"}
+    # the outer CTE: its own time (0) and its body, NOT the inner CTE's body
+    assert ctes["outer"].subtree_ms == pytest.approx(10.4)
+    assert ctes["inner"].subtree_ms == pytest.approx(32.5 + 1.0)

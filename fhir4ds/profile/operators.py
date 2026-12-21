@@ -459,7 +459,12 @@ class PlanCte:
     of the node and of every node under it that is not itself a ``CTE`` node:
     on DuckDB 1.5 the CTE nodes form a nested chain (a CTE node's children are
     its body and the NEXT CTE node, and the final projection sits under the
-    last one), so a CTE's subtree is its body only. ``rows`` its cardinality;
+    last one), so a CTE's subtree is its body only - with one exception: a
+    nested ``WITH`` inside a CTE body makes the inner CTE a child ``CTE`` node
+    of the outer one, and the outer CTE's time then EXCLUDES the inner CTE's
+    body (it lands in the not-attributed share while the outer CTE is still
+    ``measured``). The translator emits a flat ``WITH`` list, so no translated
+    statement reaches this today; ``tests/test_operators.py`` pins it. ``rows`` its cardinality;
     ``scans`` how many ``CTE_SCAN`` nodes read it. ``cpu_ms`` is the subtree
     time (the 1.5 node ``cpu_time`` includes the chain of later CTEs and is
     not used). ``rows`` is None when no ``CTE_SCAN`` reads the CTE or its
