@@ -52,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import claims as claims_cmd
     from . import dev as dev_cmd
     from . import package as package_cmd
+    from . import workload as workload_cmd
 
     dev_parser = subparsers.add_parser(
         "dev", help="Start the CQL cleanroom dev server (single-user, 127.0.0.1)"
@@ -69,6 +70,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Map tabular claims (CSV/Parquet/DuckDB/Postgres) to FHIR R4 (AMUX-314)",
     )
     claims_cmd.configure_parser(claims_parser)
+
+    workload_parser = subparsers.add_parser(
+        "workload",
+        help="Extract what a CQL workload requires and assess it on a snapshot",
+    )
+    workload_cmd.configure_parser(workload_parser)
 
     package_parser = subparsers.add_parser(
         "package",
@@ -116,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
         return claims_cmd.run(args)
     if args.command == "dbt":
         return dbt_cmd.run(args)
+    if args.command == "workload":
+        return workload_cmd.run(args)
 
     if args.command == "package":
         return package_cmd.run(args)
