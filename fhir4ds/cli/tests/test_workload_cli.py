@@ -198,18 +198,21 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys, monkeypa
     }))
     measure = [
         "workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
-        "--population", "IP=Population", "--valuesets", str(valuesets),
+        "--population", "IP=Population", "--workload-id", "measure-x", "--valuesets", str(valuesets),
         "--output", str(tmp_path / "baseline.json"),
     ]
     assert cli_main.main(measure) == 0
     baseline = json.loads((tmp_path / "baseline.json").read_text())
-    assert baseline == {"populations": ["IP"], "flags": {"p1": {"IP": True}, "p2": {"IP": False}}}
+    assert {key: baseline[key] for key in ("populations", "flags")} == {
+        "populations": ["IP"], "flags": {"p1": {"IP": True}, "p2": {"IP": False}}}
     assert cli_main.main(["workload", "baseline", str(main_cql), "--db", str(snapshot),
-                         "--population", "IP", "--output", str(tmp_path / "b2.json")]) == 2
+                         "--population", "IP", "--workload-id", "measure-x",
+                         "--output", str(tmp_path / "b2.json")]) == 2
     assert "LABEL=DEFINITION" in capsys.readouterr().err
     # a referenced value set nobody loaded is unknown membership: exit 2, the URL named
     unloaded = ["workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
-                "--population", "IP=Population", "--output", str(tmp_path / "b3.json")]
+                "--population", "IP=Population", "--workload-id", "measure-x",
+                "--output", str(tmp_path / "b3.json")]
     assert cli_main.main(unloaded) == 2
     assert "http://x/vs-office" in capsys.readouterr().err
     assert not (tmp_path / "b3.json").exists()
@@ -219,16 +222,23 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys, monkeypa
 
     # the assessment carries the baseline; the report says who is in the population
     contract_file = tmp_path / "contract.json"
+    # the contract the baseline evaluated: same CQL, includes and populations (its
+    # hash is in the baseline's identity envelope), same value-set files
     assert cli_main.main([
         "workload", "extract", str(main_cql), "--id", "measure-x", "--include-dir", str(libs),
-        "--output", str(contract_file),
+        "--population", "IP=Population", "--output", str(contract_file),
     ]) == 0
+    assert json.loads(contract_file.read_text())["contract_hash"] == baseline["identity"]["contract_hash"]
     assessment_file = tmp_path / "assessment.json"
     assert cli_main.main([
         "workload", "assess", "--contract", str(contract_file), "--db", str(snapshot),
-        "--baseline", str(tmp_path / "baseline.json"), "--output", str(assessment_file),
-    ]) == 1  # the value set is not loaded: unavailable, and still written
-    assert json.loads(assessment_file.read_text())["population_flags"] == baseline
+        "--valuesets", str(valuesets), "--baseline", str(tmp_path / "baseline.json"),
+        "--output", str(assessment_file),
+    ]) == 0  # the same value-set files as the baseline: nothing is unavailable
+    assessment = json.loads(assessment_file.read_text())
+    assert assessment["population_flags"] == baseline
+    assert assessment["identity"] == {**baseline["identity"], "populations": None}
+    assert json.loads(assessment_file.read_text())["schema_version"] == "2"
     checks = tmp_path / "checks.json"
     checks.write_text(json.dumps([
         {"rule": "encounter-status", "resource_type": "Encounter", "field": "$.status",
@@ -246,6 +256,10 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys, monkeypa
 
     report()
     document = json.loads((output / "findings.json").read_text())
+    assert document["input"] == {
+        "feed": "f", "export_id": "1",
+        "snapshot": {**assessment["identity"]["snapshot"]},
+    }  # the report names the input the assessment was bound to (PR119-CR-005)
     (finding,) = document["findings"]
     assert finding["patient_id"] == "p1" and finding["measure_impact"] == "undetermined"
     items = json.loads(finding["workloads"])
@@ -259,7 +273,7 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys, monkeypa
     impacts = tmp_path / "impacts.json"
     replay = [
         "workload", "replay", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
-        "--population", "IP=Population", "--valuesets", str(valuesets),
+        "--population", "IP=Population", "--workload-id", "measure-x", "--valuesets", str(valuesets),
         "--findings", str(output / "findings.json"),
         "--edits", str(edits), "--workload-id", "measure-x", "--output", str(impacts),
         "--baseline-out", str(tmp_path / "baseline-again.json"),
@@ -328,7 +342,8 @@ def test_populations_append_and_come_from_the_measure_resource(tmp_path, capsys)
         'define "Payer": Patient.active\ndefine "SDO Sex": Patient.active\n'))
     assert cli_main.main([
         "workload", "baseline", str(tmp_path / "Extra.cql"), "--db", str(snapshot), "--include-dir", str(libs),
-        "--measure", str(measure), "--allow-unloaded-valuesets", "--output", str(tmp_path / "b.json"),
+        "--measure", str(measure), "--workload-id", "measure-x", "--allow-unloaded-valuesets",
+        "--output", str(tmp_path / "b.json"),
     ]) == 0
     flags = json.loads((tmp_path / "b.json").read_text())["flags"]
     assert set(flags["p1"]) == {"Initial Population", "numerator", "stratifier:by-payer", "SDO Sex"}
@@ -367,9 +382,18 @@ def _pr119_inputs(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
 
 
 def _replay_files(tmp_path: Path, contract_file: Path) -> tuple[Path, Path]:
-    (tmp_path / "findings.json").write_text(json.dumps({"findings": [
+    # a finding whose `workloads` item names THIS workload: id, version and a
+    # requirement of its contract (what the replay checks, PR119-R08)
+    import hashlib
+
+    # the input the report was computed from: this snapshot (PR119-CR-005)
+    input_identity = {"feed": "f", "export_id": "1", "snapshot": {
+        "kind": "file", "sha256": hashlib.sha256(contract_file.parent.joinpath("snapshot.duckdb").read_bytes()).hexdigest()}}
+    (tmp_path / "findings.json").write_text(json.dumps({"input": input_identity, "findings": [
         {"finding_id": "f", "patient_id": "p1", "workloads": json.dumps([
-            {"workload": "measure-x", "relevance": "potential"}])},
+            {"workload": "measure-x", "version": "1.0.0",
+             "requirement_id": json.loads(contract_file.read_text())["requirements"][0]["id"],
+             "relevance": "potential"}])},
     ]}))
     edits = tmp_path / "edits.json"
     edits.write_text(json.dumps([{"finding_id": "f", "ops": [
@@ -436,16 +460,16 @@ def test_pr119_r09_outputs_never_overwrite_a_protected_input(tmp_path, capsys, m
     victim = inputs[0]
     good = tmp_path / "fine.json"
     victim_digest = hashlib.sha256(victim.read_bytes()).hexdigest()
-    common = ["--db", str(snapshot), "--include-dir", str(libs), "--population", "IP=Population"]
+    common = ["--db", str(snapshot), "--include-dir", str(libs), "--population", "IP=Population",
+              "--workload-id", "measure-x"]
     if command == "baseline":
         argv = ["workload", "baseline", str(main_cql), *common, "--output", str(aliased(victim))]
     elif command == "replay-output":
         argv = ["workload", "replay", str(main_cql), *common, "--findings", str(findings),
-                "--edits", str(edits), "--workload-id", "measure-x", "--output", str(aliased(victim))]
+                "--edits", str(edits), "--output", str(aliased(victim))]
     elif command == "replay-baseline-out":
         argv = ["workload", "replay", str(main_cql), *common, "--findings", str(findings),
-                "--edits", str(edits), "--workload-id", "measure-x", "--output", str(good),
-                "--baseline-out", str(aliased(victim))]
+                "--edits", str(edits), "--output", str(good), "--baseline-out", str(aliased(victim))]
     elif command == "assess":
         argv = ["workload", "assess", "--contract", str(contract_file), "--db", str(snapshot),
                 "--output", str(aliased(victim))]
@@ -467,11 +491,13 @@ def test_pr119_r09_output_may_be_the_db_and_the_outputs_are_written_atomically(t
     snapshot, main_cql, libs, contract_file = _pr119_inputs(tmp_path)
     before = hashlib.sha256(snapshot.read_bytes()).hexdigest()
     assert cli_main.main(["workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
-                          "--population", "IP=Population", "--output", str(snapshot)]) == 2
+                          "--population", "IP=Population", "--workload-id", "measure-x",
+                          "--output", str(snapshot)]) == 2
     out = tmp_path / "baseline.json"
     out.write_text("previous artifact")
     assert cli_main.main(["workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
-                          "--population", "IP=Population", "--allow-unloaded-valuesets", "--output", str(out)]) == 0
+                          "--population", "IP=Population", "--workload-id", "measure-x",
+                          "--allow-unloaded-valuesets", "--output", str(out)]) == 0
     assert json.loads(out.read_text())["populations"] == ["IP"]
     assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before
 
@@ -652,8 +678,8 @@ def test_pr119_r05_the_cli_reads_the_configured_source_table(tmp_path, capsys, t
     out = tmp_path / "baseline.json"
     assert cli_main.main([
         "workload", "baseline", str(main_cql), "--db", str(snapshot), "--include-dir", str(libs),
-        "--population", "IP=Population", "--source-table", table, "--valuesets", str(valuesets),
-        "--output", str(out),
+        "--population", "IP=Population", "--workload-id", "measure-x", "--source-table", table,
+        "--valuesets", str(valuesets), "--output", str(out),
     ]) == 0, capsys.readouterr().err
     assert json.loads(out.read_text())["flags"] == {"p1": {"IP": True}, "p2": {"IP": False}}
     assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before

@@ -21,7 +21,9 @@ SCHEMA_VERSION = "3"
 #: adds ``terminology.library`` and ``predicate.value.library``, the library that
 #: DECLARES a named terminology operand, and ``libraries[].declared_version``.
 #: Schema 2 resolved such a name across every library (main first), so its URLs
-#: cannot be trusted: refused, re-extract.
+#: cannot be trusted: refused, re-extract. The ``contract_hash`` field addresses
+#: the contract's content; a file whose hash does not match its content is
+#: refused (``contract_from_dict``).
 SCALAR_KINDS = frozenset({"string", "boolean", "integer", "decimal", "datetime", "time", "null", "symbol"})
 #: the one decimal text of a typed predicate value: the extractors and the
 #: validators read the same pattern
@@ -375,8 +377,21 @@ class WorkloadContract:
                 return gap
         raise KeyError(gap_id)
 
+    @property
+    def contract_hash(self) -> str:
+        """sha256 of the contract's canonical serialization (without the hash
+        itself): the identity the derived artifacts are bound to (PR119-R08)."""
+        return contract_hash(self.content_dict())
+
+    def content_dict(self) -> dict[str, _t.Any]:
+        """``to_dict()`` without ``contract_hash``: what the hash addresses."""
+        return self._dict()
+
     def to_dict(self) -> dict[str, _t.Any]:
         """Plain JSON-compatible mapping (enums as their values, tuples as lists)."""
+        return {"contract_hash": self.contract_hash, **self._dict()}
+
+    def _dict(self) -> dict[str, _t.Any]:
         return {
             "schema_version": self.schema_version,
             "workload": {
@@ -415,6 +430,13 @@ class WorkloadContract:
 def canonical_text(value: _t.Any) -> str:
     """Deterministic JSON text of a JSON-compatible value."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def contract_hash(content: _t.Mapping[str, _t.Any]) -> str:
+    """sha256 of a contract mapping's canonical serialization (sorted keys, no
+    whitespace): the same contract always has the same hash, whatever dict order
+    or indentation it was read from."""
+    return hashlib.sha256(canonical_text(content).encode("utf-8")).hexdigest()
 
 
 def requirement_id(workload_id: str, workload_version: str, identity: dict[str, _t.Any]) -> str:
@@ -542,6 +564,14 @@ def contract_from_dict(data: _t.Mapping[str, _t.Any]) -> WorkloadContract:
         raise ValueError(
             f"unsupported contract schema_version {data.get('schema_version')!r}: "
             f"this fhir4ds reads {SCHEMA_VERSION!r}; re-extract the workload")
+    stored = data.get("contract_hash")
+    content = {key: value for key, value in data.items() if key != "contract_hash"}
+    computed = contract_hash(content)
+    if stored != computed:
+        raise ValueError(
+            f"contract_hash mismatch: the file says {stored!r} and its content hashes to {computed!r}; "
+            "the contract was edited after extraction or comes from another tool: re-extract the workload"
+        )
     workload = _need(data, "workload")
     coverage = _need(data, "coverage")
     return WorkloadContract(

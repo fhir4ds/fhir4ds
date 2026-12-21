@@ -11,6 +11,13 @@ What a predicate row means: a record satisfying this one requirement. It is
 not workload membership, which is a conjunction only the measure evaluation
 knows.
 
+The assessment carries the identity envelope of what it was computed from
+(:class:`fhir4ds.workload.identity.WorkloadIdentity`: workload, contract hash,
+snapshot, loaded terminology). ``snapshot_identity`` is required — the file's
+sha256 (``file_snapshot_identity``) or a name for an in-memory connection — and
+a ``population_flags`` baseline is accepted only when its envelope shares the
+workload, contract hash, snapshot and terminology (PR119-R08).
+
 Invariants kept here: every identifier passes ``quote_identifier`` and every
 literal ``quote_sql_literal`` (INV-5); contract text comes from CQL and is
 treated as data; nothing workload-specific (INV-9).
@@ -26,7 +33,6 @@ from dataclasses import dataclass
 from enum import Enum
 
 from ..sources.base import quote_identifier, quote_sql_literal
-from .replay import table_exists
 from .contract import (
     Requirement,
     RequirementKind,
@@ -35,6 +41,14 @@ from .contract import (
     WorkloadContract,
     predicate_is_evaluable,
 )
+from .identity import (
+    IdentityError,
+    SnapshotIdentity,
+    WorkloadIdentity,
+    normalize_snapshot_identity,
+    verify_identity,
+)
+from .replay import PopulationRun, table_exists
 
 __all__ = [
     "ASSESSMENT_SCHEMA_VERSION",
@@ -42,13 +56,16 @@ __all__ = [
     "InputReason",
     "ReferenceResolution",
     "RequirementAssessment",
+    "SnapshotIdentity",
     "UnavailableInput",
     "WorkloadAssessment",
     "assess_workload",
     "build_grouped_query",
 ]
 
-ASSESSMENT_SCHEMA_VERSION = "1"
+#: schema 2 adds ``identity`` (the envelope, PR119-R08); a schema-1 file has no
+#: snapshot binding and is refused by the report projection
+ASSESSMENT_SCHEMA_VERSION = "2"
 DEFAULT_VALUESET_TABLE = "valueset_codes"
 #: alias of the snapshot rows inside the grouped query
 _ROWS = '"fhir4ds_workload_rows"'
@@ -142,15 +159,18 @@ class RequirementAssessment:
 
 @dataclass(frozen=True)
 class WorkloadAssessment:
-    """The contract plus its answer on one snapshot (schema version 1)."""
+    """The contract plus its answer on one snapshot (schema version 2)."""
 
     schema_version: str
     contract: WorkloadContract
     requirements: tuple[RequirementAssessment, ...]
-    #: ``PopulationRun.to_dict()`` of a baseline run (``fhir4ds.workload.replay``):
-    #: per-patient population flags, which let the report say whether a patient
-    #: is in a population; ``None`` when no baseline was run
-    population_flags: dict[str, _t.Any] | None = None
+    #: what the assessment was computed from: workload, contract hash, the
+    #: snapshot's identity and the loaded terminology
+    identity: WorkloadIdentity
+    #: a baseline run whose envelope shares this assessment's workload, contract
+    #: hash, snapshot and terminology: per-patient population flags, which let
+    #: the report say whether a patient is in a population; ``None`` without one
+    population_flags: PopulationRun | None = None
 
     @property
     def workload(self) -> dict[str, _t.Any]:
@@ -172,12 +192,13 @@ class WorkloadAssessment:
             requirements.append({"requirement": requirement, **row})
         result: dict[str, _t.Any] = {
             "schema_version": ASSESSMENT_SCHEMA_VERSION,
+            "identity": self.identity.to_dict(),
             "workload": contract["workload"],
             "contract": contract,
             "requirements": requirements,
         }
         if self.population_flags is not None:
-            result["population_flags"] = self.population_flags
+            result["population_flags"] = self.population_flags.to_dict()
         return result
 
     def to_json(self) -> str:
@@ -847,6 +868,7 @@ def assess_workload(
     valueset_table: str = DEFAULT_VALUESET_TABLE,
     loaded_valuesets: _t.Collection[str] = (),
     population_flags: _t.Mapping[str, _t.Any] | None = None,
+    snapshot_identity: str | SnapshotIdentity | None = None,
 ) -> WorkloadAssessment:
     """Answer every requirement of ``contract`` on the snapshot ``source_table``.
 
@@ -858,14 +880,31 @@ def assess_workload(
 
     One grouped query per resource type; the result is sorted by requirement id
     and two runs on the same inputs are byte-identical (AC-4).
-    ``population_flags`` is a ``PopulationRun.to_dict()`` (validated here) and
-    travels into the assessment unchanged.
+    ``snapshot_identity`` is REQUIRED: ``file_snapshot_identity(path)`` for a
+    file-backed snapshot, or a non-empty name for an in-memory connection
+    (``None`` or ``""`` is an :class:`IdentityError`, never a default).
+
+    ``population_flags`` is a ``PopulationRun.to_dict()`` (a baseline run). It
+    is accepted only when its envelope shares this assessment's workload,
+    contract hash, snapshot identity and loaded terminology and every row
+    carries exactly its labels; otherwise an :class:`IdentityError` names the
+    field. It then travels into the assessment with its envelope.
     """
-    flags = _validated_population_flags(population_flags)
+    snapshot = normalize_snapshot_identity(snapshot_identity)
+    flags = (
+        None if population_flags is None
+        else _validated_population_flags(population_flags)
+    )
 
     vs_table = quote_identifier(valueset_table)
     patient_column = _patient_column(connection, source_table)
     urls = _valueset_urls(connection, valueset_table) | set(loaded_valuesets)
+    identity = WorkloadIdentity(
+        contract.workload.id, contract.workload.version, contract.contract_hash,
+        snapshot, tuple(sorted(urls)),
+    )
+    if flags is not None:
+        verify_identity(identity, flags.identity, artifact="population_flags baseline")
     # by declaring library AND name: two libraries may declare the same name
     terms = {
         (requirement.terminology.library, requirement.terminology.id): requirement.terminology
@@ -915,29 +954,10 @@ def assess_workload(
                     current, matching_records=matching, distinct_patients=patients,
                     matching_patients=patient_list)
     ordered = tuple(results[key] for key in sorted(results))
-    return WorkloadAssessment(ASSESSMENT_SCHEMA_VERSION, contract, ordered, flags)
+    return WorkloadAssessment(ASSESSMENT_SCHEMA_VERSION, contract, ordered, identity, flags)
 
 
-def _validated_population_flags(data: _t.Mapping[str, _t.Any] | None) -> dict[str, _t.Any] | None:
-    """A ``PopulationRun`` mapping (``populations``, ``flags``) as plain JSON, or
-    ``None``. A malformed one is a ``ValueError`` naming the patient."""
-    if data is None:
-        return None
-    try:
-        populations = data["populations"]
-        flags = data["flags"]
-    except (KeyError, TypeError) as exc:
-        raise ValueError(f"population_flags is not a population run: {exc!r}") from exc
-    if not isinstance(populations, list) or not all(isinstance(p, str) for p in populations) \
-            or not isinstance(flags, dict):
-        raise ValueError("population_flags is not a population run (populations list, flags mapping)")
-    clean: dict[str, dict[str, bool]] = {}
-    for pid, row in flags.items():
-        if not isinstance(pid, str) or not isinstance(row, dict):
-            raise ValueError(f"population_flags for patient {pid!r} is not a mapping of Booleans")
-        clean[pid] = {}
-        for label, value in row.items():
-            if not isinstance(value, bool):
-                raise ValueError(f"population flag {label!r} for patient {pid!r} is not a Boolean")
-            clean[pid][str(label)] = value
-    return {"populations": list(populations), "flags": clean}
+def _validated_population_flags(data: _t.Mapping[str, _t.Any]) -> PopulationRun:
+    """A ``PopulationRun`` mapping, read with its envelope (``PopulationRun.from_dict``:
+    a malformed run or one without an envelope is a typed error naming the field)."""
+    return PopulationRun.from_dict(data)

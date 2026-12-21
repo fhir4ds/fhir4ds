@@ -12,6 +12,8 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from fhir4ds.workload.contract import WorkloadContract
+from fhir4ds.workload.extract import extract_workload
 import fhir4ds.workload.replay as replay
 from fhir4ds.workload.replay import (
     EDIT_OPS,
@@ -35,6 +37,15 @@ define "Numerator": exists "Visits"
 POPULATIONS = {"Initial Population": "Initial Population", "Numerator": "Numerator"}
 def loader(alias: str, version: str | None = None) -> None:
     return None
+
+
+def contract_of(cql: str, populations=POPULATIONS, source_loader=loader) -> WorkloadContract:
+    """The contract of ``cql``: what a baseline / replay of it is the evaluation of."""
+    return extract_workload(cql, source_loader, workload_id="Main", workload_version="1.0.0",
+                            populations=populations)
+
+
+CONTRACT = contract_of(CQL)
 
 
 def encounter(rid: str, status: str, code: str) -> dict:
@@ -70,7 +81,7 @@ def digest(path: Path) -> str:
 
 
 def run(db: Path, findings: list[ReplayFinding], edits: dict, **kw: _t.Any) -> replay.ReplayResult:
-    return run_replay(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+    return run_replay(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
                       findings=findings, edits=edits, **kw)
 
 
@@ -79,7 +90,7 @@ IP, NUM = "Initial Population", "Numerator"
 
 def test_baseline_records_per_patient_flags_and_leaves_the_file_alone(db: Path):
     before = digest(db)
-    run_ = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
+    run_ = run_baseline(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
     assert run_.populations == (IP, NUM)
     assert run_.flags == {
         "p1": {IP: True, NUM: False}, "p2": {IP: True, NUM: True}, "p3": {IP: False, NUM: False},
@@ -148,7 +159,7 @@ def test_replay_states_per_edit_op_and_the_original_is_unchanged(db: Path):
     assert "no row in the baseline" in impacts["unknown-patient"]["error"]
     assert digest(db) == before  # the original file's bytes are unchanged
     # the baseline of a replay equals the baseline run
-    assert result.baseline == run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
+    assert result.baseline == run_baseline(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
 
 
 def test_a_failing_evaluation_is_undetermined_with_the_error_recorded(db: Path, monkeypatch):
@@ -177,13 +188,15 @@ def test_a_failing_evaluation_is_undetermined_with_the_error_recorded(db: Path, 
 
 def test_a_failing_baseline_raises_and_writes_nothing(db: Path):
     with pytest.raises(replay.ReplayError, match="Boolean"):
-        run_baseline(db, cql_text=CQL, library_loader=loader, populations={"Bad": "Visits"})
+        run_baseline(db, contract=contract_of(CQL, {"Bad": "Visits"}), cql_text=CQL,
+                     library_loader=loader, populations={"Bad": "Visits"})
     with pytest.raises(replay.ReplayError, match="nothing to record"):
-        run_baseline(db, cql_text=CQL, library_loader=loader, populations={})
+        run_baseline(db, contract=contract_of(CQL, {}), cql_text=CQL, library_loader=loader,
+                     populations={})
     broken = CQL.replace('exists "Visits"', 'exists "Nope"')
     with pytest.raises(ReplayError, match="baseline run failed"):  # never a silent empty baseline
-        replay.run_replay(db, cql_text=broken, library_loader=loader, populations=POPULATIONS,
-                          findings=[], edits={})
+        replay.run_replay(db, contract=contract_of(broken), cql_text=broken, library_loader=loader,
+                          populations=POPULATIONS, findings=[], edits={})
 
 
 def test_edits_for_unknown_findings_and_malformed_edit_files_are_rejected(db: Path):
@@ -228,9 +241,9 @@ def test_valueset_resources_are_loaded_from_a_directory_for_the_baseline(tmp_pat
     # a value set the CQL references and nobody loaded is unknown membership:
     # the baseline is the ground truth, so it raises instead of recording False
     with pytest.raises(ReplayError, match=r"http://x/vs-office") as info:
-        run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
+        run_baseline(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
     assert "http://x/vs-office" in str(info.value) and "http://x/vs-unreferenced" not in str(info.value)
-    allowed = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+    allowed = run_baseline(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
                            allow_unloaded_valuesets=True)
     assert allowed.flags["p2"][NUM] is False  # the caller accepted unknown membership
     # a value set loaded with an empty expansion is loaded: its zero is measured
@@ -239,11 +252,11 @@ def test_valueset_resources_are_loaded_from_a_directory_for_the_baseline(tmp_pat
     (empty / "vs.ndjson").write_text(json.dumps({
         "resourceType": "ValueSet", "id": "office", "url": "http://x/vs-office", "expansion": {},
     }) + "\n")
-    with_empty = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+    with_empty = run_baseline(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
                               value_set_paths=[empty])
     assert with_empty.flags == {"p1": {IP: True, NUM: False}, "p2": {IP: True, NUM: False},
                                 "p3": {IP: False, NUM: False}}
-    with_vs = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+    with_vs = run_baseline(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
                            value_set_paths=[dirs])
     assert with_vs.flags["p2"][NUM] is True
 
@@ -283,17 +296,18 @@ define "On": true
 """
 
 
-def parsed_loader(alias: str, version: str | None = None):
+def parsed_loader(alias: str, version: str | None = None) -> str | None:
+    """A text loader (the shape extract, baseline and replay all take)."""
     sources = {"Main": FORM_CQL, "Helper": HELPER_CQL, "Deeper": DEEPER_CQL}
-    from fhir4ds.cql import parse_cql
-    return parse_cql(sources[alias]) if alias in sources else None
+    return sources[alias] if alias in sources else None
 
 
 def test_every_valueset_reference_form_reaches_the_unloaded_guard(db: Path):
     with duckdb.connect(str(db)) as con:
         con.execute("DELETE FROM valueset_codes")
     with pytest.raises(ReplayError, match="unknown membership") as info:
-        run_baseline(db, cql_text=FORM_CQL, library_loader=parsed_loader, populations=POPULATIONS)
+        run_baseline(db, contract=contract_of(FORM_CQL, source_loader=parsed_loader), cql_text=FORM_CQL,
+                     library_loader=parsed_loader, populations=POPULATIONS)
     message = str(info.value)
     for url in ("http://x/bare", "http://x/expanded", "http://x/left", "http://x/qualified",
                 "http://x/retrieve", "http://x/nested"):
@@ -331,13 +345,14 @@ define AliasOfAlias: "Second"
 
 def test_a_valueset_reached_through_a_definition_alias_is_referenced(db: Path):
     sources = {"Main": ALIAS_CQL, "Lib": ALIAS_LIB_CQL}
-    from fhir4ds.cql import parse_cql
-    def loader(alias: str, version: str | None = None):
-        return parse_cql(sources[alias]) if alias in sources else None
+
+    def alias_loader(alias: str, version: str | None = None) -> str | None:
+        return sources.get(alias)  # CQL text: the loader shape extract, baseline and replay take
     with duckdb.connect(str(db)) as con:
         con.execute("DELETE FROM valueset_codes")
     with pytest.raises(ReplayError, match="unknown membership") as info:
-        run_baseline(db, cql_text=ALIAS_CQL, library_loader=loader, populations=POPULATIONS)
+        run_baseline(db, contract=contract_of(ALIAS_CQL, source_loader=alias_loader), cql_text=ALIAS_CQL,
+                     library_loader=alias_loader, populations=POPULATIONS)
     message = str(info.value)
     for url in ("http://x/W1", "http://x/W2", "http://x/W3"):
         assert repr(url) in message, url
@@ -402,13 +417,13 @@ def renamed_snapshot(path: Path, table: str, patient_column: str = "patient_id")
 def test_the_configured_source_table_is_what_the_population_sql_reads(tmp_path: Path, table: str):
     db = renamed_snapshot(tmp_path / "renamed.duckdb", table)
     before = digest(db)
-    run_ = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS, source_table=table)
+    run_ = run_baseline(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS, source_table=table)
     assert run_.flags == {
         "p1": {IP: True, NUM: False}, "p2": {IP: True, NUM: True}, "p3": {IP: False, NUM: False},
     }  # the sentinel's patient zz is not read: the baseline is the selected table's rows
     # an edit on the scratch copy reaches the population SQL (False -> True)
     result = run_replay(
-        db, cql_text=CQL, library_loader=loader, populations=POPULATIONS, source_table=table,
+        db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS, source_table=table,
         findings=[ReplayFinding("f", "p1", True)],
         edits={"f": [{"op": "set_field", "resource": "Encounter/e1", "path": "status", "value": "finished"}]},
     )
@@ -419,7 +434,7 @@ def test_the_configured_source_table_is_what_the_population_sql_reads(tmp_path: 
 
 def test_a_patient_ref_layout_under_a_renamed_table_reads(tmp_path: Path):
     db = renamed_snapshot(tmp_path / "pref.duckdb", "loader_output", patient_column="patient_ref")
-    run_ = run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
+    run_ = run_baseline(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS,
                         source_table="loader_output")
     assert run_.flags["p2"] == {IP: True, NUM: True}
 
@@ -432,7 +447,7 @@ def test_a_baseline_that_returns_no_patient_row_is_a_failure_not_an_empty_baseli
 
     monkeypatch.setattr(replay._Evaluator, "evaluate", no_rows)
     with pytest.raises(ReplayError, match="no row for any of its 3 patients"):
-        run_baseline(db, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
+        run_baseline(db, contract=CONTRACT, cql_text=CQL, library_loader=loader, populations=POPULATIONS)
 
 
 # ---------------------------------------------------------------------------

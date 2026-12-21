@@ -213,6 +213,11 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
 - Edit vocabulary (`EDIT_OPS`): `set_field` (the field must exist), `add_coding`,
   `delete_field`, `add_resource` (must not exist, same patient), `remove_resource`;
   an edit on another patient's resource, or any other op, is `EditError`.
+- After an edit the resource must keep its identity (type, id) and stay with its
+  patient, re-derived with the loader's attribution (PR119-R06): a change of
+  either is `undetermined` with the reason.
+- Every artifact carries a `WorkloadIdentity`; a join of two artifacts verifies
+  the shared fields and refuses a mismatch by name (PR119-R08).
 - States (`REPLAY_STATES`): `replay_confirmed` (a flag moved), `no_change`,
   `undetermined` (an edit outside the vocabulary or a failed evaluation — the
   error text is recorded), `potential` (no edit proposed and the finding is

@@ -16,6 +16,7 @@ from .assess import (
     AssessmentStatus,
     InputReason,
     RequirementAssessment,
+    SnapshotIdentity,
     UnavailableInput,
     WorkloadAssessment,
     assess_workload,
@@ -42,7 +43,16 @@ from .contract import (
     WorkloadInfo,
     contract_from_dict,
 )
-from .extract import ConservationError, LibraryLoader, extract_workload
+from .extract import ConservationError, extract_workload
+from .identity import (
+    IdentityError,
+    LibraryLoader,
+    WorkloadIdentity,
+    file_snapshot_identity,
+    named_snapshot_identity,
+    normalize_snapshot_identity,
+    verify_identity,
+)
 from .listing import LISTING_FORMATS, render_listing
 from .replay import (
     EDIT_OPS,
@@ -68,6 +78,7 @@ __all__ = [
     "EDIT_OPS",
     "EditError",
     "GapReason",
+    "IdentityError",
     "InputReason",
     "LISTING_FORMATS",
     "LibraryInfo",
@@ -86,6 +97,7 @@ __all__ = [
     "RequirementKind",
     "RequirementStatus",
     "Scalar",
+    "SnapshotIdentity",
     "SCHEMA_VERSION",
     "SourceRef",
     "TerminologyInfo",
@@ -98,7 +110,10 @@ __all__ = [
     "compare_requirements",
     "contract_from_dict",
     "extract_workload",
+    "named_snapshot_identity",
+    "normalize_snapshot_identity",
     "render_listing",
     "run_baseline",
     "run_replay",
+    "verify_identity",
 ]

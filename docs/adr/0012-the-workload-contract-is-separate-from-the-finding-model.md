@@ -81,6 +81,14 @@ on 6 of 33 CMS50 patients (the conformance-harness shape is faithful).
 - An edit the vocabulary does not cover yields `undetermined`; extending the
   vocabulary is a deliberate change to `fhir4ds/workload/replay.py`, with a
   hand-authored expected case per op.
+- Every derived artifact (baseline, assessment, report projection) carries one
+  identity envelope: workload id and version, contract hash, snapshot identity
+  (the file's sha256, or a name the caller gives an in-memory connection), loaded
+  value-set URLs. A boundary that joins two artifacts refuses a mismatch by field
+  name rather than merging them; an older artifact without the envelope is refused.
+- A replay edit never changes a resource's identity (type, id) or moves it to
+  another patient: the vocabulary is single-patient, so such an edit is
+  `undetermined` with the reason, never a counterfactual population change.
 - Two CQL walkers now exist by decision (this package and AMUX-309's
   `testgen`); a parser change must be reflected in both.
 

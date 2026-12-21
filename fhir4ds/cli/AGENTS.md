@@ -26,8 +26,16 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   (snapshot first, `--valuesets` files on top); a missing source table is a
   typed `ValueError` (exit 2), a missing snapshot ValueSet table is not an error. Exit `1` when the assessment has unavailable inputs
   (the file is still written), `2` for bad input; parse errors reach the user.
-- `--include-dir` resolves an include as `<dir>/<Alias>.cql`; a missing include
-  is a warning and a coverage gap, never a silent success.
+- `--include-dir` resolves an include by the version the `include` declares:
+  `<dir>/<Name>-<version>.cql`, then `<dir>/<version>/<Name>.cql`, and only
+  then `<dir>/<Name>.cql` (CR-004: the unversioned file may be another
+  version's text). A fallback is a stderr warning naming the alias, the
+  declared version and the file loaded, printed AFTER the extraction (the
+  loader learns it while walking); the contract's `declared_version` still
+  records the mismatch. A missing include is a warning and a coverage gap,
+  never a silent success.
+- `assess` requires `--db`: the assessment is bound to the snapshot file's
+  sha256, so there is no in-memory default (CR-006).
 - `extract --listing FILE [--listing-format markdown|html]` renders the contract
   for a measure author; `assess --baseline FILE` carries a baseline run into the
   assessment. `baseline` writes per-patient population flags; `replay` writes

@@ -27,9 +27,9 @@ from fhir4ds.workload import (
     TerminologyKind,
     WorkloadContract,
     WorkloadInfo,
-    assess_workload,
 )
 from fhir4ds.workload.assess import build_grouped_query
+from fhir4ds.workload.assess import assess_workload as _assess_workload
 from fhir4ds.workload.contract import requirement_id
 
 from .test_extract_workload_contract import PREDICATE_VALUE_FORMS, _predicate_form_contract
@@ -54,6 +54,17 @@ ROWS: list[tuple[str, str, dict, str | None]] = [
     ("t1", "Task", {"resourceType": "Task", "id": "t1", "focus": {"reference": "Encounter/e1"}}, "p1"),
     ("t2", "Task", {"resourceType": "Task", "id": "t2", "focus": {"reference": "Encounter/zz"}}, "p2"),
 ]
+
+
+#: every assessment in these tests reads an IN-MEMORY connection: the caller
+#: names that snapshot (PR119-R08); ``None`` is refused (tested below)
+SNAPSHOT = "test-snapshot"
+
+
+def assess_workload(contract: WorkloadContract, connection: _t.Any, **options: _t.Any) -> _t.Any:
+    """``assess_workload`` on the in-memory test snapshot ``SNAPSHOT``."""
+    options.setdefault("snapshot_identity", SNAPSHOT)
+    return _assess_workload(contract, connection, **options)
 
 
 def connect(rows: _t.Sequence[tuple[str, str, dict, str | None]] = ROWS, *, patient: str = "patient_id"):

@@ -24,13 +24,12 @@ from fhir4ds.workload import (
     Scalar,
     TerminologyInfo,
     TerminologyKind,
-    assess_workload,
     extract_workload,
 )
 from fhir4ds.workload.assess import AssessmentStatus, InputReason
 from fhir4ds.workload.contract import EVALUABLE_PREDICATE_OPERATORS, predicate_is_evaluable
 
-from .test_assess_workload import connect, contract, requirement
+from .test_assess_workload import assess_workload, connect, contract, requirement
 
 S, T = "http://s", "http://t"
 

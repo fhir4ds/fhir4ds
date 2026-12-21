@@ -16,11 +16,10 @@ from fhir4ds.workload import (
     RequirementKind,
     TerminologyInfo,
     TerminologyKind,
-    assess_workload,
 )
 from fhir4ds.workload.assess import AssessmentStatus
 
-from .test_assess_workload import connect, contract, requirement
+from .test_assess_workload import assess_workload, connect, contract, requirement
 
 
 def obs(rid: str, patient: str | None, **resource: _t.Any) -> tuple[str, str, dict, str | None]:

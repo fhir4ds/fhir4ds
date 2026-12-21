@@ -115,6 +115,16 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
 
 ## Invariants and traps
 
+- **Artifact identity (PR119-R08).** `fhir4ds/workload/identity.py` defines one
+  `WorkloadIdentity` that a baseline (`PopulationRun.identity`), an assessment
+  (`identity` in its JSON, assessment schema 2) and the report's workload
+  projection all carry: workload id and version, the contract's `contract_hash`,
+  the snapshot identity and the sorted URLs of the loaded value sets. A
+  file-backed snapshot is its file's sha256; an in-memory connection is named by
+  the caller (`snapshot_identity`, required). `assess` refuses population flags
+  from another contract or snapshot, the report refuses an assessment without the
+  envelope, and the listing shows the declaring library of every term.
+
 - INV-1 pure extractor; INV-2 conservation (raises); INV-3 no SQL and no
   patients in the contract; INV-5 every identifier and literal in assessment
   SQL passes `quote_identifier` / `quote_sql_literal` and every element-path

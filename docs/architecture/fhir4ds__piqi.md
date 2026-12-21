@@ -92,7 +92,10 @@ never hand-edit (staleness guard in `fhir4ds/piqi/tests/test_amux152_batch4.py`)
 7. Reporting — `fhir4ds/piqi/reporting.py`, whose `build_quality_report` runs
    declarative `Check`s as parameterized DuckDB SQL, folds in dedup Linkage
    clusters and PIQI rubric issues (`evaluate_rubric`), and
-   `write_quality_report` emits `findings.csv`, `findings.json` + `index.html`;
+   `write_quality_report` emits `findings.csv`, `findings.json` + `index.html`
+   (`findings.json` opens with `input`: the feed, export id and
+   the one snapshot the workload assessments name, so a consumer can refuse
+   findings of another input; PR119-CR-005);
    the CLI can also invoke `reporting_notes.py::write_mammography_shadow` for
    JSONL shadow evidence. With one or more `workload_assessments` (the files
    `fhir4ds workload assess` writes; see

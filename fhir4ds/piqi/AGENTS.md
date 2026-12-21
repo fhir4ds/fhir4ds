@@ -114,6 +114,13 @@
 - `write_quality_report` always writes `findings.json`; `workload_coverage.csv`
   and `.json` only with a workload. Both CSVs pass every string through
   `_spreadsheet_safe`.
+- `findings.json` carries `input` = `QualityReport.input_identity` (PR119-CR-005):
+  the `SourceContext` (`feed`, `export_id`) and the ONE
+  `snapshot` the workload assessments' identity envelopes name (`None`
+  without an assessment). Two assessments naming two snapshots are a
+  `ValueError`: a report has one input. `fhir4ds workload replay` refuses a
+  findings file whose `input.snapshot` is not its `--db` file's sha256, one
+  that names no snapshot, and one without `input` (`FindingsIdentityError`).
 - `view_metadata.py` scans every packaged SAM once (lru_cached): a new SAM with
   no `FROM view_...` or no `'X' AS data_class` raises at the first rubric
   projection.

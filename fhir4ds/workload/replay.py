@@ -39,7 +39,15 @@ from pathlib import Path
 
 from ..sources.base import quote_identifier as quote_sql_identifier
 from ..sources.base import quote_sql_literal
-from .extract import iter_nodes
+from .contract import WorkloadContract
+from .extract import extract_workload, iter_nodes
+from .identity import (
+    IdentityError,
+    LibraryLoader,
+    WorkloadIdentity,
+    file_snapshot_identity,
+    population_definitions,
+)
 
 if _t.TYPE_CHECKING:
     from ..cql.parser.ast_nodes import ASTNode, Library
@@ -49,7 +57,8 @@ __all__ = [
     "EDIT_OPS",
     "REPLAY_STATES",
     "EditError",
-    "ParsedLibraryLoader",
+    "IdentityError",
+    "LibraryLoader",
     "PopulationRun",
     "ReplayError",
     "ReplayFinding",
@@ -95,19 +104,31 @@ class PopulationRun:
 
     ``populations`` are the labels; ``flags[patient_id][label]`` is a plain
     Boolean. A patient the evaluation returned no row for is absent, never
-    defaulted."""
+    defaulted. ``identity`` is the envelope of what the run was computed from
+    (workload, contract, snapshot, terminology, populations, parameters): an
+    assessment accepts the flags only when it shares that identity
+    (``assess_workload``), so a baseline of another snapshot is refused, never
+    carried as current membership (PR119-R08)."""
 
+    identity: WorkloadIdentity
     populations: tuple[str, ...]
     flags: dict[str, dict[str, bool]]
 
     def to_dict(self) -> dict[str, _t.Any]:
         return {
+            "identity": self.identity.to_dict(),
             "populations": list(self.populations),
             "flags": {pid: dict(self.flags[pid]) for pid in sorted(self.flags)},
         }
 
     @classmethod
     def from_dict(cls, data: _t.Mapping[str, _t.Any]) -> PopulationRun:
+        """Read a baseline mapping; one without an envelope (written before
+        PR119-R08), or whose rows do not carry exactly its labels, is an
+        :class:`IdentityError` / ``ValueError`` naming what is wrong."""
+        if not isinstance(data, _t.Mapping):
+            raise ValueError(f"not a population run: {data!r}")
+        identity = WorkloadIdentity.from_dict(data.get("identity"), artifact="population run")
         try:
             populations = tuple(str(p) for p in data["populations"])
             flags = {
@@ -116,7 +137,19 @@ class PopulationRun:
             }
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError(f"not a population run: {exc!r}") from exc
-        return cls(populations, flags)
+        labels = identity.populations or {}
+        if sorted(populations) != sorted(labels):
+            raise IdentityError(
+                f"the population run's labels {sorted(populations)!r} are not the labels of its own "
+                f"identity envelope {sorted(labels)!r}"
+            )
+        for pid, row in flags.items():
+            if sorted(row) != sorted(populations):
+                raise ValueError(
+                    f"population_flags for patient {pid!r} carries {sorted(row)!r}, not exactly the "
+                    f"population labels {sorted(populations)!r}"
+                )
+        return cls(identity, populations, flags)
 
 
 def _flag(value: _t.Any) -> bool:
@@ -198,12 +231,14 @@ class _Evaluator:
         connection,
         *,
         cql_text: str,
-        library_loader: ParsedLibraryLoader,
+        library_loader: LibraryLoader,
         populations: _t.Mapping[str, str | _t.Sequence[str]],
         parameters: _t.Mapping[str, _t.Any] | None,
         library_cache: dict | None = None,
     ) -> None:
         from ..cql import CQLToSQLTranslator, parse_cql
+
+        parsed_loader = parse_libraries(library_loader)
 
         self._connection = connection
         self._populations = {}
@@ -218,7 +253,7 @@ class _Evaluator:
         self._library = parse_cql(cql_text)
         self._library_loader = library_loader
         self._translator = CQLToSQLTranslator(
-            connection=connection, library_loader=library_loader, audit_mode=False,
+            connection=connection, library_loader=parsed_loader, audit_mode=False,
             strict_profiles=True, _library_cache=library_cache,
         )
         self._translator.prepare_population_metadata(self._library)
@@ -243,7 +278,7 @@ class _Evaluator:
             self._cache[key] = self._translator.translate_library_to_population_sql(
                 library=self._library,
                 output_columns=dict(self._populations),
-                parameters=self._parameters or None,
+                parameters=dict(self._parameters) if self._parameters else None,
                 patient_ids=list(key),
             )
         return self._cache[key]
@@ -286,7 +321,7 @@ class _Session:
         source_table: str,
         value_set_paths: _t.Sequence[Path],
         allow_unloaded_valuesets: bool = False,
-        library_loader: ParsedLibraryLoader | None = None,
+        library_loader: LibraryLoader | None = None,
     ) -> None:
         import duckdb
 
@@ -639,37 +674,117 @@ def _undetermined(error: str, before: dict[str, bool] | None) -> dict[str, _t.An
 def run_baseline(
     snapshot: Path,
     *,
+    contract: WorkloadContract,
     cql_text: str,
-    library_loader,
+    library_loader: LibraryLoader | None,
     populations: _t.Mapping[str, str | _t.Sequence[str]],
     parameters: _t.Mapping[str, _t.Any] | None = None,
     source_table: str = "resources",
     value_set_paths: _t.Sequence[Path] = (),
     allow_unloaded_valuesets: bool = False,
 ) -> PopulationRun:
-    """Evaluate the workload on the original snapshot (opened read-only) and
-    return per-patient population flags. A failure raises ``ReplayError``.
+    """Evaluate ``contract``'s workload on the original snapshot (opened
+    read-only) and return per-patient population flags with their identity
+    envelope (:class:`WorkloadIdentity`). A failure raises ``ReplayError``.
+
+    ``cql_text`` and ``library_loader`` (the included libraries' CQL text) are
+    the sources ``contract`` was extracted from; the baseline re-extracts the
+    contract from them and refuses (``IdentityError``) one whose hash differs:
+    the flags would otherwise not be the evaluation of that contract.
 
     A value set the CQL references that was neither in the snapshot nor in
     ``value_set_paths`` answers unknown in the membership UDFs, so the run
     raises ``ReplayError`` naming each such URL unless the caller passes
     ``allow_unloaded_valuesets=True`` and accepts unknown membership."""
+    selected = _check_contract(contract, cql_text, library_loader, populations)
     with _session(
         snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters,
         allow_unloaded_valuesets,
     ) as (session, evaluator):
-        return _baseline(session, evaluator, populations)
+        return _baseline(
+            session, evaluator, selected, parameters or {},
+            identity=_identity_of(contract, snapshot, session, selected, parameters),
+        )
 
 
-#: ``(path, declared version) -> parsed Library`` or ``None`` when the library is missing
+#: ``(alias, declared version) -> parsed Library`` or ``None`` when the library is missing
 ParsedLibraryLoader = _t.Callable[[str, "str | None"], "Library | None"]
+
+
+def _text_loader(loader: LibraryLoader | None, cql_text: str) -> LibraryLoader | None:
+    """The loader as the extractor must see it: it returns an included library's
+    CQL text. A parsed library (the loader shape before PR119-R08) is refused
+    by name, never skipped: its text is what the contract is extracted from."""
+    def load(alias: str, version: str | None = None) -> str | None:
+        if loader is None:
+            return None
+        text = loader(alias, version)
+        if text is not None and not isinstance(text, str):
+            raise IdentityError(
+                f"library_loader returned {type(text).__name__} for include {alias!r}: it must return the "
+                "included library's CQL text (the extract_workload loader shape), so the contract can be "
+                "re-extracted from it"
+            )
+        return text
+
+    del cql_text  # the main source is the contract's own; only includes go through the loader
+    return load
+
+
+def _identity_of(
+    contract: WorkloadContract, snapshot: Path, session: _Session,
+    selected: dict[str, tuple[str, ...]], parameters: _t.Mapping[str, _t.Any] | None,
+) -> WorkloadIdentity:
+    """The envelope of a baseline on ``session``: the file's sha256, every value
+    set the session loaded, the populations and parameters it evaluated with."""
+    return WorkloadIdentity(
+        contract.workload.id, contract.workload.version, contract.contract_hash,
+        file_snapshot_identity(snapshot), tuple(sorted(session.loaded_valuesets)),
+        selected, _canonical_parameters(parameters) or None,
+    )
+
+
+def _canonical_parameters(parameters: _t.Mapping[str, _t.Any] | None) -> dict[str, _t.Any]:
+    """The parameters as plain JSON (what the envelope records); a value that is
+    not JSON is an :class:`IdentityError`: it could not be recorded."""
+    try:
+        return json.loads(json.dumps(dict(parameters or {}), sort_keys=True))
+    except TypeError as exc:
+        raise IdentityError(f"parameters must be JSON to be recorded in the identity envelope: {exc}") from exc
+
+
+def _check_contract(
+    contract: WorkloadContract, cql_text: str, library_loader: LibraryLoader | None,
+    populations: _t.Mapping[str, str | _t.Sequence[str]],
+) -> dict[str, tuple[str, ...]]:
+    """``contract`` is the contract of ``cql_text`` + ``library_loader`` +
+    ``populations``: re-extract it with the contract's own workload identity
+    and compare hashes. The selected populations are returned as the envelope
+    records them. The extraction's own errors propagate (``ParseError``: the
+    text is not CQL; ``ConservationError``: never passed silently)."""
+    selected = population_definitions(populations)
+    extracted = extract_workload(
+        cql_text, _text_loader(library_loader, cql_text), workload_id=contract.workload.id,
+        workload_version=contract.workload.version, canonical=contract.workload.canonical,
+        kind=contract.workload.kind, library_path=contract.libraries[0].path,
+        populations={label: names[0] if len(names) == 1 else list(names)
+                     for label, names in selected.items()},
+    )
+    if extracted.contract_hash != contract.contract_hash:
+        raise IdentityError(
+            "contract_hash: the given contract is not the contract of this CQL and these populations "
+            f"(re-extracting the CQL gives {extracted.contract_hash!r}, the contract says "
+            f"{contract.contract_hash!r}); extract the contract from the same sources, or evaluate the "
+            "sources it was extracted from"
+        )
+    return selected
 
 
 def referenced_valueset_urls(
     library: Library,
     includes: _t.Mapping[str, LibraryInfo],
     *,
-    library_loader: ParsedLibraryLoader | None = None,
+    library_loader: LibraryLoader | None = None,
 ) -> set[str]:
     """URLs of the value sets the workload references.
 
@@ -695,8 +810,29 @@ def referenced_valueset_urls(
     return urls
 
 
+def parse_libraries(loader: LibraryLoader | None) -> ParsedLibraryLoader:
+    """A parsed-library loader over a text loader (each include parsed once):
+    what the translator reads. ``referenced_valueset_urls`` and the edit session
+    load the same texts through ``_load_nested_include``."""
+    from ..cql import parse_cql
+
+    cache: dict[str, Library] = {}
+
+    def load(alias: str, version: str | None = None) -> Library | None:
+        if loader is None:
+            return None
+        text = loader(alias, version)
+        if text is None:
+            return None
+        if alias not in cache:
+            cache[alias] = parse_cql(text)
+        return cache[alias]
+
+    return load
+
+
 def _referencing_libraries(
-    library: Library, includes: _t.Mapping[str, LibraryInfo], library_loader: ParsedLibraryLoader | None,
+    library: Library, includes: _t.Mapping[str, LibraryInfo], library_loader: LibraryLoader | None,
 ) -> list[tuple[Library, dict[str, Library]]]:
     """``(library, {local alias: included library})`` for the main library and
     every library reachable through its includes."""
@@ -719,29 +855,30 @@ def _referencing_libraries(
     return ordered
 
 
-def _loaded_includes(library: Library, library_loader: ParsedLibraryLoader | None) -> dict[str, Library]:
+def _loaded_includes(library: Library, library_loader: LibraryLoader | None) -> dict[str, Library]:
     """``{local alias: parsed library}`` for a library's own include declarations."""
     return {str(include.alias): _load_nested_include(library, include, library_loader)
             for include in library.includes}
 
 
-def _load_nested_include(owner: Library, include: ASTNode, library_loader: ParsedLibraryLoader | None) -> Library:
+def _load_nested_include(owner: Library, include: ASTNode, library_loader: LibraryLoader | None) -> Library:
     """The parsed library of one include declaration, as the translator loads it
-    (by path, by its short name, then by alias)."""
-    from ..cql.parser.ast_nodes import Library as ParsedLibrary
+    (by path, by its short name, then by alias). The loader returns the
+    library's CQL text (the ``extract_workload`` loader shape)."""
+    from ..cql import parse_cql
 
     path = str(include.path)
     candidates = list(dict.fromkeys([path, path.rsplit(".", 1)[-1], str(include.alias)]))
     if library_loader is not None:
         for candidate in candidates:
-            loaded = library_loader(candidate, include.version)
-            if loaded is not None:
-                if not isinstance(loaded, ParsedLibrary):
+            text = library_loader(candidate, include.version)
+            if text is not None:
+                if not isinstance(text, str):
                     raise ReplayError(
-                        f"the library loader returned {type(loaded).__name__} for {candidate!r}; "
-                        "replay needs a parsed Library"
+                        f"the library loader returned {type(text).__name__} for {candidate!r}; "
+                        "replay needs the included library's CQL text"
                     )
-                return loaded
+                return parse_cql(text)
     raise ReplayError(
         f"library {str(owner.identifier)!r} includes {path!r} (alias {str(include.alias)!r}), "
         "which the library loader did not resolve; the value sets it references cannot be known"
@@ -753,7 +890,7 @@ _ALIAS_DEPTH_CAP = 32
 
 def _valueset_url(
     node: ASTNode, owner: Library, libraries: _t.Mapping[str, Library], chain: tuple[str, ...],
-    library_loader: ParsedLibraryLoader | None,
+    library_loader: LibraryLoader | None,
 ) -> str | None:
     """The URL of the value set ``node`` names in ``owner``, else ``None``.
 
@@ -780,7 +917,7 @@ def _valueset_url(
 
 
 def _named_valueset_url(
-    library: Library, name: str, chain: tuple[str, ...], library_loader: ParsedLibraryLoader | None,
+    library: Library, name: str, chain: tuple[str, ...], library_loader: LibraryLoader | None,
 ) -> str | None:
     """The URL of the value set ``name`` declares in ``library``; ``None`` when
     ``name`` is not a value-set reference (not declared there, or a definition
@@ -819,7 +956,7 @@ def _definition_expression(library: Library, name: str) -> ASTNode | None:
 @contextmanager
 def _session(
     snapshot: Path, source_table: str, value_set_paths: _t.Sequence[Path],
-    cql_text: str | None = None, library_loader: ParsedLibraryLoader | None = None,
+    cql_text: str | None = None, library_loader: LibraryLoader | None = None,
     populations: _t.Mapping[str, str | _t.Sequence[str]] | None = None,
     parameters: _t.Mapping[str, _t.Any] | None = None,
     allow_unloaded_valuesets: bool = False,
@@ -837,11 +974,14 @@ def _session(
         session.connection.close()
 
 
-def _baseline(session: _Session, evaluator: _Evaluator, populations: _t.Mapping[str, str]) -> PopulationRun:
+def _baseline(
+    session: _Session, evaluator: _Evaluator | None, populations: _t.Mapping[str, str | _t.Sequence[str]],
+    parameters: _t.Mapping[str, _t.Any], identity: WorkloadIdentity,
+) -> PopulationRun:
+    if not evaluator:
+        raise ReplayError("internal: the session has no evaluator")
     if not populations:
         raise ReplayError("no populations given; the baseline has nothing to record")
-    if evaluator is None:
-        raise ReplayError("internal: the session has no evaluator")
     unloaded = session.unloaded_valuesets(evaluator.library, evaluator.includes)
     if unloaded:
         raise ReplayError(
@@ -860,14 +1000,15 @@ def _baseline(session: _Session, evaluator: _Evaluator, populations: _t.Mapping[
             f"the baseline run returned no row for any of its {len(patients)} patients: the population "
             "SQL does not read the snapshot's rows (an empty baseline is never recorded)"
         )
-    return PopulationRun(tuple(sorted(populations)), flags)
+    return PopulationRun(identity, tuple(sorted(populations)), flags)
 
 
 def run_replay(
     snapshot: Path,
     *,
+    contract: WorkloadContract,
     cql_text: str,
-    library_loader,
+    library_loader: LibraryLoader | None,
     populations: _t.Mapping[str, str | _t.Sequence[str]],
     findings: _t.Sequence[ReplayFinding],
     edits: _t.Mapping[str, _t.Sequence[_t.Mapping[str, _t.Any]]],
@@ -877,6 +1018,10 @@ def run_replay(
     allow_unloaded_valuesets: bool = False,
 ) -> ReplayResult:
     """Baseline on the original, then one replay per edited finding on a scratch copy.
+
+    ``contract`` is the workload's contract; ``run_baseline`` documents how it
+    is bound to ``cql_text`` (re-extracted, hashes compared) and how the
+    baseline carries the identity of this snapshot.
 
     ``findings`` are the findings to write an impact for; ``edits`` maps a
     finding id to the proposed change. A finding without an edit keeps
@@ -888,12 +1033,16 @@ def run_replay(
     if unknown:
         raise ValueError(f"edits name findings the run was not given: {unknown}")
 
+    selected = _check_contract(contract, cql_text, library_loader, populations)
     with _session(
         snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters,
         allow_unloaded_valuesets,
     ) as (session, evaluator):
         before = file_digest(snapshot)
-        baseline = _baseline(session, evaluator, populations)
+        baseline = _baseline(
+            session, evaluator, selected, parameters or {},
+            identity=_identity_of(contract, snapshot, session, selected, parameters),
+        )
         session.materialise_scratch()
         impacts: dict[str, dict[str, _t.Any]] = {}
         for finding in sorted(findings, key=lambda f: f.finding_id):
@@ -922,6 +1071,8 @@ def _no_edit_reason(finding: ReplayFinding, flags: dict[str, bool] | None) -> st
 
 
 def file_digest(path: Path) -> str:
+    """sha256 of the snapshot file: what ``before`` / ``after`` compare, so the
+    replay proves the original was never written."""
     digest = hashlib.sha256()
     with Path(path).open("rb") as file:
         for block in iter(lambda: file.read(1 << 20), b""):

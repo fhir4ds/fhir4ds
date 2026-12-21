@@ -22,11 +22,10 @@ from fhir4ds.workload import (
     Scalar,
     TerminologyInfo,
     TerminologyKind,
-    assess_workload,
 )
 from fhir4ds.workload.assess import build_grouped_query
 
-from .test_assess_workload import contract, requirement
+from .test_assess_workload import assess_workload, contract, requirement
 
 ROWS = 200_000
 CODES = 120

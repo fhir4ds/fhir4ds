@@ -84,6 +84,11 @@ class QualityReport:
     #: per workload that came with a baseline run: its population flags (the
     #: HTML page says membership is available); empty without one
     workloads_with_flags: list[dict] = field(default_factory=list)
+    #: what the report was computed from: the ``SourceContext`` (feed, export
+    #: id) and the ONE snapshot the workload assessments name
+    #: (``None`` without an assessment). Written to ``findings.json`` as
+    #: ``input``, so a consumer can refuse findings of another input (CR-005)
+    input_identity: dict[str, Any] = field(default_factory=dict)
 
 
 #: Relevance of a finding to a workload requirement (a projection, INV-7).
@@ -94,7 +99,7 @@ class QualityReport:
 #: which only evaluating the measure decides.
 RELEVANCE_POTENTIAL = "potential"
 #: Whether the patient is IN a population comes only from a baseline run
-#: (``fhir4ds.workload.replay``) and is a separate field of the ``workloads``
+#: (``the workload package.replay``) and is a separate field of the ``workloads``
 #: projection: ``membership`` = ``{population: in_population|not_in_population}``.
 RELEVANCE_IN_POPULATION = "in_population"
 RELEVANCE_NOT_IN_POPULATION = "not_in_population"
@@ -361,12 +366,12 @@ def build_quality_report(
     A rubric is optional. Each configured check reports its own coverage;
     rubric failures carry no inferred denominator.
 
-    ``workload_assessments`` are the mappings ``fhir4ds.workload.assess_workload``
+    ``workload_assessments`` are the mappings ``the workload package.assess_workload``
     writes (one per workload). Each finding gains a ``workloads`` projection
     saying, per requirement, whether it may matter to that workload, and the
     report gains its workload-coverage rows. Without them nothing changes: the
     projection is ``None``. ``piqi`` reads the mappings duck-typed and imports
-    nothing from ``fhir4ds.workload``.
+    nothing from ``the workload package``.
     """
     source = source_context
     table = quote_sql_identifier(source.source_table)
@@ -498,13 +503,21 @@ def build_quality_report(
             for finding in ordered
         ]
     workloads = _load_workloads(workload_assessments, source.feed, source.export_id)
+    snapshots = {json.dumps(w["snapshot"], sort_keys=True): w["snapshot"] for w in workloads}
+    if len(snapshots) > 1:
+        raise ValueError(
+            "workload_assessments name two snapshots: "
+            + " and ".join(_snapshot_label(snapshot) for snapshot in snapshots.values())
+            + "; a report has one input: assess every workload on this snapshot"
+        )
     coverage_rows: list[dict] = []
     with_flags: list[dict] = []
     if workloads:
         projections, coverage_rows = _project_workloads(ordered, checks_by_rule, rubric_rules, workloads)
         ordered = [replace(f, workloads=projections[f.finding_id]) for f in ordered]
         with_flags = [
-            {"workload": w["workload"], "version": w["version"], "population_flags": w["population_flags"]}
+            {"workload": w["workload"], "version": w["version"], "contract_hash": w["contract_hash"],
+             "snapshot": w["snapshot"], "population_flags": w["population_flags"]}
             for w in workloads if w["population_flags"] is not None
         ]
     grouped = defaultdict(list)
@@ -532,7 +545,14 @@ def build_quality_report(
                 "patients": len({r.patient_id for r in grouped[rule] if r.patient_id}),
             }
         )
-    return QualityReport(ordered, summary, coverage_rows, with_flags)
+    input_identity = {
+        "feed": source.feed, "export_id": source.export_id,
+        # the assessment's identity as ``fhir4ds workload assess`` wrote it (no
+        # ``name: null`` beside a file's sha256), so a consumer compares it as is
+        "snapshot": {key: value for key, value in next(iter(snapshots.values())).items() if value is not None}
+        if snapshots else None,
+    }
+    return QualityReport(ordered, summary, coverage_rows, with_flags, input_identity)
 
 
 def _load_workloads(
@@ -541,15 +561,20 @@ def _load_workloads(
     """Read the duck-typed assessment mappings; a malformed one is a ``ValueError``.
 
     A workload is identified by ``(id, version)``: the same pair twice is a
-    ``ValueError`` (two assessments of one workload cannot both be kept)."""
+    ``ValueError`` (two assessments of one workload cannot both be kept), and
+    two assessments of one pair that name two different contracts (a different
+    ``identity.contract_hash``) are refused with both hashes (PR119-R08). An
+    assessment without an identity envelope (schema 1) is refused by name: it
+    is not bound to a snapshot or a contract."""
     workloads: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: dict[tuple[str, str], str] = {}
     for index, assessment in enumerate(assessments):
         try:
             info = assessment["workload"]
             wid, version, rows = info["id"], info["version"], assessment["requirements"]
         except (KeyError, TypeError) as exc:
             raise ValueError(f"workload_assessments[{index}] is not a workload assessment: {exc!r}") from exc
+        identity = _assessment_identity(assessment, index, wid, version)
         if not isinstance(rows, list):
             raise ValueError(f"workload_assessments[{index}]['requirements'] is not a list")
         requirements: list[dict[str, Any]] = []
@@ -584,15 +609,85 @@ def _load_workloads(
             raise ValueError(
                 f"workload_assessments[{index}] is a duplicate workload: id {wid!r} version {version!r} "
                 "is already given; pass one assessment per workload id and version"
+                + (
+                    f" (the two name different contracts: contract_hash {seen[(wid, version)]!r} and "
+                    f"{identity['contract_hash']!r})"
+                    if seen[(wid, version)] != identity["contract_hash"] else ""
+                )
             )
-        seen.add((wid, version))
+        seen[(wid, version)] = identity["contract_hash"]
         workloads.append({
             "workload": wid, "version": version, "feed": feed, "export_id": export_id,
             "requirements": requirements,
+            "contract_hash": identity["contract_hash"],
+            "snapshot": identity["snapshot"],
             # ``PopulationRun`` mapping of a baseline run: patient -> population -> Boolean
             "population_flags": flags,
         })
     return workloads
+
+
+#: the assessment schema this projection reads (schema 2 carries the identity envelope)
+ASSESSMENT_SCHEMA_VERSION = "2"
+
+
+def _assessment_identity(
+    assessment: Mapping[str, Any], index: int, wid: str, version: str,
+) -> dict[str, Any]:
+    """The identity envelope of one assessment mapping, validated: the artifact
+    says which workload, contract and snapshot it was computed for. Duck-typed
+    on purpose (this module never imports ``the workload package``): a missing or
+    malformed field is a ``ValueError`` naming it."""
+    def bad(field: str, why: str) -> ValueError:
+        where = f" {field}" if field else ""
+        return ValueError(f"workload_assessments[{index}] identity{where} {why}")
+
+    schema = assessment.get("schema_version")
+    if schema != ASSESSMENT_SCHEMA_VERSION:
+        raise ValueError(
+            f"workload_assessments[{index}] has schema_version {schema!r}; this report reads "
+            f"{ASSESSMENT_SCHEMA_VERSION!r} (an assessment before it carries no identity envelope and "
+            "is not bound to a snapshot or a contract, PR119-R08): re-run `fhir4ds workload assess`"
+        )
+    identity = assessment.get("identity")
+    if not isinstance(identity, Mapping):
+        raise bad("", "is missing (field 'identity'): the assessment is not bound to a snapshot or a contract")
+    for field, expected in (("workload_id", wid), ("workload_version", version)):
+        if identity.get(field) != expected:
+            raise bad(f"{field!r}", f"is {identity.get(field)!r}, not the workload's {expected!r}")
+    contract_hash = identity.get("contract_hash")
+    if not isinstance(contract_hash, str) or not contract_hash:
+        raise bad("'contract_hash'", "is missing or not a non-empty string")
+    snapshot = identity.get("snapshot")
+    if not isinstance(snapshot, Mapping) or snapshot.get("kind") not in ("file", "named") \
+            or not any(isinstance(snapshot.get(k), str) and snapshot[k] for k in ("sha256", "name")):
+        raise bad("'snapshot'", "is missing or names no snapshot (kind 'file' with a sha256, or 'named' with a name)")
+    terminology = identity.get("terminology")
+    if not isinstance(terminology, list) or not all(isinstance(url, str) for url in terminology):
+        raise bad("'terminology'", "is missing or not a list of value-set URLs")
+    run = assessment.get("population_flags")
+    if run is not None:
+        run_identity = run.get("identity") if isinstance(run, Mapping) else None
+        if not isinstance(run_identity, Mapping):
+            raise ValueError(
+                f"workload_assessments[{index}] population_flags carries no identity envelope (field "
+                "'identity'): the baseline is not bound to a snapshot and cannot be read as membership"
+            )
+        for field, expected in (("workload_id", wid), ("workload_version", version),
+                                ("contract_hash", contract_hash),
+                                ("snapshot", assessment["identity"]["snapshot"])):
+            if run_identity.get(field) != expected:
+                raise ValueError(
+                    f"workload_assessments[{index}] population_flags identity {field!r} is "
+                    f"{run_identity.get(field)!r}, not the assessment's {expected!r}: the baseline is "
+                    "another workload's, another contract's or another snapshot's"
+                )
+    return {
+        "workload_id": wid, "workload_version": version, "contract_hash": contract_hash,
+        "snapshot": {"kind": snapshot["kind"],
+                     "sha256": snapshot.get("sha256"), "name": snapshot.get("name")},
+        "terminology": list(terminology),
+    }
 
 
 def _membership(workload: Mapping[str, Any], patient_id: str | None) -> dict[str, str] | None:
@@ -691,6 +786,10 @@ def _project_workloads(
                 "export_id": workload["export_id"],
                 "workload": workload["workload"],
                 "version": workload["version"],
+                # what the assessment was computed from (PR119-R08): the contract's
+                # content hash and the snapshot's identity, on every coverage row
+                "contract_hash": workload["contract_hash"],
+                "snapshot": _snapshot_label(workload["snapshot"]),
                 "requirement_id": requirement["id"],
                 "kind": requirement["kind"],
                 "resource_type": requirement["resource_type"],
@@ -714,6 +813,13 @@ def _project_workloads(
                 ),
             })
     return projections, rows
+
+
+def _snapshot_label(snapshot: Mapping[str, Any]) -> str:
+    """A snapshot identity as one readable cell: ``file:sha256:<hex>`` or ``named:<name>``."""
+    if snapshot.get("kind") == "file":
+        return f"file:sha256:{snapshot.get('sha256')}"
+    return f"named:{snapshot.get('name')}"
 
 
 def _finding_dict(finding: Finding) -> dict[str, Any]:
@@ -768,8 +874,10 @@ def write_quality_report(report: QualityReport, directory: Path) -> None:
 
 
 def _write_findings_json(report: QualityReport, directory: Path) -> None:
-    """The whole report as data: findings, the per-rule summary, the coverage rows."""
+    """The whole report as data: ``input`` (the identity of what it was
+    computed from, CR-005), findings, the per-rule summary, the coverage rows."""
     payload = {
+        "input": report.input_identity,
         "findings": [_finding_dict(finding) for finding in report.findings],
         "summary": report.summary,
         "workload_coverage": report.workload_coverage,
@@ -780,8 +888,13 @@ def _write_findings_json(report: QualityReport, directory: Path) -> None:
     )
 
 
+#: the coverage columns that say what an assessment was computed from (PR119-R08)
+IDENTITY_COLUMNS = ("contract_hash", "snapshot")
+
+
 def _write_workload_coverage(rows: Sequence[Mapping[str, Any]], directory: Path) -> None:
-    columns = (*COVERAGE_COLUMNS, "requirement_id")
+    # the identity columns are in the CSV and the JSON, not in the HTML table
+    columns = (*COVERAGE_COLUMNS[:5], IDENTITY_COLUMNS, *COVERAGE_COLUMNS[5:], "requirement_id")
     with (directory / "workload_coverage.csv").open("w", encoding="utf-8", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=list(columns), extrasaction="ignore")
         writer.writeheader()

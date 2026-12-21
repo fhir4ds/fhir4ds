@@ -83,7 +83,7 @@ def connect(rows: _t.Sequence[ROW] = ROWS) -> duckdb.DuckDBPyConnection:
     return db
 
 
-def assessment_mapping(db, *requirements) -> dict:
+def assessment_mapping(db, *requirements, snapshot_identity: str = "piqi-test-snapshot") -> dict:
     from fhir4ds.workload.assess import assess_workload
     from fhir4ds.workload.contract import CoverageSummary, WorkloadContract, WorkloadInfo
 
@@ -91,7 +91,18 @@ def assessment_mapping(db, *requirements) -> dict:
         "1", WorkloadInfo("measure-x", "1", None, "measure", "Main"), (),
         tuple(sorted(requirements, key=lambda r: r.id)), (), CoverageSummary(1, 1, 0, 0, 0, 0, 0),
     )
-    return json.loads(assess_workload(contract, db).to_json())
+    # an in-memory connection: the caller names its snapshot (PR119-R08)
+    return json.loads(assess_workload(contract, db, snapshot_identity=snapshot_identity).to_json())
+
+
+def rename(mapping: dict, workload: str, version: str) -> dict:
+    """Give an assessment mapping another workload id/version in BOTH places the
+    report reads them (``workload`` and the identity envelope, PR119-R08)."""
+    mapping["workload"]["id"] = workload
+    mapping["workload"]["version"] = version
+    mapping["identity"]["workload_id"] = workload
+    mapping["identity"]["workload_version"] = version
+    return mapping
 
 
 def req(kind, resource_type, element_path=None):
@@ -266,8 +277,7 @@ def test_workload_csv_column_and_coverage_files_keep_the_formula_guard(tmp_path)
     hostile = '=HYPERLINK("http://x")'
     with connect() as db:
         mapping = assessment_mapping(db, req("element", "Observation", "status"))
-        mapping["workload"]["id"] = hostile
-        mapping["workload"]["version"] = hostile
+        rename(mapping, hostile, hostile)
         report = build_quality_report(db, None, SourceContext("f", "1"), checks=(CHECKS[0],),
                                       workload_assessments=[mapping])
     write_quality_report(report, tmp_path)
@@ -284,14 +294,15 @@ def test_workload_csv_column_and_coverage_files_keep_the_formula_guard(tmp_path)
 
 def test_malformed_assessment_is_a_typed_error():
     with connect() as db:
+        good = assessment_mapping(db, req("element", "Observation", "status"))
         with pytest.raises(ValueError, match="workload_assessments\\[1\\] is not a workload assessment"):
             build_quality_report(db, None, SourceContext("f", "1"), checks=(),
-                                 workload_assessments=[{"workload": {"id": "a", "version": "1"},
-                                                        "requirements": []}, {"nope": 1}])
+                                 workload_assessments=[good, {"nope": 1}])
+        bad_row = json.loads(json.dumps(good))
+        bad_row["requirements"] = [{"requirement": {"id": "r"}}]
         with pytest.raises(ValueError, match="malformed requirement row"):
             build_quality_report(db, None, SourceContext("f", "1"), checks=(),
-                                 workload_assessments=[{"workload": {"id": "a", "version": "1"},
-                                                        "requirements": [{"requirement": {"id": "r"}}]}])
+                                 workload_assessments=[bad_row])
 
 
 def test_report_cli_accepts_workload_assessments(tmp_path, monkeypatch):
@@ -325,7 +336,10 @@ def test_population_membership_is_a_separate_field_and_needs_a_baseline_run():
         plain = assessment_mapping(db, *requirements)
         assert "population_flags" not in plain
         flags = json.loads(json.dumps(plain))
+        # a baseline run of THIS assessment: its envelope, with the populations it evaluated
         flags["population_flags"] = {
+            "identity": {**plain["identity"], "populations": {"Initial Population": ["Initial Population"],
+                                                               "Numerator": ["Numerator"]}},
             "populations": ["Initial Population", "Numerator"],
             "flags": {"p": {"Initial Population": True, "Numerator": False}},  # patient q: no row
         }
@@ -348,7 +362,7 @@ def test_population_membership_is_a_separate_field_and_needs_a_baseline_run():
     assert all(i["membership"] is None for i in json.loads(lab.workloads))
     assert with_run.workloads_with_flags and not without.workloads_with_flags
     bad = json.loads(json.dumps(plain))
-    bad["population_flags"] = {"populations": "nope"}
+    bad["population_flags"] = {"identity": flags["population_flags"]["identity"], "populations": "nope"}
     with connect() as db:
         with pytest.raises(ValueError, match="population_flags"):
             build_quality_report(db, "sample", SourceContext("f", "1"), checks=CHECKS,
@@ -478,10 +492,8 @@ def _two_workloads(db, order=tuple(range(2)), versions=("1", "1")) -> list[dict]
     mappings = []
     for index in order:
         wid, kind, resource_type, path = TWO_WORKLOADS[index]
-        mapping = assessment_mapping(db, req(kind, resource_type, path))
-        mapping["workload"]["id"] = wid
-        mapping["workload"]["version"] = versions[index]
-        mappings.append(mapping)
+        mappings.append(rename(
+            assessment_mapping(db, req(kind, resource_type, path)), wid, versions[index]))
     return mappings
 
 
@@ -533,7 +545,7 @@ def test_pr119_r01_every_finding_keeps_every_workload_and_order_is_stable():
 def test_pr119_r01_a_duplicate_workload_id_and_version_is_a_typed_error():
     with connect() as db:
         mappings = _two_workloads(db)
-        mappings[1]["workload"]["id"] = "first"  # same id AND version as the first
+        rename(mappings[1], "first", "1")  # same id AND version as the first
         with pytest.raises(ValueError, match="duplicate workload"):
             build_quality_report(
                 db, "sample", SourceContext("test", "export"), checks=CHECKS,
