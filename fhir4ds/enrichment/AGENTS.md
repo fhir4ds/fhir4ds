@@ -44,6 +44,6 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 ## Tests
 
 ```
-python3 -m pytest fhir4ds/enrichment/tests -q   # 44 run without medterm4ds; the engine and
+python3 -m pytest fhir4ds/enrichment/tests -q   # 45 run without medterm4ds; the engine and
                                                 # CLI end-to-end tests skip until it is installed
 ```
