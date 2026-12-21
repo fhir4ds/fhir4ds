@@ -127,7 +127,10 @@ from fhir4ds import native_slots  # noqa: E402
 from fhir4ds.cql import CQLToSQLTranslator, parse_cql  # noqa: E402
 from fhir4ds.dqm.tests.conformance.content_digest import measure_content  # noqa: E402
 
-#: Prefixes of the two prefixed executions (INV-2); the capture executes nothing else.
+#: Prefixes of the two prefixed executions (INV-2): the statement itself is sent as the
+#: translator wrote it, behind one of these. The capture's OWN statements are reading settings
+#: (``duckdb_settings()``, before and after), the two settings of plan 5.2 step 4, and - after
+#: the timings - the table counts of plan 5.2 step 1 (``_inputs``); none touches the statement.
 PLAN_PREFIX = "PREPARE _fhir4ds_profile AS "
 PROFILE_PREFIX = "EXPLAIN ANALYZE "
 PLAN_NAME = "_fhir4ds_profile"
