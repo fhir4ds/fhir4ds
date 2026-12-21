@@ -80,7 +80,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     run_parser.add_argument("--version", help="With --snapshot: workload version (default: the library's)")
     run_parser.add_argument("--canonical", help="With --snapshot: workload canonical URL")
     run_parser.add_argument("--kind", choices=("measure", "library"), default="library")
-    run_parser.add_argument("--source-table", default="resources", help="Snapshot table name")
+    run_parser.add_argument("--source-table", default="resources", metavar="TABLE",
+                            help="With --snapshot: the unqualified name of the table in the snapshot's main "
+                                 "schema (no schema prefix such as main.; default resources)")
     run_parser.add_argument("--population", action="append", default=[], metavar="LABEL=DEFINITION",
                             help="With --snapshot: a population label and its Boolean definition (repeatable)")
     run_parser.add_argument("--include-dir", action="append", default=[], type=Path, metavar="DIR",

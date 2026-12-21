@@ -245,3 +245,22 @@ def test_translate_only_refuses_every_explicit_repeats_but_zero(tmp_path: Path, 
     # without --translate-only the default is still 5
     assert cli_main.main([b for b in base if b != "--translate-only"]) == 0
     assert Profile.from_dict(json.loads((tmp_path / "p.json").read_text())).identity.run.repeats == 5
+
+
+def test_source_table_help_says_the_name_is_unqualified(tmp_path: Path, capsys) -> None:
+    """REV-009: ``main.resources`` is refused by the code (the whole argument is one table name),
+    so the help must ask for an unqualified name."""
+    with pytest.raises(SystemExit):
+        cli_main.main(["profile", "run", "--help"])
+    help_text = capsys.readouterr().out
+    options = help_text[help_text.index("options:"):]
+    start = options.index("--source-table TABLE")
+    own_help = options[start:start + 300]
+    assert "unqualified" in own_help and "main schema" in own_help
+    # the refusal itself names the argument and the schema it looked in
+    snapshot = _snapshot(tmp_path / "snap.duckdb")
+    assert cli_main.main([
+        "profile", "run", "--snapshot", str(snapshot), str(_library(tmp_path)), "--workload-id", "tiny-1",
+        "--population", "IP=IP", "--source-table", "main.resources", "--output", str(tmp_path / "p.json"),
+    ]) == 2
+    assert "no table 'main.resources' in its main schema" in capsys.readouterr().err
