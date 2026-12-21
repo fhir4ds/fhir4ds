@@ -81,6 +81,12 @@ _ESTIMATED_SHARE_SOURCE = (
     "the summed source retrieve subtrees' own time / the statement's total own time (thread-summed)"
 )
 _BYTES_SOURCE = "len of the CTE's text in the statement (UTF-8)"
+#: What ``rows`` counts: the CTE node itself reports 0 on both engines (see
+#: ``operators.PlanCte``), so the rows are those a consumer read from it.
+_ROWS_SOURCE = (
+    "cardinality of every CTE_SCAN node that reads the CTE in the plan (rows a consumer read; "
+    "the CTE node itself reports 0)"
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -162,6 +168,15 @@ def consumers_of(sql: str, spans: _t.Sequence[CteSpan]) -> dict[str, list[str]]:
     return found
 
 
+def _rows_reason(scan_rows: _t.Sequence[int]) -> str:
+    if not scan_rows:
+        return "no CTE_SCAN node reads this CTE in the plan: the engine reports no row count for it"
+    return (
+        "the CTE_SCAN nodes that read this CTE report different row counts "
+        f"({', '.join(str(r) for r in scan_rows)}): no single figure"
+    )
+
+
 def _plan_index(plan: _t.Sequence[PlanCte]) -> dict[str, list[PlanCte]]:
     index: dict[str, list[PlanCte]] = {}
     for node in plan:
@@ -220,15 +235,15 @@ def map_ctes(
             cpu = ms(sum(n.subtree_ms for n in nodes), _SOURCE)
             cpu_share = share(float(cpu.value), _SHARE_SOURCE)
             rows = (
-                Metric(nodes[0].rows, MEASURED, _SOURCE + " cardinality", unit="rows")
+                Metric(nodes[0].rows, MEASURED, _ROWS_SOURCE, unit="rows")
                 if nodes[0].rows is not None
-                else unavailable("the CTE node reports no cardinality", _SOURCE, unit="rows")
+                else unavailable(_rows_reason(nodes[0].scan_rows), _ROWS_SOURCE, unit="rows")
             )
         else:
             reason = why() if not has_plan else "no CTE node of this name in the plan (inlined or eliminated)"
             cpu = unavailable(reason, _SOURCE, unit="ms")
             cpu_share = unavailable(reason, _SHARE_SOURCE, unit="share")
-            rows = unavailable(reason, _SOURCE + " cardinality", unit="rows")
+            rows = unavailable(reason, _ROWS_SOURCE, unit="rows")
         cte_rows.append(
             CteRow(
                 name=span.name,
@@ -280,10 +295,16 @@ def map_ctes(
                 cpu = ms(value, _ESTIMATED_SOURCE)
                 share_metric = share(value, _ESTIMATED_SHARE_SOURCE)
                 counts = [row_by_name[n].rows.value for n in sources]
+                source_nodes = [node for name in sources for node in by_name.get(name, ())]
                 rows = (
                     Metric(sum(int(c) for c in counts), MEASURED, _ESTIMATED_SOURCE, unit="rows")
                     if all(c is not None for c in counts)
-                    else unavailable("a source retrieve CTE reports no cardinality", _ESTIMATED_SOURCE, unit="rows")
+                    else unavailable(
+                        "a source retrieve CTE has no single row count: "
+                        + _rows_reason(source_nodes[0].scan_rows if source_nodes else ()),
+                        _ESTIMATED_SOURCE,
+                        unit="rows",
+                    )
                 )
             else:
                 status = UNAVAILABLE_ATTRIBUTION
@@ -299,7 +320,7 @@ def map_ctes(
         if cpu is None:
             cpu = unavailable(reason, _SOURCE, unit="ms")
             share_metric = unavailable(reason, _SHARE_SOURCE, unit="share")
-            rows = unavailable(reason, _SOURCE + " cardinality", unit="rows")
+            rows = unavailable(reason, _ROWS_SOURCE, unit="rows")
         definition_rows.append(
             DefinitionRow(
                 name=info.name,

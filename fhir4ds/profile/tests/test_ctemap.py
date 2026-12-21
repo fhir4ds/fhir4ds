@@ -35,7 +35,7 @@ TOTAL = 10.0
 
 
 def _node(name: str, index: int, own: float, rows: int | None = 1, body: float = 0.0) -> PlanCte:
-    return PlanCte(name, str(index), own + body, rows, own + body, 1 + bool(body), 0)
+    return PlanCte(name, str(index), own + body, rows, (rows,) if rows is not None else (), own + body, 1 + bool(body), 1 if rows is not None else 0)
 
 
 def _definitions() -> list[DefinitionInfo]:
@@ -202,3 +202,98 @@ def test_the_recorded_plan_ctes_exclude_the_chain_of_later_ctes() -> None:
     # ...and the bodies are disjoint parts of the statement.
     assert sum(c.subtree_ms for c in ctes) <= total * 1.001
     assert ctes[0].subtree_size >= 1 and all(c.index != "" for c in ctes)
+
+
+def _cte_nodes(doc: dict) -> list[dict]:
+    stack = list(doc.get("children", doc.get("operator", [])))
+    out: list[dict] = []
+    while stack:
+        node = stack.pop()
+        stack.extend(node.get("children", []))
+        if node.get("operator_type") == "CTE" or node.get("type") == "CTE":
+            out.append(node)
+    return out
+
+
+def _scan_cards(node: dict, out: dict[str, list[int | None]], shape: str) -> None:
+    kind = node.get("operator_type") if shape == "duckdb-1.5" else node.get("type")
+    if kind == "CTE_SCAN":
+        out.setdefault(str(node["extra_info"].get("CTE Index")), []).append(
+            node.get("operator_cardinality") if shape == "duckdb-1.5" else node.get("intermediate_rows")
+        )
+    for child in node.get("children", []):
+        _scan_cards(child, out, shape)
+
+
+@pytest.mark.parametrize("fixture, shape", [
+    ("CMS50_explain_analyze_duckdb-1.5.6.json", "duckdb-1.5"),
+    ("CMS50_explain_analyze_duckdb-2.0.1.json", "duckdb-2.0"),
+])
+def test_cte_rows_are_what_consumers_read_not_the_cte_node(fixture: str, shape: str) -> None:
+    """On both engines the ``CTE`` node itself reports 0 rows whatever it holds
+    (recorded CMS50 plans, 31 CTE nodes each); a body root that is a delim join
+    also reports 0. The row count of a CTE is therefore the cardinality of the
+    ``CTE_SCAN`` nodes that read it (AMUX-312 M3 fix)."""
+    doc = json.loads((FIXTURES / fixture).read_text())
+    cards: dict[str, list[int | None]] = {}
+    for root in doc.get("children", doc.get("operator", [])):
+        _scan_cards(root, cards, shape)
+    ctes = plan_ctes(doc)
+    assert len(ctes) == 31
+    # A CTE that holds nothing reads 0 on every scan and has an empty body root: a measurement.
+    def body_root(node: dict) -> dict | None:
+        kind = "operator_type" if shape == "duckdb-1.5" else "type"
+        body = [c for c in node.get("children", []) if c.get(kind) != "CTE"]
+        return body[0] if body else None
+
+    empty: set[str] = set()
+    for root in doc.get("children", doc.get("operator", [])):
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            stack.extend(node.get("children", []))
+            if node.get("operator_type") == "CTE" or node.get("type") == "CTE":
+                top = body_root(node)
+                if top is not None and "DELIM" not in (top.get("operator_type") or top.get("type")):
+                    card = top.get("operator_cardinality", top.get("intermediate_rows"))
+                    if card == 0:
+                        empty.add(node["extra_info"]["CTE Name"])
+    assert {c.name for c in ctes if c.rows == 0} == empty == {
+        "Encounter: Behavioral/Neuropsych Assessment", "Encounter: Psych Visit Diagnostic Evaluation", "Encounter",
+    }
+    for cte in ctes:
+        node = next(n for n in _cte_nodes(doc) if n["extra_info"].get("CTE Name") == cte.name)
+        top = body_root(node)
+        if top is not None and "DELIM" not in (top.get("operator_type") or top.get("type")):
+            assert cte.rows == top.get("operator_cardinality", top.get("intermediate_rows")), cte.name
+    by_name = {c.name: c for c in ctes}
+    assert by_name["_patients"].rows == 33
+    assert by_name["_rt_Encounter"].rows == 25
+    assert by_name["Initial Population"].rows == 33
+    # every figure equals the scans' cardinality, and every scan of one CTE agrees
+    for cte in ctes:
+        counts = cards.get(cte.index)
+        assert counts, cte.name
+        assert set(counts) == {cte.rows}, (cte.name, counts)
+
+
+def test_cte_rows_without_a_scan_or_with_disagreeing_scans_is_unavailable() -> None:
+    def scan(index: str, card: int) -> dict:
+        return {"operator_name": "CTE_SCAN", "operator_type": "CTE_SCAN", "operator_timing": 0.0,
+                "cpu_time": 0.0, "operator_cardinality": card, "extra_info": {"CTE Index": index}}
+
+    def cte(name: str, index: str, body: list[dict]) -> dict:
+        return {"operator_name": "CTE", "operator_type": "CTE", "operator_timing": 0.0, "cpu_time": 0.0,
+                "operator_cardinality": 0, "extra_info": {"CTE Name": name, "Table Index": index},
+                "children": body}
+
+    doc = {"latency": 0.0, "cpu_time": 0.0, "children": [
+        cte("Read", "0", [scan("0", 4), scan("0", 4)]),
+        cte("Skewed", "1", [scan("1", 4), scan("1", 9)]),
+        cte("Unread", "2", [{"operator_name": "PROJECTION", "operator_type": "PROJECTION",
+                            "operator_timing": 0.0, "cpu_time": 0.0, "operator_cardinality": 7}]),
+    ]}
+    rows = {c.name: c.rows for c in plan_ctes(doc)}
+    assert rows["Read"] == 4
+    assert rows["Skewed"] is None
+    assert rows["Unread"] is None

@@ -157,8 +157,8 @@ _SETTINGS_SOURCE = "duckdb_settings() on the profiled connection"
 _PROFILE_SOURCE = "EXPLAIN ANALYZE JSON"
 _ELIGIBLE_REASON = (
     "not counted in this version: rows that pass a retrieve's filters would restate the "
-    "translator's predicates; the operator rows scanned on a retrieve's CTE node is the "
-    "closest engine figure"
+    "translator's predicates; the rows a consumer read from a retrieve's CTE (its "
+    "CTE_SCAN cardinality) is the closest engine figure"
 )
 _NATIVE_NAMES_CACHE: dict[str, set[str]] = {}
 

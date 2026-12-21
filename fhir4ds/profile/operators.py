@@ -462,12 +462,21 @@ class PlanCte:
     last one), so a CTE's subtree is its body only. ``rows`` its cardinality;
     ``scans`` how many ``CTE_SCAN`` nodes read it. ``cpu_ms`` is the subtree
     time (the 1.5 node ``cpu_time`` includes the chain of later CTEs and is
-    not used)."""
+    not used). ``rows`` is None when no ``CTE_SCAN`` reads the CTE or its
+    scans disagree (``scan_rows`` holds what each scan reported).
+
+    Measured on 1.5.6 and 2.0.1 (recorded CMS50 plans): the ``CTE`` node itself
+    reports ``operator_cardinality`` 0 whatever it holds (it is the operator
+    that registers the result, not the one that produces it), and a body root
+    that is a delim join reports 0 too. The rows a CTE holds are therefore read
+    from the ``CTE_SCAN`` nodes that read it, never from the ``CTE`` node.
+    """
 
     name: str
     index: str
     cpu_ms: float | None
     rows: int | None
+    scan_rows: tuple[int, ...]
     subtree_ms: float
     subtree_size: int
     scans: int
@@ -496,26 +505,26 @@ def plan_ctes(doc: _t.Mapping[str, _t.Any]) -> list[PlanCte]:
     """Every ``CTE`` node of the plan in pre-order, with its subtree's own time."""
     shape = detect_shape(doc)
     nodes = _flatten(doc, shape)
-    scans: dict[str, int] = {}
+    scans: dict[str, list[int]] = {}
     for node in nodes:
-        if node.type.upper() == CTE_SCAN:
-            index = str(node.extra.get("CTE Index"))
-            scans[index] = scans.get(index, 0) + 1
+        if node.type.upper() == CTE_SCAN and node.cardinality is not None:
+            scans.setdefault(str(node.extra.get("CTE Index")), []).append(int(node.cardinality))
     out: list[PlanCte] = []
     for node in nodes:
         name = _cte_name(node)
         if name is None:
             continue
-        rows = node.cardinality if isinstance(node.cardinality, int) else None
+        read = scans.get(str(node.extra.get("Table Index")), [])
         out.append(
             PlanCte(
                 name=name,
                 index=str(node.extra.get("Table Index")),
                 cpu_ms=_subtree_ms(node),
-                rows=rows,
+                rows=read[0] if read and len(set(read)) == 1 else None,
+                scan_rows=tuple(read),
                 subtree_ms=_subtree_ms(node),
                 subtree_size=_subtree_size(node),
-                scans=scans.get(str(node.extra.get("Table Index")), 0),
+                scans=len(scans.get(str(node.extra.get("Table Index")), [])),
             )
         )
     return out

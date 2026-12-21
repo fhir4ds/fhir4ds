@@ -528,7 +528,9 @@ class DefinitionRow(_Record):
     ``attribution_status`` is one of :data:`ATTRIBUTION_STATUSES`; ``reason``
     says how it was decided. ``cpu_ms`` / ``cpu_share`` are the thread-summed
     cpu_time of the definition's CTE subtree and its share of the statement's
-    (never wall time, INV-4); ``rows`` the subtree's cardinality; ``bytes`` the
+    (never wall time, INV-4); ``rows`` what the ``CTE_SCAN`` nodes that read the
+    CTE reported (rows a consumer read; the ``CTE`` node itself reports 0 on
+    both engines); ``bytes`` the
     length of its CTE's text. An ``estimated`` row carries the SUM over its
     source retrieve CTEs (an upper bound of its input cost); an ``unavailable``
     row carries ``bytes`` and consumers only when its CTE is in the statement.
@@ -555,7 +557,9 @@ class CteRow(_Record):
     """One CTE of the statement's ``WITH`` list: ``sql[start:end]`` is its text,
     ``kind`` is ``definition``, ``retrieve`` or ``helper``; ``consumers`` the
     CTEs (or ``MAIN_QUERY``) whose text references it. ``plan_node`` is None
-    when no plan was taken. The figures are the plan CTE node's subtree."""
+    when no plan was taken. The figures are the plan CTE node's subtree;
+    ``rows`` the cardinality of the ``CTE_SCAN`` nodes that read it (the
+    ``CTE`` node itself reports 0 on DuckDB 1.5.6 and 2.0.1)."""
 
     name: str
     kind: str
