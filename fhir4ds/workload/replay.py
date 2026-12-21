@@ -326,8 +326,6 @@ class _Session:
 
         import fhir4ds
 
-        from ..cql.loader import FHIRDataLoader
-
         self.snapshot = Path(snapshot)
         self.source_table = source_table
         self.connection = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})

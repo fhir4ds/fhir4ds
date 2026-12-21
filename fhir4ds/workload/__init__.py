@@ -116,4 +116,6 @@ __all__ = [
     "run_baseline",
     "run_replay",
     "verify_identity",
+    "WorkloadIdentity",
+    "file_snapshot_identity",
 ]

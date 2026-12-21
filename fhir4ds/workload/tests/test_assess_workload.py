@@ -28,8 +28,8 @@ from fhir4ds.workload import (
     WorkloadContract,
     WorkloadInfo,
 )
-from fhir4ds.workload.assess import build_grouped_query
 from fhir4ds.workload.assess import assess_workload as _assess_workload
+from fhir4ds.workload.assess import build_grouped_query
 from fhir4ds.workload.contract import requirement_id
 
 from .test_extract_workload_contract import PREDICATE_VALUE_FORMS, _predicate_form_contract

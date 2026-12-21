@@ -240,8 +240,9 @@ def test_a_schema_one_baseline_without_an_envelope_is_refused_by_name(old):
 
 @pytest.mark.parametrize("identity", [None, "", "   "])
 def test_an_assessment_needs_a_snapshot_identity(identity):
-    from .test_assess_workload import connect, contract, requirement
     from fhir4ds.workload import RequirementKind
+
+    from .test_assess_workload import connect, contract, requirement
 
     with connect() as db:
         with pytest.raises(IdentityError, match="snapshot_identity is required"):
@@ -249,8 +250,9 @@ def test_an_assessment_needs_a_snapshot_identity(identity):
 
 
 def test_an_in_memory_snapshot_is_what_the_caller_names_it():
-    from .test_assess_workload import connect, contract, requirement
     from fhir4ds.workload import RequirementKind
+
+    from .test_assess_workload import connect, contract, requirement
 
     contract_ = contract(requirement(RequirementKind.RESOURCE))
     with connect() as db:

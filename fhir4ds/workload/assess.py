@@ -42,7 +42,6 @@ from .contract import (
     predicate_is_evaluable,
 )
 from .identity import (
-    IdentityError,
     SnapshotIdentity,
     WorkloadIdentity,
     normalize_snapshot_identity,

@@ -12,9 +12,9 @@ from pathlib import Path
 import duckdb
 import pytest
 
+import fhir4ds.workload.replay as replay
 from fhir4ds.workload.contract import WorkloadContract
 from fhir4ds.workload.extract import extract_workload
-import fhir4ds.workload.replay as replay
 from fhir4ds.workload.replay import (
     EDIT_OPS,
     REPLAY_STATES,
@@ -440,8 +440,6 @@ def test_a_patient_ref_layout_under_a_renamed_table_reads(tmp_path: Path):
 
 
 def test_a_baseline_that_returns_no_patient_row_is_a_failure_not_an_empty_baseline(db: Path, monkeypatch):
-    real = replay._Evaluator.evaluate
-
     def no_rows(self, patient_ids):  # population SQL that lost every subject row
         return {}
 

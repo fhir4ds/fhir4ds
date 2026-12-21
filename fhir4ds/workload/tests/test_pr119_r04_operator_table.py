@@ -20,8 +20,13 @@ from fhir4ds.workload import (
     TerminologyInfo,
     TerminologyKind,
 )
-from fhir4ds.workload.assess import AssessmentStatus, InputReason, _CQL_WHITESPACE as _WHITESPACE
-from fhir4ds.workload.contract import EVALUABLE_PREDICATE_OPERATORS, decimal_is_carried, predicate_is_evaluable
+from fhir4ds.workload.assess import _CQL_WHITESPACE as _WHITESPACE
+from fhir4ds.workload.assess import AssessmentStatus, InputReason
+from fhir4ds.workload.contract import (
+    EVALUABLE_PREDICATE_OPERATORS,
+    decimal_is_carried,
+    predicate_is_evaluable,
+)
 
 from .test_assess_workload import assess_workload, connect, contract, requirement
 
@@ -137,7 +142,7 @@ def raw_row(element: str, number_text: str):
     db = duckdb.connect()
     db.execute("CREATE TABLE resources(id VARCHAR, resourceType VARCHAR, resource JSON, patient_id VARCHAR)")
     db.execute("INSERT INTO resources VALUES ('o1', 'Observation', ?, 'p1')",
-               ['{"resourceType":"Observation","id":"o1","%s":%s}' % (element, number_text)])
+               ['{"resourceType":"Observation","id":"o1","' + element + '":' + number_text + '}'])
     db.execute("CREATE TABLE valueset_codes(valueset_url VARCHAR, system VARCHAR, code VARCHAR, display VARCHAR)")
     return db
 
