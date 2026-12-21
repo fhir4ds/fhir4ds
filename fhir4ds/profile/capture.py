@@ -1,0 +1,903 @@
+"""The capture session (plan 5.2): the ONLY module of the profiler that imports
+DuckDB and the translator.
+
+``capture_profile`` evaluates one CQL library on one connection the way the
+conformance harness does (``CQLToSQLTranslator`` +
+``prepare_population_metadata`` + ``translate_library_to_population_sql``),
+times each stage around exactly one call, runs the statement unchanged except
+for two prefixes, and returns a :class:`~fhir4ds.profile.schema.Profile`.
+
+The capture is passive (INV-2): the statement is executed as the translator
+wrote it; ``PREPARE _fhir4ds_profile AS `` goes in front of the plan stage and
+``EXPLAIN ANALYZE `` in front of the profile run. Two settings are changed and
+restored in ``finally`` blocks, and each change is recorded in the artifact:
+``enable_profiling='json'`` around the ``EXPLAIN ANALYZE``, and
+``temp_directory`` when the database is in memory and the setting is empty.
+
+Two engine profiles are two processes: a ``LOAD`` ed extension is permanent,
+so ``engine="fallback"`` (the documented version spoof, applied around
+``fhir4ds.register``) only takes effect on a connection that has not
+registered yet. The artifact reports what ``register`` returned, never what
+was asked for.
+
+A statement that fails does not raise: the failure is recorded
+(``Profile.error``), every stage from the failing one on is ``unavailable``
+with the reason, and no missing figure becomes 0 (INV-3). Bad ARGUMENTS do
+raise (``CaptureInputError``) before anything is executed.
+
+``repeats=0`` is a documented capture mode that stops after the plan stage
+(the known-bottleneck acceptance test of plan section 8): its execution
+stages, its operator section, the engine's rows-scanned and query-memory
+figures all carry ``unavailable`` with that reason.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import shutil
+import statistics
+import tempfile
+import time
+import typing as _t
+from datetime import date, datetime, timezone
+from datetime import time as _time
+from decimal import Decimal
+from pathlib import Path
+from uuid import UUID
+
+import duckdb
+
+from fhir4ds.sources.base import quote_identifier, quote_sql_literal
+from fhir4ds.workload.identity import LibraryLoader, WorkloadIdentity
+from fhir4ds.workload.replay import parse_libraries
+
+from . import _sqlscan
+from . import backends as _backends
+from . import operators as _operators
+from .schema import (
+    LIMITATIONS,
+    MEASURED,
+    PROFILE_SCHEMA_VERSION,
+    PROFILE_VERSION,
+    PROVISIONAL,
+    TIMING_NOTE,
+    BundleInfo,
+    EngineFacts,
+    ExecuteStage,
+    FailureInfo,
+    FunctionBackend,
+    Identity,
+    Inputs,
+    Memory,
+    MemorySnapshot,
+    MemoryTag,
+    Metric,
+    NativeFlags,
+    OperatorSection,
+    PatientScopedSize,
+    Profile,
+    QueryMemory,
+    Results,
+    RunInfo,
+    SettingChange,
+    Settings,
+    SqlIdentity,
+    Stages,
+    TableSize,
+    Tool,
+    measured,
+    unavailable,
+)
+
+__all__ = [
+    "PLAN_PREFIX",
+    "PROFILE_PREFIX",
+    "PLAN_NAME",
+    "ENGINE_AS_IS",
+    "ENGINE_FALLBACK",
+    "ENGINE_MODES",
+    "MODE_NATIVE",
+    "MODE_FALLBACK",
+    "PROFILING_SETTING",
+    "TEMP_DIRECTORY_SETTING",
+    "RECORDED_SETTINGS",
+    "NOISE_BAND_MS",
+    "NOISE_BAND_STATUS",
+    "NOISE_BAND_SOURCE",
+    "CaptureInputError",
+    "capture_profile",
+    "python_preferred_functions",
+]
+
+import fhir4ds  # noqa: E402  (the one engine import of the package)
+from fhir4ds import native_slots  # noqa: E402
+from fhir4ds.cql import CQLToSQLTranslator, parse_cql  # noqa: E402
+from fhir4ds.dqm.tests.conformance.content_digest import measure_content  # noqa: E402
+
+#: Prefixes of the two prefixed executions (INV-2); the capture executes nothing else.
+PLAN_PREFIX = "PREPARE _fhir4ds_profile AS "
+PROFILE_PREFIX = "EXPLAIN ANALYZE "
+PLAN_NAME = "_fhir4ds_profile"
+EXECUTION_PREFIXES = {"plan": PLAN_PREFIX, "profile": PROFILE_PREFIX}
+
+ENGINE_AS_IS = "as-is"
+ENGINE_FALLBACK = "fallback"
+ENGINE_MODES = (ENGINE_AS_IS, ENGINE_FALLBACK)
+MODE_NATIVE = "native"
+MODE_FALLBACK = "fallback"
+
+PROFILING_SETTING = "enable_profiling"
+TEMP_DIRECTORY_SETTING = "temp_directory"
+RECORDED_SETTINGS = (
+    "threads",
+    "memory_limit",
+    TEMP_DIRECTORY_SETTING,
+    "scalar_subquery_error_on_multiple_rows",
+)
+
+#: Stage noise band (plan 5.4), set from the M0 repeated captures. Rule: the larger
+#: of 20 ms and the largest spread (max - min over five captures) of any stage
+#: median on the light measures CMS50 and CMS125. See ``NOISE_BAND_SOURCE``.
+NOISE_BAND_MS = 20.0
+NOISE_BAND_STATUS = PROVISIONAL
+NOISE_BAND_SOURCE = (
+    "PROVISIONAL floor from plan 5.4 of FEATURE_WORKLOAD_PROFILER v2; the repeated captures "
+    "of M0 have not been recorded yet"
+)
+
+BUNDLE_EXTENSIONS = ("cql", "fhirpath")
+_STAGE_SOURCE = "time.perf_counter around one call"
+_SETTINGS_SOURCE = "duckdb_settings() on the profiled connection"
+_PROFILE_SOURCE = "EXPLAIN ANALYZE JSON"
+_ELIGIBLE_REASON = (
+    "not counted in this version: rows that pass a retrieve's filters would restate the "
+    "translator's predicates; the operator rows scanned on a retrieve's CTE node is the "
+    "closest engine figure"
+)
+_NATIVE_NAMES_CACHE: dict[str, set[str]] = {}
+
+
+class CaptureInputError(ValueError):
+    """The capture was called with arguments it cannot profile."""
+
+
+# ---------------------------------------------------------------------------
+# small helpers
+# ---------------------------------------------------------------------------
+
+
+def _execute(
+    connection: duckdb.DuckDBPyConnection, sql: str, parameters: list | None = None
+) -> duckdb.DuckDBPyConnection:
+    """Every statement the capture sends goes through here (one place to audit)."""
+    if parameters is None:
+        return connection.execute(sql)
+    return connection.execute(sql, parameters)
+
+
+def _ms(start: float) -> float:
+    return round((time.perf_counter() - start) * 1000.0, 3)
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _error_text(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {str(exc).strip()[:300]}"
+
+
+def _cell_json(value: _t.Any) -> str:
+    """A result cell as JSON text (``null`` for SQL NULL)."""
+
+    def default(item: _t.Any) -> _t.Any:
+        if isinstance(item, (datetime, date, _time)):
+            return item.isoformat()
+        if isinstance(item, (Decimal, UUID)):
+            return str(item)
+        if isinstance(item, (bytes, bytearray)):
+            return bytes(item).hex()
+        return str(item)
+
+    return json.dumps(value, default=default, ensure_ascii=False)
+
+
+def _read_settings(connection: duckdb.DuckDBPyConnection, names: tuple[str, ...]) -> dict[str, str]:
+    """Current values as text; an unset setting is ``""``."""
+    rows = _execute(
+        connection,
+        "SELECT name, value FROM duckdb_settings() WHERE name IN ("
+        + ", ".join(quote_sql_literal(n) for n in names)
+        + ")",
+    ).fetchall()
+    return {str(name): "" if value is None else str(value) for name, value in rows}
+
+
+def _database_is_in_memory(connection: duckdb.DuckDBPyConnection) -> bool:
+    row = _execute(
+        connection,
+        "SELECT COALESCE(path, '') FROM duckdb_databases() WHERE database_name = current_database()",
+    ).fetchone()
+    return bool(row) and row[0] == ""
+
+
+def _process_hwm_bytes() -> Metric:
+    status = Path("/proc/self/status")
+    if not status.is_file():
+        return unavailable(
+            "VmHWM is read from /proc/self/status, which exists on Linux only", "/proc/self/status"
+        )
+    for line in status.read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            return measured(
+                int(line.split()[1]) * 1024, "/proc/self/status VmHWM (kB x 1024)", unit="bytes"
+            )
+    return unavailable("/proc/self/status carries no VmHWM line", "/proc/self/status")
+
+
+def _split_relation(name: str) -> list[str]:
+    """``schema.table`` (as written, dots inside a quoted name are not supported
+    by the scanner) -> the parts to quote one by one."""
+    return name.split(".")
+
+
+def python_preferred_functions() -> tuple[str, ...]:
+    """The names desktop registration prefers the Python engine for (sorted).
+    Read-only, from a private constant of ``fhir4ds/cql`` (the guard test turns
+    its removal into a visible failure)."""
+    module = __import__(_backends.PREFERRED_MODULE, fromlist=["__name__"])
+    names = getattr(module, _backends.PREFERRED_ATTRIBUTE, None)
+    if not isinstance(names, (set, frozenset)) or not all(isinstance(n, str) and n for n in names):
+        raise ImportError(
+            f"{_backends.PREFERRED_MODULE}.{_backends.PREFERRED_ATTRIBUTE} is missing or not a set "
+            "of names; the profiler reads it to classify a function as python_preferred"
+        )
+    return tuple(sorted(names))
+
+
+def _bundle_path(name: str, suffix: str) -> Path:
+    module = fhir4ds.cql.duckdb if name == "cql" else fhir4ds.fhirpath.duckdb
+    return Path(module.__file__).parent / "extensions" / (name + suffix)
+
+
+def _native_catalog(suffix: str | None) -> tuple[set[str], str | None]:
+    """Function names of a connection on which ONLY the two bundled extensions
+    are loaded, cached per process (a ``LOAD`` is permanent, so the set cannot
+    change). ``(set(), reason)`` when no bundles-only connection can be built."""
+    if suffix is None:
+        return set(), f"no bundled extension exists for DuckDB {duckdb.__version__}"
+    cached = _NATIVE_NAMES_CACHE.get(suffix)
+    if cached is not None:
+        return cached, None
+    from fhir4ds.cql.duckdb.tests.extension_staging import staged_extension_path
+
+    connection = duckdb.connect(config={"allow_unsigned_extensions": True})
+    try:
+        for name in BUNDLE_EXTENSIONS:
+            path = _bundle_path(name, suffix)
+            if not path.is_file():
+                return set(), f"the bundled {name} extension {path} is missing"
+            # Each bundle is staged ONCE per process (a LOAD of a fresh copy is a leak).
+            _execute(
+                connection,
+                "LOAD " + quote_sql_literal(str(staged_extension_path(path))),
+            )
+        names = {
+            str(row[0])
+            for row in _execute(
+                connection, "SELECT DISTINCT lower(function_name) FROM duckdb_functions()"
+            ).fetchall()
+        }
+    except (duckdb.Error, OSError) as exc:
+        return set(), f"the bundles-only connection could not load the bundles ({_error_text(exc)})"
+    finally:
+        connection.close()
+    _NATIVE_NAMES_CACHE[suffix] = names
+    return names, None
+
+
+# ---------------------------------------------------------------------------
+# the session
+# ---------------------------------------------------------------------------
+
+
+class _Capture:
+    def __init__(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        *,
+        identity: WorkloadIdentity,
+        cql_text: str,
+        library_loader: LibraryLoader | None,
+        populations: _t.Mapping[str, str],
+        parameters: _t.Mapping[str, _t.Any] | None,
+        patient_ids: list[str] | None,
+        repeats: int,
+        engine: str,
+    ) -> None:
+        self.connection = connection
+        self.identity = identity
+        self.cql_text = cql_text
+        self.library_loader = library_loader
+        self.populations = {str(label): str(name) for label, name in populations.items()}
+        self.parameters = dict(parameters) if parameters else None
+        self.patient_ids = patient_ids
+        self.repeats = repeats
+        self.engine = engine
+        self.started = time.perf_counter()
+        self.captured_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        self.settings_changed: list[SettingChange] = []
+        self.failure: FailureInfo | None = None
+        self.native: dict[str, bool] = {}
+        self.sql = ""
+        self.stage_ms: dict[str, float | None] = {}
+        self.samples: list[float] = []
+        self.first_run_ms: float | None = None
+        self.result_columns: list[str] = []
+        self.result_rows: list[tuple] = []
+        self.result_records: list[dict[str, _t.Any]] = []
+        self.doc: dict[str, _t.Any] | None = None
+
+    # -- failure bookkeeping -------------------------------------------------
+    def fail(self, stage: str, exc: Exception) -> None:
+        if self.failure is None:
+            self.failure = FailureInfo(stage, type(exc).__name__, str(exc).strip()[:1000])
+
+    def reason(self, stage: str) -> str:
+        if self.repeats == 0 and stage in ("execute", "profile"):
+            return f"repeats=0: the {stage} stage is not run in this mode"
+        failure = self.failure
+        if failure is None:
+            return f"not measured: the {stage} stage did not run"
+        return f"not measured: the statement failed at {failure.stage} ({_error_text_summary(failure)})"
+
+    def _timed(self, stage: str, call: _t.Callable[[], _t.Any]) -> float | None:
+        """Seconds -> ms around exactly one call; a failing call is recorded, not raised."""
+        start = time.perf_counter()
+        try:
+            call()
+        except Exception as exc:  # noqa: BLE001 - the failure IS the measurement (INV-3)
+            self.fail(stage, exc)
+            return None
+        return _ms(start)
+
+    # -- stages --------------------------------------------------------------
+    def run(self) -> Profile:
+        self._register()
+        self.in_memory = _database_is_in_memory(self.connection)
+        self.temp_dir: str | None = None
+        before = _read_settings(self.connection, RECORDED_SETTINGS + (PROFILING_SETTING,))
+        if self.in_memory and before.get(TEMP_DIRECTORY_SETTING, "") == "":
+            self.temp_dir = tempfile.mkdtemp(prefix="fhir4ds-profile-")
+            _execute(
+                self.connection, f"SET {TEMP_DIRECTORY_SETTING} = {quote_sql_literal(self.temp_dir)}"
+            )
+        self.settings_during = _read_settings(self.connection, RECORDED_SETTINGS)
+        try:
+            self._parse()
+            self._translate()
+            self._plan()
+            self._execute_repeats()
+            self._profile()
+            inputs = self._inputs()
+            memory = self._memory()
+            backends = self._function_backends()
+        finally:
+            if self.temp_dir is not None:
+                restored = "RESET"
+                try:
+                    _execute(self.connection, f"RESET {TEMP_DIRECTORY_SETTING}")
+                    restored = _read_settings(self.connection, (TEMP_DIRECTORY_SETTING,)).get(
+                        TEMP_DIRECTORY_SETTING, ""
+                    )
+                except duckdb.Error as exc:  # noqa: BLE001 - reported in the artifact
+                    restored = f"RESET failed: {_error_text(exc)}"
+                self.settings_changed.insert(
+                    0, SettingChange(TEMP_DIRECTORY_SETTING, self.temp_dir, restored)
+                )
+                shutil.rmtree(self.temp_dir, ignore_errors=True)
+        return self._build(inputs, memory, backends)
+
+    def _register(self) -> None:
+        if self.engine == ENGINE_FALLBACK:
+            saved = duckdb.__version__
+            duckdb.__version__ = native_slots.FORCED_PYTHON_FALLBACK_VERSION
+            try:
+                self.native = dict(fhir4ds.register(self.connection))
+            finally:
+                duckdb.__version__ = saved
+        else:
+            self.native = dict(fhir4ds.register(self.connection))
+        self.extension_rows = [
+            str(row[0])
+            for row in _execute(
+                self.connection, "SELECT extension_name FROM duckdb_extensions() WHERE loaded ORDER BY 1"
+            ).fetchall()
+        ]
+
+    def _parse(self) -> None:
+        if self.failure is not None:
+            return
+
+        def call() -> None:
+            self.library = parse_cql(self.cql_text)
+
+        self.stage_ms["parse"] = self._timed("parse", call)
+
+    def _translate(self) -> None:
+        if self.failure is not None:
+            return
+        translator = CQLToSQLTranslator(
+            connection=self.connection,
+            library_loader=parse_libraries(self.library_loader),
+            audit_mode=False,
+            strict_profiles=True,
+        )
+        self.translator = translator
+
+        def prepare() -> None:
+            translator.prepare_population_metadata(self.library)
+
+        self.stage_ms["prepare"] = self._timed("prepare", prepare)
+        if self.failure is not None:
+            return
+
+        def generate() -> None:
+            self.sql = translator.translate_library_to_population_sql(
+                library=self.library,
+                output_columns=dict(self.populations),
+                parameters=self.parameters,
+                patient_ids=self.patient_ids,
+            )
+
+        self.stage_ms["generate"] = self._timed("generate", generate)
+
+    def _plan(self) -> None:
+        if self.failure is not None:
+            return
+
+        def call() -> None:
+            _execute(self.connection, PLAN_PREFIX + self.sql)
+
+        self.stage_ms["plan"] = self._timed("plan", call)
+        if self.stage_ms["plan"] is not None:
+            _execute(self.connection, f"DEALLOCATE {PLAN_NAME}")
+
+    def _execute_repeats(self) -> None:
+        if self.failure is not None:
+            return
+        if self.repeats == 0:
+            return
+
+        def warm_up() -> None:
+            _execute(self.connection, self.sql).fetchall()
+
+        self.first_run_ms = self._timed("execute", warm_up)
+        for _ in range(self.repeats):
+            if self.failure is not None:
+                break
+            start = time.perf_counter()
+            try:
+                cursor = _execute(self.connection, self.sql)
+                rows = cursor.fetchall()
+            except Exception as exc:  # noqa: BLE001 - recorded, see _timed
+                self.fail("execute", exc)
+                break
+            self.samples.append(_ms(start))
+            if not self.samples or len(self.samples) == 1:
+                self.result_rows = rows
+                self.result_columns = [column[0] for column in cursor.description]
+        if self.result_columns:
+            self.result_records = [dict(zip(self.result_columns, row, strict=True)) for row in self.result_rows]
+
+    def _profile(self) -> None:
+        if self.failure is not None or self.repeats == 0:
+            return
+        prior = _read_settings(self.connection, (PROFILING_SETTING,)).get(PROFILING_SETTING, "")
+        try:
+            _execute(self.connection, f"SET {PROFILING_SETTING} = {quote_sql_literal('json')}")
+        except duckdb.Error as exc:  # noqa: BLE001 - recorded
+            self.fail("profile", exc)
+            return
+        try:
+
+            def call() -> None:
+                self._profile_rows = _execute(self.connection, PROFILE_PREFIX + self.sql).fetchall()
+
+            self.stage_ms["profile"] = self._timed("profile", call)
+        finally:
+            restored: str
+            try:
+                if prior == "":
+                    _execute(self.connection, f"RESET {PROFILING_SETTING}")
+                else:
+                    _execute(self.connection, f"SET {PROFILING_SETTING} = {quote_sql_literal(prior)}")
+                restored = _read_settings(self.connection, (PROFILING_SETTING,)).get(
+                    PROFILING_SETTING, ""
+                )
+            except duckdb.Error as exc:  # noqa: BLE001 - reported in the artifact
+                restored = f"restore failed: {_error_text(exc)}"
+            self.settings_changed.append(SettingChange(PROFILING_SETTING, "json", restored))
+        if self.failure is not None:
+            return
+        try:
+            doc = json.loads(self._profile_rows[0][1])
+        except (IndexError, TypeError, ValueError) as exc:
+            raise _operators.UnsupportedProfileError(
+                "EXPLAIN ANALYZE returned no JSON document in column 2 (got "
+                f"{len(self._profile_rows)} row(s)); keys found: none"
+            ) from exc
+        self.doc = doc
+
+    # -- measurements --------------------------------------------------------
+    def _quote_relation(self, name: str) -> str:
+        return ".".join(quote_identifier(part) for part in _split_relation(name))
+
+    def _inputs(self) -> Inputs:
+        tables: list[TableSize] = []
+        scoped: list[PatientScopedSize] = []
+        base = _sqlscan.base_tables(self.sql) if self.sql else []
+        columns = _execute(
+            self.connection,
+            "SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = "
+            "current_database()",
+        ).fetchall()
+        have = {(str(table).lower(), str(column).lower()) for table, column in columns}
+        patient_columns = ("patient_ref", "resourceType")
+        for name in sorted(base, key=str.lower):
+            quoted = self._quote_relation(name)
+            table = name.split(".")[-1].lower()
+            try:
+                rows = _execute(self.connection, f"SELECT count(*) FROM {quoted}").fetchone()[0]
+                tables.append(TableSize(name, measured(int(rows), f"SELECT count(*) FROM {quoted}")))
+            except duckdb.Error as exc:  # noqa: BLE001 - recorded per table
+                tables.append(
+                    TableSize(name, unavailable(f"count failed: {_error_text(exc)}", f"count(*) of {quoted}"))
+                )
+            if not self.patient_ids or not all(
+                (table, column.lower()) in have for column in patient_columns
+            ):
+                continue
+            patient_col, type_col = (quote_identifier(column) for column in patient_columns)
+            placeholders = ", ".join("?" for _ in self.patient_ids)
+            statement = (
+                f"SELECT {type_col}, count(*), count(DISTINCT {patient_col}) FROM {quoted} "
+                f"WHERE {patient_col} IN ({placeholders}) GROUP BY 1 ORDER BY 1"
+            )
+            try:
+                grouped = _execute(self.connection, statement, list(self.patient_ids)).fetchall()
+            except duckdb.Error as exc:  # noqa: BLE001 - recorded
+                scoped.append(
+                    PatientScopedSize(
+                        name,
+                        "",
+                        unavailable(f"count failed: {_error_text(exc)}", "patient-scoped count(*)"),
+                        unavailable(f"count failed: {_error_text(exc)}", "patient-scoped count(DISTINCT)"),
+                    )
+                )
+                continue
+            for resource_type, rows, patients in grouped:
+                scoped.append(
+                    PatientScopedSize(
+                        name,
+                        str(resource_type),
+                        measured(int(rows), "count(*) of the statement's patients' rows"),
+                        measured(int(patients), "count(DISTINCT patient key) over the statement's patients"),
+                    )
+                )
+        if self.doc is None:
+            rows_scanned = unavailable(self.reason("profile"), _PROFILE_SOURCE, unit="rows")
+        else:
+            total = _operators.read_query_totals(self.doc).rows_scanned
+            rows_scanned = (
+                measured(total, _PROFILE_SOURCE + " cumulative_rows_scanned", unit="rows")
+                if total is not None
+                else unavailable("the profile JSON carries no rows-scanned figure", _PROFILE_SOURCE, unit="rows")
+            )
+        return Inputs(tables, scoped, rows_scanned, unavailable(_ELIGIBLE_REASON, "none in this version"))
+
+    def _memory(self) -> Memory:
+        totals = _operators.read_query_totals(self.doc) if self.doc is not None else None
+        reason = self.reason("profile") if totals is None else ""
+        query = QueryMemory(
+            peak_buffer_bytes=_memory_metric(totals.peak_buffer_bytes if totals else None, "system_peak_buffer_memory", reason),
+            peak_temp_dir_bytes=_memory_metric(totals.peak_temp_dir_bytes if totals else None, "system_peak_temp_dir_size", reason),
+            total_allocated_bytes=_memory_metric(totals.total_allocated_bytes if totals else None, "total_memory_allocated", reason),
+            source=_PROFILE_SOURCE,
+        )
+        tags = [
+            MemoryTag(
+                str(tag),
+                measured(int(usage), f"duckdb_memory() tag {tag} memory_usage_bytes, read after the run", unit="bytes"),
+                measured(int(scratch), f"duckdb_memory() tag {tag} temporary_storage_bytes, read after the run", unit="bytes"),
+            )
+            for tag, usage, scratch in _execute(
+                self.connection,
+                "SELECT tag, memory_usage_bytes, temporary_storage_bytes FROM duckdb_memory() ORDER BY tag",
+            ).fetchall()
+        ]
+        return Memory(query, MemorySnapshot(tags, measured(len(tags), "duckdb_memory() read after the run", unit="tags")), _process_hwm_bytes(), "process")
+
+    def _function_backends(self) -> list[FunctionBackend]:
+        catalog: dict[str, str] = {}
+        for name, function_type in _execute(
+            self.connection,
+            "SELECT lower(function_name), function_type FROM duckdb_functions() ORDER BY 2, 1",
+        ).fetchall():
+            key = str(name)
+            catalog[key] = "|".join(sorted({*catalog.get(key, "").split("|"), str(function_type)} - {""}))
+        native_names, why = _native_catalog(native_slots.suffix_for(duckdb.__version__ or ""))
+        return _backends.classify(
+            self.sql,
+            catalog=catalog,
+            native_names=native_names,
+            preferred=python_preferred_functions(),
+            native_unavailable_reason=why,
+        )
+
+    # -- the artifact --------------------------------------------------------
+    def _engine(self) -> EngineFacts:
+        suffix = native_slots.suffix_for(duckdb.__version__ or "")
+        bundles: dict[str, BundleInfo] = {}
+        for name in BUNDLE_EXTENSIONS:
+            if suffix is None:
+                slot = unavailable(
+                    f"no bundled {name} extension exists for DuckDB {duckdb.__version__}", "fhir4ds/native_slots.py"
+                )
+                sha: Metric = unavailable("no bundled file to hash", "sha256 of the bundled file")
+            else:
+                path = _bundle_path(name, suffix)
+                if not path.is_file():
+                    slot = unavailable(f"the bundle {path} is missing", "fhir4ds/native_slots.py")
+                    sha = unavailable("the bundled file is missing", "sha256 of the bundled file")
+                else:
+                    slot = measured(name + suffix, "fhir4ds/native_slots.py SUPPORTED_SLOTS")
+                    sha = measured(_sha256_file(path), f"sha256 of {path}")
+            bundles[name] = BundleInfo(slot, sha)
+        native = NativeFlags(bool(self.native.get("fhirpath_cpp")), bool(self.native.get("cql_cpp")))
+        mode = MODE_NATIVE if native.fhirpath_cpp and native.cql_cpp else MODE_FALLBACK
+        return EngineFacts(
+            duckdb_version=duckdb.__version__,
+            platform=platform.platform(),
+            mode=mode,
+            native=native,
+            extensions_loaded=self.extension_rows,
+            bundles=bundles,
+            python_preferred_functions=list(python_preferred_functions()),
+        )
+
+    def _stage_metric(self, stage: str, label: str | None = None) -> Metric:
+        value = self.stage_ms.get(stage)
+        if value is None:
+            return unavailable(self.reason(stage if stage != "prepare" else "translate"), _STAGE_SOURCE, unit="ms")
+        return Metric(value, MEASURED, _STAGE_SOURCE, unit="ms")
+
+    def _build(self, inputs: Inputs, memory: Memory, backends: list[FunctionBackend]) -> Profile:
+        src = _STAGE_SOURCE
+
+        def stage(stage: str) -> Metric:
+            return self._stage_metric(stage)
+
+        prepare, generate, plan = stage("prepare"), stage("generate"), stage("plan")
+        if prepare.status == MEASURED and generate.status == MEASURED:
+            translate = measured(
+                float(prepare.value) + float(generate.value), "prepare_metadata_ms + generate_sql_ms", unit="ms"
+            )
+        else:
+            translate = unavailable(self.reason("translate"), "prepare_metadata_ms + generate_sql_ms", unit="ms")
+        samples = [Metric(sample, MEASURED, src, unit="ms") for sample in self.samples]
+        execute = ExecuteStage(
+            samples=samples,
+            median=_of_samples(statistics.median, "statistics.median of the samples", samples, self.reason("execute")),
+            min=_of_samples(min, "min of the samples", samples, self.reason("execute")),
+            max=_of_samples(max, "max of the samples", samples, self.reason("execute")),
+            first_run_ms=(
+                measured(self.first_run_ms, "the untimed warm-up (timed)", unit="ms")
+                if self.first_run_ms is not None
+                else unavailable(self.reason("execute"), "the untimed warm-up (timed)", unit="ms")
+            ),
+        )
+        profile_run = stage("profile")
+        totals = _operators.read_query_totals(self.doc) if self.doc is not None else None
+        if totals is not None and totals.latency_s is not None:
+            latency = measured(totals.latency_s * 1000.0, _PROFILE_SOURCE + " latency", unit="ms")
+        else:
+            latency = unavailable(self.reason("profile"), _PROFILE_SOURCE + " latency", unit="ms")
+        operators = (
+            _operators.analyze(self.doc)
+            if totals is not None
+            else OperatorSection(
+                shape=None,
+                families=[],
+                top=[],
+                repeated_filters=[],
+                fanout=[],
+                node_count=unavailable(self.reason("profile"), _PROFILE_SOURCE, unit="nodes"),
+                timing_note=TIMING_NOTE,
+            )
+        )
+        stages = Stages(
+            parse_ms=stage("parse"),
+            prepare_metadata_ms=prepare,
+            generate_sql_ms=generate,
+            translate_ms=translate,
+            plan_ms=plan,
+            execute_ms=execute,
+            profile_run_ms=profile_run,
+            latency_ms=latency,
+            noise_band_ms=Metric(NOISE_BAND_MS, NOISE_BAND_STATUS, NOISE_BAND_SOURCE, unit="ms"),
+        )
+        if self.sql:
+            sql_identity = SqlIdentity(
+                raw_sha256=measured(_sha256_text(self.sql), "sha256 of the statement as executed"),
+                normalized_sha256=measured(_sha256_text(" ".join(self.sql.split())), "sha256 of the statement, whitespace runs collapsed"),
+                bytes=measured(len(self.sql.encode("utf-8")), "len of the statement (UTF-8)"),
+                cte_count=measured(len(_sqlscan.cte_names(self.sql)), "the statement's top-level WITH list"),
+            )
+        else:
+            why = self.reason("generate")
+            sql_identity = SqlIdentity(
+                raw_sha256=unavailable(why, "sha256 of the statement as executed"),
+                normalized_sha256=unavailable(why, "sha256 of the statement, whitespace runs collapsed"),
+                bytes=unavailable(why, "len of the statement (UTF-8)"),
+                cte_count=unavailable(why, "the statement's top-level WITH list"),
+            )
+        settings = Settings(
+            **{
+                name: self._setting_metric(name)
+                for name in RECORDED_SETTINGS
+            },
+            settings_changed_by_capture=list(self.settings_changed),
+        )
+        if self.result_columns:
+            results = Results(
+                columns=self.result_columns,
+                rows=[[_cell_json(cell) for cell in row] for row in self.result_rows],
+                content=measure_content(self.result_records),
+                status=measured(len(self.result_rows), "the first timed execution (fetchall)", unit="rows"),
+            )
+        else:
+            results = Results(
+                columns=[],
+                rows=[],
+                content=None,
+                status=unavailable(self.reason("execute"), "the first timed execution (fetchall)", unit="rows"),
+            )
+        return Profile(
+            schema_version=PROFILE_SCHEMA_VERSION,
+            captured_at=self.captured_at,
+            capture_duration_ms=measured(
+                _ms(self.started), "time.perf_counter around capture_profile", unit="ms"
+            ),
+            tool=Tool(fhir4ds.__version__, PROFILE_VERSION),
+            identity=Identity(
+                workload=self.identity.to_dict(),
+                engine=self._engine(),
+                settings=settings,
+                sql=sql_identity,
+                run=RunInfo(
+                    repeats=self.repeats,
+                    warmup=1 if self.repeats else 0,
+                    patient_count=(
+                        measured(len(self.patient_ids), "len(patient_ids)", unit="patients")
+                        if self.patient_ids
+                        else unavailable("no patient_ids were given", "len(patient_ids)", unit="patients")
+                    ),
+                    parameters=self.parameters,
+                    populations=dict(sorted(self.populations.items())),
+                    requested_engine=self.engine,
+                    execution_prefixes=dict(EXECUTION_PREFIXES),
+                ),
+            ),
+            stages=stages,
+            inputs=inputs,
+            memory=memory,
+            operators=operators,
+            function_backends=backends,
+            definitions=[],
+            ctes=[],
+            mapping_status=unavailable(
+                "the definition-to-CTE mapping is not built in this version of the profiler",
+                "none in this version",
+            ),
+            sql=self.sql or None,
+            results=results,
+            limitations=list(LIMITATIONS),
+            error=self.failure,
+        )
+
+    def _setting_metric(self, name: str) -> Metric:
+        value = self.settings_during.get(name)
+        if value is None:
+            return unavailable(f"the engine reports no setting {name!r}", _SETTINGS_SOURCE)
+        return measured(value, _SETTINGS_SOURCE)
+
+
+def _error_text_summary(failure: FailureInfo) -> str:
+    return f"{failure.exception_type}: {failure.message[:300]}"
+
+
+def _of_samples(
+    function: _t.Callable[[list[float]], float], source: str, samples: list[Metric], reason: str
+) -> Metric:
+    values = [float(sample.value) for sample in samples]
+    if not values:
+        return unavailable(reason, source, unit="ms")
+    return measured(function(values), source, unit="ms")
+
+
+def _memory_metric(value: int | None, key: str, reason: str) -> Metric:
+    if value is None:
+        return unavailable(reason or f"the profile JSON carries no {key}", _PROFILE_SOURCE + " " + key, unit="bytes")
+    return measured(value, _PROFILE_SOURCE + " " + key, unit="bytes")
+
+
+def capture_profile(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    identity: WorkloadIdentity,
+    cql_text: str,
+    library_loader: LibraryLoader | None = None,
+    populations: _t.Mapping[str, str],
+    parameters: _t.Mapping[str, _t.Any] | None = None,
+    patient_ids: _t.Sequence[str] | None = None,
+    repeats: int = 5,
+    engine: str = ENGINE_AS_IS,
+) -> Profile:
+    """Capture one profile of ``cql_text`` evaluated on ``connection`` (plan 5.2).
+
+    ``identity`` is embedded unchanged (``WorkloadIdentity.to_dict()``); there
+    is no default for it (``fhir4ds.workload.identity``). ``library_loader``
+    is the workload package's TEXT loader (``(alias, version) -> CQL text or
+    None``); includes are parsed inside translation and counted there.
+    ``populations`` maps output column labels to definition names. The result
+    rows of the first timed execution are kept for the harness's content digest.
+
+    ``repeats=0`` stops after the plan stage (documented mode, module docstring).
+    ``engine="fallback"`` must meet a connection that has not registered yet.
+    """
+    if not isinstance(identity, WorkloadIdentity):
+        raise CaptureInputError("identity must be a WorkloadIdentity (fhir4ds.workload.identity)")
+    if not isinstance(cql_text, str) or not cql_text.strip():
+        raise CaptureInputError("cql_text must be a non-empty CQL library text")
+    if library_loader is not None and not callable(library_loader):
+        raise CaptureInputError("library_loader must be callable (alias, version) -> CQL text or None")
+    if not isinstance(populations, _t.Mapping) or not populations:
+        raise CaptureInputError("populations must be a non-empty mapping of column label -> definition name")
+    bad = sorted(
+        repr(label)
+        for label, name in populations.items()
+        if not isinstance(label, str) or not label or not isinstance(name, str) or not name
+    )
+    if bad:
+        raise CaptureInputError(f"every population needs a label and a definition name (got {bad})")
+    if parameters is not None and not isinstance(parameters, _t.Mapping):
+        raise CaptureInputError("parameters must be a mapping or None")
+    ids = list(patient_ids) if patient_ids else []
+    if not all(isinstance(item, str) and item for item in ids):
+        raise CaptureInputError("patient_ids must be strings")
+    if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 0:
+        raise CaptureInputError("repeats must be an integer >= 0 (0 plans the statement and stops)")
+    if engine not in ENGINE_MODES:
+        raise CaptureInputError(f"engine must be one of {ENGINE_MODES}; got {engine!r}")
+    return _Capture(
+        connection,
+        identity=identity,
+        cql_text=cql_text,
+        library_loader=library_loader,
+        populations=populations,
+        parameters=parameters,
+        patient_ids=ids,
+        repeats=repeats,
+        engine=engine,
+    ).run()

@@ -1,0 +1,609 @@
+"""The profile artifact of the workload profiler (schema 1).
+
+A profile is a passive, versioned record of ONE evaluation of a CQL library on
+one connection (plan FEATURE_WORKLOAD_PROFILER v2, section 5.3). Every number
+that could be absent is a :class:`Metric`, which carries its ``status`` and its
+``source``; a measurement that was not taken is ``unavailable`` with a reason
+and ``None`` as its value, never 0 (INV-3). The constructor refuses the two
+wrong combinations (an unavailable metric with a value, a measured one without).
+
+``Profile.from_dict`` refuses a profile of another major schema version, naming
+the version it found. This module imports no DuckDB and no translator (INV-7).
+"""
+
+from __future__ import annotations
+
+import typing as _t
+from dataclasses import dataclass, fields, is_dataclass
+from datetime import date, datetime
+from datetime import time as _time
+from decimal import Decimal
+from types import UnionType
+from typing import get_args, get_origin, get_type_hints
+
+__all__ = [
+    "PROFILE_SCHEMA_VERSION",
+    "PROFILE_VERSION",
+    "MEASURED",
+    "UNAVAILABLE",
+    "PROVISIONAL",
+    "ProfileSchemaError",
+    "Metric",
+    "Profile",
+    "Identity",
+    "EngineFacts",
+    "NativeFlags",
+    "BundleInfo",
+    "Settings",
+    "SettingChange",
+    "SqlIdentity",
+    "RunInfo",
+    "Stages",
+    "ExecuteStage",
+    "Inputs",
+    "TableSize",
+    "PatientScopedSize",
+    "Memory",
+    "QueryMemory",
+    "MemoryTag",
+    "MemorySnapshot",
+    "OperatorSection",
+    "OperatorRow",
+    "FamilyRow",
+    "RepeatedFilter",
+    "FanoutRow",
+    "FunctionBackend",
+    "DefinitionRow",
+    "CteRow",
+    "Results",
+    "FailureInfo",
+    "Tool",
+    "TIMING_NOTE",
+    "LIMITATIONS",
+]
+
+#: Major version of the artifact layout. ``Profile.from_dict`` refuses any other major.
+PROFILE_SCHEMA_VERSION = "1"
+
+#: Version of the profiler that wrote the artifact (``tool.profile_version``).
+PROFILE_VERSION = "1.0.0"
+
+#: Metric statuses. ``provisional``: a value set before it was measured (the noise band).
+MEASURED = "measured"
+UNAVAILABLE = "unavailable"
+PROVISIONAL = "provisional"
+STATUSES = (MEASURED, UNAVAILABLE, PROVISIONAL)
+
+Number = int | float
+MetricValue = int | float | str | bool | None
+
+#: Stored in every artifact and printed with every operator table (plan 5.4).
+TIMING_NOTE = (
+    "cpu_time and operator timing are summed across worker threads; only shares are comparable"
+)
+
+#: What no profile of this version can say (plan 5.3 / 5.4).
+LIMITATIONS = (
+    "Per-operator peak memory is not reported by EXPLAIN ANALYZE.",
+    "Memory allocated by Python UDFs is not measured; the engine's figures cover DuckDB only.",
+    "Rows that pass a retrieve's filters (eligible input) are not counted; the operator rows "
+    "scanned on a retrieve's CTE node is the closest engine figure.",
+    "The process high-water mark covers the whole process, not this query.",
+    "Optimizer-phase timings have no key in the profile JSON.",
+    "The DuckDB 1.5 profile JSON has no optimizer-phase timing; the 2.0 JSON's planner and optimizer totals are not recorded in this version.",
+    "A node's inclusive cpu_time is reported by the DuckDB 1.5 JSON only; 2.0 reports own time.",
+    "Per-definition wall time is not shown: operator figures are shares of thread-summed time.",
+    "Per-definition attribution (definition -> CTE -> share) is not built in this version.",
+    "With engine='fallback' every function runs in Python, whatever its backend classification says.",
+)
+
+
+class ProfileSchemaError(ValueError):
+    """A profile document is not a schema-1 profile."""
+
+
+@dataclass(frozen=True)
+class Metric:
+    """One number with its provenance.
+
+    ``status`` is ``measured`` (taken from ``source`` on this capture),
+    ``provisional`` (a value set before it was measured; ``source`` says where
+    it comes from) or ``unavailable`` (``value`` is None and ``reason`` says
+    why). ``unit`` names the unit when the field name does not (``ms``, ``bytes``).
+    """
+
+    value: MetricValue
+    status: str
+    source: str
+    reason: str | None = None
+    unit: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in STATUSES:
+            raise ProfileSchemaError(f"metric status {self.status!r} is not one of {STATUSES}")
+        if not self.source:
+            raise ProfileSchemaError("a metric names its source")
+        if self.status == UNAVAILABLE:
+            if self.value is not None:
+                raise ProfileSchemaError(
+                    f"an unavailable metric carries no value (got {self.value!r}); a missing "
+                    "measurement is never 0"
+                )
+            if not self.reason:
+                raise ProfileSchemaError("an unavailable metric names the reason")
+        elif self.value is None:
+            raise ProfileSchemaError(f"a {self.status} metric has a value (source {self.source!r})")
+        if self.value is not None and not isinstance(self.value, (int, float, str, bool)):
+            raise ProfileSchemaError(f"metric value {self.value!r} is not a number, text or flag")
+
+
+    def to_dict(self) -> dict[str, _t.Any]:
+        return {"value": self.value, "status": self.status, "source": self.source, "reason": self.reason, "unit": self.unit}
+
+    @classmethod
+    def from_dict(cls, data: _t.Any, where: str = "metric") -> Metric:
+        if not isinstance(data, dict):
+            raise ProfileSchemaError(f"{where}: expected a metric object, got {type(data).__name__}")
+        allowed = ("value", "status", "source", "reason", "unit")
+        unknown = sorted(set(data) - set(allowed))
+        if unknown:
+            raise ProfileSchemaError(f"{where}: unknown metric field(s) {unknown}")
+        missing = [name for name in ("value", "status", "source") if name not in data]
+        if missing:
+            raise ProfileSchemaError(f"{where}: metric field(s) {missing} missing")
+        return cls(
+            value=data["value"],
+            status=data["status"],
+            source=data["source"],
+            reason=data.get("reason"),
+            unit=data.get("unit"),
+        )
+
+
+def unavailable(reason: str, source: str, *, unit: str | None = None) -> Metric:
+    return Metric(None, UNAVAILABLE, source, reason, unit)
+
+
+def measured(value: Number | str | bool, source: str, *, unit: str | None = None) -> Metric:
+    return Metric(value, MEASURED, source, None, unit)
+
+
+class _Record:
+    """Base of the frozen dataclasses of the artifact: ``to_dict`` / ``from_dict``."""
+
+    __slots__ = ()
+
+    def to_dict(self) -> dict[str, _t.Any]:
+        return {f.name: _to_plain(getattr(self, f.name)) for f in fields(self)}
+
+    @classmethod
+    def from_dict(cls, data: _t.Any, where: str | None = None) -> _t.Self:
+        if where is None:
+            where = cls.__name__
+        if not isinstance(data, dict):
+            raise ProfileSchemaError(f"{where}: expected an object, got {type(data).__name__}")
+        hints = _hints(cls)
+        names = [f.name for f in fields(cls)]
+        unknown = sorted(set(data) - set(names))
+        if unknown:
+            raise ProfileSchemaError(f"{where}: unknown field(s) {unknown}")
+        missing = [n for n in names if n not in data]
+        if missing:
+            raise ProfileSchemaError(f"{where}: missing field(s) {missing}")
+        return cls(**{n: _from_plain(hints[n], data[n], f"{where}.{n}") for n in names})
+
+
+def _to_plain(value: _t.Any) -> _t.Any:
+    if isinstance(value, (Metric, _Record)):
+        return value.to_dict()
+    if isinstance(value, dict):
+        return {str(k): _to_plain(v) for k, v in value.items()}
+    if isinstance(value, (datetime, date, _time, Decimal)):
+        raise ProfileSchemaError(f"a profile value is not JSON text: {value!r}")
+    if isinstance(value, (list, tuple)):
+        return [_to_plain(v) for v in value]
+    return value
+
+
+def _from_plain(hint: _t.Any, value: _t.Any, where: str) -> _t.Any:
+    origin = get_origin(hint)
+    if origin in (_t.Union, UnionType):
+        args = [a for a in get_args(hint) if a is not type(None)]
+        if value is None:
+            return None
+        if len(args) != 1:
+            raise ProfileSchemaError(f"{where}: cannot read a value for {hint}")
+        return _from_plain(args[0], value, where)
+    if origin in (list, tuple):
+        if not isinstance(value, list):
+            raise ProfileSchemaError(f"{where}: expected a list, got {type(value).__name__}")
+        item = get_args(hint)[0] if get_args(hint) else _t.Any
+        return [_from_plain(item, v, f"{where}[{i}]") for i, v in enumerate(value)]
+    if origin is dict or hint is dict:
+        if not isinstance(value, dict):
+            raise ProfileSchemaError(f"{where}: expected an object, got {type(value).__name__}")
+        args = get_args(hint)
+        item = args[1] if len(args) == 2 else _t.Any
+        return {str(key): _from_plain(item, inner, f"{where}.{key}") for key, inner in value.items()}
+    if isinstance(hint, type) and issubclass(hint, (Metric, _Record)):
+        return hint.from_dict(value, where)
+    if hint is _t.Any or hint is None:
+        return value
+    if hint is bool:
+        ok = isinstance(value, bool)
+    elif hint is int:
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    elif hint is float:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    elif hint is str:
+        ok = isinstance(value, str)
+    else:
+        raise ProfileSchemaError(f"{where}: unsupported annotation {hint!r}")
+    if not ok:
+        raise ProfileSchemaError(f"{where}: expected {hint.__name__}, got {type(value).__name__}")
+    return float(value) if hint is float else value
+
+
+_HINTS: dict[type, dict[str, _t.Any]] = {}
+
+
+def _hints(cls: type) -> dict[str, _t.Any]:
+    if cls not in _HINTS:
+        _HINTS[cls] = get_type_hints(cls)
+    return _HINTS[cls]
+
+
+# ---------------------------------------------------------------------------
+# Parts (plan 5.3)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Tool(_Record):
+    fhir4ds_version: str
+    profile_version: str
+
+
+@dataclass(frozen=True)
+class FailureInfo(_Record):
+    """The statement failed at ``stage``; every later stage is ``unavailable``."""
+
+    stage: str
+    exception_type: str
+    message: str
+
+
+@dataclass(frozen=True)
+class NativeFlags(_Record):
+    """What ``fhir4ds.register`` returned: which engines went native."""
+
+    fhirpath_cpp: bool
+    cql_cpp: bool
+
+
+@dataclass(frozen=True)
+class BundleInfo(_Record):
+    """The bundled binary for the running DuckDB: ``slot`` is its filename
+    (``cql.duckdb156_extension``), ``sha256`` of the file in the installed package."""
+
+    slot: Metric
+    sha256: Metric
+
+
+@dataclass(frozen=True)
+class EngineFacts(_Record):
+    duckdb_version: str
+    platform: str
+    mode: str
+    native: NativeFlags
+    extensions_loaded: list[str]
+    bundles: dict[str, BundleInfo]
+    python_preferred_functions: list[str]
+
+
+@dataclass(frozen=True)
+class SettingChange(_Record):
+    """A setting the capture changed (plan 5.2 step 3) and what it was restored to."""
+
+    name: str
+    set_to: str
+    restored_to: str
+
+
+@dataclass(frozen=True)
+class Settings(_Record):
+    threads: Metric
+    memory_limit: Metric
+    temp_directory: Metric
+    scalar_subquery_error_on_multiple_rows: Metric
+    settings_changed_by_capture: list[SettingChange]
+
+
+@dataclass(frozen=True)
+class SqlIdentity(_Record):
+    """``raw_sha256`` of the statement as executed; ``normalized_sha256`` of the
+    same text with every run of whitespace collapsed to one space; ``bytes`` of
+    the statement; ``cte_count`` of its top-level ``WITH`` list. All four are
+    ``unavailable`` when no statement was produced."""
+
+    raw_sha256: Metric
+    normalized_sha256: Metric
+    bytes: Metric
+    cte_count: Metric
+
+
+@dataclass(frozen=True)
+class RunInfo(_Record):
+    repeats: int
+    warmup: int
+    patient_count: Metric
+    parameters: dict[str, _t.Any] | None
+    populations: dict[str, str]
+    requested_engine: str
+    execution_prefixes: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Identity(_Record):
+    workload: dict[str, _t.Any]
+    engine: EngineFacts
+    settings: Settings
+    sql: SqlIdentity
+    run: RunInfo
+
+
+@dataclass(frozen=True)
+class ExecuteStage(_Record):
+    samples: list[Metric]
+    median: Metric
+    min: Metric
+    max: Metric
+    first_run_ms: Metric
+
+
+@dataclass(frozen=True)
+class Stages(_Record):
+    parse_ms: Metric
+    prepare_metadata_ms: Metric
+    generate_sql_ms: Metric
+    translate_ms: Metric
+    plan_ms: Metric
+    execute_ms: ExecuteStage
+    profile_run_ms: Metric
+    latency_ms: Metric
+    noise_band_ms: Metric
+
+
+@dataclass(frozen=True)
+class TableSize(_Record):
+    name: str
+    rows: Metric
+
+
+@dataclass(frozen=True)
+class PatientScopedSize(_Record):
+    table: str
+    resource_type: str
+    rows: Metric
+    patients: Metric
+
+
+@dataclass(frozen=True)
+class Inputs(_Record):
+    tables: list[TableSize]
+    patient_scoped: list[PatientScopedSize]
+    rows_scanned_engine: Metric
+    eligible_rows: Metric
+
+
+@dataclass(frozen=True)
+class QueryMemory(_Record):
+    peak_buffer_bytes: Metric
+    peak_temp_dir_bytes: Metric
+    total_allocated_bytes: Metric
+    source: str
+
+
+@dataclass(frozen=True)
+class MemoryTag(_Record):
+    """One ``duckdb_memory()`` tag read AFTER the run (a snapshot, not a peak)."""
+
+    tag: str
+    bytes: Metric
+    temporary_storage_bytes: Metric
+
+
+@dataclass(frozen=True)
+class MemorySnapshot(_Record):
+    """``duckdb_memory()`` read AFTER the run: a snapshot by tag, not a peak."""
+
+    tags: list[MemoryTag]
+    status: Metric
+
+
+@dataclass(frozen=True)
+class Memory(_Record):
+    query: QueryMemory
+    duckdb_memory_after: MemorySnapshot
+    process_hwm_bytes: Metric
+    process_hwm_scope: str
+
+
+@dataclass(frozen=True)
+class OperatorRow(_Record):
+    """One plan node. ``cpu_ms`` is the node's thread-summed cpu INCLUDING its
+    children (DuckDB 1.5 ``cpu_time``); ``exclusive_ms`` is the node's OWN
+    thread time (``operator_timing`` / ``timing``), the figure shares are taken of."""
+
+    name: str
+    type: str
+    family: str
+    depth: int
+    cardinality: Metric
+    rows_scanned: Metric
+    cpu_ms: Metric
+    exclusive_ms: Metric
+    extra_info: str
+
+
+@dataclass(frozen=True)
+class FamilyRow(_Record):
+    family: str
+    cpu_share: Metric
+    timing_share: Metric
+    thread_ms: Metric
+    nodes: Metric
+
+
+@dataclass(frozen=True)
+class RepeatedFilter(_Record):
+    expression: str
+    count: Metric
+
+
+@dataclass(frozen=True)
+class FanoutRow(_Record):
+    name: str
+    type: str
+    cardinality: Metric
+    children_cardinality_sum: Metric
+    ratio: Metric
+    extra_info: str
+
+
+@dataclass(frozen=True)
+class OperatorSection(_Record):
+    """``shape`` is ``duckdb-1.5``, ``duckdb-2.0`` or None when no profile was
+    taken (``node_count`` then carries the reason)."""
+
+    shape: str | None
+    families: list[FamilyRow]
+    top: list[OperatorRow]
+    repeated_filters: list[RepeatedFilter]
+    fanout: list[FanoutRow]
+    node_count: Metric
+    timing_note: str
+
+
+@dataclass(frozen=True)
+class FunctionBackend(_Record):
+    """``backend`` is ``python_only``, ``python_preferred`` or ``native_or_builtin``
+    (plan 5.5); ``occurrences_in_plan`` counts textual occurrences in the statement,
+    not calls."""
+
+    name: str
+    backend: str
+    source: str
+    function_type: str | None
+    occurrences_in_plan: Metric
+
+
+@dataclass(frozen=True)
+class DefinitionRow(_Record):
+    """One CQL define and how its cost can be attributed (plan 5.5)."""
+
+    name: str
+    shape: str | None
+    cql_type: str | None
+    has_resource: bool | None
+    source_resource_ctes: list[str]
+    referenced_definitions: list[str]
+    ctes: list[str]
+    attribution_status: Metric
+
+
+@dataclass(frozen=True)
+class CteRow(_Record):
+    name: str
+    kind: str | None
+    start: int
+    end: int
+    bytes: Metric
+    plan_node: bool | None
+    consumers: list[str]
+
+
+@dataclass(frozen=True)
+class Results(_Record):
+    """The rows of the first timed execution. ``rows[i][j]`` is the JSON text of a
+    cell (``null`` for SQL NULL); ``content`` is the harness's digest of them."""
+
+    columns: list[str]
+    rows: list[list[str]]
+    content: dict[str, _t.Any] | None
+    status: Metric
+
+
+@dataclass(frozen=True)
+class Profile(_Record):
+    schema_version: str
+    captured_at: str
+    capture_duration_ms: Metric
+    tool: Tool
+    identity: Identity
+    stages: Stages
+    inputs: Inputs
+    memory: Memory
+    operators: OperatorSection
+    function_backends: list[FunctionBackend]
+    definitions: list[DefinitionRow]
+    ctes: list[CteRow]
+    mapping_status: Metric
+    sql: str | None
+    results: Results
+    limitations: list[str]
+    error: FailureInfo | None
+
+    def __post_init__(self) -> None:
+        major = self.schema_version.split(".")[0]
+        if major != PROFILE_SCHEMA_VERSION:
+            raise self._refused(self.schema_version)
+
+    @classmethod
+    def from_dict(cls, data: _t.Any, where: str = "profile") -> _t.Self:
+        if not isinstance(data, dict):
+            raise ProfileSchemaError(f"{where}: expected an object, got {type(data).__name__}")
+        version = data.get("schema_version")
+        if not isinstance(version, str) or not version:
+            raise ProfileSchemaError(
+                f"{where}: 'schema_version' is missing or not a version string"
+            )
+        if version.split(".")[0] != PROFILE_SCHEMA_VERSION:
+            raise cls._refused(version)
+        return super().from_dict(data, where)
+
+    @staticmethod
+    def _refused(version: str) -> ProfileSchemaError:
+        return ProfileSchemaError(
+            f"the profile carries schema version {version!r}; this fhir4ds reads major version "
+            f"{PROFILE_SCHEMA_VERSION!r} only — upgrade fhir4ds to read it"
+        )
+
+    def to_dict(self) -> dict[str, _t.Any]:
+        out = super().to_dict()
+        return dict(sorted(out.items()))
+
+    def iter_metrics(self) -> _t.Iterator[tuple[str, Metric]]:
+        """Every metric in the artifact with its path (``stages.execute_ms.samples[0]``)."""
+        yield from _iter_metrics(self, "")
+
+
+def _iter_metrics(node: _t.Any, path: str) -> _t.Iterator[tuple[str, Metric]]:
+    if isinstance(node, Metric):
+        yield path, node
+    elif isinstance(node, _Record):
+        for f in fields(node):
+            name = f"{path}.{f.name}" if path else f.name
+            yield from _iter_metrics(getattr(node, f.name), name)
+    elif isinstance(node, dict):
+        for key in node:
+            yield from _iter_metrics(node[key], f"{path}.{key}")
+    elif isinstance(node, (list, tuple)):
+        for i, item in enumerate(node):
+            yield from _iter_metrics(item, f"{path}[{i}]")
+
+
+def record_fields(cls: type) -> tuple[str, ...]:
+    """Field names of a ``_Record`` class (for tests that walk the schema)."""
+    assert is_dataclass(cls)
+    return tuple(f.name for f in fields(cls))
