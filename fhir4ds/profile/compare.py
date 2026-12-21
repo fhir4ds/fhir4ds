@@ -54,7 +54,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .report import Table, figure, md_cell
-from .schema import MEASURED, PROFILE_SCHEMA_VERSION, UNAVAILABLE, Metric, Profile, unavailable
+from .schema import (
+    MEASURED,
+    PROFILE_SCHEMA_VERSION,
+    UNAVAILABLE,
+    FamilyRow,
+    Metric,
+    Profile,
+    unavailable,
+)
 
 __all__ = [
     "COMPARE_SCHEMA_VERSION",
@@ -126,7 +134,8 @@ _TRUNCATED = "the list is cut at this many; total counted"
 
 Delta = Metric | None
 
-Classifier = Callable[[_t.Any, _t.Any], str]
+#: ``first`` / ``second`` are the two ``results.content`` documents (``None``: no result).
+Classifier = Callable[[_t.Mapping[str, object] | None, _t.Mapping[str, object] | None], str]
 #: Raises (any exception) when the second profile's identity ``field`` differs
 #: from the first's; returns otherwise.
 FieldVerifier = Callable[[Profile, Profile, str], None]
@@ -267,15 +276,15 @@ class Comparison:
 # ---------------------------------------------------------------------------
 
 
-def _text(value: _t.Any) -> str | None:
+def _text(value: Metric | str | bool | int | float | None) -> str | None:
     """A value as text for a difference; ``None`` when it is not known."""
     if isinstance(value, Metric):
         if value.status == UNAVAILABLE or value.value is None:
             return None
-        value = value.value
-    if value is None:
-        return None
-    return str(value)
+        narrowed: str | bool | int | float | None = value.value
+    else:
+        narrowed = value
+    return None if narrowed is None else str(narrowed)
 
 
 def _metric_value(metric: Metric) -> float | None:
@@ -415,7 +424,10 @@ def _equivalence(before: Profile, after: Profile, classify: Classifier) -> Equiv
 def _stage_value(profile: Profile, name: str) -> Metric:
     if name == "execute_median":
         return profile.stages.execute_ms.median
-    return getattr(profile.stages, name)  # type: ignore[no-any-return]
+    value = getattr(profile.stages, name)
+    if not isinstance(value, Metric):  # a stage name that is not a metric is a programming error
+        raise TypeError(f"{name} of the stages is a {type(value).__name__}, not a Metric")
+    return value
 
 
 def _stages(before: Profile, after: Profile, band: float | None) -> list[StageDelta]:
@@ -435,7 +447,7 @@ def _stages(before: Profile, after: Profile, band: float | None) -> list[StageDe
     return out
 
 
-def _shares(first: list[_t.Any], second: list[_t.Any], *, source: str) -> list[ShareDelta]:
+def _shares(first: _t.Sequence[FamilyRow], second: _t.Sequence[FamilyRow], *, source: str) -> list[ShareDelta]:
     by_name = {row.family: row for row in second}
     out: list[ShareDelta] = []
     for row in first:
@@ -578,12 +590,12 @@ def compare_profiles(
     return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, None, warnings, settings_differ, equivalence, costs, code)
 
 
-def json_text(value: _t.Any) -> str:
+def json_text(value: object) -> str:
     """An identity field's value as canonical text (the refusal shows both)."""
     return json.dumps(value, sort_keys=True, default=str)
 
 
-def result_to_dict(comparison: Comparison) -> dict[str, _t.Any]:
+def result_to_dict(comparison: Comparison) -> dict[str, object]:
     """The ``compare.json`` document (``sort_keys`` is the writer's)."""
     return dataclasses.asdict(comparison)
 

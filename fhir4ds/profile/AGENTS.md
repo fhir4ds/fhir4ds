@@ -48,8 +48,17 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   No scan, or scans that disagree, is `unavailable` with the counts in the reason.
 - `function_backends` classifies by presence in a bundles-only connection, so on
   a FALLBACK engine a function with both implementations (`fhirpath_text`) still
-  reads `native_or_builtin`. Measured on CMS50 fallback: `python_only` held macros
-  only. The engine is `identity.engine.mode` and the report's first line.
+  reads `native_or_builtin` (the class names what the bundles PROVIDE; never
+  relabel the artifact). Measured on CMS50 fallback: `python_only` held macros
+  only. The engine is `identity.engine.mode` and the report's first line, and
+  the report's "what runs" column says for those rows that the Python fallback
+  ran (`report.what_runs`, `FALLBACK_NOTE`) - the report must be true for the
+  engine the profile ran on.
+- No `# type: ignore` and no `Any` in any signature of `capture.py`,
+  `compare.py` or `cli/profile.py` (`tests/test_typing_escapes.py`): a
+  Protocol (`TranslatorView`, `DefinitionMetaView`), a plain-data type
+  (`FamilyRow`, `Metric`), `object` with an isinstance narrowing, or
+  `Mapping[str, object]` for a parameters/JSON document.
 - A statement that fails is recorded (`Profile.error`), not raised; bad
   arguments raise `CaptureInputError` before anything runs.
 

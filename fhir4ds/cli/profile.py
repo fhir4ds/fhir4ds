@@ -59,6 +59,11 @@ from pathlib import Path
 
 from .workload import write_json_atomic
 
+if _t.TYPE_CHECKING:  # annotations only: these modules are imported inside the commands
+    import duckdb
+
+    from fhir4ds.profile.schema import Profile
+
 __all__ = ["ENGINES", "configure_parser", "run", "main"]
 
 #: ``--engine`` value -> the ``capture_profile`` engine argument.
@@ -115,11 +120,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
 class _Inputs(_t.TypedDict, total=False):
     """What ``capture_profile`` is called with, plus ``connection`` / ``close``."""
 
-    connection: _t.Any
+    connection: duckdb.DuckDBPyConnection
     close: _t.Callable[[], None]
 
 
-def _canonical(parameters: dict[str, _t.Any] | None) -> dict[str, _t.Any] | None:
+def _canonical(parameters: _t.Mapping[str, object] | None) -> dict[str, object] | None:
     return json.loads(json.dumps(parameters, sort_keys=True)) if parameters else None
 
 
@@ -197,7 +202,7 @@ def _suite_inputs(suite: str, measure_id: str | None, engine: str) -> _Inputs:
 # -- the snapshot ------------------------------------------------------------------------
 
 
-def _open_snapshot(snapshot: Path, source_table: str, value_set_paths: list[Path]) -> tuple[_t.Any, list[str]]:
+def _open_snapshot(snapshot: Path, source_table: str, value_set_paths: list[Path]) -> tuple[duckdb.DuckDBPyConnection, list[str]]:
     """``(connection, loaded value-set URLs)``: an in-memory connection with the
     snapshot attached read-only and its table exposed as ``resources``
     (``patient_ref`` whatever it is called), as ``fhir4ds.workload.replay``
@@ -348,7 +353,7 @@ def _run_report(args: argparse.Namespace) -> int:
     return 0
 
 
-def _read_profile(path: Path) -> _t.Any:
+def _read_profile(path: Path) -> Profile:
     from fhir4ds.profile.schema import Profile
 
     return Profile.from_dict(json.loads(path.read_text(encoding="utf-8")))

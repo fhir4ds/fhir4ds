@@ -117,6 +117,8 @@ __all__ = [
     "CaptureInputError",
     "capture_profile",
     "python_preferred_functions",
+    "DefinitionMetaView",
+    "TranslatorView",
     "definition_infos",
 ]
 
@@ -213,10 +215,10 @@ def _error_text(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {str(exc).strip()[:300]}"
 
 
-def _cell_json(value: _t.Any) -> str:
+def _cell_json(value: object) -> str:
     """A result cell as JSON text (``null`` for SQL NULL)."""
 
-    def default(item: _t.Any) -> _t.Any:
+    def default(item: object) -> object:
         if isinstance(item, (datetime, date, _time)):
             return item.isoformat()
         if isinstance(item, (Decimal, UUID)):
@@ -322,7 +324,33 @@ def _native_catalog(suffix: str | None) -> tuple[set[str], str | None]:
     return names, None
 
 
-def definition_infos(translator: _t.Any) -> list[_ctemap.DefinitionInfo]:
+class DefinitionMetaView(_t.Protocol):
+    """What :func:`definition_infos` reads of the translator's ``DefinitionMeta``:
+    five public attributes, nothing else (INV-1). The profiler never imports the class."""
+
+    shape: _HasName
+    cql_type: str
+    has_resource: bool
+    source_resource_ctes: _t.Sequence[str]
+    referenced_definitions: _t.Sequence[str]
+
+
+class _HasName(_t.Protocol):
+    name: str  # ``RowShape`` is an enum; its name is the text the artifact stores
+
+
+class _ContextView(_t.Protocol):
+    definition_meta: _t.Mapping[str, DefinitionMetaView]
+
+
+class TranslatorView(_t.Protocol):
+    """The one attribute of ``CQLToSQLTranslator`` the profiler reads: ``context``."""
+
+    @property
+    def context(self) -> _ContextView: ...
+
+
+def definition_infos(translator: TranslatorView) -> list[_ctemap.DefinitionInfo]:
     """The public ``DefinitionMeta`` fields of every define the translator
     recorded, as plain values (the profiler reads ``context.definition_meta``
     and nothing else of the translator; INV-1, INV-7)."""
@@ -330,14 +358,13 @@ def definition_infos(translator: _t.Any) -> list[_ctemap.DefinitionInfo]:
     infos = []
     for name in sorted(meta):
         item = meta[name]
-        shape = getattr(item.shape, "name", None) or (str(item.shape) if item.shape is not None else None)
-        sources = [str(c) for c in (getattr(item, "source_resource_ctes", None) or [])]
-        refs = [str(r) for r in (getattr(item, "referenced_definitions", None) or [])]
         infos.append(
             _ctemap.DefinitionInfo(
-                name=str(name), shape=shape, cql_type=str(item.cql_type) if item.cql_type else None,
-                has_resource=bool(item.has_resource) if item.has_resource is not None else None,
-                source_resource_ctes=tuple(sources), referenced_definitions=tuple(refs),
+                name=str(name), shape=item.shape.name if item.shape is not None else None,
+                cql_type=item.cql_type or None,
+                has_resource=item.has_resource,
+                source_resource_ctes=tuple(str(c) for c in item.source_resource_ctes),
+                referenced_definitions=tuple(str(r) for r in item.referenced_definitions),
             )
         )
     return infos
@@ -357,7 +384,7 @@ class _Capture:
         cql_text: str,
         library_loader: LibraryLoader | None,
         populations: _t.Mapping[str, str],
-        parameters: _t.Mapping[str, _t.Any] | None,
+        parameters: _t.Mapping[str, object] | None,
         patient_ids: list[str] | None,
         repeats: int,
         plan: bool = True,
@@ -384,8 +411,8 @@ class _Capture:
         self.first_run_ms: float | None = None
         self.result_columns: list[str] = []
         self.result_rows: list[tuple] = []
-        self.result_records: list[dict[str, _t.Any]] = []
-        self.doc: dict[str, _t.Any] | None = None
+        self.result_records: list[dict[str, object]] = []
+        self.doc: dict[str, object] | None = None
 
     # -- failure bookkeeping -------------------------------------------------
     def fail(self, stage: str, exc: Exception) -> None:
@@ -417,7 +444,7 @@ class _Capture:
         except duckdb.Error as exc:  # noqa: BLE001 - reported in the artifact
             return f"restore failed: {_error_text(exc)}"
 
-    def _timed(self, stage: str, call: _t.Callable[[], _t.Any]) -> float | None:
+    def _timed(self, stage: str, call: _t.Callable[[], object]) -> float | None:
         """Seconds -> ms around exactly one call; a failing call is recorded, not raised."""
         start = time.perf_counter()
         try:
@@ -943,7 +970,7 @@ def capture_profile(
     cql_text: str,
     library_loader: LibraryLoader | None = None,
     populations: _t.Mapping[str, str],
-    parameters: _t.Mapping[str, _t.Any] | None = None,
+    parameters: _t.Mapping[str, object] | None = None,
     patient_ids: _t.Sequence[str] | None = None,
     repeats: int = 5,
     engine: str = ENGINE_AS_IS,
