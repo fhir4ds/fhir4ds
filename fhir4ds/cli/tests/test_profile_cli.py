@@ -198,16 +198,16 @@ def test_compare_output_may_not_be_an_input(tmp_path: Path) -> None:
     assert cli_main.main(["profile", "compare", str(snapshot), str(after), "--out", str(tmp_path / "cmp")]) == 2
 
 
-def _snapshot_with_columns(path: Path, columns: str) -> Path:
+def _snapshot_with_columns(path: Path, columns: str, row: list[str]) -> Path:
     with duckdb.connect(str(path)) as db:
         db.execute(f"CREATE TABLE resources({columns})")
-        db.execute("INSERT INTO resources VALUES (?, ?, ?)", ["p1", "Patient", "p1"])
+        db.execute(f"INSERT INTO resources VALUES ({', '.join('?' * len(row))})", row)
     return path
 
 
 def test_a_snapshot_table_without_the_resource_column_is_refused_by_name(tmp_path: Path, capsys) -> None:
     """REV-B: a typed exit 2 naming the table and the missing columns, never a raw traceback."""
-    snapshot = _snapshot_with_columns(tmp_path / "snap.duckdb", "id VARCHAR, resourceType VARCHAR, patient_ref VARCHAR")
+    snapshot = _snapshot_with_columns(tmp_path / "snap.duckdb", "id VARCHAR, resourceType VARCHAR, patient_ref VARCHAR", ["p1", "Patient", "p1"])
     out = tmp_path / "p.json"
     assert cli_main.main([
         "profile", "run", "--snapshot", str(snapshot), str(_library(tmp_path)), "--workload-id", "tiny-1",
@@ -217,7 +217,7 @@ def test_a_snapshot_table_without_the_resource_column_is_refused_by_name(tmp_pat
     assert err.startswith("fhir4ds profile: table 'resources' of the snapshot ")
     assert "lacks the column(s) resource;" in err and not out.exists()
     # a table with several columns missing names them all
-    snapshot = _snapshot_with_columns(tmp_path / "snap2.duckdb", "patient_id VARCHAR")
+    snapshot = _snapshot_with_columns(tmp_path / "snap2.duckdb", "patient_id VARCHAR", ["p1"])
     assert cli_main.main([
         "profile", "run", "--snapshot", str(snapshot), str(_library(tmp_path)), "--workload-id", "tiny-1",
         "--population", "IP=IP", "--output", str(out),
