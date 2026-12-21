@@ -244,8 +244,9 @@ def sections(profile: Profile) -> list[Section]:
                              note=ops.timing_note))
     out.append(fam)
     out.append(Section("Top operators", paragraphs=[ops.timing_note], tables=[_table(
-        f"Top {len(ops.top)} nodes by own thread time", ("operator", "type", "family", "depth", "own thread ms", "cpu ms (incl. children)", "rows", "extra"),
-        [(r.name, r.type, r.family, str(r.depth), figure(r.exclusive_ms), figure(r.cpu_ms), figure(r.cardinality), r.extra_info)
+        f"Top {len(ops.top)} nodes by own thread time", ("operator", "type", "family", "depth", "own thread ms", "cpu ms (incl. children)", "rows", "rows scanned", "extra"),
+        [(r.name, r.type, r.family, str(r.depth), figure(r.exclusive_ms), figure(r.cpu_ms), figure(r.cardinality),
+          figure(r.rows_scanned), r.extra_info)
          for r in ops.top], note=ops.timing_note)]))
     out.append(Section("Repeated predicates", paragraphs=[
         "Identical filter expressions on scan and FILTER nodes, whitespace-normalised."],
