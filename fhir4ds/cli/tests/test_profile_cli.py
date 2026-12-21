@@ -215,7 +215,7 @@ def test_a_snapshot_table_without_the_resource_column_is_refused_by_name(tmp_pat
     ]) == 2
     err = capsys.readouterr().err
     assert err.startswith("fhir4ds profile: table 'resources' of the snapshot ")
-    assert "resource" in err and "id" not in err.split("missing")[1] and not out.exists()
+    assert "lacks the column(s) resource;" in err and not out.exists()
     # a table with several columns missing names them all
     snapshot = _snapshot_with_columns(tmp_path / "snap2.duckdb", "patient_id VARCHAR")
     assert cli_main.main([
