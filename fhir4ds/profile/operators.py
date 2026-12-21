@@ -29,7 +29,7 @@ Both are read here without DuckDB (INV-7).
 from __future__ import annotations
 
 import json
-import typing as _t
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .schema import (
@@ -37,6 +37,8 @@ from .schema import (
     TIMING_NOTE,
     FamilyRow,
     FanoutRow,
+    JsonObject,
+    JsonValue,
     Metric,
     OperatorRow,
     OperatorSection,
@@ -110,12 +112,12 @@ class _Node:
     cpu: float | None
     cardinality: int | None
     rows_scanned: int | None
-    extra: dict[str, _t.Any]
+    extra: JsonObject
     depth: int
     children: list[_Node] = field(default_factory=list)
 
 
-def detect_shape(doc: _t.Mapping[str, _t.Any]) -> str:
+def detect_shape(doc: Mapping[str, JsonValue]) -> str:
     """``duckdb-1.5`` or ``duckdb-2.0``; anything else is refused by name."""
     if not isinstance(doc, dict):
         raise UnsupportedProfileError(
@@ -132,7 +134,7 @@ def detect_shape(doc: _t.Mapping[str, _t.Any]) -> str:
     )
 
 
-def _number(node: _t.Mapping[str, _t.Any], key: str, where: str) -> float | None:
+def _number(node: Mapping[str, JsonValue], key: str, where: str) -> float | None:
     value = node.get(key)
     if value is None:
         return None
@@ -141,7 +143,7 @@ def _number(node: _t.Mapping[str, _t.Any], key: str, where: str) -> float | None
     return float(value)
 
 
-def _extra(node: _t.Mapping[str, _t.Any], where: str) -> dict[str, _t.Any]:
+def _extra(node: Mapping[str, JsonValue], where: str) -> JsonObject:
     extra = node.get("extra_info")
     if extra is None or extra == {}:
         return {}
@@ -152,7 +154,7 @@ def _extra(node: _t.Mapping[str, _t.Any], where: str) -> dict[str, _t.Any]:
     return extra
 
 
-def _read_15(node: _t.Mapping[str, _t.Any], depth: int, out: list[_Node]) -> _Node:
+def _read_15(node: Mapping[str, JsonValue], depth: int, out: list[_Node]) -> _Node:
     """The node, appended to ``out`` before its subtree (pre-order)."""
     if "operator_type" not in node or "operator_timing" not in node:
         raise UnsupportedProfileError(
@@ -174,7 +176,7 @@ def _read_15(node: _t.Mapping[str, _t.Any], depth: int, out: list[_Node]) -> _No
     return current
 
 
-def _read_20(node: _t.Mapping[str, _t.Any], depth: int, out: list[_Node]) -> _Node:
+def _read_20(node: Mapping[str, JsonValue], depth: int, out: list[_Node]) -> _Node:
     if "type" not in node or "timing" not in node:
         raise UnsupportedProfileError(
             f"a node at depth {depth} of the DuckDB 2.0 shape has keys {sorted(str(k) for k in node)}; "
@@ -195,7 +197,7 @@ def _read_20(node: _t.Mapping[str, _t.Any], depth: int, out: list[_Node]) -> _No
     return current
 
 
-def _flatten(doc: _t.Mapping[str, _t.Any], shape: str) -> list[_Node]:
+def _flatten(doc: Mapping[str, JsonValue], shape: str) -> list[_Node]:
     nodes: list[_Node] = []
     if shape == SHAPE_15:
         # The document root holds the query-level totals and has no operator name; the
@@ -208,13 +210,13 @@ def _flatten(doc: _t.Mapping[str, _t.Any], shape: str) -> list[_Node]:
     return nodes
 
 
-def _int_or_none(value: _t.Any) -> int | None:
+def _int_or_none(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
 
 
-def read_query_totals(doc: _t.Mapping[str, _t.Any]) -> QueryTotals:
+def read_query_totals(doc: Mapping[str, JsonValue]) -> QueryTotals:
     """Latency, cpu, rows scanned and memory of the whole statement."""
     shape = detect_shape(doc)
     if shape == SHAPE_15:
@@ -268,7 +270,7 @@ def family_of(operator_type: str) -> str:
     return "other"
 
 
-def _normalize_filter(value: _t.Any) -> list[str]:
+def _normalize_filter(value: object) -> list[str]:
     items = value if isinstance(value, list) else [value]
     return [
         " ".join(str(item).split())
@@ -282,11 +284,11 @@ def _ratio_of(row: FanoutRow) -> float:
     return float(row.ratio.value) if isinstance(row.ratio.value, (int, float)) else float("inf")
 
 
-def _extra_text(extra: dict[str, _t.Any]) -> str:
+def _extra_text(extra: JsonObject) -> str:
     return json.dumps(extra, sort_keys=True, ensure_ascii=False, default=str)
 
 
-def analyze(doc: _t.Mapping[str, _t.Any], *, top_limit: int = TOP_LIMIT) -> OperatorSection:
+def analyze(doc: Mapping[str, JsonValue], *, top_limit: int = TOP_LIMIT) -> OperatorSection:
     """The operator section of a profile JSON document."""
     shape = detect_shape(doc)
     nodes = _flatten(doc, shape)
@@ -506,7 +508,7 @@ def _cte_name(node: _Node) -> str | None:
     return None if value is None else str(value)
 
 
-def plan_ctes(doc: _t.Mapping[str, _t.Any]) -> list[PlanCte]:
+def plan_ctes(doc: Mapping[str, JsonValue]) -> list[PlanCte]:
     """Every ``CTE`` node of the plan in pre-order, with its subtree's own time."""
     shape = detect_shape(doc)
     nodes = _flatten(doc, shape)
@@ -535,7 +537,7 @@ def plan_ctes(doc: _t.Mapping[str, _t.Any]) -> list[PlanCte]:
     return out
 
 
-def total_own_time_ms(doc: _t.Mapping[str, _t.Any]) -> float:
+def total_own_time_ms(doc: Mapping[str, JsonValue]) -> float:
     """The sum of every node's own thread time (the query ``cpu_time`` on both shapes)."""
     shape = detect_shape(doc)
     return sum((node.timing or 0.0) * 1000.0 for node in _flatten(doc, shape))

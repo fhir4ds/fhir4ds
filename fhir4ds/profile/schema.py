@@ -21,7 +21,16 @@ from decimal import Decimal
 from types import UnionType
 from typing import get_args, get_origin, get_type_hints
 
+#: A value of a JSON document (a plan document, a ``profile.json``). NOT written recursively
+#: (no forward references): ``get_type_hints`` would resolve them into another object, and
+#: ``_from_plain`` recognises a JSON-document field by identity with this alias on Python 3.10.
+JsonValue = str | int | float | bool | None | list[object] | dict[str, object]
+#: A JSON object.
+JsonObject = dict[str, JsonValue]
+
 __all__ = [
+    "JsonValue",
+    "JsonObject",
     "PROFILE_SCHEMA_VERSION",
     "PROFILE_VERSION",
     "MEASURED",
@@ -164,11 +173,11 @@ class Metric:
             raise ProfileSchemaError(f"metric value {self.value!r} is not a number, text or flag")
 
 
-    def to_dict(self) -> dict[str, _t.Any]:
+    def to_dict(self) -> JsonObject:
         return {"value": self.value, "status": self.status, "source": self.source, "reason": self.reason, "unit": self.unit}
 
     @classmethod
-    def from_dict(cls, data: _t.Any, where: str = "metric") -> Metric:
+    def from_dict(cls, data: object, where: str = "metric") -> Metric:
         if not isinstance(data, dict):
             raise ProfileSchemaError(f"{where}: expected a metric object, got {type(data).__name__}")
         allowed = ("value", "status", "source", "reason", "unit")
@@ -200,11 +209,11 @@ class _Record:
 
     __slots__ = ()
 
-    def to_dict(self) -> dict[str, _t.Any]:
+    def to_dict(self) -> JsonObject:
         return {f.name: _to_plain(getattr(self, f.name)) for f in fields(self)}
 
     @classmethod
-    def from_dict(cls, data: _t.Any, where: str | None = None) -> _t.Self:
+    def from_dict(cls, data: object, where: str | None = None) -> _t.Self:
         if where is None:
             where = cls.__name__
         if not isinstance(data, dict):
@@ -220,7 +229,7 @@ class _Record:
         return cls(**{n: _from_plain(hints[n], data[n], f"{where}.{n}") for n in names})
 
 
-def _to_plain(value: _t.Any) -> _t.Any:
+def _to_plain(value: object) -> JsonValue:
     if isinstance(value, (Metric, _Record)):
         return value.to_dict()
     if isinstance(value, dict):
@@ -232,7 +241,9 @@ def _to_plain(value: _t.Any) -> _t.Any:
     return value
 
 
-def _from_plain(hint: _t.Any, value: _t.Any, where: str) -> _t.Any:
+def _from_plain(hint: object, value: object, where: str) -> object:
+    if hint is JsonValue:  # a JSON document field: read as it is
+        return value
     origin = get_origin(hint)
     if origin in (_t.Union, UnionType):
         args = [a for a in get_args(hint) if a is not type(None)]
@@ -244,17 +255,17 @@ def _from_plain(hint: _t.Any, value: _t.Any, where: str) -> _t.Any:
     if origin in (list, tuple):
         if not isinstance(value, list):
             raise ProfileSchemaError(f"{where}: expected a list, got {type(value).__name__}")
-        item = get_args(hint)[0] if get_args(hint) else _t.Any
+        item: object = get_args(hint)[0] if get_args(hint) else JsonValue
         return [_from_plain(item, v, f"{where}[{i}]") for i, v in enumerate(value)]
     if origin is dict or hint is dict:
         if not isinstance(value, dict):
             raise ProfileSchemaError(f"{where}: expected an object, got {type(value).__name__}")
         args = get_args(hint)
-        item = args[1] if len(args) == 2 else _t.Any
+        item = args[1] if len(args) == 2 else JsonValue
         return {str(key): _from_plain(item, inner, f"{where}.{key}") for key, inner in value.items()}
     if isinstance(hint, type) and issubclass(hint, (Metric, _Record)):
         return hint.from_dict(value, where)
-    if hint is _t.Any or hint is None:
+    if hint is None:
         return value
     if hint is bool:
         ok = isinstance(value, bool)
@@ -271,10 +282,10 @@ def _from_plain(hint: _t.Any, value: _t.Any, where: str) -> _t.Any:
     return float(value) if hint is float else value
 
 
-_HINTS: dict[type, dict[str, _t.Any]] = {}
+_HINTS: dict[type, dict[str, object]] = {}
 
 
-def _hints(cls: type) -> dict[str, _t.Any]:
+def _hints(cls: type) -> dict[str, object]:
     if cls not in _HINTS:
         _HINTS[cls] = get_type_hints(cls)
     return _HINTS[cls]
@@ -367,7 +378,7 @@ class RunInfo(_Record):
     repeats: int
     warmup: int
     patient_count: Metric
-    parameters: dict[str, _t.Any] | None
+    parameters: JsonObject | None
     populations: dict[str, str]
     requested_engine: str
     execution_prefixes: dict[str, str]
@@ -375,7 +386,7 @@ class RunInfo(_Record):
 
 @dataclass(frozen=True)
 class Identity(_Record):
-    workload: dict[str, _t.Any]
+    workload: JsonObject
     engine: EngineFacts
     settings: Settings
     sql: SqlIdentity
@@ -587,7 +598,7 @@ class Results(_Record):
 
     columns: list[str]
     rows: list[list[str]]
-    content: dict[str, _t.Any] | None
+    content: JsonObject | None
     status: Metric
 
 
@@ -618,7 +629,7 @@ class Profile(_Record):
             raise self._refused(self.schema_version)
 
     @classmethod
-    def from_dict(cls, data: _t.Any, where: str = "profile") -> _t.Self:
+    def from_dict(cls, data: object, where: str = "profile") -> _t.Self:
         if not isinstance(data, dict):
             raise ProfileSchemaError(f"{where}: expected an object, got {type(data).__name__}")
         version = data.get("schema_version")
@@ -637,7 +648,7 @@ class Profile(_Record):
             f"{PROFILE_SCHEMA_VERSION!r} only — upgrade fhir4ds to read it"
         )
 
-    def to_dict(self) -> dict[str, _t.Any]:
+    def to_dict(self) -> JsonObject:
         out = super().to_dict()
         return dict(sorted(out.items()))
 
@@ -646,7 +657,7 @@ class Profile(_Record):
         yield from _iter_metrics(self, "")
 
 
-def _iter_metrics(node: _t.Any, path: str) -> _t.Iterator[tuple[str, Metric]]:
+def _iter_metrics(node: object, path: str) -> _t.Iterator[tuple[str, Metric]]:
     if isinstance(node, Metric):
         yield path, node
     elif isinstance(node, _Record):

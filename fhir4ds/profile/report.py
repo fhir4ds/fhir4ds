@@ -30,6 +30,7 @@ from .schema import (
     UNAVAILABLE,
     FunctionBackend,
     Metric,
+    MetricValue,
     Profile,
 )
 
@@ -88,7 +89,7 @@ class Section:
 # ---------------------------------------------------------------------------
 
 
-def _fmt(value: _t.Any, unit: str | None) -> str:
+def _fmt(value: MetricValue, unit: str | None) -> str:
     if isinstance(value, bool):
         return "yes" if value else "no"
     if isinstance(value, int):
@@ -100,7 +101,7 @@ def _fmt(value: _t.Any, unit: str | None) -> str:
     return str(value)
 
 
-def _scaled(value: _t.Any, unit: str | None) -> tuple[_t.Any, str]:
+def _scaled(value: MetricValue, unit: str | None) -> tuple[MetricValue, str]:
     """A number with its display unit (bytes -> KiB/MiB/GiB, share -> %); a text
     value (a setting) is shown as it is."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):

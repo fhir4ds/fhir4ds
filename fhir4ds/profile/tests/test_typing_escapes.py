@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import re
 import typing as _t
 from pathlib import Path
 
@@ -31,25 +32,20 @@ def _any_named(node: ast.arg | ast.expr | ast.AnnAssign) -> bool:
     )
 
 
-ANY_FREE = [PACKAGE / "compare.py", PACKAGE / "capture.py", PACKAGE.parent / "cli" / "profile.py"]
+def test_no_any_anywhere_in_the_profiler_sources() -> None:
+    """The whole word ``Any`` (``typing.Any`` / ``_t.Any``, in an annotation or a
+    ``is`` test): ``Any`` hides a contract; JSON-shaped data is ``JsonValue`` /
+    ``JsonObject``, an arbitrary Python value is ``object`` with an isinstance
+    narrowing, a metric value is ``MetricValue``."""
+    for path in SOURCES:
+        assert not re.search(r"\bAny\b", path.read_text(encoding="utf-8")), path
 
 
-def test_no_any_in_a_signature_of_compare_capture_or_the_cli() -> None:
-    """Every parameter, return and annotated attribute: ``Any`` hides a contract; use a
-    Protocol, a plain-data type, or ``object`` with an isinstance narrowing. (The plan-JSON
-    helpers of ``operators`` / ``schema`` / ``report`` are outside this referee.)"""
-    offenders: list[str] = []
-    for path in ANY_FREE:
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.FunctionDef | ast.Lambda):
-                arguments = node.args
-                for arg in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]:
-                    if _any_named(arg):
-                        offenders.append(f"{path.name}:{node.lineno} parameter {arg.arg}")
-                if isinstance(node, ast.FunctionDef) and _any_named(node):
-                    offenders.append(f"{path.name}:{node.lineno} return")
-            elif isinstance(node, ast.AnnAssign) and _any_named(node):
-                offenders.append(f"{path.name}:{node.lineno} attribute")
+def test_the_sources_are_the_whole_profiler() -> None:
+    """``SOURCES`` names every product module of the package (a new module is pinned
+    without being listed here) and the command line."""
+    assert sorted(SOURCES[: len(SOURCES) - 1]) == sorted(PACKAGE.glob("*.py"))
+    assert SOURCES[-1] == PACKAGE.parent / "cli" / "profile.py"
 
 
 def test_the_named_signatures_say_what_they_take() -> None:
@@ -68,3 +64,22 @@ def test_the_modules_import(module: str) -> None:
     import importlib
 
     assert importlib.import_module(module) is not None
+
+
+def test_a_json_document_field_round_trips_through_from_dict() -> None:
+    """``workload`` / ``parameters`` / ``content`` are ``JsonObject``: ``_from_plain`` must read
+    them as they are (``get_type_hints`` hands it the alias as the module defines it; a
+    recursive alias with forward references used to come back as another object, and
+    ``Profile.from_dict`` refused ``identity.workload``)."""
+    from typing import get_type_hints
+
+    from fhir4ds.profile import schema
+    from fhir4ds.profile.schema import JsonObject, JsonValue
+
+    assert schema.JsonObject is JsonObject and schema.JsonValue is JsonValue
+    document = {"kind": "named", "nested": {"a": [1, 1.5, True, None, "x"]}, "other": []}
+    read = schema._from_plain(get_type_hints(schema.RunInfo)["parameters"], document, "p")
+    assert read == document and isinstance(read, dict)
+    assert schema._from_plain(get_type_hints(schema.Identity)["workload"], document, "w") == document
+    with pytest.raises(schema.ProfileSchemaError):
+        schema._from_plain(str | int, "x", "w")  # the other rules are unchanged
