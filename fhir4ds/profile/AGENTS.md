@@ -6,10 +6,16 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
 
 ## Rules to keep
 
-- Only `capture.py` imports DuckDB and the translator; `schema`, `operators`,
-  `ctemap`, `backends`, `report` import neither (INV-7; `tests/test_imports.py`
-  loads them under a stub package). `ctemap` receives `DefinitionMeta` fields
-  as plain values from `capture.definition_infos`; never hand it the translator.
+- Only `capture.py` and `bindings.py` import DuckDB and the translator; `schema`,
+  `operators`, `ctemap`, `backends`, `report`, `compare` import neither (INV-7;
+  `tests/test_imports.py` loads them under a stub package). `ctemap` receives
+  `DefinitionMeta` fields as plain values from `capture.definition_infos`; never
+  hand it the translator.
+- `compare` needs the harness's `classify` and `WorkloadIdentity.verify_identity`.
+  Both files are stdlib-only but sit under packages whose `__init__` imports
+  DuckDB (`fhir4ds.dqm`, `fhir4ds.workload`), so `compare_profiles` takes them as
+  ARGUMENTS (`classify=`, `verify_field=`) and `bindings.py` supplies the real
+  ones. Never import them into `compare.py` and never copy their logic.
 - `fhir4ds/cql`, `fhir4ds/operations`, `fhir4ds/dqm`, `benchmarks/` are read-only
   (INV-1). The capture reads `context.definition_meta` and nothing else.
 - Passive capture (INV-2): the statement is executed as the translator wrote it;
@@ -30,6 +36,16 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   through `html.escape`; the report has no script and no stylesheet.
 - `repeats=0` is a documented mode (plan, stop, no execution): execution
   stages and the operator section are `unavailable`, with that reason.
+  `plan=False` (with `repeats=0`; CLI `--translate-only`) stops after translation:
+  `PREPARE` of the PERF-01 "before" CMS0334 statement did not finish in 8.5 min.
+- A CTE's `rows` is the cardinality of the `CTE_SCAN` nodes reading it. The `CTE`
+  node's own `operator_cardinality` is 0 on 1.5.6 AND 2.0.1 whatever the CTE holds,
+  and a body root that is a delim join reports 0 too: never read rows off those.
+  No scan, or scans that disagree, is `unavailable` with the counts in the reason.
+- `function_backends` classifies by presence in a bundles-only connection, so on
+  a FALLBACK engine a function with both implementations (`fhirpath_text`) still
+  reads `native_or_builtin`. Measured on CMS50 fallback: `python_only` held macros
+  only. The engine is `identity.engine.mode` and the report's first line.
 - A statement that fails is recorded (`Profile.error`), not raised; bad
   arguments raise `CaptureInputError` before anything runs.
 

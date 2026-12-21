@@ -34,6 +34,10 @@ when the engine or a setting differs; it decides whether the RESULTS are
 equivalent before any cost is compared, and prints no cost table when they are
 not (exit 1).
 
+``--translate-only`` translates and stops: no plan, no execution. ``--repeats 0``
+plans (``PREPARE``) and stops. Both are for a statement that is too slow to run;
+every figure they do not measure is ``unavailable`` with that reason.
+
 ``report`` reads an artifact and writes ``profile.md`` and a self-contained
 ``index.html`` (``--output-dir``, default the artifact's directory); it never
 re-runs anything.
@@ -89,6 +93,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
                             help="native (default) or fallback; two engines are two invocations")
     run_parser.add_argument("--repeats", type=int, default=5,
                             help="Timed executions after the warm-up (default 5; 0 plans and stops)")
+    run_parser.add_argument("--translate-only", action="store_true",
+                            help="Translate only: do not plan or execute (implies --repeats 0); for a statement "
+                                 "whose plan stage is itself slow")
     run_parser.add_argument("--output", required=True, type=Path, help="Profile JSON to write")
 
     cmp = sub.add_parser("compare", help="Compare two profiles: equivalence first, then cost")
@@ -287,12 +294,17 @@ def _check_paths(args: argparse.Namespace) -> None:
 def _run_capture(args: argparse.Namespace) -> int:
     from fhir4ds.profile.capture import capture_profile
 
+    if args.translate_only and args.repeats not in (0, 5):
+        raise ValueError("--translate-only plans and executes nothing: it implies --repeats 0, so pass no other --repeats")
     _check_paths(args)
     inputs = _inputs(args)
     connection = inputs.pop("connection")
     close = inputs.pop("close", connection.close)
     try:
-        profile = capture_profile(connection, **inputs, repeats=args.repeats, engine=ENGINES[args.engine])
+        profile = capture_profile(
+            connection, **inputs, repeats=0 if args.translate_only else args.repeats,
+            engine=ENGINES[args.engine], plan=not args.translate_only,
+        )
     finally:
         close()
     _check_paths(args)

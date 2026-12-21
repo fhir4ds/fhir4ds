@@ -38,6 +38,7 @@ __all__ = [
     "HTML_NAME",
     "PYTHON_UDF",
     "PYTHON_MACRO",
+    "CTE_SIZE_LIMIT",
     "backend_label",
     "banner",
     "figure",
@@ -52,6 +53,9 @@ __all__ = [
 REPORT_PROFILE_NAME = "profile.json"
 MARKDOWN_NAME = "profile.md"
 HTML_NAME = "index.html"
+
+#: How many CTEs the by-size table lists.
+CTE_SIZE_LIMIT = 10
 
 PYTHON_UDF = "Python UDF"
 PYTHON_MACRO = "macro defined at registration (expanded by the engine; no Python at run time)"
@@ -273,6 +277,14 @@ def sections(profile: Profile) -> list[Section]:
         "Definitions", ("definition", "attribution", "cpu share", "thread ms", "rows", "CTE bytes", "consumers", "how it was decided"),
         [(d.name, d.attribution_status, figure(d.cpu_share), figure(d.cpu_ms), figure(d.rows), figure(d.bytes),
           ", ".join(d.consumers) or "none", d.reason) for d in profile.definitions],
+    ))
+    by_bytes = sorted((c for c in profile.ctes if c.bytes.value is not None), key=lambda c: (-int(c.bytes.value), c.name))
+    defs.tables.append(_table(
+        f"CTEs by size (the {min(CTE_SIZE_LIMIT, len(by_bytes))} largest of {len(profile.ctes)}; text bytes, largest first)",
+        ("rank", "CTE", "kind", "bytes", "cpu share", "consumers"),
+        [(str(rank), c.name, c.kind, figure(c.bytes), figure(c.cpu_share), ", ".join(c.consumers) or "none")
+         for rank, c in enumerate(by_bytes[:CTE_SIZE_LIMIT], start=1)],
+        note="Bytes are the length of the CTE's text in the statement, not what the engine stored.",
     ))
     defs.tables.append(_table(
         "CTEs", ("CTE", "kind", "plan node", "consumers", "cpu share", "thread ms", "rows", "bytes"),

@@ -25,10 +25,18 @@ A statement that fails does not raise: the failure is recorded
 with the reason, and no missing figure becomes 0 (INV-3). Bad ARGUMENTS do
 raise (``CaptureInputError``) before anything is executed.
 
-``repeats=0`` is a documented capture mode that stops after the plan stage
-(the known-bottleneck acceptance test of plan section 8): its execution
-stages, its operator section, the engine's rows-scanned and query-memory
-figures all carry ``unavailable`` with that reason.
+``repeats=0`` is a documented capture mode that stops after the plan stage:
+its execution stages, its operator section, the engine's rows-scanned and
+query-memory figures all carry ``unavailable`` with that reason.
+
+``plan=False`` (with ``repeats=0``) is the translate-only mode: the statement
+is neither planned nor executed. It exists for a statement whose PLAN stage
+is itself the problem: the PERF-01 "before" translation of CMS0334 (2 MB, the
+function ``lastEstimatedGestationalAge`` not promoted) was still inside
+``PREPARE`` after 8.5 minutes on this host on 2026-12-21, where the current
+statement plans in about 0.1 to 1.4 s. The CTE sizes that name the bottleneck
+come from the statement text, so the translate-only artifact carries them;
+``plan_ms`` says why it is unavailable.
 """
 
 from __future__ import annotations
@@ -348,6 +356,7 @@ class _Capture:
         parameters: _t.Mapping[str, _t.Any] | None,
         patient_ids: list[str] | None,
         repeats: int,
+        plan: bool = True,
         engine: str,
     ) -> None:
         self.connection = connection
@@ -358,6 +367,7 @@ class _Capture:
         self.parameters = dict(parameters) if parameters else None
         self.patient_ids = patient_ids
         self.repeats = repeats
+        self.plan = plan
         self.engine = engine
         self.started = time.perf_counter()
         self.captured_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -379,6 +389,8 @@ class _Capture:
             self.failure = FailureInfo(stage, type(exc).__name__, str(exc).strip()[:1000])
 
     def reason(self, stage: str) -> str:
+        if not self.plan and stage in ("plan", "execute", "profile"):
+            return f"translate-only capture (plan=False): the statement is not planned or executed, so the {stage} stage is not run"
         if self.repeats == 0 and stage in ("execute", "profile"):
             return f"repeats=0: the {stage} stage is not run in this mode"
         failure = self.failure
@@ -488,7 +500,7 @@ class _Capture:
         self.stage_ms["generate"] = self._timed("generate", generate)
 
     def _plan(self) -> None:
-        if self.failure is not None:
+        if self.failure is not None or not self.plan:
             return
 
         def call() -> None:
@@ -905,6 +917,7 @@ def capture_profile(
     patient_ids: _t.Sequence[str] | None = None,
     repeats: int = 5,
     engine: str = ENGINE_AS_IS,
+    plan: bool = True,
 ) -> Profile:
     """Capture one profile of ``cql_text`` evaluated on ``connection`` (plan 5.2).
 
@@ -915,7 +928,8 @@ def capture_profile(
     ``populations`` maps output column labels to definition names. The result
     rows of the first timed execution are kept for the harness's content digest.
 
-    ``repeats=0`` stops after the plan stage (documented mode, module docstring).
+    ``repeats=0`` stops after the plan stage; ``plan=False`` (with ``repeats=0``)
+    stops after translation (both documented modes, module docstring).
     ``engine="fallback"`` must meet a connection that has not registered yet.
     """
     if not isinstance(identity, WorkloadIdentity):
@@ -942,6 +956,10 @@ def capture_profile(
         raise CaptureInputError("repeats must be an integer >= 0 (0 plans the statement and stops)")
     if engine not in ENGINE_MODES:
         raise CaptureInputError(f"engine must be one of {ENGINE_MODES}; got {engine!r}")
+    if not isinstance(plan, bool):
+        raise CaptureInputError("plan must be True or False")
+    if not plan and repeats != 0:
+        raise CaptureInputError("plan=False is the translate-only mode: pass repeats=0 with it")
     return _Capture(
         connection,
         identity=identity,
@@ -951,5 +969,6 @@ def capture_profile(
         parameters=parameters,
         patient_ids=ids,
         repeats=repeats,
+        plan=plan,
         engine=engine,
     ).run()

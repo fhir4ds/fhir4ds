@@ -98,8 +98,8 @@ TIMING_NOTE = (
 LIMITATIONS = (
     "Per-operator peak memory is not reported by EXPLAIN ANALYZE.",
     "Memory allocated by Python UDFs is not measured; the engine's figures cover DuckDB only.",
-    "Rows that pass a retrieve's filters (eligible input) are not counted; the operator rows "
-    "scanned on a retrieve's CTE node is the closest engine figure.",
+    "Rows that pass a retrieve's filters (eligible input) are not counted; the rows a consumer "
+    "read from a retrieve's CTE (the cardinality of its CTE_SCAN nodes) is the closest engine figure.",
     "The process high-water mark covers the whole process, not this query.",
     "Optimizer-phase timings are not recorded: the DuckDB 1.5 profile JSON has no key for them, "
     "and the planner and optimizer totals of the 2.0 JSON are not recorded in this version.",
@@ -117,7 +117,10 @@ LIMITATIONS = (
     "retrieve CTEs: an upper bound of its input cost, not its own cost.",
     "A retrieve CTE's terminology (value set, profile) is not named in this version: the mapping "
     "reads the statement and public definition metadata only.",
-    "With engine='fallback' every function runs in Python, whatever its backend classification says.",
+    "On a fallback engine (identity.engine.mode and the report's first line say so) the functions "
+    "the Python registration provides run in Python, but function_backends classifies by presence in a "
+    "bundles-only connection: a function that has both a C++ and a Python implementation (fhirpath_text, "
+    "coding_matches) reads native_or_builtin there. The backend table cannot tell the engine; the banner does.",
 )
 
 
