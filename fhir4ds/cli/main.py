@@ -84,6 +84,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     dbt_cmd.configure_parser(dbt_parser)
 
+    from fhir4ds.testgen import cli as testgen_cmd
+
+    testgen_parser = subparsers.add_parser(
+        "testgen",
+        help="Decision coverage, candidate fixtures and replay for CQL measures",
+    )
+    testgen_cmd.configure_parser(testgen_parser)
+
     args = parser.parse_args(argv)
     if args.command == "dqm":
         return dqm.run(args)
@@ -111,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "package":
         return package_cmd.run(args)
+
+    if args.command == "testgen":
+        return testgen_cmd.run(args)
 
     parser.print_help()
     return 2
