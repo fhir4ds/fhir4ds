@@ -263,6 +263,17 @@ def _snapshot_inputs(args: argparse.Namespace) -> _Inputs:
     loader = _library_loader(args.include_dir)[0]
     source = args.cql.read_text(encoding="utf-8")
     populations = _populations(args.population, [])
+    # PR124-R02: one output column maps to one definition (the workload replay rule). The
+    # workload CLI keeps every definition of a shared label; a profile cannot: the label is
+    # the output column's name, so the second definition would be dropped silently.
+    shared = {label: names for label, names in sorted(populations.items()) if len(names) > 1}
+    if shared:
+        label, names = next(iter(shared.items()))
+        raise ValueError(
+            f"--population {label} is given {len(names)} definitions ({', '.join(names)}); a profile "
+            "evaluates one definition per label, as workload replay does: give each definition its "
+            f"own label (--population {label}=..., --population {names[1]}=...)"
+        )
     contract = _contract(source, args, loader, populations)
     single = {label: names[0] for label, names in populations.items()}
     parameters = _parameters(args.parameter) or None

@@ -164,9 +164,9 @@ def test_compare_exit_2_refuses_without_a_cost_table(tmp_path: Path, capsys) -> 
     assert "REFUSED, snapshot" in capsys.readouterr().err
     assert not out.exists()  # no compare.md, no cost table
     # a profile of another schema major version is refused by the reader, its version named
-    after.write_text(json.dumps({**json.loads(before.read_text()), "schema_version": "2.0"}))
+    after.write_text(json.dumps({**json.loads(before.read_text()), "schema_version": "3.0"}))
     assert _compare(tmp_path, before, after) == 2
-    assert "schema version '2.0'" in capsys.readouterr().err
+    assert "schema version '3.0'" in capsys.readouterr().err
     assert not out.exists()
     assert _compare(tmp_path, before, tmp_path / "missing.json") == 2
     assert not out.exists()
@@ -416,3 +416,23 @@ def test_a_suite_fixture_file_may_not_be_the_output(tmp_path: Path, capsys) -> N
             "profile", "run", "--suite", "qi-core-2025", "--measure", "CMS50", "--output", str(target),
         ]), capsys, target, target)
         assert target.read_bytes() == before
+
+
+# -- PR124-R02: one output label, one definition -------------------------------------------------
+
+
+def test_a_population_label_given_twice_is_refused_before_any_output(tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    snapshot = _snapshot(tmp_path / "snap.duckdb")
+    library = tmp_path / "T.cql"
+    library.write_text(TRIVIAL_CQL + 'define "Other": false\n')
+    out = tmp_path / "out" / "profile.json"
+    code = cli_main.main([
+        "profile", "run", "--snapshot", str(snapshot), str(library), "--workload-id", "tiny",
+        "--population", "IP=IP", "--population", "IP=Other", "--repeats", "1", "--output", str(out),
+    ])
+    assert code == 2
+    error = capsys.readouterr().err
+    assert "--population" in error and "IP" in error and "IP" in error.splitlines()[-1]
+    assert "Other" in error and "one definition" in error
+    assert not out.exists() and not out.parent.exists()

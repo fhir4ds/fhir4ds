@@ -48,7 +48,8 @@ def _profile_document(version: str = PROFILE_SCHEMA_VERSION, **overrides: _t.Any
         "capture_duration_ms": _metric(),
         "tool": {"fhir4ds_version": "0", "profile_version": "0"},
         "identity": {
-            "workload": {"identity_version": "1"},
+            # what the capture executed (run.populations) and what the identity claims agree (PR124-R02)
+            "workload": {"identity_version": "1", "populations": {"IP": ["IP"]}},
             "engine": {
                 "duckdb_version": "0",
                 "platform": "test",
@@ -82,6 +83,7 @@ def _profile_document(version: str = PROFILE_SCHEMA_VERSION, **overrides: _t.Any
                 "populations": {"IP": "IP"},
                 "requested_engine": "as-is",
                 "execution_prefixes": {"plan": "PREPARE _fhir4ds_profile AS ", "profile": "EXPLAIN ANALYZE "},
+                "identity_verification": "populations and parameters checked at capture entry",
                 "prepared_statement": "",
                 "prepared_statement_cleanup": "the plan stage did not run: translate-only capture",
             },
@@ -190,7 +192,7 @@ class TestProfileRoundTrip:
 
 
 class TestVersion:
-    @pytest.mark.parametrize("version", ["2", "2.0", "10.1", "3-beta"])
+    @pytest.mark.parametrize("version", ["3", "3.0", "10.1", "4-beta"])
     def test_another_major_version_is_refused_by_name(self, version: str) -> None:
         with pytest.raises(ProfileSchemaError) as caught:
             Profile.from_dict(_profile_document(version=version))
@@ -199,7 +201,7 @@ class TestVersion:
         assert f"major version {PROFILE_SCHEMA_VERSION!r}" in message
 
     def test_the_same_major_with_another_minor_is_read(self) -> None:
-        assert Profile.from_dict(_profile_document(version="1.9")).schema_version == "1.9"
+        assert Profile.from_dict(_profile_document(version="2.9")).schema_version == "2.9"
 
     def test_a_document_without_a_version_is_refused(self) -> None:
         with pytest.raises(ProfileSchemaError, match="schema_version"):

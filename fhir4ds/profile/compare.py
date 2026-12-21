@@ -61,6 +61,7 @@ from .schema import (
     FamilyRow,
     Metric,
     Profile,
+    identity_contradiction,
     unavailable,
 )
 
@@ -572,6 +573,14 @@ def compare_profiles(
     else is read into a cost; equivalence is decided before any cost. Both
     profiles are of the schema major version this package reads (its loader
     refuses any other, naming the version)."""
+    for profile, label in ((before, before_name), (after, after_name)):
+        contradiction = identity_contradiction(profile.identity.workload, profile.identity.run)
+        if contradiction is not None:  # the loader refuses this shape; compare never trusts it either
+            return Comparison(
+                COMPARE_SCHEMA_VERSION, before_name, after_name,
+                Refusal("identity", "", "", f"the profile {label!r} contradicts itself: {contradiction}"),
+                [], False, None, None, EXIT_REFUSED,
+            )
     for name in REFUSED_FIELDS:
         try:
             verify_field(before, after, name)

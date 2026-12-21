@@ -16,8 +16,8 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `schema.py` | Schema 1 of the artifact; every number a `Metric` with `status` and `source`; `from_dict` refuses another major version | `Profile`, `Metric`, `DefinitionRow`, `CteRow`, `TIMING_NOTE`, `LIMITATIONS` |
-| `capture.py` | The capture session: stages, settings, input sizes, memory, results and digest, backends, mapping; imports DuckDB and the translator | `capture_profile`, `CaptureInputError`, `PLAN_PREFIX`, `PROFILE_PREFIX`, `NOISE_BAND_MS` |
+| `schema.py` | Schema 2 of the artifact; every number a `Metric` with `status` and `source`; `from_dict` refuses another major version | `Profile`, `Metric`, `DefinitionRow`, `CteRow`, `identity_contradiction`, `TIMING_NOTE`, `LIMITATIONS` |
+| `capture.py` | The capture session: stages, settings, input sizes, memory, results and digest, backends, mapping; imports DuckDB and the translator | `capture_profile`, `verify_identity_arguments`, `CaptureInputError`, `PLAN_PREFIX`, `PROFILE_PREFIX`, `NOISE_BAND_MS` |
 | `bindings.py` | The engine-side functions `compare` needs, handed to it: the harness's `classify` and `verify_identity` over one field. With `capture` the only module that imports the engine packages | `classify_results`, `verify_identity_field` |
 | `operators.py` | `EXPLAIN ANALYZE` JSON (1.5 and 2.0 shapes) -> families, top nodes, repeated filters, fanout, plan CTE nodes | `analyze`, `detect_shape`, `read_query_totals`, `plan_ctes`, `total_own_time_ms`, `UnsupportedProfileError` |
 | `ctemap.py` | Statement -> CTE ranges (INV-8), kinds, consumers; definition -> attribution status; the unattributed share | `split_ctes`, `reconstruct`, `map_ctes`, `DefinitionInfo`, `CteMapping` |
@@ -33,7 +33,13 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    parameters, patient_ids, repeats=5, engine="as-is", plan=True)` registers, reads the engine,
    then times exactly one call per stage: parse, `prepare_population_metadata`, SQL generation,
    `PREPARE`, one warm-up plus `repeats` executions, and `EXPLAIN ANALYZE`. The statement runs
-   unchanged behind the two prefixes (ADR 0014). A failure is recorded, not raised. Two stop
+   unchanged behind the two prefixes (ADR 0014). A failure is recorded, not raised.
+   Before the engine registers, the identity's `populations` and `parameters` are checked
+   against the arguments (`verify_identity_arguments`, PR124-R02); `snapshot`, `terminology`
+   and `contract_hash` are what the caller attests, and `run.identity_verification` says so.
+   The schema (major 2) records what ran in `identity.run`: the loader refuses an artifact
+   whose `identity.workload` contradicts it (`identity_contradiction`), and `compare`
+   refuses it by the field `identity`. Two stop
    modes for a statement too slow to run, each leaving what it did not measure `unavailable` with
    the reason: `repeats=0` stops after `PREPARE`; `plan=False` (with `repeats=0`; CLI
    `--translate-only`) stops after translation, for a statement whose PLAN is the problem.

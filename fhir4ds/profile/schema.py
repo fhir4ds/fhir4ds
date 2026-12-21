@@ -1,4 +1,4 @@
-"""The profile artifact of the workload profiler (schema 1).
+"""The profile artifact of the workload profiler (schema 2).
 
 A profile is a passive, versioned record of ONE evaluation of a CQL library on
 one connection (plan FEATURE_WORKLOAD_PROFILER v2, section 5.3). Every number
@@ -8,11 +8,13 @@ and ``None`` as its value, never 0 (INV-3). The constructor refuses the two
 wrong combinations (an unavailable metric with a value, a measured one without).
 
 ``Profile.from_dict`` refuses a profile of another major schema version, naming
-the version it found. This module imports no DuckDB and no translator (INV-7).
+the version it found, and a profile whose ``identity.workload`` contradicts its
+``identity.run`` (:func:`identity_contradiction`, PR124-R02). This module imports no DuckDB and no translator (INV-7).
 """
 
 from __future__ import annotations
 
+import json
 import typing as _t
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, datetime
@@ -38,6 +40,8 @@ __all__ = [
     "ProfileSchemaError",
     "Metric",
     "Profile",
+    "identity_contradiction",
+    "json_text",
     "Identity",
     "EngineFacts",
     "NativeFlags",
@@ -76,7 +80,9 @@ __all__ = [
 ]
 
 #: Major version of the artifact layout. ``Profile.from_dict`` refuses any other major.
-PROFILE_SCHEMA_VERSION = "1"
+#: 2 (PR124-R02/R03, no schema-1 artifact was released): ``run.identity_verification``,
+#: ``run.mode``, the execute stage's completion and ``results.stable_across_samples``.
+PROFILE_SCHEMA_VERSION = "2"
 
 #: Version of the profiler that wrote the artifact (``tool.profile_version``).
 PROFILE_VERSION = "1.0.0"
@@ -136,7 +142,7 @@ LIMITATIONS = (
 
 
 class ProfileSchemaError(ValueError):
-    """A profile document is not a schema-1 profile."""
+    """A profile document is not a profile of the schema this package reads."""
 
 
 @dataclass(frozen=True)
@@ -382,6 +388,9 @@ class RunInfo(_Record):
     populations: dict[str, str]
     requested_engine: str
     execution_prefixes: dict[str, str]
+    #: What the capture verified against its arguments and what stays the caller's word
+    #: (PR124-R02); ``capture.IDENTITY_VERIFICATION``.
+    identity_verification: str
     #: Name of the prepared statement the plan stage created (empty when it did not
     #: plan); ``prepared_statement_cleanup`` says it was deallocated, or why not.
     prepared_statement: str
@@ -631,6 +640,9 @@ class Profile(_Record):
         major = self.schema_version.split(".")[0]
         if major != PROFILE_SCHEMA_VERSION:
             raise self._refused(self.schema_version)
+        contradiction = identity_contradiction(self.identity.workload, self.identity.run)
+        if contradiction is not None:
+            raise ProfileSchemaError(f"the profile contradicts itself: {contradiction}")
 
     @classmethod
     def from_dict(cls, data: object, where: str = "profile") -> _t.Self:
@@ -674,6 +686,56 @@ def _iter_metrics(node: object, path: str) -> _t.Iterator[tuple[str, Metric]]:
     elif isinstance(node, (list, tuple)):
         for i, item in enumerate(node):
             yield from _iter_metrics(item, f"{path}[{i}]")
+
+
+def identity_contradiction(workload: JsonObject, run: RunInfo) -> str | None:
+    """PR124-R02: ``identity.workload`` (the workload the artifact CLAIMS) against
+    ``identity.run`` (what the capture actually executed). ``None`` when they agree,
+    else a sentence naming the label or parameter, the claimed value and the executed
+    one. A population label must be in both with ONE definition name; the parameter sets
+    must be equal as JSON (an empty set and none are equal). ``Profile`` refuses such an
+    artifact when it is built (so also when loaded) and ``compare`` refuses it by name:
+    a contradictory artifact can never yield a performance comparison."""
+    claimed: object = workload.get("populations")
+    executed = run.populations
+    if not isinstance(claimed, dict) or not claimed:
+        return (
+            f"identity.workload.populations names no population while identity.run.populations "
+            f"evaluates {json_text(executed)}"
+        )
+    for label, name in sorted(executed.items()):
+        names = claimed.get(label)
+        # a loaded artifact holds a list; an identity built in Python may still hold a tuple
+        if not isinstance(names, (list, tuple)):
+            return (
+                f"population {label!r}: identity.run.populations evaluates {name!r}, which "
+                f"identity.workload.populations does not name ({json_text(claimed)})"
+            )
+        if list(names) != [name]:
+            return (
+                f"population {label!r}: identity.workload.populations says {json_text(names)}, "
+                f"identity.run.populations evaluates {name!r}"
+            )
+    for label in sorted(set(claimed) - set(executed)):
+        return (
+            f"population {label!r}: identity.workload.populations says {json_text(claimed[label])}, "
+            "which identity.run.populations does not evaluate"
+        )
+    if _canonical(workload.get("parameters")) != _canonical(run.parameters):
+        return (
+            f"parameters: identity.workload.parameters says {json_text(workload.get('parameters'))}, "
+            f"identity.run.parameters is {json_text(run.parameters)}"
+        )
+    return None
+
+
+def _canonical(value: object) -> str:
+    return json.dumps(value if value else None, sort_keys=True, default=str)
+
+
+def json_text(value: object) -> str:
+    """A JSON value as canonical text (an identity field in an error message)."""
+    return json.dumps(value, sort_keys=True, default=str)
 
 
 def record_fields(cls: type) -> tuple[str, ...]:

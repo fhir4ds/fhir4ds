@@ -56,7 +56,8 @@ def base() -> Profile:
             connection.execute("INSERT INTO resources VALUES (?, 'Patient', ?, ?)", [pid, json.dumps({"resourceType": "Patient", "id": pid, "gender": gender}), pid])
         profile = capture_profile(
             connection, identity=IDENTITY, cql_text=TRIVIAL_CQL, library_loader=None,
-            populations={"IP": "IP"}, patient_ids=[p for p, _ in PATIENTS], repeats=1,
+            populations={"IP": "IP"}, parameters=IDENTITY.parameters,
+            patient_ids=[p for p, _ in PATIENTS], repeats=1,
         )
     finally:
         connection.close()
@@ -159,16 +160,20 @@ def test_refuses_another_terminology(base: Profile) -> None:
 
 
 def test_refuses_another_population_selection(base: Profile) -> None:
+    """A CONSISTENT artifact of another selection: the identity and the executed populations
+    both change (an identity that contradicts its run is refused by the loader, PR124-R02)."""
     doc = copy.deepcopy(base.identity.workload)
     doc["populations"] = {"IP": ("IP",), "Other": ("IP",)}
-    after = _read(dataclasses.replace(base, identity=dataclasses.replace(base.identity, workload=doc)))
+    run = dataclasses.replace(base.identity.run, populations={"IP": "IP", "Other": "IP"})
+    after = _read(dataclasses.replace(base, identity=dataclasses.replace(base.identity, workload=doc, run=run)))
     _refused("populations", base, after)
 
 
 def test_refuses_other_parameters(base: Profile) -> None:
     doc = copy.deepcopy(base.identity.workload)
     doc["parameters"] = {"Measurement Period": {"start": "2021-01-01", "end": "2021-12-31"}}
-    after = _read(dataclasses.replace(base, identity=dataclasses.replace(base.identity, workload=doc)))
+    run = dataclasses.replace(base.identity.run, parameters=doc["parameters"])
+    after = _read(dataclasses.replace(base, identity=dataclasses.replace(base.identity, workload=doc, run=run)))
     _refused("parameters", base, after)
 
 

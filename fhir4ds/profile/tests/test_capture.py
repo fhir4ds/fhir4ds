@@ -351,8 +351,8 @@ def test_a_profile_of_the_future_is_refused_by_the_reader() -> None:
     profile, connection = _tiny(_TINY_IDENTITY)
     connection.close()
     document = profile.to_dict()
-    document["schema_version"] = "2"
-    with pytest.raises(ProfileSchemaError, match="'2'"):
+    document["schema_version"] = "3"
+    with pytest.raises(ProfileSchemaError, match="'3'"):
         Profile.from_dict(document)
 
 

@@ -25,6 +25,9 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   includes, value sets and test directory - or another output (PR124-R04;
   `_protected_inputs` + `_refuse_aliasing`, the workload CLI's inode/device check).
   A new input path goes into `_protected_inputs` in the same change.
+- `profile run --snapshot` refuses a `--population` label given twice (exit 2, nothing
+  written): one output column maps to one definition, as workload replay requires
+  (PR124-R02); the workload CLI's own `--population` keeps every definition.
 - `tests/` contains CLI-focused tests. Add tests here when changing parser
   behavior, exit codes, config translation, or user-visible output.
 

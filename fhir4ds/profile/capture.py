@@ -58,7 +58,7 @@ from uuid import UUID
 import duckdb
 
 from fhir4ds.sources.base import quote_identifier, quote_sql_literal
-from fhir4ds.workload.identity import LibraryLoader, WorkloadIdentity
+from fhir4ds.workload.identity import LibraryLoader, WorkloadIdentity, population_definitions
 from fhir4ds.workload.replay import parse_libraries
 
 from . import _sqlscan
@@ -115,6 +115,8 @@ __all__ = [
     "NOISE_BAND_STATUS",
     "NOISE_BAND_SOURCE",
     "CaptureInputError",
+    "verify_identity_arguments",
+    "IDENTITY_VERIFICATION",
     "capture_profile",
     "python_preferred_functions",
     "DefinitionMetaView",
@@ -188,6 +190,87 @@ _NATIVE_NAMES_CACHE: dict[str, set[str]] = {}
 
 class CaptureInputError(ValueError):
     """The capture was called with arguments it cannot profile."""
+
+
+def _parameters_as_sent(parameters: _t.Mapping[str, object] | None) -> dict[str, object] | None:
+    """The ``parameters`` the capture hands the translator: a copy, or ``None`` when there
+    are none (an empty mapping and ``None`` are the same capture)."""
+    return dict(parameters) if parameters else None
+
+
+def _canonical_parameters(parameters: _t.Mapping[str, object] | None) -> str | None:
+    return None if not parameters else json.dumps(dict(parameters), sort_keys=True, default=str)
+
+
+def verify_identity_arguments(
+    identity: WorkloadIdentity, populations: _t.Mapping[str, str], parameters: _t.Mapping[str, object] | None
+) -> None:
+    """PR124-R02: the identity must say what the capture is about to evaluate, checked
+    BEFORE the engine registers and the library translates.
+
+    ``populations``: every label the capture evaluates is in the identity with exactly ONE
+    definition name, the one evaluated (the workload replay rule: one Boolean definition per
+    label), and the identity names no label the capture does not evaluate. The identity's
+    mapping is read through the workload identity's own normalisation
+    (``population_definitions``: a name or a list of names per label).
+    ``parameters``: the identity's set and the argument's set are equal as JSON (an empty
+    set and ``None`` are equal; key order and JSON spelling are not part of a parameter).
+    ``snapshot``, ``terminology`` and ``contract_hash`` cannot be checked here: they describe
+    the connection and the workload contract, which the capture does not rebuild, so they stay
+    what the caller attests (``RunInfo.identity_verification`` says so in the artifact).
+    A difference is a :class:`CaptureInputError` naming the label or parameter, the
+    identity's value and the argument's value."""
+    claimed = identity.populations
+    if claimed is None:
+        raise CaptureInputError(
+            "the identity names no population (identity.populations is None) while the capture "
+            f"evaluates {dict(sorted(populations.items()))!r}: the identity must describe what is evaluated"
+        )
+    normalized = population_definitions(claimed)
+    for label, name in sorted(populations.items()):
+        names = normalized.get(label)
+        if names is None:
+            raise CaptureInputError(
+                f"the capture evaluates population {label!r} ({name!r}), which the identity does not name "
+                f"(identity.populations is {dict(sorted(normalized.items()))!r})"
+            )
+        if len(names) != 1:
+            raise CaptureInputError(
+                f"population {label!r} has {len(names)} definitions in the identity ({', '.join(map(repr, names))}); "
+                f"a profile evaluates one definition per label, as workload replay does (the argument is {name!r})"
+            )
+        if names[0] != name:
+            raise CaptureInputError(
+                f"population {label!r}: the identity says definition {names[0]!r}, the capture argument "
+                f"populations says {name!r}; the artifact would claim a workload it did not profile"
+            )
+    for label in sorted(set(normalized) - set(populations)):
+        raise CaptureInputError(
+            f"the identity names population {label!r} ({', '.join(map(repr, normalized[label]))}), which the "
+            "capture does not evaluate"
+        )
+    mine, theirs = _canonical_parameters(identity.parameters), _canonical_parameters(parameters)
+    if mine != theirs:
+        mine_map, theirs_map = identity.parameters or {}, dict(parameters or {})
+        name = next(
+            (key for key in sorted(set(mine_map) | set(theirs_map))
+             if key not in mine_map or key not in theirs_map or mine_map[key] != theirs_map[key]),
+            "parameters",
+        )
+        raise CaptureInputError(
+            f"parameter {name!r}: the identity says "
+            f"{json.dumps(mine_map.get(name), sort_keys=True, default=str)}, the capture was asked to evaluate "
+            f"with {json.dumps(theirs_map.get(name), sort_keys=True, default=str)}; the artifact would claim a "
+            "workload it did not profile"
+        )
+
+
+#: What the capture checked against its arguments, and what stays the caller's word.
+IDENTITY_VERIFICATION = (
+    "populations and parameters of identity.workload were checked against the execution arguments "
+    "at capture entry (one definition per label, equal parameter sets); snapshot, terminology and "
+    "contract_hash are attested by the caller and were not verified by the capture"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -404,7 +487,7 @@ class _Capture:
         self.cql_text = cql_text
         self.library_loader = library_loader
         self.populations = {str(label): str(name) for label, name in populations.items()}
-        self.parameters = dict(parameters) if parameters else None
+        self.parameters = _parameters_as_sent(parameters)
         self.patient_ids = patient_ids
         self.repeats = repeats
         self.plan = plan
@@ -934,6 +1017,7 @@ class _Capture:
                 run=RunInfo(
                     repeats=self.repeats,
                     warmup=1 if self.repeats else 0,
+                    identity_verification=IDENTITY_VERIFICATION,
                     patient_count=(
                         measured(len(self.patient_ids), "len(patient_ids)", unit="patients")
                         if self.patient_ids
@@ -1036,7 +1120,10 @@ def capture_profile(
     """Capture one profile of ``cql_text`` evaluated on ``connection`` (plan 5.2).
 
     ``identity`` is embedded unchanged (``WorkloadIdentity.to_dict()``); there
-    is no default for it (``fhir4ds.workload.identity``). ``library_loader``
+    is no default for it (``fhir4ds.workload.identity``). Its ``populations`` and
+    ``parameters`` must agree with ``populations`` and ``parameters`` here
+    (:func:`verify_identity_arguments`, PR124-R02): a difference is a
+    ``CaptureInputError`` before the engine registers. ``library_loader``
     is the workload package's TEXT loader (``(alias, version) -> CQL text or
     None``); includes are parsed inside translation and counted there.
     ``populations`` maps output column labels to definition names. The result
@@ -1074,6 +1161,7 @@ def capture_profile(
         raise CaptureInputError("plan must be True or False")
     if not plan and repeats != 0:
         raise CaptureInputError("plan=False is the translate-only mode: pass repeats=0 with it")
+    verify_identity_arguments(identity, populations, parameters)
     return _Capture(
         connection,
         identity=identity,
