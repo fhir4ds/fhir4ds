@@ -178,7 +178,17 @@ def test_a_fallback_profile_says_so_and_compares_with_the_native_one(tmp_path: P
     # classifier asks presence in a bundles-only connection. The artifact says so (limitations).
     python_only = [b for b in after.function_backends if b.backend == "python_only"]
     assert python_only and "coalesce" in {b.name for b in python_only}
-    assert any("cannot tell the engine" in text for text in after.limitations)
+    assert any("names what the bundles PROVIDE, not what ran" in text for text in after.limitations)
+    # the report is true for the engine: those rows say Python ran (deviation 5, decided)
+    from fhir4ds.profile.report import FALLBACK_NOTE, FALLBACK_ROW
+
+    both = [b for b in after.function_backends if b.backend == "native_or_builtin" and b.name in {"fhirpath_text", "coding_matches"}]
+    assert {b.name for b in both} == {"fhirpath_text", "coding_matches"}
+    for text in (render_markdown(after), render_html(after)):
+        for row in both:
+            assert any(row.name in line and FALLBACK_ROW in line for line in text.splitlines()), row.name
+        assert FALLBACK_NOTE in text and "native C++ or DuckDB builtin" not in text
+    assert "native C++ or DuckDB builtin" in render_markdown(before) and FALLBACK_NOTE not in render_markdown(before)
     # compare warns about the engine and goes on: same identity
     comparison = compare_profiles(before, after, classify=bindings.classify_results, verify_field=bindings.verify_identity_field)
     assert comparison.refusal is None and comparison.exit_code == EXIT_OK

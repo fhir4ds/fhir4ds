@@ -39,7 +39,10 @@ __all__ = [
     "PYTHON_UDF",
     "PYTHON_MACRO",
     "CTE_SIZE_LIMIT",
+    "FALLBACK_NOTE",
+    "FALLBACK_ROW",
     "backend_label",
+    "what_runs",
     "banner",
     "figure",
     "sections",
@@ -151,6 +154,22 @@ def backend_label(row: FunctionBackend) -> str:
     return "unknown"
 
 
+#: What a ``native_or_builtin`` row "what runs" says in a profile that ran on the FALLBACK engine.
+FALLBACK_ROW = "provided by the C++ extension; run by the Python fallback in this profile (fallback engine)"
+FALLBACK_NOTE = ("In a fallback profile every function runs in Python; the backend column names what the "
+                 "bundles provide, not what ran.")
+
+
+def what_runs(row: FunctionBackend, fallback: bool) -> str:
+    """The "what runs" column of the backend table for the engine the profile ran on.
+    The ``backend`` class is what the bundles PROVIDE (plan 5.5) and is not changed;
+    under a fallback engine a ``native_or_builtin`` function is run by Python."""
+    label = backend_label(row)
+    if fallback and row.backend == NATIVE_OR_BUILTIN:
+        return FALLBACK_ROW
+    return label
+
+
 def _flags(profile: Profile) -> str:
     native = profile.identity.engine.native
     return f"fhirpath_cpp={native.fhirpath_cpp}, cql_cpp={native.cql_cpp}"
@@ -259,10 +278,11 @@ def sections(profile: Profile) -> list[Section]:
         "Identical filter expressions on scan and FILTER nodes, whitespace-normalised."],
         tables=[_table("Repeated filters", ("expression", "nodes"),
                        [(f.expression, figure(f.count)) for f in ops.repeated_filters] or [("none", "")])]))
-    out.append(Section("Function backends", tables=[_table(
+    fallback = profile.identity.engine.mode == "fallback"
+    out.append(Section("Function backends", paragraphs=[FALLBACK_NOTE] if fallback else [], tables=[_table(
         "Which engine runs each function the statement names",
         ("function", "backend", "what runs", "function_type", "occurrences in statement"),
-        [(b.name, b.backend, backend_label(b), b.function_type or "", figure(b.occurrences_in_plan))
+        [(b.name, b.backend, what_runs(b, fallback), b.function_type or "", figure(b.occurrences_in_plan))
          for b in profile.function_backends],
         note="Occurrences are textual (``name(``), not calls. A macro defined at registration is "
         "expanded by the engine: no Python runs at run time for it.",

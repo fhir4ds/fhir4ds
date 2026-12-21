@@ -139,3 +139,36 @@ def test_a_measured_share_is_never_printed_as_zero() -> None:
     assert figure(Metric(0.0, MEASURED, "x", unit="share")) == "0 % (measured)"
     assert figure(Metric(1e-9, MEASURED, "x", unit="share")) == "<0.001 % (measured)"
     assert figure(Metric(0.005, MEASURED, "x", unit="share")) == "0.5 % (measured)"
+
+
+def _as_engine(profile: Profile, mode: str) -> Profile:
+    document = profile.to_dict()
+    document["identity"]["engine"]["mode"] = mode
+    return Profile.from_dict(json.loads(json.dumps(document)))
+
+
+def test_a_fallback_profile_does_not_say_native_code_runs_a_function() -> None:
+    """Deviation 5 (decided): the artifact's ``backend`` class keeps what the bundles PROVIDE, but
+    the report's "what runs" must be true for the engine the profile ran on."""
+    native = _as_engine(_profile(), "native")
+    fallback = _as_engine(_profile(), "fallback")
+    both = [b for b in native.function_backends if b.backend == "native_or_builtin"]
+    assert both, "the profile must name a function with a C++ and a Python implementation"
+    unchanged = [report.backend_label(b) for b in both]
+    assert [b.backend for b in fallback.function_backends] == [b.backend for b in native.function_backends]
+    # the class is not relabelled: backend_label() alone still names what the bundles provide
+    assert [report.backend_label(b) for b in fallback.function_backends if b.backend == "native_or_builtin"] == unchanged
+    markdown, page = render_markdown(fallback), render_html(fallback)
+    for text in (markdown, page):
+        for row in both:
+            # the function's own row carries the fallback text, in both renderers
+            cells = [line for line in text.splitlines() if row.name in line and report.FALLBACK_ROW in line]
+            assert cells, (row.name, text[:200])
+        assert "native C++ or DuckDB builtin" not in text
+        assert ("In a fallback profile every function runs in Python; the backend column names what the "
+                "bundles provide, not what ran.") in text
+    # a native profile reads as before
+    for text in (render_markdown(native), render_html(native)):
+        assert "run by the Python fallback in this profile" not in text
+        assert "In a fallback profile every function runs in Python" not in text
+        assert any(report.backend_label(b) == "native C++ or DuckDB builtin" for b in both)

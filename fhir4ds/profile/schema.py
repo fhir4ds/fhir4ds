@@ -118,7 +118,8 @@ LIMITATIONS = (
     "On a fallback engine (identity.engine.mode and the report's first line say so) the functions "
     "the Python registration provides run in Python, but function_backends classifies by presence in a "
     "bundles-only connection: a function that has both a C++ and a Python implementation (fhirpath_text, "
-    "coding_matches) reads native_or_builtin there. The backend table cannot tell the engine; the banner does.",
+    "coding_matches) reads native_or_builtin there: that class names what the bundles PROVIDE, not what "
+    "ran. The report's 'what runs' column says that Python ran for those rows in a fallback profile.",
 )
 
 
