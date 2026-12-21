@@ -86,6 +86,7 @@ MEDICAL_HEADER = [
 MEDICAL_LINE = [
     {
         "CLM_ID": "C100",
+        "CLM_VRSN": "1",
         "CLM_LINE_NUM": "1",
         "HCPCS_CD": "99213",
         "HCPCS_SYS": "cpt",
@@ -97,6 +98,7 @@ MEDICAL_LINE = [
     },
     {
         "CLM_ID": "C200",
+        "CLM_VRSN": "1",
         "CLM_LINE_NUM": "1",
         "HCPCS_CD": "99231",
         "HCPCS_SYS": "cpt",
@@ -109,6 +111,7 @@ MEDICAL_LINE = [
 DIAGNOSIS = [
     {
         "CLM_ID": "C100",
+        "CLM_VRSN": "1",
         "CLM_DGNS_SEQ": "1",
         "PRNCPAL_DGNS_CD": "E119",
         "DGNS_SYS": "icd-10-cm",
@@ -116,12 +119,18 @@ DIAGNOSIS = [
     },
     {
         "CLM_ID": "C200",
+        "CLM_VRSN": "1",
         "CLM_DGNS_SEQ": "1",
         "PRNCPAL_DGNS_CD": "I214",
         "DGNS_SYS": "icd-10-cm",
         "DGNS_TYPE": "principal",
     },
 ]
+
+MEDICAL_LINE.append(
+    dict(MEDICAL_LINE[0], CLM_VRSN="2", LINE_CHRG_AMT="275.00", LINE_PMT_AMT="225.00")
+)
+DIAGNOSIS.append(dict(DIAGNOSIS[0], CLM_VRSN="2"))
 
 PHARMACY = [
     {
@@ -140,6 +149,7 @@ PHARMACY = [
 ]
 
 PAYER = [{"PAYER_ID": "PAY1", "PAYER_NAME": "Example Payer"}]
+PROVIDER = [{"NPI": "1234567890", "ENTITY_TYPE": "Practitioner"}]
 
 TABLES = {
     "beneficiary": BENEFICIARY,
@@ -149,6 +159,7 @@ TABLES = {
     "diagnosis": DIAGNOSIS,
     "pharmacy_claim": PHARMACY,
     "payer": PAYER,
+    "provider": PROVIDER,
 }
 
 # CCLF-shaped column name -> contract field (the example mapping's bindings)
@@ -186,16 +197,19 @@ BINDINGS = {
     },
     "medical_line": {
         "claim_id": "CLM_ID",
+        "claim_version": "CLM_VRSN",
         "line_number": "CLM_LINE_NUM",
         "code": "HCPCS_CD",
         "code_system": "HCPCS_SYS",
         "service_date": "SRVC_DT",
         "quantity": "LINE_SRVC_CNT",
         "charged_amount": "LINE_CHRG_AMT",
+        "paid_amount": "LINE_PMT_AMT",
         "rendering_provider_npi": "SRVC_PRVDR_NPI",
     },
     "diagnosis": {
         "claim_id": "CLM_ID",
+        "claim_version": "CLM_VRSN",
         "sequence": "CLM_DGNS_SEQ",
         "code": "PRNCPAL_DGNS_CD",
         "code_system": "DGNS_SYS",
@@ -215,6 +229,7 @@ BINDINGS = {
         "total_paid": "PMT_AMT",
     },
     "payer": {"payer_id": "PAYER_ID", "name": "PAYER_NAME"},
+    "provider": {"npi": "NPI", "entity_type": "ENTITY_TYPE"},
 }
 
 
@@ -249,10 +264,7 @@ def normalized() -> dict[str, list[dict]]:
     from fhir4ds.claims.mapping import mapping_from_dict, normalize_rows
 
     mapping = mapping_from_dict(mapping_dict({"type": "duckdb", "tables": {}}))
-    return {
-        table: normalize_rows(table, rows, mapping)
-        for table, rows in TABLES.items()
-    }
+    return {table: normalize_rows(table, rows, mapping) for table, rows in TABLES.items()}
 
 
 def write_csvs(directory: str | Path) -> dict[str, str]:

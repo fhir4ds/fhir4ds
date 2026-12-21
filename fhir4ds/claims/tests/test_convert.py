@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from fhir4ds.claims.convert import (
     CBB_PROFILES,
     RESOURCE_ORDER,
+    TARGET_PROFILE_EXTENSION_URL,
     convert_tables,
 )
 from fhir4ds.claims.mapping import mapping_from_dict
@@ -69,10 +68,16 @@ def test_eob_shape_and_codings():
     assert eob["status"] == "active"
     assert eob["patient"]["reference"].startswith("Patient/")
     assert (
-        eob["meta"]["profile"][0] == CBB_PROFILES["professional"]
+        next(
+            ext["valueCanonical"]
+            for ext in eob["extension"]
+            if ext["url"] == TARGET_PROFILE_EXTENSION_URL
+        )
+        == CBB_PROFILES["professional"]
     )
+    assert "meta" not in eob
     assert eob["item"][0]["sequence"] == 1
-    assert eob["item"][0]["net"]["value"] == 250.0
+    assert eob["item"][0]["net"]["value"] == eob["total"][0]["amount"]["value"]
     assert eob["diagnosis"][0]["sequence"] == 1
     assert eob["diagnosis"][0]["diagnosisCodeableConcept"]["coding"][0]["code"] == "E119"
     assert eob["total"][0]["amount"]["value"] in (250.0, 275.0)
@@ -84,7 +89,7 @@ def test_pharmacy_eob_uses_ndc_system():
     rx = next(
         e
         for e in eobs
-        if e["meta"]["profile"][0] == CBB_PROFILES["pharmacy"]
+        if any(ext.get("valueCanonical") == CBB_PROFILES["pharmacy"] for ext in e["extension"])
     )
     coding = rx["item"][0]["productOrService"]["coding"][0]
     assert coding["code"] == "0002-0821-01"
@@ -98,7 +103,7 @@ def test_validation_gate_all_resources_pass():
     failures = []
     for resource in result.resources:
         verdict = validate_resource(resource)
-        if not verdict.ok:
+        if not verdict.valid:
             failures.append((resource["resourceType"], resource["id"], verdict.to_dict()))
     assert failures == []
 
@@ -148,33 +153,28 @@ def test_no_service_date_uses_data_absent_created():
     for field in ("from_date", "through_date"):
         rows["medical_header"][2][field] = None
     result = _convert(rows)
-    eob = next(
-        e
-        for e in _eobs(result)
-        if e["status"] == "cancelled"  # the C200 claim
-    )
+    eob = next(e for e in _eobs(result) if e["status"] == "cancelled")  # the C200 claim
     assert "created" not in eob
     absent = eob["_created"]["extension"][0]
     assert absent["valueCode"] == "unknown"
     assert any(f.rule == "claims.created-missing" for f in result.findings)
     from fhir4ds.operations import validate_resource
 
-    assert validate_resource(eob).ok
+    assert validate_resource(eob).valid
 
 
 def test_provenance_extension_present():
     result = _convert()
-    eob = next(
-        e
-        for e in _eobs(result)
-        if e["type"]["coding"][0]["code"] == "professional"
-    )
+    eob = next(e for e in _eobs(result) if e["type"]["coding"][0]["code"] == "professional")
     ext = eob["extension"][0]
     children = {e["url"]: e["valueString"] for e in ext["extension"]}
     assert children["mapping-id"] == "test-mapping"
     assert children["contract-version"] == "0.1"
     assert children["delivery-id"] == "delivery-1"
-    assert "medical_header" in children["source-record-ids"] or "pharmacy_claim" in children["source-record-ids"]
+    assert (
+        "medical_header" in children["source-record-ids"]
+        or "pharmacy_claim" in children["source-record-ids"]
+    )
 
 
 def test_reconciliation_counts():
@@ -189,12 +189,17 @@ def test_reconciliation_counts():
         rows["pharmacy_claim"]
     )
     # active-state reconciliation: one active version per source claim,
-    # items over ACTIVE versions reconcile 1:1 with source lines/fills
+    # items over active versions reconcile with the corresponding source versions
     eobs = _eobs(result)
     active_ids = {v.resource_id for v in result.active_state}
     active_eobs = [e for e in eobs if e["id"] in active_ids]
     items = sum(len(e.get("item", [])) for e in active_eobs)
-    assert items == len(rows["medical_line"]) + len(rows["pharmacy_claim"])
+    active_keys = {
+        (v.claim_id, v.version) for v in result.active_state if v.source_kind == "medical_header"
+    }
+    assert items == sum(
+        (line["claim_id"], line["claim_version"]) in active_keys for line in rows["medical_line"]
+    ) + len(rows["pharmacy_claim"])
     assert len(active_ids) == 3  # C100, C200, P300
 
 

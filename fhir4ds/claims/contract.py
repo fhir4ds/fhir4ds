@@ -127,6 +127,10 @@ MEDICAL_HEADER = _t(
         ("rendering_provider_npi", "string", False, "rendering provider NPI"),
         ("facility_provider_npi", "string", False, "facility provider NPI"),
         ("payer_id", "string", False, "payer organization"),
+        ("plan_id", "string", False, "plan identifier if supplied on the claim"),
+        ("created_date", "date", False, "date claim was created"),
+        ("outcome", "string", False, "FHIR remittance outcome code"),
+        ("currency", "string", False, "ISO 4217 currency code"),
         ("total_submitted", "decimal", False, "total submitted charge"),
         ("total_paid", "decimal", False, "total adjudicated payment"),
         ("patient_paid", "decimal", False, "patient responsibility amount"),
@@ -135,9 +139,10 @@ MEDICAL_HEADER = _t(
 
 MEDICAL_LINE = _t(
     "medical_line",
-    ("claim_id", "line_number"),
+    ("claim_id", "claim_version", "line_number"),
     [
         ("claim_id", "string", True, "parent claim"),
+        ("claim_version", "string", False, "source version of the parent claim"),
         ("line_number", "integer", True, "line sequence within the claim"),
         ("code", "string", True, "line code (CPT/HCPCS/revenue)"),
         ("code_system", "string", False, "code system for the line code"),
@@ -154,9 +159,10 @@ MEDICAL_LINE = _t(
 
 DIAGNOSIS = _t(
     "diagnosis",
-    ("claim_id", "sequence"),
+    ("claim_id", "claim_version", "sequence"),
     [
         ("claim_id", "string", True, "parent claim"),
+        ("claim_version", "string", False, "source version of the parent claim"),
         ("sequence", "integer", True, "diagnosis sequence (1 = principal)"),
         ("code", "string", True, "ICD diagnosis code"),
         ("code_system", "string", False, "ICD-10-CM or ICD-10-PCS"),
@@ -166,9 +172,10 @@ DIAGNOSIS = _t(
 
 PROCEDURE = _t(
     "procedure",
-    ("claim_id", "sequence"),
+    ("claim_id", "claim_version", "sequence"),
     [
         ("claim_id", "string", True, "parent claim"),
+        ("claim_version", "string", False, "source version of the parent claim"),
         ("sequence", "integer", True, "procedure sequence"),
         ("code", "string", True, "procedure code"),
         ("code_system", "string", False, "code system"),
@@ -192,6 +199,10 @@ PHARMACY_CLAIM = _t(
         ("days_supply", "integer", False, "days supply"),
         ("prescriber_npi", "string", False, "prescriber NPI"),
         ("payer_id", "string", False, "payer organization"),
+        ("plan_id", "string", False, "plan identifier if supplied on the claim"),
+        ("created_date", "date", False, "date claim was created"),
+        ("outcome", "string", False, "FHIR remittance outcome code"),
+        ("currency", "string", False, "ISO 4217 currency code"),
         ("total_submitted", "decimal", False, "total submitted charge"),
         ("total_paid", "decimal", False, "total adjudicated payment"),
     ],
@@ -205,6 +216,7 @@ PROVIDER = _t(
         ("name", "string", False, "provider display name"),
         ("organization_name", "string", False, "affiliated organization"),
         ("role", "string", False, "provider role"),
+        ("entity_type", "string", False, "Practitioner or Organization if established by source"),
     ],
 )
 
@@ -234,7 +246,9 @@ CONTRACT_TABLES: dict[str, ContractTable] = {
 
 # Optional tables: sources without provider/payer detail tables still convert
 # (Organization/Practitioner then come from NPI/payer ids on the claims).
-OPTIONAL_TABLES: frozenset[str] = frozenset({"provider", "payer", "diagnosis", "procedure", "eligibility"})
+OPTIONAL_TABLES: frozenset[str] = frozenset(
+    {"provider", "payer", "diagnosis", "procedure", "eligibility"}
+)
 
 
 def get_table(name: str) -> ContractTable:
@@ -242,8 +256,7 @@ def get_table(name: str) -> ContractTable:
         return CONTRACT_TABLES[name]
     except KeyError:
         raise ValueError(
-            f"Unknown contract table {name!r}; valid tables: "
-            f"{sorted(CONTRACT_TABLES)}"
+            f"Unknown contract table {name!r}; valid tables: " f"{sorted(CONTRACT_TABLES)}"
         ) from None
 
 
