@@ -50,6 +50,8 @@ CBB_BASE = "http://hl7.org/fhir/us/carin-bb/StructureDefinition"
 CBB_PROFILES = {
     "professional": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Professional-NonClinician",
     "institutional": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Inpatient-Institutional",
+    "inpatient-institutional": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Inpatient-Institutional",
+    "outpatient-institutional": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Outpatient-Institutional",
     "pharmacy": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Pharmacy",
 }
 
@@ -76,7 +78,8 @@ DEFAULT_CODE_SYSTEMS = {
         "system": "http://hl7.org/fhir/sid/ndc",
     },
     "cpt": {"system": "http://www.ama-assn.org/go/cpt"},
-    "hcpcs": {"system": "http://terminology.hl7.org/CodeSystem/HCPCS"},
+    "hcpcs": {"system": "http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets"},
+    "hcpcs-level-ii": {"system": "http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets"},
     "icd-10-cm": {"system": "http://hl7.org/fhir/sid/icd-10-cm"},
     "icd-10-pcs": {"system": "http://hl7.org/fhir/sid/icd-10-pcs"},
     "icd-10": {"system": "http://hl7.org/fhir/sid/icd-10-cm"},
@@ -192,6 +195,8 @@ def resolve_claim_type(raw: Any, mapping: MappingConfig) -> tuple[dict[str, Any]
         mapping.claim_type_codings.get(key)
         or mapping.claim_type_codings.get(key.lower())
         or DEFAULT_CLAIM_TYPE_CODINGS.get(key.lower())
+        or (DEFAULT_CLAIM_TYPE_CODINGS["institutional"]
+            if key.lower() in ("inpatient-institutional", "outpatient-institutional") else None)
     )
     profile_kind = (
         mapping.claim_type_bindings.get(key)
@@ -282,6 +287,16 @@ def convert_tables(
     # ---- referenced entities ----
     patient_ids: dict[str, str] = {}
     payer_names = {str(p["payer_id"]): p.get("name") for p in payers if p.get("payer_id")}
+    eligibility_names: dict[str, set[str]] = {}
+    for row in eligibility:
+        if row.get("payer_id") and row.get("payer_name"):
+            eligibility_names.setdefault(str(row["payer_id"]), set()).add(str(row["payer_name"]))
+    for payer, names in sorted(eligibility_names.items()):
+        if len(names) > 1 or (payer_names.get(payer) and names != {payer_names[payer]}):
+            finding("claims.payer-name-conflict", f"payer:{payer}", "payer_name", "MEDIUM",
+                    "conflicting payer names in mapped eligibility or payer master")
+        if not payer_names.get(payer) and len(names) == 1:
+            payer_names[payer] = next(iter(names))
     provider_by_npi = {str(p["npi"]): p for p in providers if p.get("npi")}
     org_ids: dict[str, str] = {}
     provider_ids: dict[tuple[str, str], str] = {}
@@ -393,8 +408,6 @@ def convert_tables(
         payer_ref = org_ref(payer, record_id)
         if cid in coverage_resources:
             return cid
-        if row.get("payer_name") and not payer_names.get(payer):
-            payer_names[payer] = row["payer_name"]
         coverage = {
             "resourceType": "Coverage",
             "id": cid,
@@ -531,6 +544,9 @@ def convert_tables(
             )
             return
         coding, profile_kind = resolved
+        if profile_kind == "institutional":
+            finding("claims.institutional-setting-unconfirmed", ref, "claim_type", "LOW",
+                    "legacy institutional binding selects inpatient target; configure the explicit setting")
         source_record = f"{source_kind}:{claim_id}:{version}"
         pref = patient_ref(row.get("beneficiary_id"), ref, source_record)
         if pref is None:

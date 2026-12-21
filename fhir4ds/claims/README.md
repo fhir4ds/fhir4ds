@@ -31,6 +31,34 @@ versions remain individually queryable. Rebuild databases populated by the
 initial implementation by replaying the retained source deliveries, since
 earlier conversions discarded some version and coverage detail.
 
+Each re-delivery of an existing version is a complete replacement. A mapped
+empty child table can remove evidence, but the loader refuses overlapping
+versions that omit tables and would discard previously supplied evidence.
+Provide the complete claim version in that case. Eligibility-only mappings
+are accepted; a later claim-only conversion does not automatically reconstruct
+eligibility from historical FHIR Coverage resources. Supply relevant eligibility
+rows with claims to establish those links.
+
+The next `convert --load` reconstructs active state from generated EOBs already
+in the database, including independently loaded NDJSON. `status` reports an error
+if the materialized state is stale. This reconciliation scans generated EOBs;
+it is a correctness-first implementation.
+
+A failed publication restores the previous output files on recoverable errors.
+If publication is interrupted or restoration cannot finish, the private
+`.claims-publication` directory prevents a new publication. Inspect retained
+backups, database state and the prior report before recovering the directory.
+The database and filesystem are separate stores and a process crash can require
+manual recovery.
+
+Use `hcpcs` or `hcpcs-level-ii` for CMS HCPCS Level II. Use `cpt` for CPT;
+configure `code_systems` for other source conventions. Explicit
+`inpatient-institutional` and `outpatient-institutional` claim type bindings
+select their CARIN targets. The legacy `institutional` binding selects the
+inpatient target with an advisory finding; a target alone does not establish
+profile conformance. Payer master names take precedence; conflicting eligibility
+names without an authoritative name produce a finding and leave the name absent.
+
 ## Pieces
 
 - `contract.py` — the versioned common tabular claims contract (logical tables,

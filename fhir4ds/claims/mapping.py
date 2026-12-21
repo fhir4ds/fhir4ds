@@ -173,11 +173,14 @@ def mapping_from_dict(data: Any) -> MappingConfig:
             )
         tables[table_name] = bindings
 
-    if "medical_header" not in tables and "pharmacy_claim" not in tables:
+    if not {"medical_header", "pharmacy_claim", "eligibility"}.intersection(tables):
         raise MappingError(
             "a claims mapping must bind at least one of "
-            "'medical_header' or 'pharmacy_claim'"
+            "'medical_header', 'pharmacy_claim' or 'eligibility'"
         )
+
+    if not {"medical_header", "pharmacy_claim"}.intersection(tables) and {"medical_line", "diagnosis", "procedure"}.intersection(tables):
+        raise MappingError("medical claim children require medical_header")
 
     rules_data = data.get("lifecycle_rules")
     if rules_data is not None and not isinstance(rules_data, dict):

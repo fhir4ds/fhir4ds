@@ -42,6 +42,11 @@ allows different data sources to share the same conversion and diagnostics.
 The `resources` table stores the historical FHIR records. Claims consumers
 requiring current claim state use `claims_active_state` and its resource ID.
 The state is scoped by mapping, source system, claim kind and business key.
+The next load rebuilds state from generated EOB provenance; status detects stale
+state. Existing versions reject incomplete evidence-losing replacements.
+The output publication uses private backups and a recovery lock for interrupted
+filesystem publication. Independent eligibility input is supported, while
+claim-only conversion still requires supplied eligibility to establish coverage.
 Clinical measures require their authored resource types and evidence. Claims
 resources preserve billing evidence for quality assessment and comparison.
 

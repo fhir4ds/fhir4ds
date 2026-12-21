@@ -29,6 +29,17 @@ Working rules for editing the `fhir4ds/claims` package. Overview:
 - `convert` materializes NDJSON before loading; output perms 0600/0700. Load
   the current output manifest only. Persist resources, accumulated provenance
   and namespaced latest-claim state together in one database transaction.
+- Complete replacement of an existing claim version must not silently discard
+  previously supplied evidence due to omitted child/eligibility/provider tables.
+  Reject incomplete overlapping deliveries; mapped empty child tables remain
+  authoritative. Independent eligibility deliveries are valid.
+- Reconcile materialized claim state against generated EOBs at each load, and
+  refuse stale state in `status`. Publication backups protect old output on
+  recoverable failures; a retained publication lock requires recovery inspection.
+- HCPCS Level II uses the CMS release code set URI. Explicit institutional setting
+  bindings are supported. Eligibility-derived conflicting payer names produce a
+  finding; payer master takes precedence. A Postgres provider owns one connection
+  until detached.
 - SQL safety: identifiers via `quote_identifier`, paths/connection strings via
   `quote_sql_literal`; mapping configs carry no raw SQL. The Postgres provider
   attaches as `fhir4ds_claims_pg` and raises on a conflicting existing

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,7 +19,7 @@ from .convert import (
 )
 from .lifecycle import ClaimVersion, active_state
 from .mapping import load_mapping_file
-from .sources import PostgresProvider, fetch_tables, provider_from_spec
+from .sources import FileProvider, PostgresProvider, fetch_tables, provider_from_spec
 
 _NDJSON_TYPES = RESOURCE_ORDER
 _STATE_COLUMNS = (
@@ -133,6 +134,7 @@ def _run_convert(args: argparse.Namespace) -> int:
 
     mapping = load_mapping_file(_mapping_path(args))
     provider = provider_from_spec(mapping.source)
+    _validate_output_inputs(args, provider)
     con = _connection(args)
     try:
         # Preflight and conversion use exactly the same normalized input rows.
@@ -167,13 +169,13 @@ def _run_convert(args: argparse.Namespace) -> int:
             try:
                 loader = FHIRDataLoader(con)
                 _ensure_active_state(con)
-                _merge_provenance(con, result.resources)
+                _merge_provenance(con, result.resources, mapping)
                 if not _valid_resources(result.resources):
                     con.execute("ROLLBACK")
                     return 1
                 _write_active_state(con, result.active_state)
-                total = _materialize_and_load(out_dir, result.resources, report, loader)
-                con.execute("COMMIT")
+                total = _materialize_and_load(out_dir, result.resources, report, loader,
+                                              commit=lambda: con.execute("COMMIT"))
             except BaseException:
                 con.execute("ROLLBACK")
                 raise
@@ -209,10 +211,45 @@ def _valid_resources(resources: list[dict]) -> bool:
     return not failures
 
 
-def _materialize_and_load(out_dir, resources, report, loader=None) -> int:
+def _validate_output_inputs(args, provider) -> None:
+    """Prevent publication from replacing an input file or open database."""
+    protected = [Path(_mapping_path(args))]
+    if args.db:
+        protected.extend((Path(args.db), Path(f"{args.db}.wal")))
+    if isinstance(provider, FileProvider):
+        protected.extend(Path(value) for value in provider.table_map.values())
+    output = Path(args.out)
+    names = [f"{kind}.ndjson" for kind in _NDJSON_TYPES] + ["conversion_report.json"]
+    for destination in (output / name for name in names):
+        for source in protected:
+            if destination.resolve() == source.resolve() or (
+                destination.exists() and source.exists() and destination.samefile(source)
+            ):
+                raise ConversionError(f"output destination aliases an input: {destination}")
+
+
+@contextmanager
+def _publication_lock(out_dir):
+    lock = out_dir / ".claims-publication"
+    try:
+        lock.mkdir(mode=0o700)
+    except FileExistsError:
+        raise ConversionError(f"another publication or recovery is pending at {lock}") from None
+    try:
+        yield lock
+    finally:
+        # Keep any remaining backups after an interrupted restoration.
+        try:
+            if not any(lock.iterdir()):
+                lock.rmdir()
+        except OSError as exc:
+            print(f"claims publication cleanup pending at {lock}: {exc}", file=sys.stderr)
+
+
+def _materialize_and_load(out_dir, resources, report, loader=None, commit=None) -> int:
     """Stage the current delivery privately and load only its manifest."""
     _prepare_private_dir(out_dir)
-    with TemporaryDirectory(prefix=".claims-", dir=out_dir) as staging:
+    with _publication_lock(out_dir) as backup, TemporaryDirectory(prefix=".claims-", dir=out_dir, ignore_cleanup_errors=True) as staging:
         stage = Path(staging)
         paths = []
         for rtype in _NDJSON_TYPES:
@@ -232,14 +269,42 @@ def _materialize_and_load(out_dir, resources, report, loader=None) -> int:
         # NDJSON already exists before loading. Never re-read the previous
         # output directory, even if paths for a resource type are absent here.
         total = sum(loader.load_ndjson(path, strict=True) for path in paths) if loader else 0
-        current = {path.name for path in paths}
-        for rtype in _NDJSON_TYPES:
-            filename = f"{rtype}.ndjson"
-            if filename not in current:
-                (out_dir / filename).unlink(missing_ok=True)
-        for path in paths:
-            os.replace(path, out_dir / path.name)
-        os.replace(report_path, out_dir / report_path.name)
+        destinations = [out_dir / f"{kind}.ndjson" for kind in _NDJSON_TYPES]
+        destinations.append(out_dir / report_path.name)
+        for destination in destinations:
+            if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+                raise ConversionError(f"output destination is not a regular file: {destination}")
+        moved = []
+        published = []
+        pending = backup / "pending"
+        pending.touch(mode=0o600)
+        try:
+            for destination in destinations:
+                if destination.exists():
+                    os.replace(destination, backup / destination.name)
+                    moved.append(destination)
+            for path in [*paths, report_path]:
+                destination = out_dir / path.name
+                os.replace(path, destination)
+                published.append(destination)
+            if commit is not None:
+                commit()
+        except BaseException:
+            for destination in reversed(published):
+                destination.unlink()
+            for destination in reversed(moved):
+                os.replace(backup / destination.name, destination)
+            pending.unlink()
+            raise
+        try:
+            pending.unlink()
+        except OSError as exc:
+            print(f"claims publication cleanup pending at {backup}: {exc}", file=sys.stderr)
+        for destination in moved:
+            try:
+                (backup / destination.name).unlink()
+            except OSError as exc:
+                print(f"claims publication cleanup pending at {backup}: {exc}", file=sys.stderr)
         return total
 
 
@@ -253,7 +318,7 @@ def _provenance_values(extension: dict) -> dict:
     return {entry["url"]: entry.get("valueString") for entry in extension["extension"]}
 
 
-def _merge_provenance(con, resources: list[dict]) -> None:
+def _merge_provenance(con, resources: list[dict], mapping=None) -> None:
     """Accumulate entire delivery/record associations on re-delivered resources."""
     by_identity = {(r["id"], r["resourceType"]): r for r in resources}
     if not by_identity:
@@ -292,6 +357,22 @@ def _merge_provenance(con, resources: list[dict]) -> None:
             raise ConversionError(
                 f"existing resource {rtype}/{rid} has different claims provenance"
             )
+        if mapping is not None and rtype == "ExplanationOfBenefit":
+            missing = []
+            source_kind = _provenance_values(new[0]).get("claim-source-kind")
+            if source_kind == "medical_header":
+                for field, table in (("item", "medical_line"), ("diagnosis", "diagnosis"),
+                                     ("procedure", "procedure")):
+                    if previous.get(field) and table not in mapping.tables:
+                        missing.append(table)
+            if "eligibility" not in mapping.tables and previous.get("insurance") != resource.get("insurance"):
+                missing.append("eligibility")
+            if "provider" not in mapping.tables and (previous.get("careTeam") != resource.get("careTeam")
+                    or previous.get("provider") != resource.get("provider")):
+                missing.append("provider")
+            if missing:
+                raise ConversionError(f"incomplete replacement of {rtype}/{rid}: supply {', '.join(missing)}; "
+                                      "partial claim-version updates are unsupported")
         _preserve_entity_details(resource, previous)
         serialized_new = {json.dumps(ext, sort_keys=True) for ext in new}
         historical = {json.dumps(ext, sort_keys=True): ext for ext in old}
@@ -344,15 +425,24 @@ def _ensure_active_state(con) -> None:
         cols = tuple(
             row[1] for row in con.execute("PRAGMA table_info('claims_active_state')").fetchall()
         )
-        if cols == _STATE_COLUMNS:
-            return
-        if (
+        if cols != _STATE_COLUMNS and (
             cols != _STATE_COLUMNS[:4]
             or con.execute("SELECT count(*) FROM claims_active_state").fetchone()[0]
         ):
             raise ConversionError(_LEGACY_STATE_ERROR)
         con.execute("DROP TABLE claims_active_state")
 
+    recovered = _recovered_active_state(con)
+    con.execute(
+        "CREATE TABLE claims_active_state (claim_id VARCHAR, version VARCHAR NOT NULL, "
+        "status VARCHAR NOT NULL, resource_id VARCHAR NOT NULL, mapping_id VARCHAR, "
+        "source_system VARCHAR, source_kind VARCHAR, "
+        "PRIMARY KEY (mapping_id, source_system, source_kind, claim_id))"
+    )
+    _write_active_state(con, recovered)
+
+
+def _recovered_active_state(con) -> list[ClaimVersion]:
     # A database with past generated EOBs can lack the table (e.g. NDJSON was
     # loaded separately). Recover versions only from explicit claim provenance.
     existing = con.execute(
@@ -362,6 +452,7 @@ def _ensure_active_state(con) -> None:
         [PROVENANCE_EXTENSION_URL],
     ).fetchall()
     groups: dict[tuple, list[ClaimVersion]] = {}
+    versions_seen = set()
     for (raw,) in existing:
         resource = json.loads(raw)
         values = _provenance_values(_provenance(resource)[0])
@@ -385,14 +476,12 @@ def _ensure_active_state(con) -> None:
             mapping_id=values["mapping-id"],
             source_system=values["source-system"],
         )
+        identity = (*_claim_key(version), version.version)
+        if identity in versions_seen:
+            raise ConversionError(f"duplicate generated claim version {version.resource_id}")
+        versions_seen.add(identity)
         groups.setdefault(_claim_key(version), []).append(version)
-    con.execute(
-        "CREATE TABLE claims_active_state (claim_id VARCHAR, version VARCHAR NOT NULL, "
-        "status VARCHAR NOT NULL, resource_id VARCHAR NOT NULL, mapping_id VARCHAR, "
-        "source_system VARCHAR, source_kind VARCHAR, "
-        "PRIMARY KEY (mapping_id, source_system, source_kind, claim_id))"
-    )
-    _write_active_state(con, [active_state(versions) for versions in groups.values()])
+    return [active_state(versions) for versions in groups.values()]
 
 
 def _claim_key(version: ClaimVersion) -> tuple[str, str, str, str]:
@@ -459,6 +548,10 @@ def _run_status(args: argparse.Namespace) -> int:
             "SELECT claim_id, version, status, resource_id, mapping_id, source_system, source_kind "
             "FROM claims_active_state ORDER BY claim_id, mapping_id, source_system, source_kind"
         ).fetchall()
+        expected = {(v.claim_id, v.version, v.status, v.resource_id, v.mapping_id, v.source_system, v.source_kind)
+                    for v in _recovered_active_state(con)}
+        if set(rows) != expected:
+            raise ConversionError("claims state is stale; reconcile with the next claims convert --load")
     except (duckdb.Error, ConversionError) as exc:
         print(f"claims_active_state in {args.db}: {exc}", file=sys.stderr)
         return 1

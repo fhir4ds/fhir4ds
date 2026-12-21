@@ -126,7 +126,7 @@ class PostgresProvider:
         if not self.schema.isidentifier():
             raise ProviderError(f"invalid Postgres schema name {self.schema!r}")
         self.table_map = _check_table_map(table_map)
-        self._attached = False
+        self._attached_connection = None
 
     def tables(self) -> tuple[str, ...]:
         return tuple(sorted(self.table_map))
@@ -138,8 +138,10 @@ class PostgresProvider:
         under the name (``ATTACH IF NOT EXISTS`` would silently keep the
         first database — the trap documented for ``fhir4ds_pg``).
         """
-        if self._attached:
+        if self._attached_connection is con:
             return
+        if self._attached_connection is not None:
+            raise ProviderError("Postgres provider is attached to another connection; detach it first")
         existing = con.execute(
             "SELECT database_name FROM duckdb_databases() WHERE database_name = ?",
             [POSTGRES_ATTACHMENT],
@@ -158,11 +160,13 @@ class PostgresProvider:
             # The injected database driver may include the entire DSN in its
             # exception. Keep credentials out of public diagnostics.
             raise ProviderError("unable to attach Postgres claims source") from None
-        self._attached = True
+        self._attached_connection = con
 
     def detach(self, con: Any) -> None:
+        if self._attached_connection is not con:
+            raise ProviderError("Postgres provider does not own an attachment on this connection")
         con.execute(f"DETACH {quote_identifier(POSTGRES_ATTACHMENT)}")
-        self._attached = False
+        self._attached_connection = None
 
     def relation_sql(self, table: str) -> str:
         try:
