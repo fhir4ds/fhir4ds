@@ -30,7 +30,6 @@ from fhir4ds.profile.operators import SHAPE_15, SHAPE_20
 from fhir4ds.profile.schema import (
     LIMITATIONS,
     MEASURED,
-    PROVISIONAL,
     UNAVAILABLE,
     Profile,
     ProfileSchemaError,
@@ -151,7 +150,7 @@ def test_stages_are_present_and_positive(database: BenchmarkDatabase, measure_id
     assert stages.execute_ms.min.value <= stages.execute_ms.median.value <= stages.execute_ms.max.value
     assert stages.execute_ms.first_run_ms.status == MEASURED
     assert stages.translate_ms.value == pytest.approx(stages.prepare_metadata_ms.value + stages.generate_sql_ms.value)
-    assert stages.noise_band_ms.status in (MEASURED, PROVISIONAL) and stages.noise_band_ms.value >= 20
+    assert stages.noise_band_ms.status == MEASURED and stages.noise_band_ms.value >= 20
     assert profile.operators.node_count.value > 0
     assert profile.operators.shape in (SHAPE_15, SHAPE_20)
     assert_every_number_is_labelled(profile)

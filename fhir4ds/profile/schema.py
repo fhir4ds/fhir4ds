@@ -89,8 +89,8 @@ LIMITATIONS = (
     "Rows that pass a retrieve's filters (eligible input) are not counted; the operator rows "
     "scanned on a retrieve's CTE node is the closest engine figure.",
     "The process high-water mark covers the whole process, not this query.",
-    "Optimizer-phase timings have no key in the profile JSON.",
-    "The DuckDB 1.5 profile JSON has no optimizer-phase timing; the 2.0 JSON's planner and optimizer totals are not recorded in this version.",
+    "Optimizer-phase timings are not recorded: the DuckDB 1.5 profile JSON has no key for them, "
+    "and the planner and optimizer totals of the 2.0 JSON are not recorded in this version.",
     "A node's inclusive cpu_time is reported by the DuckDB 1.5 JSON only; 2.0 reports own time.",
     "Per-definition wall time is not shown: operator figures are shares of thread-summed time.",
     "Per-definition attribution (definition -> CTE -> share) is not built in this version.",

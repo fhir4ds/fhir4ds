@@ -61,7 +61,6 @@ from .schema import (
     MEASURED,
     PROFILE_SCHEMA_VERSION,
     PROFILE_VERSION,
-    PROVISIONAL,
     TIMING_NOTE,
     BundleInfo,
     EngineFacts,
@@ -137,14 +136,17 @@ RECORDED_SETTINGS = (
     "scalar_subquery_error_on_multiple_rows",
 )
 
-#: Stage noise band (plan 5.4), set from the M0 repeated captures. Rule: the larger
-#: of 20 ms and the largest spread (max - min over five captures) of any stage
-#: median on the light measures CMS50 and CMS125. See ``NOISE_BAND_SOURCE``.
-NOISE_BAND_MS = 20.0
-NOISE_BAND_STATUS = PROVISIONAL
+#: Stage noise band (plan 5.4), from the M0 repeated captures. Rule: the larger of 20 ms and
+#: the largest spread (max - min over five captures) of any stage median on the light measures
+#: CMS50 and CMS125. Measured on a shared 32-core host with a 1-minute load of about 1.1 per
+#: core; a quieter host should give a smaller band. See ``NOISE_BAND_SOURCE``.
+NOISE_BAND_MS = 703.9
+NOISE_BAND_STATUS = MEASURED
 NOISE_BAND_SOURCE = (
-    "PROVISIONAL floor from plan 5.4 of FEATURE_WORKLOAD_PROFILER v2; the repeated captures "
-    "of M0 have not been recorded yet"
+    "M0 of FEATURE_WORKLOAD_PROFILER v2 (2026-12-21, DuckDB 1.5.6, QI-Core 2025 fixture database, "
+    "shared host under a load of about 1.1 per core): the larger of 20 ms and the largest spread "
+    "of a stage median over five captures of CMS50 and CMS125 (CMS125 translate_ms, 1590 to "
+    "2294 ms); evidence/m0_measurements.md in the loop directory"
 )
 
 BUNDLE_EXTENSIONS = ("cql", "fhirpath")
