@@ -91,8 +91,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
                             help="With --snapshot: ValueSet resources to load (repeatable)")
     run_parser.add_argument("--engine", choices=tuple(ENGINES), default="native",
                             help="native (default) or fallback; two engines are two invocations")
-    run_parser.add_argument("--repeats", type=int, default=5,
-                            help="Timed executions after the warm-up (default 5; 0 plans and stops)")
+    run_parser.add_argument("--repeats", type=int,
+                            help="Timed executions after the warm-up (default 5; 0 plans and stops; with "
+                                 "--translate-only only 0 is accepted)")
     run_parser.add_argument("--translate-only", action="store_true",
                             help="Translate only: do not plan or execute (implies --repeats 0); for a statement "
                                  "whose plan stage is itself slow")
@@ -250,7 +251,7 @@ def _snapshot_inputs(args: argparse.Namespace) -> _Inputs:
         raise ValueError("--snapshot needs LIBRARY.cql and --workload-id")
     if args.measure:
         raise ValueError("--measure names a fixture measure; it goes with --suite, not --snapshot")
-    if args.repeats < 0:
+    if args.repeats is not None and args.repeats < 0:
         raise ValueError("--repeats must be >= 0")
     loader = _library_loader(args.include_dir)[0]
     source = args.cql.read_text(encoding="utf-8")
@@ -302,7 +303,12 @@ def _check_paths(args: argparse.Namespace) -> None:
 def _run_capture(args: argparse.Namespace) -> int:
     from fhir4ds.profile.capture import capture_profile
 
-    if args.translate_only and args.repeats not in (0, 5):
+    # ``None``: the user passed no --repeats. Its default is 5, or 0 under --translate-only,
+    # which accepts 0 as its ONLY explicit value (the message says so).
+    repeats = args.repeats
+    if repeats is None:
+        repeats = 0 if args.translate_only else 5
+    if args.translate_only and repeats != 0:
         raise ValueError("--translate-only plans and executes nothing: it implies --repeats 0, so pass no other --repeats")
     _check_paths(args)
     inputs = _inputs(args)
@@ -310,7 +316,7 @@ def _run_capture(args: argparse.Namespace) -> int:
     close = inputs.pop("close", connection.close)
     try:
         profile = capture_profile(
-            connection, **inputs, repeats=0 if args.translate_only else args.repeats,
+            connection, **inputs, repeats=repeats,
             engine=ENGINES[args.engine], plan=not args.translate_only,
         )
     finally:

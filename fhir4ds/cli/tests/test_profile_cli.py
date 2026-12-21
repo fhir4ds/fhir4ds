@@ -224,3 +224,24 @@ def test_a_snapshot_table_without_the_resource_column_is_refused_by_name(tmp_pat
     ]) == 2
     err = capsys.readouterr().err
     assert "table 'resources' of the snapshot " in err and "id, resourceType, resource" in err
+
+
+def test_translate_only_refuses_every_explicit_repeats_but_zero(tmp_path: Path, capsys) -> None:
+    """The message says "pass no other --repeats": so `--repeats 5` is refused like `--repeats 3`;
+    no `--repeats` and `--repeats 0` are accepted."""
+    snapshot = _snapshot(tmp_path / "snap.duckdb")
+    base = ["profile", "run", "--snapshot", str(snapshot), str(_library(tmp_path)), "--workload-id", "tiny-1",
+            "--population", "IP=IP", "--translate-only", "--output", str(tmp_path / "p.json")]
+    for refused in ("5", "3", "1"):
+        assert cli_main.main([*base, "--repeats", refused]) == 2, refused
+        assert "pass no other --repeats" in capsys.readouterr().err
+        assert not (tmp_path / "p.json").exists()
+    assert cli_main.main([*base, "--repeats", "0"]) == 0
+    profile = Profile.from_dict(json.loads((tmp_path / "p.json").read_text()))
+    assert profile.identity.run.repeats == 0 and profile.stages.plan_ms.status == "unavailable"
+    (tmp_path / "p.json").unlink()
+    assert cli_main.main(base) == 0
+    assert Profile.from_dict(json.loads((tmp_path / "p.json").read_text())).identity.run.repeats == 0
+    # without --translate-only the default is still 5
+    assert cli_main.main([b for b in base if b != "--translate-only"]) == 0
+    assert Profile.from_dict(json.loads((tmp_path / "p.json").read_text())).identity.run.repeats == 5
