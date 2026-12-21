@@ -215,9 +215,17 @@ def _open_snapshot(snapshot: Path, source_table: str, value_set_paths: list[Path
         if not table_exists(connection, original):
             raise ValueError(f"the snapshot {snapshot} has no table {source_table!r} in its main schema")
         columns = [row[0] for row in connection.execute(f"DESCRIBE {original}").fetchall()]
+        required = ("id", "resourceType", "resource")
+        missing = [c for c in required if c not in columns]
         patient_column = next((c for c in ("patient_id", "patient_ref") if c in columns), None)
         if patient_column is None:
-            raise ValueError(f"{source_table} has neither a patient_id nor a patient_ref column")
+            missing.append("patient_id|patient_ref")
+        if missing:
+            raise ValueError(
+                f"table {source_table!r} of the snapshot {snapshot} lacks the column(s) {', '.join(missing)}; "
+                f"it has: {', '.join(columns)}. `fhir4ds profile run --snapshot` reads a table of "
+                "id, resourceType, resource, patient_id|patient_ref"
+            )
         connection.execute(
             "CREATE VIEW resources AS SELECT id, resourceType, resource, "
             f"{quote_sql_identifier(patient_column)} AS patient_ref FROM {original}"

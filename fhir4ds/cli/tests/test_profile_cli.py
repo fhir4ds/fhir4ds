@@ -196,3 +196,31 @@ def test_compare_output_may_not_be_an_input(tmp_path: Path) -> None:
     assert cli_main.main(["profile", "compare", str(before), str(after), "--out", str(tmp_path / "out")]) == 0
     snapshot = tmp_path / "snap.duckdb"
     assert cli_main.main(["profile", "compare", str(snapshot), str(after), "--out", str(tmp_path / "cmp")]) == 2
+
+
+def _snapshot_with_columns(path: Path, columns: str) -> Path:
+    with duckdb.connect(str(path)) as db:
+        db.execute(f"CREATE TABLE resources({columns})")
+        db.execute("INSERT INTO resources VALUES (?, ?, ?)", ["p1", "Patient", "p1"])
+    return path
+
+
+def test_a_snapshot_table_without_the_resource_column_is_refused_by_name(tmp_path: Path, capsys) -> None:
+    """REV-B: a typed exit 2 naming the table and the missing columns, never a raw traceback."""
+    snapshot = _snapshot_with_columns(tmp_path / "snap.duckdb", "id VARCHAR, resourceType VARCHAR, patient_ref VARCHAR")
+    out = tmp_path / "p.json"
+    assert cli_main.main([
+        "profile", "run", "--snapshot", str(snapshot), str(_library(tmp_path)), "--workload-id", "tiny-1",
+        "--population", "IP=IP", "--output", str(out),
+    ]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("fhir4ds profile: table 'resources' of the snapshot ")
+    assert "resource" in err and "id" not in err.split("missing")[1] and not out.exists()
+    # a table with several columns missing names them all
+    snapshot = _snapshot_with_columns(tmp_path / "snap2.duckdb", "patient_id VARCHAR")
+    assert cli_main.main([
+        "profile", "run", "--snapshot", str(snapshot), str(_library(tmp_path)), "--workload-id", "tiny-1",
+        "--population", "IP=IP", "--output", str(out),
+    ]) == 2
+    err = capsys.readouterr().err
+    assert "table 'resources' of the snapshot " in err and "id, resourceType, resource" in err
