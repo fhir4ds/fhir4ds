@@ -601,16 +601,24 @@ define "Initial Population":
     def test_compiled_target_table_traces_forward_resource_query_columns(
         self, conn, tmp_path
     ):
-        """Forward resource-returning query references should use resource columns."""
+        """Forward resource-returning query references should use resource columns.
+
+        The reference is defined after the population that uses it, so its metadata
+        must be known before the population is lowered (AMUX-322). Without it the
+        reference became a scalar ``sub.resource ... LIMIT 1`` subquery that reads
+        only the first encounter, and a patient whose matching encounter is the
+        second one was left out of the population.
+        """
         from fhir4ds.cql import FHIRDataLoader
         loader = FHIRDataLoader(conn)
         loader.load_resource({"resourceType": "Patient", "id": "p1"})
-        loader.load_resource({
-            "resourceType": "Encounter",
-            "id": "e1",
-            "subject": {"reference": "Patient/p1"},
-            "status": "finished",
-        })
+        for encounter_id in ("e1", "e2"):
+            loader.load_resource({
+                "resourceType": "Encounter",
+                "id": encounter_id,
+                "subject": {"reference": "Patient/p1"},
+                "status": "finished",
+            })
 
         measure_json = {
             "resourceType": "Measure",
@@ -628,7 +636,7 @@ define "Initial Population":
 using FHIR version '4.0.1'
 context Patient
 define "Initial Population":
-    "Forward Returned Encounters".id contains 'e1'
+    "Forward Returned Encounters".id contains 'e2'
 define "Forward Returned Encounters":
     from
         [Encounter] Encounter1,
@@ -645,8 +653,10 @@ define "Forward Returned Encounters":
         )
 
         sql = compiled.groups[0].sql
-        assert 'SELECT sub.resource FROM "Forward Returned Encounters"' in sql
+        assert "fhirpath_text(_rr.resource, 'id')" in sql
+        assert 'FROM "Forward Returned Encounters"' in sql
         assert 'SELECT sub.value FROM "Forward Returned Encounters"' not in sql
+        assert 'SELECT sub.resource FROM "Forward Returned Encounters"' not in sql
 
         result = evaluator.execute_compiled_measure(compiled, patient_ids=["p1"])
         assert bool(result.dataframe.loc[0, "initial_population"]) is True

@@ -1304,3 +1304,18 @@ The implementation decision is [ADR 0010](../adr/0010-nullable-scalar-boolean-de
 The main regression pins are `test_fhir4_104_single_element_boolean_null.py`,
 `test_definition_ref_parity.py`, and `test_fhir_server_serializer.py` under `fhir4ds/cql/`.
 The earlier row-presence encoding described in the historical root log is superseded.
+
+## Population SQL prepares its own definition metadata
+
+- `translate_library_to_population_sql` classifies every reference to a definition from
+  `context.definition_meta` (row shape, value column). Its lowering goes in library order, so a
+  forward reference needs the metadata of every definition before any lowering; without it
+  `_classify_definition_ref` falls back to a default shape (scalar `value` with `LIMIT 1`).
+- The method runs `prepare_population_metadata` itself for a library the translator has not
+  prepared (`_prepared_library`), so the SQL does not depend on a preparation step by the caller.
+  The DQM conformance runner's explicit call is redundant and harmless.
+- `translate_library` (definition-only SQL) has the same dependency and no such guard: call
+  `prepare_population_metadata` first when a definition references one defined later.
+- The identity guard is per library object, not per definition name: a translator reused for
+  another library that defines the same names must prepare again.
+- Test: `fhir4ds/cql/tests/integration/test_amux322_population_sql_without_prepared_metadata.py`.
