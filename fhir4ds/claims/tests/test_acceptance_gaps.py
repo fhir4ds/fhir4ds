@@ -21,9 +21,7 @@ def loaded_db(tmp_path):
     csv_paths = write_csvs(tmp_path / "csv")
     data = mapping_dict({"type": "csv", "tables": csv_paths})
     mapping_file = tmp_path / "mapping.json"
-    mapping_file.write_text(
-        __import__("json").dumps(data), encoding="utf-8"
-    )
+    mapping_file.write_text(__import__("json").dumps(data), encoding="utf-8")
     out = tmp_path / "out"
     db = tmp_path / "loaded.db"
     code = main(
@@ -43,7 +41,6 @@ def loaded_db(tmp_path):
 
 
 def test_preflight_detects_orphan_lines(tmp_path):
-    import json
 
     from fhir4ds.claims.mapping import mapping_from_dict
     from fhir4ds.claims.preflight import run_preflight
@@ -52,9 +49,7 @@ def test_preflight_detects_orphan_lines(tmp_path):
     csv_paths = write_csvs(tmp_path / "csv")
     con = duckdb.connect()
     for table in csv_paths:
-        con.execute(
-            f"CREATE TABLE {table} AS SELECT * FROM read_csv_auto('{csv_paths[table]}')"
-        )
+        con.execute(f"CREATE TABLE {table} AS SELECT * FROM read_csv_auto('{csv_paths[table]}')")
     # A line referencing a claim that exists in no header table.
     con.execute(
         "INSERT INTO medical_line SELECT 'C999', * EXCLUDE (CLM_ID) FROM medical_line LIMIT 1"
@@ -141,67 +136,47 @@ def test_reconciliation_codes_dates_amounts():
     rows = normalized()
     mapping = mapping_from_dict(mapping_dict({"type": "duckdb", "tables": {}}))
     result = convert_tables(rows, mapping)
-    version_by_resource = {v.resource_id: v for v in result.active_state}
-    eobs = {
-        e["id"]: e
-        for e in result.resources
-        if e["resourceType"] == "ExplanationOfBenefit" and e["id"] in version_by_resource
-    }
-    assert len(eobs) == 3
-
-    line_codes: dict[str, set[str]] = {}
-    for line in rows["medical_line"]:
-        line_codes.setdefault(str(line["claim_id"]), set()).add(str(line["code"]))
-    diag_codes: dict[str, set[str]] = {}
-    for diag in rows["diagnosis"]:
-        diag_codes.setdefault(str(diag["claim_id"]), set()).add(str(diag["code"]))
-    service_dates: dict[str, set[str]] = {}
-    for line in rows["medical_line"]:
-        service_dates.setdefault(str(line["claim_id"]), set()).add(
-            str(line["service_date"])
-        )
-
-    for eob_id, eob in eobs.items():
-        record_ids = next(
-            ext["valueString"]
-            for ext in eob["extension"][0]["extension"]
-            if ext["url"] == "source-record-ids"
-        ).split(",")
-        claim_id = next(
-            part.split(":", 1)[1]
-            for part in record_ids
-            if part.startswith(("medical_header:", "pharmacy_claim:"))
-        )
-        got_line = {
-            i["productOrService"]["coding"][0]["code"] for i in eob.get("item", [])
-        }
-        got_diag = {
-            d["diagnosisCodeableConcept"]["coding"][0]["code"]
-            for d in eob.get("diagnosis", [])
-        }
-        # codes reconcile
-        if claim_id in line_codes:
-            assert line_codes[claim_id] <= got_line, (claim_id, got_line)
-        if claim_id in diag_codes:
-            assert diag_codes[claim_id] <= got_diag
-        # service dates reconcile
-        for date in service_dates.get(claim_id, set()):
-            assert date in {i.get("servicedDate") for i in eob.get("item", [])}
-        # amounts reconcile against the source header version
-        version = version_by_resource[eob_id].version
+    eobs = [e for e in result.resources if e["resourceType"] == "ExplanationOfBenefit"]
+    assert len(eobs) == 4
+    for eob in eobs:
+        metadata = {part["url"]: part["valueString"] for part in eob["extension"][0]["extension"]}
+        claim_id, version = metadata["claim-id"], metadata["claim-version"]
+        source_table = metadata["claim-source-kind"]
         header = next(
-            (
-                h
-                for h in rows["medical_header"] + rows["pharmacy_claim"]
-                if str(h["claim_id"]) == claim_id and str(h["claim_version"]) == version
-            ),
-            None,
+            h
+            for h in rows[source_table]
+            if h["claim_id"] == claim_id and h["claim_version"] == version
         )
-        if header is not None and header.get("total_submitted") is not None:
-            expected = float(header["total_submitted"])
-            assert any(
-                t["amount"]["value"] == expected for t in eob.get("total", [])
-            ), (claim_id, expected)
+        if source_table == "medical_header":
+            expected_lines = [
+                line
+                for line in rows["medical_line"]
+                if line["claim_id"] == claim_id and line["claim_version"] == version
+            ]
+            expected_diags = [
+                d
+                for d in rows["diagnosis"]
+                if d["claim_id"] == claim_id and d["claim_version"] == version
+            ]
+            assert [
+                (
+                    i["sequence"],
+                    i["productOrService"]["coding"][0]["code"],
+                    i["servicedDate"],
+                    i["net"]["value"],
+                )
+                for i in eob.get("item", [])
+            ] == [
+                (line["line_number"], line["code"], line["service_date"], float(line["charged_amount"]))
+                for line in expected_lines
+            ]
+            assert [
+                (d["sequence"], d["diagnosisCodeableConcept"]["coding"][0]["code"])
+                for d in eob.get("diagnosis", [])
+            ] == [(d["sequence"], d["code"]) for d in expected_diags]
+        else:
+            assert eob["item"][0]["productOrService"]["coding"][0]["code"] == header["ndc"]
+        assert eob["total"][0]["amount"]["value"] == float(header["total_submitted"])
 
 
 def test_coding_source_versions_carried():

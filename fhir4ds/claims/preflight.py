@@ -1,63 +1,52 @@
-"""Preflight diagnostics for claims ingestion (AMUX-314).
+"""Diagnostics over mapped claims rows, before FHIR resource generation.
 
-Infrastructure layer: SQL checks over the resolved contract relations,
-run BEFORE conversion. Grain violations, required-column nulls, orphan
-lines and unmapped claim types become Findings (opportunity-1 shape);
-missing columns are typed errors — a feed without its bound columns is not
-convertible and must fail fast.
+A conversion can pass the already-fetched, normalized rows so preflight and
+conversion examine the same snapshot, including literal bindings and coerced
+keys. Source-schema errors are raised during fetch.
 """
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from typing import Any
 
-from fhir4ds.sources.base import quote_identifier
-
-from .contract import CONTRACT_TABLES
-from .convert import DEFAULT_CLAIM_TYPE_CODINGS
+from .contract import CONTRACT_TABLES, CONTRACT_VERSION
+from .lifecycle import LifecycleError, canonical_version, claim_status, version_discriminator
 from .mapping import MappingConfig
 from .report import Finding, PreflightReport
-from .sources import PostgresProvider, TableProvider
+from .sources import PreflightError, TableProvider, fetch_tables
 
-
-class PreflightError(ValueError):
-    """Typed error for a feed that cannot be converted at all."""
-
-
-def _columns(con: Any, relation: str) -> list[str]:
-    cursor = con.execute(f"SELECT * FROM {relation} LIMIT 0")
-    return [d[0] for d in cursor.description]
+_HEADER_TABLES = ("medical_header", "pharmacy_claim")
+_MEDICAL_CHILD_TABLES = ("medical_line", "diagnosis", "procedure")
 
 
 def run_preflight(
     con: Any,
     provider: TableProvider,
     mapping: MappingConfig,
+    *,
+    rows_by_table: dict[str, list[dict[str, Any]]] | None = None,
 ) -> PreflightReport:
-    """Run all preflight checks; never silently passes a broken feed."""
-    report = PreflightReport(feed=mapping.delivery_id)
-    relations: dict[str, str] = {}
-    columns: dict[str, list[str]] = {}
+    """Check normalized rows, reading each mapped table once when needed."""
+    if mapping.contract_version != CONTRACT_VERSION:
+        raise PreflightError(f"unsupported claims contract version {mapping.contract_version!r}")
+    if rows_by_table is None:
+        rows_by_table = fetch_tables(con, provider, mapping)
+    missing_tables = set(mapping.tables) - set(rows_by_table)
+    if missing_tables:
+        raise PreflightError(f"mapped tables were not fetched: {sorted(missing_tables)}")
+    rows_by_table = {table: rows_by_table[table] for table in sorted(mapping.tables)}
+    report = PreflightReport(
+        feed=mapping.delivery_id,
+        table_counts={table: len(rows) for table, rows in rows_by_table.items()},
+    )
 
-    if isinstance(provider, PostgresProvider):
-        provider.attach(con)
-
-    for table in sorted(provider.tables()):
-        if table not in mapping.tables:
-            continue
-        relation = provider.relation_sql(table)
-        relations[table] = relation
-        columns[table] = _columns(con, relation)
-        report.table_counts[table] = int(
-            con.execute(f"SELECT count(*) FROM {relation}").fetchone()[0]
-        )
-
-    def add(rule: str, ref: str, path: str, severity: str, evidence: str) -> None:
+    def add(rule: str, table: str, path: str, severity: str, evidence: str) -> None:
         report.findings.append(
             Finding(
                 rule=rule,
                 feed=mapping.delivery_id,
-                resource_ref=ref,
+                resource_ref=table,
                 path=path,
                 severity=severity,
                 evidence=evidence,
@@ -65,127 +54,141 @@ def run_preflight(
             )
         )
 
-    # 1. bound columns must exist
-    for table, cols in columns.items():
-        for fname, binding in mapping.tables[table].items():
-            if binding.column is None:
+    # Use the same effective version as the converter for header identity and
+    # child attachment. An unversioned child belongs to a single header version
+    # only when its parent claim has exactly one version in the delivery.
+    rules = mapping.lifecycle_rules
+    effective_versions: dict[int, str] = {}
+    medical_versions: dict[str, set[str]] = defaultdict(set)
+    for table in _HEADER_TABLES:
+        invalid = 0
+        for row in rows_by_table.get(table, []):
+            try:
+                version = version_discriminator(row, rules)
+                claim_status(row, rules)
+            except LifecycleError:
+                invalid += 1
                 continue
-            if binding.column not in cols:
-                raise PreflightError(
-                    f"table {table!r}: bound column {binding.column!r} "
-                    f"(field {fname!r}) does not exist; available: {sorted(cols)}"
-                )
+            effective_versions[id(row)] = version
+            if table == "medical_header" and row.get("claim_id") is not None:
+                medical_versions[row["claim_id"]].add(version)
+        if invalid:
+            add("claims.invalid-version", table, "claim_version", "HIGH",
+                f"{invalid} row(s) have invalid lifecycle codes or no usable numeric revision")
 
-    # 2. required-field nulls
-    for table, cols in columns.items():
-        contract_table = CONTRACT_TABLES[table]
-        for fname in contract_table.required_fields:
-            binding = mapping.tables[table].get(fname)
-            if binding is None or binding.column is None:
+    for table in _MEDICAL_CHILD_TABLES:
+        invalid = 0
+        for row in rows_by_table.get(table, []):
+            try:
+                version = canonical_version(row.get("claim_version"))
+            except LifecycleError:
+                invalid += 1
                 continue
-            nulls = int(
-                con.execute(
-                    f"SELECT count(*) FROM {relations[table]} WHERE "
-                    f"{quote_identifier(binding.column)} IS NULL"
-                ).fetchone()[0]
-            )
+            if not version:
+                versions = medical_versions.get(row.get("claim_id"), set())
+                if len(versions) == 1:
+                    version = next(iter(versions))
+            if version:
+                effective_versions[id(row)] = version
+        if invalid:
+            add("claims.invalid-child-version", table, "claim_version", "HIGH",
+                f"{invalid} row(s) have invalid numeric parent versions")
+
+    # Required fields, including literal-bound fields and empty strings that
+    # normalized to None, must be populated.
+    for table, rows in rows_by_table.items():
+        contract_table = CONTRACT_TABLES[table]
+        for field in contract_table.required_fields:
+            nulls = sum(row.get(field) is None for row in rows)
             if nulls:
                 add(
-                    "claims.required-field-nulls",
-                    table,
-                    fname,
-                    "HIGH",
-                    f"{nulls} row(s) have NULL in required field {fname!r} "
-                    f"(column {binding.column!r})",
+                    "claims.required-field-nulls", table, field, "HIGH",
+                    f"{nulls} row(s) have NULL in required field {field!r}",
                 )
 
-    # 3. grain uniqueness
-    for table, relation in relations.items():
-        key_columns = [
-            mapping.tables[table][k].column
-            for k in CONTRACT_TABLES[table].key
-            if k in mapping.tables[table]
-            and mapping.tables[table][k].column is not None
-        ]
-        if not key_columns:
-            continue
-        key_sql = ", ".join(quote_identifier(c) for c in key_columns)
-        dupes = con.execute(
-            f"SELECT {key_sql}, count(*) AS n FROM {relation} "
-            f"GROUP BY {key_sql} HAVING count(*) > 1 ORDER BY n DESC LIMIT 5"
-        ).fetchall()
-        if dupes:
+        # Check normalized grain, including literal keys and derived version
+        # identity. Raw CSV/database equality can differ from contract equality.
+        counts = Counter(
+            tuple(effective_versions.get(id(row)) if key == "claim_version" else row.get(key)
+                  for key in contract_table.key)
+            for row in rows
+        )
+        duplicates = sum(count > 1 for count in counts.values())
+        if duplicates:
             add(
-                "claims.grain-violation",
-                table,
-                "+".join(key_columns),
-                "HIGH",
-                f"grain ({', '.join(key_columns)}) violated by e.g. "
-                f"{[tuple(str(v) for v in row[:-1]) for row in dupes]}; "
-                "version columns must separate claim versions",
+                "claims.grain-violation", table, "+".join(contract_table.key), "HIGH",
+                f"{duplicates} duplicate normalized key(s) violate the declared grain "
+                f"({', '.join(contract_table.key)})",
             )
 
-    # 4. orphan claim children
-    if "medical_line" in relations and ("medical_header" in relations or "pharmacy_claim" in relations):
-        parents = [relations[t] for t in ("medical_header", "pharmacy_claim") if t in relations]
-        parent_sql = " UNION ".join(
-            f"SELECT {quote_identifier(mapping.tables[t]['claim_id'].column)} FROM {p}"
-            for t, p in zip(
-                [t for t in ("medical_header", "pharmacy_claim") if t in relations],
-                parents,
+        # FHIR positiveInt sequences cannot represent zero, negative or
+        # oversized values. Check source sequence values before they are copied.
+        sequence = "line_number" if table == "medical_line" else "sequence"
+        if table in _MEDICAL_CHILD_TABLES:
+            invalid = sum(
+                row.get(sequence) is not None and not 1 <= row[sequence] <= 2147483647
+                for row in rows
             )
-        )
-        orphan_col = quote_identifier(mapping.tables["medical_line"]["claim_id"].column)
-        orphans = int(
-            con.execute(
-                f"SELECT count(*) FROM {relations['medical_line']} WHERE {orphan_col} "
-                f"NOT IN ({parent_sql})"
-            ).fetchone()[0]
-        )
-        if orphans:
-            add(
-                "claims.orphan-lines",
-                "medical_line",
-                "claim_id",
-                "MEDIUM",
-                f"{orphans} line row(s) reference claims absent from every header table",
-            )
-
-    # 5. claim types must resolve to a coding + profile
-    for t in ("medical_header", "pharmacy_claim"):
-        if t not in relations:
-            continue
-        binding = mapping.tables[t].get("claim_type")
-        col = binding.column if binding else None
-        if t == "pharmacy_claim" and col is None:
-            continue  # pharmacy implies the pharmacy profile
-        if col is None:
-            add(
-                "claims.claim-type-unbound",
-                t,
-                "claim_type",
-                "HIGH",
-                "no claim_type binding and no claim_type_bindings default; "
-                "conversion cannot choose a profile",
-            )
-            continue
-        known = set(DEFAULT_CLAIM_TYPE_CODINGS) | set(mapping.claim_type_codings)
-        values = [
-            str(v[0])
-            for v in con.execute(
-                f"SELECT DISTINCT {quote_identifier(col)} FROM {relations[t]} "
-                f"WHERE {quote_identifier(col)} IS NOT NULL"
-            ).fetchall()
-        ]
-        for value in values:
-            if value.lower() not in known and value not in known:
+            if invalid:
                 add(
-                    "claims.claim-type-unmapped",
-                    t,
-                    "claim_type",
-                    "HIGH",
-                    f"claim_type value {value!r} has no coding/profile binding",
+                    "claims.invalid-sequence", table, sequence, "HIGH",
+                    f"{invalid} row(s) have a sequence outside the FHIR positiveInt range",
                 )
+
+    for table in _MEDICAL_CHILD_TABLES:
+        orphan_count = ambiguous_count = 0
+        for row in rows_by_table.get(table, []):
+            versions = medical_versions.get(row.get("claim_id"), set())
+            version = effective_versions.get(id(row))
+            if not versions or (version is not None and version not in versions):
+                orphan_count += 1
+            elif version is None:
+                ambiguous_count += 1
+        if orphan_count:
+            rule = "claims.orphan-lines" if table == "medical_line" else "claims.orphan-children"
+            add(
+                rule, table, "claim_id", "MEDIUM",
+                f"{orphan_count} row(s) reference medical claim versions absent from the header table",
+            )
+        if ambiguous_count:
+            add(
+                "claims.ambiguous-child-version", table, "claim_version", "HIGH",
+                f"{ambiguous_count} row(s) have no version and refer to multiple header versions",
+            )
+
+    # Share exactly the converter's claim-type resolution, including literal
+    # bindings and the explicit profile binding for custom payer codes.
+    from .convert import resolve_claim_type
+
+    for table in _HEADER_TABLES:
+        rows = rows_by_table.get(table, [])
+        values = {row.get("claim_type") for row in rows} if table == "medical_header" else (
+            {"pharmacy"} if rows else set()
+        )
+        unmapped = [
+            value for value in sorted(values - {None})
+            if resolve_claim_type(value, mapping) is None
+        ]
+        if unmapped:
+            add(
+                "claims.claim-type-unmapped", table, "claim_type", "HIGH",
+                f"claim_type values {unmapped!r} have no coding/profile binding",
+            )
+    for table, start, end in (
+        ("eligibility", "start_date", "end_date"),
+        ("medical_header", "from_date", "through_date"),
+        ("medical_header", "admission_date", "discharge_date"),
+    ):
+        reversed_periods = sum(
+            row.get(start) is not None and row.get(end) is not None
+            and row[start] > row[end]
+            for row in rows_by_table.get(table, [])
+        )
+        if reversed_periods:
+            add(
+                "claims.reversed-period", table, f"{start}+{end}", "HIGH",
+                f"{reversed_periods} row(s) have a period ending before it starts",
+            )
 
     return report
 

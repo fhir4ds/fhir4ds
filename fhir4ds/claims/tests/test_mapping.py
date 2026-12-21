@@ -113,9 +113,73 @@ def test_yaml_mapping_loaded_when_available(tmp_path: Path):
     assert mapping.tables["pharmacy_claim"]["claim_id"].column == "FILL_ID"
 
 
+def test_malformed_yaml_raises_mapping_error(tmp_path: Path):
+    pytest.importorskip("yaml")
+    path = tmp_path / "broken.yaml"
+    path.write_text("tables: [unterminated")
+    with pytest.raises(MappingError, match="not valid YAML"):
+        load_mapping_file(path)
+
+
 def test_example_cclf_mapping_is_valid():
     claims_dir = Path(__file__).resolve().parents[1]
     path = claims_dir / "examples" / "cclf.json"
     mapping = load_mapping_file(path)
     assert mapping.mapping_id == "cclf-example"
     assert "medical_header" in mapping.tables
+
+
+@pytest.mark.parametrize(
+    "table, row, field",
+    [
+        ("medical_line", {"CLM_LINE_NUM": "1.5"}, "line_number"),
+        ("medical_header", {"CLM_TOT_CHRG_AMT": "NaN"}, "total_submitted"),
+        ("medical_header", {"CLM_TOT_CHRG_AMT": "Infinity"}, "total_submitted"),
+        ("beneficiary", {"DOB_DT": "2026-02-30"}, "birth_date"),
+    ],
+)
+def test_normalization_rejects_malformed_nonempty_values(table, row, field):
+    mapping = mapping_from_dict(mapping_dict({"type": "duckdb", "tables": {}}))
+    with pytest.raises(MappingError, match=field):
+        normalize_rows(table, [row], mapping)
+
+
+def test_decimal_normalization_preserves_warehouse_precision():
+    mapping = mapping_from_dict(mapping_dict({"type": "duckdb", "tables": {}}))
+    value = "123456789012345678901234567890.12345678"
+    result = normalize_rows("medical_header", [{"CLM_TOT_CHRG_AMT": value}], mapping)
+    assert result[0]["total_submitted"] == value
+
+
+def test_lifecycle_configuration_bound_to_mapping():
+    data = mapping_dict({"type": "duckdb", "tables": {}})
+    data["lifecycle_rules"] = {"cancel_values": ["voided"]}
+    data["gender_codes"] = {"X": "other"}
+    mapping = mapping_from_dict(data)
+    assert mapping.lifecycle_rules.cancel_values == ("voided",)
+    assert mapping.gender_codes == {"x": "other"}
+
+
+def test_lifecycle_field_typo_rejected():
+    data = mapping_dict({"type": "duckdb", "tables": {}})
+    data["lifecycle_rules"] = {"version_field": "not_a_contract_field"}
+    with pytest.raises(MappingError, match="unknown medical_header field"):
+        mapping_from_dict(data)
+
+
+@pytest.mark.parametrize(
+    "config, value",
+    [
+        ("claim_type_codings", {"72": {}}),
+        ("claim_type_codings", ["72"]),
+        ("claim_type_codings", {"72": {"system": "s", "code": ""}}),
+        ("claim_type_bindings", {"72": None}),
+        ("code_systems", {"cpt": {"version": "2026"}}),
+        ("mapping_id", ""),
+    ],
+)
+def test_malformed_mapping_config_is_typed_error(config, value):
+    data = mapping_dict({"type": "duckdb", "tables": {}})
+    data[config] = value
+    with pytest.raises(MappingError, match=config):
+        mapping_from_dict(data)

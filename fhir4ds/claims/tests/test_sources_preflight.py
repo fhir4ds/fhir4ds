@@ -106,6 +106,23 @@ def test_postgres_attachment_conflict_detected():
         provider.attach(con)
 
 
+def test_postgres_attachment_error_redacts_credentials():
+    class FailingConnection:
+        def execute(self, sql, parameters=None):
+            if sql.startswith("SELECT"):
+                return self
+            raise duckdb.IOException("failed to attach: password=secret-sentinel")
+
+        def fetchall(self):
+            return []
+
+    provider = PostgresProvider("dbname=test password=secret-sentinel", {"beneficiary": "b"})
+    with pytest.raises(ProviderError, match="unable to attach Postgres claims source") as error:
+        provider.attach(FailingConnection())
+    assert "secret-sentinel" not in str(error.value)
+    assert error.value.__suppress_context__
+
+
 def test_unknown_provider_type_rejected():
     with pytest.raises(ProviderError, match="unknown source type"):
         provider_from_spec({"type": "snowflake", "tables": {"payer": "p"}})
@@ -160,3 +177,134 @@ def test_preflight_detects_unmapped_claim_type(tmp_path):
     con = duckdb.connect()
     report = run_preflight(con, provider_from_spec(mapping.source), mapping)
     assert any(f.rule == "claims.claim-type-unmapped" for f in report.findings)
+
+
+def _small_mapping(tables):
+    return mapping_from_dict({
+        "mapping_id": "preflight-regression",
+        "source_system": "test",
+        "tables": tables,
+    })
+
+
+def _header_bindings(**overrides):
+    return {"claim_id": "cid", "beneficiary_id": "bid", "claim_type": {"literal": "professional"}, **overrides}
+
+
+def test_preflight_accepts_literal_claim_type_and_reuses_loaded_snapshot():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE h AS SELECT 'C1' AS cid, 'B1' AS bid")
+    provider = DuckDBProvider({"medical_header": "h"})
+    mapping = _small_mapping({"medical_header": _header_bindings()})
+    rows = fetch_tables(con, provider, mapping)
+    assert run_preflight(con, provider, mapping).ok
+    con.execute("DROP TABLE h")
+    # The same fetched rows are assessed even if the source changes.
+    assert run_preflight(con, provider, mapping, rows_by_table=rows).ok
+
+
+def test_preflight_and_fetch_reject_missing_mapped_table():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE p AS SELECT 'P1' AS payer_id")
+    mapping = _small_mapping({"medical_header": _header_bindings()})
+    provider = DuckDBProvider({"payer": "p"})
+    with pytest.raises(PreflightError, match="medical_header"):
+        run_preflight(con, provider, mapping)
+    with pytest.raises(PreflightError, match="medical_header"):
+        fetch_tables(con, provider, mapping)
+
+
+def test_preflight_checks_literal_and_normalized_required_fields():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE h AS SELECT ' ' AS cid")
+    mapping = _small_mapping({"medical_header": _header_bindings(beneficiary_id={"literal": None})})
+    report = run_preflight(con, DuckDBProvider({"medical_header": "h"}), mapping)
+    assert not report.ok
+    assert {f.path for f in report.findings if f.rule == "claims.required-field-nulls"} == {
+        "claim_id", "beneficiary_id"
+    }
+
+
+def test_preflight_checks_effective_normalized_version_grain():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE h AS SELECT * FROM (VALUES ('C1', '1'), (' C1 ', '1 ')) t(cid, version)")
+    mapping = _small_mapping({"medical_header": _header_bindings(
+        beneficiary_id={"literal": "B1"}, claim_version="version"
+    )})
+    report = run_preflight(con, DuckDBProvider({"medical_header": "h"}), mapping)
+    assert not report.ok
+    assert any(f.rule == "claims.grain-violation" for f in report.findings)
+
+
+def test_preflight_checks_all_literal_grain_keys():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE h AS SELECT * FROM range(2)")
+    mapping = _small_mapping({"medical_header": _header_bindings(
+        claim_id={"literal": "C1"}, beneficiary_id={"literal": "B1"}
+    )})
+    report = run_preflight(con, DuckDBProvider({"medical_header": "h"}), mapping)
+    assert not report.ok
+    assert any(f.rule == "claims.grain-violation" for f in report.findings)
+
+
+def test_preflight_requires_profile_binding_for_custom_type():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE h AS SELECT 'C1' AS cid, 'B1' AS bid")
+    mapping = mapping_from_dict({
+        "mapping_id": "test", "source_system": "test",
+        "tables": {"medical_header": _header_bindings(claim_type={"literal": "72"})},
+        "claim_type_codings": {"72": {"system": "http://terminology.hl7.org/CodeSystem/claim-type", "code": "professional"}},
+    })
+    report = run_preflight(con, DuckDBProvider({"medical_header": "h"}), mapping)
+    assert not report.ok
+    assert any(f.rule == "claims.claim-type-unmapped" for f in report.findings)
+
+
+def test_preflight_rejects_ambiguous_children_and_flags_orphan_versions():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE h AS SELECT * FROM (VALUES ('C1', '1'), ('C1', '2')) t(cid, version)")
+    con.execute("CREATE TABLE l AS SELECT * FROM (VALUES ('C1', NULL), ('C1', '3')) t(cid, version)")
+    mapping = _small_mapping({
+        "medical_header": _header_bindings(beneficiary_id={"literal": "B1"}, claim_version="version"),
+        "medical_line": {"claim_id": "cid", "claim_version": "version", "line_number": {"literal": 1}, "code": {"literal": "99213"}},
+        "diagnosis": {"claim_id": "cid", "claim_version": "version", "sequence": {"literal": 1}, "code": {"literal": "E119"}},
+    })
+    report = run_preflight(con, DuckDBProvider({"medical_header": "h", "medical_line": "l", "diagnosis": "l"}), mapping)
+    assert not report.ok
+    rules = {(f.resource_ref, f.rule) for f in report.findings}
+    assert ("medical_line", "claims.ambiguous-child-version") in rules
+    assert ("diagnosis", "claims.ambiguous-child-version") in rules
+    assert ("medical_line", "claims.orphan-lines") in rules
+    assert ("diagnosis", "claims.orphan-children") in rules
+
+
+def test_preflight_medical_children_cannot_join_pharmacy_claims():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE p AS SELECT 'C1' AS cid, 'B1' AS bid")
+    mapping = _small_mapping({
+        "pharmacy_claim": {"claim_id": "cid", "beneficiary_id": "bid", "ndc": {"literal": "00020821001"}},
+        "medical_line": {"claim_id": "cid", "line_number": {"literal": 1}, "code": {"literal": "99213"}},
+    })
+    report = run_preflight(con, DuckDBProvider({"pharmacy_claim": "p", "medical_line": "p"}), mapping)
+    assert any(f.rule == "claims.orphan-lines" for f in report.findings)
+
+
+def test_csv_reader_preserves_code_spelling(tmp_path):
+    path = tmp_path / "header.csv"
+    path.write_text("cid,bid\n1E3,TRUE\n2E3,FALSE\n", encoding="utf-8")
+    mapping = _small_mapping({"medical_header": _header_bindings()})
+    rows = fetch_tables(duckdb.connect(), FileProvider("csv", {"medical_header": str(path)}), mapping)
+    assert [(r["claim_id"], r["beneficiary_id"]) for r in rows["medical_header"]] == [
+        ("1E3", "TRUE"), ("2E3", "FALSE")
+    ]
+
+
+def test_preflight_rejects_duplicate_canonical_versions():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE h AS SELECT * FROM (VALUES ('C1', '01'), ('C1', '1')) t(cid, version)")
+    mapping = _small_mapping({"medical_header": _header_bindings(
+        beneficiary_id={"literal": "B1"}, claim_version="version"
+    )})
+    report = run_preflight(con, DuckDBProvider({"medical_header": "h"}), mapping)
+    assert not report.ok
+    assert any(f.rule == "claims.grain-violation" for f in report.findings)
