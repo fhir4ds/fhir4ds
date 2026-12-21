@@ -146,6 +146,10 @@ RECORDED_SETTINGS = (
     "scalar_subquery_error_on_multiple_rows",
 )
 
+#: Source text of ``execute_ms.first_run_ms``: the warm-up run before the timed samples.
+#: It is timed (that time is the figure); it is simply not one of the samples.
+_WARM_UP_SOURCE = "time.perf_counter around the warm-up execution (timed; not among the samples)"
+
 #: Stage noise band (plan 5.4), from the M0 repeated captures. Rule: the larger of 20 ms and
 #: the largest spread (max - min over five captures) of any stage median on the light measures
 #: CMS50 and CMS125. Measured on a shared 32-core host with a 1-minute load of about 1.1 per
@@ -617,9 +621,19 @@ class _Capture:
                 tables.append(
                     TableSize(name, unavailable(f"count failed: {_error_text(exc)}", f"count(*) of {quoted}"))
                 )
-            if not self.patient_ids or not all(
-                (table, column.lower()) in have for column in patient_columns
-            ):
+            missing = [column for column in patient_columns if (table, column.lower()) not in have]
+            if not self.patient_ids or missing:
+                # No silent gap (INV-3): the table is listed with figures that say why there are none.
+                reason = (
+                    f"no patient column: the table has no {', '.join(missing)} column, so its rows "
+                    "cannot be scoped to the profile's patients"
+                    if missing
+                    else "the profile names no patient, so no row can be scoped to one"
+                )
+                scoped.append(PatientScopedSize(
+                    name, "", unavailable(reason, "patient-scoped count(*)"),
+                    unavailable(reason, "patient-scoped count(DISTINCT)"),
+                ))
                 continue
             patient_col, type_col = (quote_identifier(column) for column in patient_columns)
             placeholders = ", ".join("?" for _ in self.patient_ids)
@@ -755,9 +769,9 @@ class _Capture:
             min=_of_samples(min, "min of the samples", samples, self.reason("execute")),
             max=_of_samples(max, "max of the samples", samples, self.reason("execute")),
             first_run_ms=(
-                measured(self.first_run_ms, "the untimed warm-up (timed)", unit="ms")
+                measured(self.first_run_ms, _WARM_UP_SOURCE, unit="ms")
                 if self.first_run_ms is not None
-                else unavailable(self.reason("execute"), "the untimed warm-up (timed)", unit="ms")
+                else unavailable(self.reason("execute"), _WARM_UP_SOURCE, unit="ms")
             ),
         )
         profile_run = stage("profile")

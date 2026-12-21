@@ -26,6 +26,7 @@ from fhir4ds.profile.capture import (
     PROFILE_PREFIX,
     RECORDED_SETTINGS,
     CaptureInputError,
+    _Capture,
     capture_profile,
 )
 from fhir4ds.profile.operators import SHAPE_15, SHAPE_20
@@ -33,6 +34,8 @@ from fhir4ds.profile.schema import (
     LIMITATIONS,
     MEASURED,
     UNAVAILABLE,
+    Inputs,
+    PatientScopedSize,
     Profile,
     ProfileSchemaError,
 )
@@ -560,3 +563,53 @@ def test_consumers_of_the_cms50_statement_equal_the_reference_scan(database: Ben
     spans = split_ctes(sql)
     assert len(spans) >= 20
     assert consumers_of(sql, spans) == _reference_consumers(sql, spans)
+
+
+# -- REV-011b/c: the warm-up's source text; a table without patient columns -------------
+
+
+def _inputs_of(connection: duckdb.DuckDBPyConnection, sql: str, patient_ids: list[str]) -> Inputs:
+    """``_Capture._inputs`` for a statement ``sql`` on ``connection``."""
+    capture = _Capture(
+        connection, identity=_TINY_IDENTITY, cql_text=TRIVIAL_CQL, library_loader=None,
+        populations={"IP": "IP"}, parameters=None, patient_ids=patient_ids, repeats=0, plan=False,
+        engine="as-is",
+    )
+    capture.sql = sql
+    return capture._inputs()
+
+
+def test_a_table_without_patient_columns_is_an_unavailable_patient_scoped_row() -> None:
+    """INV-3: no silent gap. A table the statement reads that has no patient column gets one
+    patient-scoped row whose figures are ``unavailable`` and name the missing columns."""
+    connection = duckdb.connect(config={"allow_unsigned_extensions": True})
+    try:
+        connection.execute("CREATE TABLE other(x INT, resourceType VARCHAR)")
+        connection.execute("CREATE TABLE resources(patient_ref VARCHAR, resourceType VARCHAR, resource VARCHAR, id VARCHAR)")
+        connection.execute("INSERT INTO resources VALUES ('p1', 'Patient', '{}', 'p1')")
+        inputs = _inputs_of(connection, "SELECT * FROM other UNION ALL SELECT resource FROM resources", ["p1"])
+        nobody = _inputs_of(connection, "SELECT * FROM resources", [])
+    finally:
+        connection.close()
+    by_table: dict[str, list[PatientScopedSize]] = {}
+    for row in inputs.patient_scoped:
+        by_table.setdefault(row.table, []).append(row)
+    assert [t.name for t in inputs.tables] == ["other", "resources"]
+    other = by_table["other"]
+    assert len(other) == 1 and other[0].resource_type == ""
+    assert other[0].rows.status == UNAVAILABLE and other[0].patients.status == UNAVAILABLE
+    assert other[0].rows.value is None and other[0].patients.value is None
+    assert "patient_ref" in other[0].rows.reason and "resourceType" not in other[0].rows.reason
+    assert [(r.resource_type, r.rows.value) for r in by_table["resources"]] == [("Patient", 1)]
+    # a profile that names no patient scopes nothing: said so per table, not left blank
+    assert [(r.table, r.rows.status) for r in nobody.patient_scoped] == [("resources", UNAVAILABLE)]
+    assert "names no patient" in nobody.patient_scoped[0].rows.reason
+
+
+def test_the_first_run_figure_says_what_it_is() -> None:
+    """REV-011b: the warm-up IS timed (it is what the figure holds); it is just not a sample."""
+    profile, connection = _tiny(_TINY_IDENTITY)
+    connection.close()
+    source = profile.stages.execute_ms.first_run_ms.source
+    assert "untimed" not in source
+    assert "warm-up" in source and "timed" in source and "not among the samples" in source
