@@ -235,6 +235,17 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   raises (`ReplayError`); a failing replay is a state.
 - SQL in `replay.py` names fixed, quoted identifiers and binds every value.
 
+## Traps
+
+- `replay.py` calls the loader's PRIVATE members
+  `FHIRDataLoader._extract_patient_ref` and `_validate_resource_identity`
+  (PR119-R06: the replay re-derives identity and patient exactly as the loader
+  attributes them). They are private members of `fhir4ds.cql` and can move
+  without notice: a public accessor (`FHIRDataLoader.patient_ref(resource)` /
+  `resource_identity(resource)`) is wanted — card PR119-CR-008. Until it
+  exists, an upstream rename surfaces here as `AttributeError` in
+  `test_replay.py`; do not re-implement the attribution in this package.
+
 ## Tests
 
 `PYTHONPATH=$PWD TZ=UTC python3 -m pytest fhir4ds/workload fhir4ds/piqi fhir4ds/cli -q -p no:cacheprovider`

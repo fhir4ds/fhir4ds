@@ -80,7 +80,6 @@ _OP_KEYS: dict[str, frozenset[str]] = {
     "add_resource": frozenset({"op", "resource"}),
     "remove_resource": frozenset({"op", "resource"}),
 }
-_SCRATCH = "fhir4ds_replay_scratch"
 _SNAPSHOT = "fhir4ds_replay_snapshot"
 #: The ONE relation everything in a session reads and writes: the name the
 #: translated population SQL reads (``resources``, patient column ``patient_ref``
@@ -385,11 +384,9 @@ class _Session:
 
     def materialise_scratch(self) -> None:
         """Replace the view by an in-memory scratch copy of the original rows (the
-        same relation, so the population SQL and the edits keep reading one table)."""
+        same relation, so the population SQL and the edits keep reading one
+        table); it lives in the connection's main schema."""
         self.connection.execute(f"DROP VIEW {_RELATION_SQL}")
-        self.connection.execute(
-            f"CREATE SCHEMA IF NOT EXISTS {_SCRATCH}"
-        )
         self.connection.execute(f"CREATE TABLE {_RELATION_SQL} AS {self._original_rows}")
 
     def row(self, resource: str) -> tuple[str, str, dict[str, _t.Any], str | None] | None:
@@ -628,7 +625,7 @@ def _apply(session: _Session, op: dict[str, _t.Any], patient_id: str | None) -> 
         raise EditError(f"{kind}/{rid} is not in the snapshot")
     _, _, resource, owner = found
     if patient_id is not None and owner != patient_id:
-            raise EditError(f"{kind}/{rid} belongs to patient {owner!r}, not to the finding's patient {patient_id!r}")
+        raise EditError(f"{kind}/{rid} belongs to patient {owner!r}, not to the finding's patient {patient_id!r}")
     if name == "remove_resource":
         session.delete(rid, kind)
         return f"removed {kind}/{rid}"

@@ -99,7 +99,8 @@ class QualityReport:
 #: which only evaluating the measure decides.
 RELEVANCE_POTENTIAL = "potential"
 #: Whether the patient is IN a population comes only from a baseline run
-#: (``the workload package.replay``) and is a separate field of the ``workloads``
+#: (the `workload` package (`fhir4ds/workload/`, not imported here)) and is a
+#: separate field of the ``workloads``
 #: projection: ``membership`` = ``{population: in_population|not_in_population}``.
 RELEVANCE_IN_POPULATION = "in_population"
 RELEVANCE_NOT_IN_POPULATION = "not_in_population"
@@ -366,12 +367,12 @@ def build_quality_report(
     A rubric is optional. Each configured check reports its own coverage;
     rubric failures carry no inferred denominator.
 
-    ``workload_assessments`` are the mappings ``the workload package.assess_workload``
-    writes (one per workload). Each finding gains a ``workloads`` projection
+    ``workload_assessments`` are the mappings the `workload` package
+    (`fhir4ds/workload/`, not imported here) writes with ``assess_workload`` (one per workload). Each finding gains a ``workloads`` projection
     saying, per requirement, whether it may matter to that workload, and the
     report gains its workload-coverage rows. Without them nothing changes: the
     projection is ``None``. ``piqi`` reads the mappings duck-typed and imports
-    nothing from ``the workload package``.
+    nothing from the `workload` package (`fhir4ds/workload/`, not imported here).
     """
     source = source_context
     table = quote_sql_identifier(source.source_table)
@@ -636,7 +637,8 @@ def _assessment_identity(
 ) -> dict[str, Any]:
     """The identity envelope of one assessment mapping, validated: the artifact
     says which workload, contract and snapshot it was computed for. Duck-typed
-    on purpose (this module never imports ``the workload package``): a missing or
+    on purpose (this module never imports the `workload` package
+    (`fhir4ds/workload/`, not imported here)): a missing or
     malformed field is a ``ValueError`` naming it."""
     def bad(field: str, why: str) -> ValueError:
         where = f" {field}" if field else ""

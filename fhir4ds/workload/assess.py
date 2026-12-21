@@ -346,8 +346,6 @@ def _predicate_expr(
         term = terms.get((value.library, str(items[0].value)))
         if term is None or term.kind.value != value.type:
             return None
-        if not predicate_is_evaluable(predicate):
-            return None
         codings = _codings_expr(_RESOURCE, element_path)
         if term.kind is TerminologyKind.VALUESET:
             if not term.url:
