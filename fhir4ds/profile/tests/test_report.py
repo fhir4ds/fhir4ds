@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import html
 import json
 import re
 
@@ -172,3 +173,30 @@ def test_a_fallback_profile_does_not_say_native_code_runs_a_function() -> None:
         assert "run by the Python fallback in this profile" not in text
         assert "In a fallback profile every function runs in Python" not in text
         assert any(report.backend_label(b) == "native C++ or DuckDB builtin" for b in both)
+
+
+def test_the_report_names_the_last_cte_whose_figures_include_the_main_query() -> None:
+    """REV-004 (disclosed, not computed differently): on a DuckDB 1.5 plan the final projection
+    sits under the last CTE node. The limitation says so in its own sentence, and next to the
+    definitions table the report names that CTE; on another shape it does not."""
+    profile = _profile()
+    limitations = " ".join(profile.limitations)
+    sentence = ("On DuckDB 1.5 the plan puts the final projection (the main query) under the LAST CTE node, "
+                "so that CTE's cpu figures include it")
+    assert sentence in limitations and "upper bound" in limitations
+    last = profile.ctes[-1].name
+    for text, quoted in ((render_markdown(profile), f"'{last}'"), (render_html(profile), html.escape(f"'{last}'"))):
+        section = text[text.index("Definitions and attribution"):text.index("CTE SQL")]
+        if profile.operators.shape == "duckdb-1.5":
+            assert quoted in section and "include the final projection" in section
+            assert "read them as an upper bound" in section
+        else:
+            assert "include the final projection" not in section
+    # a profile without a plan names no CTE
+    document = profile.to_dict()
+    document["operators"]["shape"] = None
+    document["ctes"] = []
+    without = Profile.from_dict(json.loads(json.dumps(document)))
+    for text in (render_markdown(without), render_html(without)):
+        section = text[text.index("Definitions and attribution"):text.index("CTE SQL")]
+        assert "include the final projection" not in section

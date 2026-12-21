@@ -25,6 +25,7 @@ import typing as _t
 from dataclasses import dataclass, field
 
 from .backends import NATIVE_OR_BUILTIN, PYTHON_ONLY, PYTHON_PREFERRED
+from .operators import SHAPE_15
 from .schema import (
     UNAVAILABLE,
     FunctionBackend,
@@ -170,6 +171,18 @@ def what_runs(row: FunctionBackend, fallback: bool) -> str:
     return label
 
 
+def _last_cte_note(profile: Profile) -> list[str]:
+    """REV-004, disclosed next to the definitions table: on a DuckDB 1.5 plan the final
+    projection sits under the last CTE node, so the last CTE's figures include it."""
+    if profile.operators.shape != SHAPE_15 or not profile.ctes:
+        return []
+    return [
+        f"On DuckDB 1.5 the plan puts the final projection (the main query) under the last CTE node, "
+        f"'{profile.ctes[-1].name}': its cpu share and thread ms include the final projection; read them "
+        "as an upper bound. Other CTEs are not affected."
+    ]
+
+
 def _flags(profile: Profile) -> str:
     native = profile.identity.engine.native
     return f"fhirpath_cpp={native.fhirpath_cpp}, cql_cpp={native.cql_cpp}"
@@ -294,6 +307,7 @@ def sections(profile: Profile) -> list[Section]:
         "Figures are a plan subtree's thread-summed cpu_time and its share of the statement's; "
         "never wall time. 'estimated' sums the source retrieve CTEs (an upper bound of the "
         "definition's input cost).",
+        *_last_cte_note(profile),
     ])
     defs.tables.append(_table(
         "Definitions", ("definition", "attribution", "cpu share", "thread ms", "rows", "CTE bytes", "consumers", "how it was decided"),

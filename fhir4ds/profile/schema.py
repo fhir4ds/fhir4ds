@@ -104,8 +104,11 @@ LIMITATIONS = (
     "A node's inclusive cpu_time is reported by the DuckDB 1.5 JSON only; 2.0 reports own time.",
     "Per-definition wall time is not shown: operator figures are shares of thread-summed time.",
     "The cpu_time outside every 'measured' definition CTE is reported as one unattributed share; "
-    "shared retrieve CTEs, helpers and the final projection lie in it (on DuckDB 1.5 the plan puts "
-    "the final projection under the last CTE node, so it is counted in that CTE).",
+    "shared retrieve CTEs and helpers lie in it.",
+    "On DuckDB 1.5 the plan puts the final projection (the main query) under the LAST CTE node, "
+    "so that CTE's cpu figures include it (1.5 % of the statement on the recorded CMS50 plan, an "
+    "unknown part of it the final ORDER BY): read them as an upper bound. The attribution status "
+    "does not say so, and DuckDB 2.0 does not do this.",
     "A definition's figures are the thread-summed cpu_time of its CTE's plan subtree, a share of "
     "the whole statement's thread-summed time; they are not wall time and do not add up across "
     "definitions that share a CTE.",
