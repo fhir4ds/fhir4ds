@@ -87,7 +87,8 @@ def collect_codings(
     """Every source coding under the catalogue, in resource order.
 
     Codings that enrichment added earlier are skipped: they are derivations, not
-    source. Codings without a system or a code are skipped: nothing to look up.
+    source. Codings without a system or a code are skipped: nothing to look up. An empty
+    ``version`` is read as no declared version.
     """
     refs: list[CodingRef] = []
     for index, resource in enumerate(resources):
@@ -118,7 +119,7 @@ def collect_codings(
                             coding_index=coding_index,
                             system=system,
                             code=code,
-                            version=version if isinstance(version, str) else None,
+                            version=version if isinstance(version, str) and version else None,
                             patient_id=patient_id,
                         )
                     )

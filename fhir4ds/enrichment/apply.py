@@ -3,19 +3,34 @@
 Authored codings are never modified. A coding is appended only for an ``auto_enriched``
 answer, with provenance, and never twice under the same terminology release and policy.
 Everything else is recorded, not applied.
+
+Two phases, always in this order: :func:`_plan` validates every answer and builds the
+complete set of codings to add (nothing is written); only then are they appended. A
+malformed answer anywhere in the batch therefore leaves every resource byte-identical.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from .collect import CODING_PATHS, CodingRef, collect_codings, concept_at
-from .contract import AUTOMATIC_OUTCOME, EnrichedCoding, EnrichmentContractError, parse_results
-from .normalize import lookup_code
+from .contract import (
+    AUTOMATIC_OUTCOME,
+    EnrichedCoding,
+    EnrichmentContractError,
+    parse_result,
+    parse_results,
+)
+from .normalize import lookup_code, nullable_sort_key
 from .provenance import build_enriched_coding, enrichment_identity
 from .records import EnrichmentEntry, EnrichmentRun, entry_from
 from .service import Enricher, enrich_tuples
+
+#: The v0 policy: a claimed automatic answer is admissible only when every target is
+#: an ``equivalent`` mapping. Pass the catalogue's ``automatic_relationships`` to widen.
+DEFAULT_AUTOMATIC_RELATIONSHIPS = frozenset({"equivalent"})
 
 
 def apply_enrichment(
@@ -24,40 +39,27 @@ def apply_enrichment(
     *,
     paths: Mapping[str, tuple[str, ...]] = CODING_PATHS,
     normalize_formats: bool = False,
+    automatic_relationships: Iterable[str] = DEFAULT_AUTOMATIC_RELATIONSHIPS,
 ) -> EnrichmentRun:
     """Apply validated answers to ``resources`` in place and return the run record.
 
     With ``normalize_formats`` the answers were asked for the vocabulary's own spelling
-    of each code, so they are matched by that spelling. Every collected coding must have
-    an answer; a missing one is a contract violation, and because that check runs before
-    anything is written, nothing is applied then.
+    of each code, so they are matched by that spelling; each entry still records the
+    code as the source wrote it. The batch must answer every collected coding exactly
+    once and nothing else, carry one terminology release and one policy digest, and an
+    automatic answer must relate to its targets by one of ``automatic_relationships``.
+    Any violation raises before a resource is touched.
     """
-    answers = list(results)
-    refs = collect_codings(resources, paths=paths)
-    by_key: dict[tuple[str, str, str | None], EnrichedCoding] = {}
-    for answer in answers:
-        if answer.key in by_key:
-            raise EnrichmentContractError(f"two results for {answer.key}")
-        by_key[answer.key] = answer
-    missing = [ref.key for ref in refs if _lookup_key(ref, normalize_formats) not in by_key]
-    if missing:
-        raise EnrichmentContractError(f"no enrichment result for {missing[:3]}")
-
-    entries: list[EnrichmentEntry] = []
-    for ref in refs:
-        lookup = lookup_code(ref.system, ref.code) if normalize_formats else ref.code
-        answer = by_key[(ref.system, lookup, ref.version)]
-        applied: tuple[str, ...] = ()
-        if answer.outcome == AUTOMATIC_OUTCOME:
-            applied = _append(resources[ref.resource_index], ref, answer, lookup)
-        entries.append(entry_from(ref, answer, applied, lookup_code=lookup))
-
-    return EnrichmentRun(
-        entries=tuple(entries),
-        terminology_release=_joined(a.terminology_release for a in answers),
-        policy_digest=_joined(a.policy_digest for a in answers),
-        contract_version=_joined(a.contract_version for a in answers),
+    plan = _plan(
+        resources,
+        results,
+        paths=paths,
+        normalize_formats=normalize_formats,
+        automatic_relationships=frozenset(automatic_relationships),
     )
+    for ref, codings in plan.additions:
+        concept_at(resources[ref.resource_index], ref.path)["coding"].extend(codings)
+    return plan.run
 
 
 def enrich_resources(
@@ -66,38 +68,139 @@ def enrich_resources(
     *,
     paths: Mapping[str, tuple[str, ...]] = CODING_PATHS,
     normalize_formats: bool = True,
+    automatic_relationships: Iterable[str] = DEFAULT_AUTOMATIC_RELATIONSHIPS,
 ) -> EnrichmentRun:
-    """Collect, ask the enricher once per distinct tuple, validate, then apply."""
+    """Collect, ask the enricher once per distinct lookup key, validate, then apply."""
     refs = collect_codings(resources, paths=paths)
     payloads = enrich_tuples(
         [ref.key for ref in refs], enricher, normalize_formats=normalize_formats
     )
     return apply_enrichment(
-        resources, parse_results(payloads), paths=paths, normalize_formats=normalize_formats
+        resources,
+        (parse_result(p) for p in payloads),
+        paths=paths,
+        normalize_formats=normalize_formats,
+        automatic_relationships=automatic_relationships,
     )
 
 
-def _lookup_key(ref: CodingRef, normalize_formats: bool) -> tuple[str, str, str | None]:
+def lookup_key(ref: CodingRef, normalize_formats: bool) -> tuple[str, str, str | None]:
+    """The ``(system, code, version)`` an answer is matched by: the lookup spelling."""
     lookup = lookup_code(ref.system, ref.code) if normalize_formats else ref.code
     return ref.system, lookup, ref.version
 
 
-def _joined(values: Iterable[str]) -> str:
-    return ",".join(sorted(set(values)))
+@dataclass(frozen=True)
+class _Plan:
+    """Everything an application will do, computed before anything is written."""
+
+    run: EnrichmentRun
+    additions: tuple[tuple[CodingRef, tuple[dict[str, Any], ...]], ...]
 
 
-def _append(
-    resource: dict[str, Any],
+def _plan(
+    resources: list[dict[str, Any]],
+    results: Iterable[EnrichedCoding],
+    *,
+    paths: Mapping[str, tuple[str, ...]],
+    normalize_formats: bool,
+    automatic_relationships: frozenset[str],
+) -> _Plan:
+    answers = parse_results(results)
+    refs = collect_codings(resources, paths=paths)
+    by_key: dict[tuple[str, str, str | None], EnrichedCoding] = {}
+    for answer in answers:
+        if answer.key in by_key:
+            raise EnrichmentContractError(f"two results for {answer.key}")
+        by_key[answer.key] = answer
+    requested = {lookup_key(ref, normalize_formats) for ref in refs}
+    missing = sorted(requested - set(by_key), key=nullable_sort_key)
+    if missing:
+        raise EnrichmentContractError(f"no enrichment result for {missing[:3]}")
+    extra = sorted(set(by_key) - requested, key=nullable_sort_key)
+    if extra:
+        raise EnrichmentContractError(f"results without a collected coding: {extra[:3]}")
+    releases = sorted({a.terminology_release for a in answers})
+    if len(releases) > 1:
+        raise EnrichmentContractError(
+            f"the batch carries more than one terminology release: {releases}"
+        )
+    digests = sorted({a.policy_digest for a in answers})
+    if len(digests) > 1:
+        raise EnrichmentContractError(f"the batch carries more than one policy digest: {digests}")
+
+    entries: list[EnrichmentEntry] = []
+    additions: list[tuple[CodingRef, list[dict[str, Any]]]] = []
+    planned: dict[tuple[int, str], set[tuple[str, str, str, str]]] = {}
+    for ref in refs:
+        lookup = lookup_key(ref, normalize_formats)[1]
+        answer = by_key[(ref.system, lookup, ref.version)]
+        codings: list[dict[str, Any]] = []
+        if answer.outcome == AUTOMATIC_OUTCOME:
+            location = (ref.resource_index, ref.path)
+            codings = _planned_codings(
+                resources, ref, answer, lookup, automatic_relationships, planned, location
+            )
+            if codings:
+                additions.append((ref, codings))
+        entries.append(
+            entry_from(ref, answer, tuple(c["code"] for c in codings), lookup_code=lookup)
+        )
+    return _Plan(
+        run=EnrichmentRun(
+            entries=tuple(entries),
+            terminology_release=answers[0].terminology_release if answers else "",
+            policy_digest=answers[0].policy_digest if answers else "",
+            contract_version=answers[0].contract_version if answers else "",
+        ),
+        additions=tuple((ref, tuple(codings)) for ref, codings in additions),
+    )
+
+
+def _planned_codings(
+    resources: list[dict[str, Any]],
     ref: CodingRef,
     answer: EnrichedCoding,
     lookup: str,
-) -> tuple[str, ...]:
-    concept = concept_at(resource, ref.path)
+    automatic_relationships: frozenset[str],
+    planned: dict[tuple[int, str], set[tuple[str, str, str, str]]],
+    location: tuple[int, str],
+) -> list[dict[str, Any]]:
+    """The codings an automatic answer adds at ``ref``, after its admissibility checks.
+
+    ``planned[location]`` carries the identities already planned for the same
+    CodeableConcept, so two source codings in one concept cannot add one target twice.
+    """
+    unsafe = sorted({t.relationship for t in answer.targets} - automatic_relationships)
+    if unsafe:
+        raise EnrichmentContractError(
+            f"{ref.resource_ref}: {ref.path}: auto_enriched with relationship(s) {unsafe} "
+            f"outside the automatic set {sorted(automatic_relationships)}"
+        )
+    if not answer.policy_digest:
+        raise EnrichmentContractError(
+            f"{ref.resource_ref}: {ref.path}: auto_enriched without a policy digest"
+        )
+    for target in answer.targets:
+        if target.system_uri is not None and not _is_absolute_uri(target.system_uri):
+            raise EnrichmentContractError(
+                f"{ref.resource_ref}: {ref.path}: target system_uri {target.system_uri!r} "
+                "is not an absolute URI"
+            )
+        if target.provenance is None:
+            raise EnrichmentContractError(
+                f"{ref.resource_ref}: {ref.path}: auto_enriched target {target.source} "
+                f"{target.code} carries no provenance"
+            )
+    concept = concept_at(resources[ref.resource_index], ref.path)
     if concept is None:
         raise EnrichmentContractError(f"{ref.resource_ref}: {ref.path} no longer exists")
-    codings = concept.setdefault("coding", [])
-    applied: list[str] = []
-    existing = {enrichment_identity(c) for c in codings if isinstance(c, dict)}
+    existing = {
+        identity
+        for coding in concept.get("coding", ())
+        if isinstance(coding, dict) and (identity := enrichment_identity(coding)) is not None
+    } | planned.get(location, set())
+    codings: list[dict[str, Any]] = []
     for target in answer.targets:
         if target.system_uri is None:
             continue  # never a coding without a system
@@ -131,5 +234,15 @@ def _append(
             )
         )
         existing.add(identity)
-        applied.append(target.code)
-    return tuple(applied)
+    planned[location] = existing
+    return codings
+
+
+def _is_absolute_uri(value: str) -> bool:
+    """A FHIR ``uri`` that names a code system: ``scheme:hier-part`` (RFC 3986)."""
+    scheme, separator, rest = value.partition(":")
+    return (
+        bool(scheme and separator and rest)
+        and scheme[0].isalpha()
+        and all(character.isalnum() or character in "+-." for character in scheme)
+    )

@@ -100,6 +100,47 @@ def test_malformed_results_are_refused(overrides):
         parse_result(wire(**overrides))
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"targets": [dict(wire()["targets"][0], relationship="bogus")]},
+        {"targets": [dict(wire()["targets"][0], fhir_equivalence="made-up")]},
+        {"targets": [dict(wire()["targets"][0], fhir_equivalence="narrower")]},
+        {"targets": [dict(wire()["targets"][0], system_uri=7)]},
+        {"targets": [dict(wire()["targets"][0], display=False)]},
+        {"targets": [dict(wire()["targets"][0], match_type=["x"])]},
+        {"targets": [dict(wire()["targets"][0], source="")]},
+        {"policy_digest": ""},
+        {"policy_digest": None},
+        {"policy_digest": 64},
+        {"input": dict(wire()["input"], declared_source_version=2024)},
+    ],
+    ids=[
+        "relationship",
+        "equivalence-unknown",
+        "equivalence-contradicts",
+        "system-uri-type",
+        "display-type",
+        "match-type-type",
+        "empty-source",
+        "empty-digest",
+        "null-digest",
+        "non-string-digest",
+        "version-type",
+    ],
+)
+def test_targets_outside_the_vocabulary_or_of_the_wrong_type_are_refused(overrides):
+    with pytest.raises(EnrichmentContractError):
+        parse_result(wire(**overrides))
+
+
+def test_every_engine_relationship_maps_to_exactly_one_fhir_equivalence():
+    from fhir4ds.enrichment.contract import RELATIONSHIP_EQUIVALENCE, RELATIONSHIPS
+
+    assert set(RELATIONSHIP_EQUIVALENCE) == RELATIONSHIPS
+    assert all(len(values) == 1 for values in RELATIONSHIP_EQUIVALENCE.values())
+
+
 def test_missing_required_keys_are_named():
     payload = wire()
     del payload["findings"]

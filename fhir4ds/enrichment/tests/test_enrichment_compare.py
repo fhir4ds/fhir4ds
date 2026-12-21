@@ -99,39 +99,160 @@ def test_a_policy_change_is_stated_and_identical_runs_report_no_change():
     assert report["policy_changed"] is True and report["totals"]["no_longer_resolved"] == 1
 
 
-def test_precision_and_coverage_are_reported_per_vocabulary_pair():
+# -- precision and coverage (F123-R05) -------------------------------------------
+
+
+def scores(**counts):
+    return {
+        "tp": counts.get("tp", 0),
+        "fp": counts.get("fp", 0),
+        "fn": counts.get("fn", 0),
+        "unreviewed": counts.get("unreviewed", 0),
+        "precision": counts.get("precision"),
+        "coverage": counts.get("coverage"),
+    }
+
+
+AUTO = {"outcome": "auto_enriched", "targets": [["SNOMEDCT_US", "44054006"]]}
+OTHER = {"outcome": "auto_enriched", "targets": [["SNOMEDCT_US", "111"]]}
+T = ("SNOMEDCT_US", "44054006")
+
+
+def test_an_automatic_answer_for_an_expected_candidate_is_a_false_positive():
+    """The review's case: two identical automatic answers, one of them expected candidate."""
     run_ = run(
-        [
-            entry("A", "auto_enriched", SNOMED_TARGET),  # correct
-            entry("B", "auto_enriched", OTHER_TARGET),  # enriched, wrong target
-            entry("C", "candidate", SNOMED_TARGET),  # should have been automatic
-            entry("D", "validated"),
-            entry("E", "inactive"),
-        ]
+        [entry("A", "auto_enriched", SNOMED_TARGET), entry("I219", "auto_enriched", SNOMED_TARGET)]
     )
+    snomed = measure(
+        run_,
+        {
+            "ICD10CM|A": AUTO,
+            "ICD10CM|I219": {"outcome": "candidate", "targets": AUTO["targets"]},
+        },
+    )["ICD10CM->SNOMEDCT_US"]
+    assert snomed["unique"] == scores(tp=1, fp=1, precision=0.5, coverage=1.0)
+    assert snomed["occurrences"] == scores(tp=1, fp=1, precision=0.5, coverage=1.0)
+    assert snomed["expected"] == 2 and snomed["expected_auto"] == 1
+    assert snomed["outcome_agreement"] == 0.5
+
+
+def test_all_candidate_expectations_leave_precision_undefined_and_coverage_null():
+    run_ = run([entry("A", "candidate", SNOMED_TARGET), entry("B", "validated")])
     numbers = measure(
         run_,
         {
-            "ICD10CM|A": {"outcome": "auto_enriched", "target": ["SNOMEDCT_US", "44054006"]},
-            "ICD10CM|B": {"outcome": "auto_enriched", "target": ["SNOMEDCT_US", "111"]},
-            "ICD10CM|C": {"outcome": "auto_enriched", "target": ["SNOMEDCT_US", "44054006"]},
-            "ICD10CM|D": {"outcome": "validated"},
-            "ICD10CM|E": {"outcome": "inactive"},
-            "ICD10CM|MISSING": {"outcome": "validated"},
+            "ICD10CM|A": {"outcome": "candidate", "targets": [list(T)]},
+            "ICD10CM|B": {"outcome": "validated"},
         },
     )
-    snomed = numbers["ICD10CM->SNOMEDCT_US"]
-    assert (snomed["expected"], snomed["auto_enriched"], snomed["correct"]) == (3, 2, 1)
-    assert snomed["precision"] == 0.5 and snomed["coverage"] == round(1 / 3, 4)
-    assert snomed["outcomes"] == {"auto_enriched": 2, "candidate": 1}
-    validation = numbers["ICD10CM-(validation)"]
-    assert (validation["expected"], validation["precision"], validation["coverage"]) == (
-        3,
-        None,
-        None,
+    assert numbers["ICD10CM->SNOMEDCT_US"]["unique"] == scores(precision=None, coverage=None)
+    assert numbers["ICD10CM->SNOMEDCT_US"]["outcomes"] == {"candidate": 1}
+    assert numbers["ICD10CM-(validation)"]["unique"] == scores(precision=None, coverage=None)
+
+
+def test_wrong_missing_and_extra_targets_are_counted_independently():
+    extra = ({**wire()["targets"][0], "code": "999"},)
+    run_ = run(
+        [
+            entry("A", "auto_enriched", SNOMED_TARGET + extra),  # right target plus an extra
+            entry("B", "auto_enriched", OTHER_TARGET),  # wrong target
+            entry("C", "candidate", SNOMED_TARGET),  # not delivered
+        ]
     )
-    assert validation["outcome_agreement"] == 0.6667  # D and E agree; MISSING has no entry
-    assert validation["outcomes"] == {"inactive": 1, "missing": 1, "validated": 1}
+    snomed = measure(run_, {f"ICD10CM|{c}": AUTO for c in "ABC"})["ICD10CM->SNOMEDCT_US"]
+    assert snomed["unique"] == scores(tp=0, fp=2, fn=1, precision=0.0, coverage=0.0)
+
+
+def test_a_missing_actual_is_a_false_negative_and_an_unreviewed_actual_is_not_correct():
+    run_ = run(
+        [entry("A", "auto_enriched", SNOMED_TARGET), entry("X", "auto_enriched", OTHER_TARGET)]
+    )
+    numbers = measure(run_, {"ICD10CM|A": AUTO, "ICD10CM|MISSING": AUTO})
+    snomed = numbers["ICD10CM->SNOMEDCT_US"]
+    assert snomed["unique"] == scores(tp=1, fn=1, unreviewed=1, precision=1.0, coverage=0.5)
+    assert snomed["outcomes"] == {"auto_enriched": 1, "missing": 1}
+
+
+def test_versions_are_part_of_the_identity_and_occurrences_are_weighted():
+    run_ = run(
+        [
+            entry("A", "auto_enriched", SNOMED_TARGET),
+            entry("A", "auto_enriched", SNOMED_TARGET, version="2024"),
+            entry("A", "auto_enriched", SNOMED_TARGET),
+        ]
+    )
+    snomed = measure(run_, {"ICD10CM|A": dict(AUTO, version="2024")})["ICD10CM->SNOMEDCT_US"]
+    assert snomed["unique"] == scores(tp=1, unreviewed=1, precision=1.0, coverage=1.0)
+    assert snomed["occurrences"] == scores(tp=1, unreviewed=2, precision=1.0, coverage=1.0)
+    assert snomed["expected"] == 1 and snomed["outcome_agreement"] == 1.0
+
+
+def test_every_ratio_is_a_null_or_between_zero_and_one():
+    run_ = run([entry("A", "auto_enriched", SNOMED_TARGET), entry("B", "validated")])
+    numbers = measure(
+        run_,
+        {
+            "ICD10CM|A": AUTO,
+            "ICD10CM|B": {"outcome": "inactive"},
+            "ICD10CM|C": {"outcome": "auto_enriched", "targets": [list(T)]},
+        },
+    )
+    for stats in numbers.values():
+        for value in (
+            *stats["unique"].values(),
+            *stats["occurrences"].values(),
+            stats["outcome_agreement"],
+        ):
+            assert value is None or 0 <= value <= 1
+    assert numbers["ICD10CM-(validation)"]["unique"]["fn"] == 0
+    assert numbers["ICD10CM-(validation)"]["outcome_agreement"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "expectations",
+    [
+        {"A": AUTO},
+        {"ICD10CM|A": {"outcome": "enriched"}},
+        {"ICD10CM|A": dict(AUTO, target=["SNOMEDCT_US", "1"])},
+        {"ICD10CM|A": {"outcome": "auto_enriched", "targets": [["SNOMEDCT_US"]]}},
+        {"ICD10CM|A": "auto_enriched"},
+    ],
+    ids=["key", "outcome", "both-target-forms", "target-shape", "not-object"],
+)
+def test_a_malformed_expectation_is_refused(expectations):
+    with pytest.raises(ValueError):
+        measure(run([entry("A", "auto_enriched", SNOMED_TARGET)]), expectations)
+
+
+# -- nullable versions and conflicting occurrences (F123-R01) ---------------------
+
+
+def test_versions_may_be_null_in_either_run_and_the_order_is_total():
+    before = run([entry("A", "validated", version="2025"), entry("A", "validated")])
+    after = run(
+        [entry("A", "validated"), entry("A", "auto_enriched", SNOMED_TARGET, version="2024")]
+    )
+    report = compare_runs(before, after)
+    assert report["conflicting"] == {"before": 0, "after": 0}
+    assert report["totals"]["unchanged"] == 1 and report["totals"]["newly_resolved"] == 0
+    assert report["unpaired"] == {
+        "before_only": 1,
+        "after_only": 1,
+    }  # 2025 and 2024 are their own identities
+
+
+def test_conflicting_occurrences_of_one_key_are_counted_never_overwritten():
+    same_key = [entry("A", "auto_enriched", SNOMED_TARGET), entry("A", "unresolved")]
+    report = compare_runs(run(same_key), run(same_key))
+    assert report["conflicting"] == {"before": 1, "after": 1}
+    assert report["totals"]["unchanged"] == 0 and not report["per_vocabulary_pair"]
+
+
+def test_repeated_identical_occurrences_are_each_classified():
+    twice = [entry("A", "unresolved")] * 2
+    report = compare_runs(run(twice), run([entry("A", "auto_enriched", SNOMED_TARGET)] * 2))
+    assert report["conflicting"] == {"before": 0, "after": 0}
+    assert report["totals"]["newly_resolved"] == 2
 
 
 # -- code-format normalisation (Joel's decision of 2026-12-20) -------------------

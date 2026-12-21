@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 
 import pytest
 
 from fhir4ds.cql.loader.autocoding_extension import is_autocoded, parse_autocoding_extension
-from fhir4ds.enrichment.apply import apply_enrichment
+from fhir4ds.enrichment.apply import apply_enrichment, enrich_resources
 from fhir4ds.enrichment.collect import collect_codings, concept_at
 from fhir4ds.enrichment.contract import EnrichedCoding, EnrichedTarget, EnrichmentContractError
 from fhir4ds.enrichment.findings import neutral_findings, to_claims_findings, to_piqi_findings
@@ -23,17 +24,21 @@ NDC = "http://hl7.org/fhir/sid/ndc"
 RXNORM = "http://www.nlm.nih.gov/research/umls/rxnorm"
 
 
-def target(source="SNOMEDCT_US", code="44054006", uri=SNOMED, relationship="equivalent"):
-    return EnrichedTarget(
-        source=source,
-        code=code,
-        display=f"display {code}",
-        system_uri=uri,
-        relationship=relationship,
-        fhir_equivalence="equivalent",
-        match_type="same_cui",
-        provenance={"strategy": "same_cui", "steps": [{"op": "input"}]},
-    )
+def target(
+    source="SNOMEDCT_US", code="44054006", uri=SNOMED, relationship="equivalent", **overrides
+):
+    fields = {
+        "source": source,
+        "code": code,
+        "display": f"display {code}",
+        "system_uri": uri,
+        "relationship": relationship,
+        "fhir_equivalence": {"related-to": "relatedto"}.get(relationship, "equivalent"),
+        "match_type": "same_cui",
+        "provenance": {"strategy": "same_cui", "steps": [{"op": "input"}]},
+    }
+    fields.update(overrides)
+    return EnrichedTarget(**fields)
 
 
 def answer(system, code, outcome, targets=(), findings=(), version=None, release=RELEASE):
@@ -235,7 +240,9 @@ class FakeEnricher:
     def enrich(self, inputs):
         self.calls.append(inputs)
         return [
-            self.answers[(i["system"], i["code"], i["declared_source_version"])] for i in inputs
+            self.answers[(i["system"], i["code"], i["declared_source_version"])]
+            | {"input": dict(i)}
+            for i in inputs
         ]
 
 
@@ -275,7 +282,10 @@ def full_run() -> object:
                 "http://www.ama-assn.org/go/cpt",
                 "99213",
                 "candidate",
-                [target(), target(code="111", relationship="related-to")],
+                [
+                    target(),
+                    target(code="111", relationship="related-to"),
+                ],
             ),
             answer(
                 ICD,
@@ -316,3 +326,176 @@ def test_the_piqi_adapter_produces_the_quality_report_finding_shape():
         "code": "Z99.999",
         "outcome": "unresolved",
     }
+
+
+# -- F123-R01: request identity is the normalised lookup key ---------------------
+
+
+def two_spellings():
+    undotted, dotted = condition("E119"), condition("E11.9")
+    dotted["id"] = "c2"
+    return [undotted, dotted]
+
+
+def wire_for(system, code, version=None, **overrides):
+    return wire(
+        input={"system": system, "code": code, "declared_source_version": version}, **overrides
+    )
+
+
+def test_two_spellings_of_one_code_are_one_question_and_each_entry_keeps_its_spelling():
+    resources = two_spellings()
+    enricher = FakeEnricher({(ICD, "E11.9", None): wire_for(ICD, "E11.9")})
+    run = enrich_resources(resources, enricher)
+    assert [i["code"] for i in enricher.calls[0]] == ["E11.9"], "one lookup key, one question"
+    assert [(e.code, e.lookup_code, e.outcome) for e in run.entries] == [
+        ("E119", "E11.9", "auto_enriched"),
+        ("E11.9", None, "auto_enriched"),
+    ]
+    assert [r["code"]["coding"][0]["code"] for r in resources] == ["E119", "E11.9"]
+    assert run.applied == 2
+
+
+def test_a_batch_mixing_declared_and_undeclared_versions_is_ordered_and_answered():
+    undeclared, declared, other = (
+        condition("E11.9"),
+        condition("E11.9", version="2024"),
+        condition("I10"),
+    )
+    for resource, name in zip((undeclared, declared, other), ("a", "b", "c"), strict=True):
+        resource["id"] = name
+    keys = [(ICD, "E11.9", "2024"), (ICD, "E11.9", None), (ICD, "I10", None)]
+    enricher = FakeEnricher({key: wire_for(*key) for key in keys})
+    run = enrich_resources([undeclared, declared, other], enricher)
+    assert [(i["code"], i["declared_source_version"]) for i in enricher.calls[0]] == [
+        ("E11.9", None),
+        ("E11.9", "2024"),
+        ("I10", None),
+    ]
+    assert [(e.code, e.version) for e in run.entries] == [
+        ("E11.9", None),
+        ("E11.9", "2024"),
+        ("I10", None),
+    ]
+    assert run.applied == 3
+
+
+def test_without_normalisation_the_two_spellings_are_two_questions():
+    resources = two_spellings()
+    enricher = FakeEnricher(
+        {
+            (ICD, "E119", None): wire_for(ICD, "E119", outcome="unresolved", targets=[]),
+            (ICD, "E11.9", None): wire_for(ICD, "E11.9"),
+        }
+    )
+    run = enrich_resources(resources, enricher, normalize_formats=False)
+    assert [e.outcome for e in run.entries] == ["unresolved", "auto_enriched"]
+    assert [i["code"] for i in enricher.calls[0]] == ["E11.9", "E119"]
+    assert all(e.lookup_code is None for e in run.entries)
+
+
+def test_an_answer_for_a_key_nobody_asked_for_is_a_contract_violation():
+    resources = two_spellings()
+    before = copy.deepcopy(resources)
+    enricher = FakeEnricher({(ICD, "E11.9", None): wire_for(ICD, "E11.9")})
+    enricher.enrich = lambda inputs: [wire_for(ICD, "I10")]  # right count, wrong key
+    with pytest.raises(EnrichmentContractError, match="no enrichment result"):
+        enrich_resources(resources, enricher)
+    assert resources == before
+
+
+# -- F123-R02: the whole batch is validated before anything is written -----------------
+
+
+def two_conditions():
+    second = condition(code="Z99.999")
+    second["id"] = "c2"
+    return [condition(), second]
+
+
+def answers(second=None):
+    """A valid automatic answer for each of ``two_conditions``; ``second`` overrides one."""
+    return [
+        answer(ICD, "E11.9", "auto_enriched", [target(code="t-e")]),
+        answer(ICD, "Z99.999", "auto_enriched", [target(code="t-z")]) if second is None else second,
+    ]
+
+
+def test_a_malformed_second_answer_leaves_every_resource_byte_identical():
+    resources = two_conditions()
+    before = copy.deepcopy(resources)
+    bad = answer(ICD, "Z99.999", "auto_enriched", [target(code="x", relationship="bogus")])
+    with pytest.raises(EnrichmentContractError, match="relationship"):
+        apply_enrichment(resources, answers(bad))
+    assert resources == before
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        answer(ICD, "Z99.999", "auto_enriched", [target(code="x", relationship="related-to")]),
+        answer(ICD, "Z99.999", "auto_enriched", [target(code="x", provenance=None)]),
+        answer(ICD, "Z99.999", "auto_enriched", [target(code="x", uri="snomed.info/sct")]),
+        answer(ICD, "Z99.999", "auto_enriched", [target(code="x", match_type=3)]),
+    ],
+    ids=[
+        "relationship-outside-automatic-set",
+        "no-provenance",
+        "relative-system-uri",
+        "non-string-match-type",
+    ],
+)
+def test_an_inadmissible_automatic_answer_applies_nothing(second):
+    resources = two_conditions()
+    before = copy.deepcopy(resources)
+    with pytest.raises(EnrichmentContractError):
+        apply_enrichment(resources, answers(second))
+    assert resources == before
+
+
+def test_a_target_without_a_system_uri_is_recorded_not_applied_and_not_an_error():
+    resources = [condition()]
+    run = apply_enrichment(resources, [answer(ICD, "E11.9", "auto_enriched", [target(uri=None)])])
+    assert run.applied == 0 and run.entries[0].outcome == "auto_enriched"
+
+
+def test_a_batch_of_two_releases_or_two_digests_is_refused_before_anything_is_written():
+    resources = two_conditions()
+    before = copy.deepcopy(resources)
+    with pytest.raises(EnrichmentContractError, match="more than one terminology release"):
+        apply_enrichment(
+            resources, answers(answer(ICD, "Z99.999", "validated", release="2027.01.1"))
+        )
+    with pytest.raises(EnrichmentContractError, match="more than one policy digest"):
+        apply_enrichment(
+            resources, answers(replace(answer(ICD, "Z99.999", "validated"), policy_digest="b" * 64))
+        )
+    assert resources == before
+
+
+def test_missing_duplicate_and_extra_answers_all_apply_nothing():
+    resources = two_conditions()
+    before = copy.deepcopy(resources)
+    good = answers()
+    with pytest.raises(EnrichmentContractError, match="no enrichment result"):
+        apply_enrichment(resources, good[:1])
+    with pytest.raises(EnrichmentContractError, match="two results"):
+        apply_enrichment(resources, [good[0], good[0], good[1]])
+    with pytest.raises(EnrichmentContractError, match="without a collected coding"):
+        apply_enrichment(resources, [*good, answer(ICD, "I10", "validated")])
+    assert resources == before
+
+
+def test_the_automatic_relationship_set_is_an_explicit_parameter():
+    resources = [condition()]
+    before = copy.deepcopy(resources)
+    related = [target(code="x", relationship="related-to")]
+    with pytest.raises(EnrichmentContractError, match="outside the automatic set"):
+        apply_enrichment(resources, [answer(ICD, "E11.9", "auto_enriched", related)])
+    assert resources == before
+    run = apply_enrichment(
+        resources,
+        [answer(ICD, "E11.9", "auto_enriched", related)],
+        automatic_relationships={"equivalent", "related-to"},
+    )
+    assert run.applied == 1

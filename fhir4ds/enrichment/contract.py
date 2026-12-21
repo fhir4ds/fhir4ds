@@ -3,7 +3,7 @@
 medterm4ds owns the contract and produces its answers; this module only decides what
 fhir4ds accepts as a well-formed answer. Everything crossing into fhir4ds goes through
 :func:`parse_result`, which refuses an unknown contract version and any value outside
-the closed outcome vocabulary rather than guessing.
+the closed outcome, relationship and equivalence vocabularies rather than guessing.
 """
 
 from __future__ import annotations
@@ -33,6 +33,34 @@ OUTCOMES = frozenset(
 #: The only outcome that may become a coding (parent design, invariant 2).
 AUTOMATIC_OUTCOME = "auto_enriched"
 
+#: The engine's relationship vocabulary (``medterm4ds.core.models.conceptmap_relationship``)
+#: and the FHIR R4 ConceptMapEquivalence each one means (``engines.fhir.equivalence``).
+RELATIONSHIP_EQUIVALENCE: Mapping[str, frozenset[str]] = {
+    "equivalent": frozenset({"equivalent"}),
+    "source-is-narrower-than-target": frozenset({"wider"}),
+    "source-is-broader-than-target": frozenset({"narrower"}),
+    "related-to": frozenset({"relatedto"}),
+    "not-translated": frozenset({"unmatched"}),
+    "unmatched": frozenset({"unmatched"}),
+}
+RELATIONSHIPS = frozenset(RELATIONSHIP_EQUIVALENCE)
+
+#: FHIR R4 ConceptMapEquivalence, the closed value set.
+FHIR_EQUIVALENCES = frozenset(
+    {
+        "relatedto",
+        "equivalent",
+        "equal",
+        "wider",
+        "subsumes",
+        "narrower",
+        "specializes",
+        "inexact",
+        "unmatched",
+        "disjoint",
+    }
+)
+
 _FINDING_VERSION_MISMATCH = "declared_version_differs"
 _FINDING_CODE_REPLACED = "code_replaced"
 _REQUIRED_KEYS = frozenset(
@@ -45,6 +73,7 @@ _REQUIRED_KEYS = frozenset(
         "terminology_release",
         "contract_version",
         "findings",
+        "policy_digest",
     }
 )
 _TARGET_KEYS = ("source", "code", "relationship", "fhir_equivalence")
@@ -110,10 +139,13 @@ class EnrichedCoding:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "system": self.system,
-            "code": self.code,
-            "declared_version": self.declared_version,
+            "input": {
+                "system": self.system,
+                "code": self.code,
+                "declared_source_version": self.declared_version,
+            },
             "outcome": self.outcome,
+            "lookup": None,
             "canonical_display": self.canonical_display,
             "targets": [t.to_dict() for t in self.targets],
             "terminology_release": self.terminology_release,
@@ -124,7 +156,11 @@ class EnrichedCoding:
 
 
 def parse_result(data: Mapping[str, Any]) -> EnrichedCoding:
-    """Validate one ``EnrichmentResult.to_dict()`` payload and return it typed."""
+    """Validate one ``EnrichmentResult.to_dict()`` payload and return it typed.
+
+    This is the only way an answer enters fhir4ds, so it is also what validates
+    typed answers handed to :func:`fhir4ds.enrichment.apply.apply_enrichment`.
+    """
     if not isinstance(data, Mapping):
         raise EnrichmentContractError(f"result must be an object, got {type(data).__name__}")
     missing = sorted(_REQUIRED_KEYS - set(data))
@@ -133,6 +169,8 @@ def parse_result(data: Mapping[str, Any]) -> EnrichedCoding:
     wire_input = data["input"]
     if not isinstance(wire_input, Mapping) or not isinstance(wire_input.get("system"), str):
         raise EnrichmentContractError("result.input.system must be a string")
+    if not wire_input["system"]:
+        raise EnrichmentContractError("result.input.system must be a non-empty string")
     code = wire_input.get("code")
     if not isinstance(code, str) or not code:
         raise EnrichmentContractError("result.input.code must be a non-empty string")
@@ -157,16 +195,16 @@ def parse_result(data: Mapping[str, Any]) -> EnrichedCoding:
     if not isinstance(findings_raw, list) or not all(isinstance(f, str) for f in findings_raw):
         raise EnrichmentContractError("result.findings must be a list of strings")
     version = wire_input.get("declared_source_version")
-    if version is not None and not isinstance(version, str):
+    if version is not None and (not isinstance(version, str) or not version):
         raise EnrichmentContractError(
-            "result.input.declared_source_version must be a string or null"
+            "result.input.declared_source_version must be a non-empty string or null"
         )
     display = data["canonical_display"]
     if display is not None and not isinstance(display, str):
         raise EnrichmentContractError("result.canonical_display must be a string or null")
-    digest = data.get("policy_digest", "")
-    if not isinstance(digest, str):
-        raise EnrichmentContractError("result.policy_digest must be a string")
+    digest = data["policy_digest"]
+    if not isinstance(digest, str) or not digest:
+        raise EnrichmentContractError("result.policy_digest must be a non-empty string")
     return EnrichedCoding(
         system=wire_input["system"],
         code=code,
@@ -187,6 +225,29 @@ def _parse_target(data: Any) -> EnrichedTarget:
     missing = [k for k in _TARGET_KEYS if not isinstance(data.get(k), str)]
     if missing:
         raise EnrichmentContractError(f"target lacks string fields {missing}")
+    for key in ("source", "code"):
+        if not data[key]:
+            raise EnrichmentContractError(f"target.{key} must be a non-empty string")
+    relationship = data["relationship"]
+    equivalence = data["fhir_equivalence"]
+    if relationship not in RELATIONSHIPS:
+        raise EnrichmentContractError(
+            f"unknown target relationship {relationship!r}; expected one of {sorted(RELATIONSHIPS)}"
+        )
+    if equivalence not in FHIR_EQUIVALENCES:
+        raise EnrichmentContractError(
+            f"unknown target fhir_equivalence {equivalence!r}; expected a FHIR R4 "
+            "ConceptMapEquivalence"
+        )
+    if equivalence not in RELATIONSHIP_EQUIVALENCE[relationship]:
+        raise EnrichmentContractError(
+            f"target fhir_equivalence {equivalence!r} contradicts relationship "
+            f"{relationship!r} (means {sorted(RELATIONSHIP_EQUIVALENCE[relationship])})"
+        )
+    for key in ("display", "system_uri", "match_type"):
+        value = data.get(key)
+        if value is not None and not isinstance(value, str):
+            raise EnrichmentContractError(f"target.{key} must be a string or null")
     provenance = data.get("provenance")
     if provenance is not None and not isinstance(provenance, Mapping):
         raise EnrichmentContractError("target.provenance must be an object or null")
@@ -195,8 +256,8 @@ def _parse_target(data: Any) -> EnrichedTarget:
         code=data["code"],
         display=data.get("display"),
         system_uri=data.get("system_uri"),
-        relationship=data["relationship"],
-        fhir_equivalence=data["fhir_equivalence"],
+        relationship=relationship,
+        fhir_equivalence=equivalence,
         match_type=data.get("match_type"),
         provenance=provenance,
     )

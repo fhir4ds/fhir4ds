@@ -73,19 +73,25 @@ def test_measure_prints_precision_and_coverage(tmp_path, capsys):
     run, expectations = tmp_path / "run.json", tmp_path / "exp.json"
     _write(run, _record("auto_enriched", TARGET, ["1"]))
     _write(
-        expectations, {"ICD10CM|A": {"outcome": "auto_enriched", "target": ["SNOMEDCT_US", "1"]}}
+        expectations, {"ICD10CM|A": {"outcome": "auto_enriched", "targets": [["SNOMEDCT_US", "1"]]}}
     )
     assert main(["enrich", "measure", str(run), str(expectations)]) == 0
     numbers = json.loads(capsys.readouterr().out)
-    assert numbers["ICD10CM->SNOMEDCT_US"] == {
-        "expected": 1,
-        "auto_enriched": 1,
-        "correct": 1,
-        "precision": 1.0,
-        "coverage": 1.0,
-        "outcome_agreement": 1.0,
-        "outcomes": {"auto_enriched": 1},
-    }
+    stats = numbers["ICD10CM->SNOMEDCT_US"]
+    assert (stats["expected"], stats["expected_auto"], stats["outcome_agreement"]) == (1, 1, 1.0)
+    assert (
+        stats["unique"]
+        == stats["occurrences"]
+        == {
+            "tp": 1,
+            "fp": 0,
+            "fn": 0,
+            "unreviewed": 0,
+            "precision": 1.0,
+            "coverage": 1.0,
+        }
+    )
+    assert stats["outcomes"] == {"auto_enriched": 1}
 
 
 @pytest.mark.parametrize(

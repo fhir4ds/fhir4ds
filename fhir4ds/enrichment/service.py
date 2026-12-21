@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from .normalize import lookup_code
+from .normalize import lookup_code, nullable_sort_key
 
 ENRICHMENT_MODULE = "medterm4ds.services.enrichment"
 
@@ -67,22 +67,28 @@ def enrich_tuples(
     *,
     normalize_formats: bool = True,
 ) -> list[dict[str, Any]]:
-    """Answer distinct ``(system, code, declared version)`` tuples in one batch call.
+    """Answer the distinct lookup keys of ``tuples`` in one batch call.
 
     With ``normalize_formats`` the engine is asked for the vocabulary's own spelling of
-    each code (``normalize.lookup_code``). The answer keeps the input it was asked for,
-    so callers match results by the lookup key.
+    each code (``normalize.lookup_code``): two spellings of one code are one question.
+    The answer keeps the input it was asked for, so callers match results by that key.
     """
-    distinct = sorted(set(tuples))
-    if not distinct:
+    keys = sorted(
+        {
+            (
+                system,
+                lookup_code(system, code) if normalize_formats else code,
+                version,
+            )
+            for system, code, version in tuples
+        },
+        key=nullable_sort_key,
+    )
+    if not keys:
         return []
     inputs = [
-        {
-            "system": system,
-            "code": lookup_code(system, code) if normalize_formats else code,
-            "declared_source_version": version,
-        }
-        for system, code, version in distinct
+        {"system": system, "code": code, "declared_source_version": version}
+        for system, code, version in keys
     ]
     answers = enricher.enrich(inputs)
     if len(answers) != len(inputs):
