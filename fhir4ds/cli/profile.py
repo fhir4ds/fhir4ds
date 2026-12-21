@@ -297,14 +297,64 @@ def _inputs(args: argparse.Namespace) -> _Inputs:
         if args.suite:
             raise ValueError("--suite and --snapshot are different datasets; pass one")
         return _snapshot_inputs(args)
+    if args.measure is None:
+        raise ValueError("--suite needs --measure ID")
     return _suite_inputs(args.suite, args.measure, args.engine)
 
 
-def _check_paths(args: argparse.Namespace) -> None:
-    from fhir4ds.cli.workload import validate_output_paths
+def _files_under(path: Path, patterns: tuple[str, ...] = ("*",)) -> list[Path]:
+    """``path`` itself, or (a directory) every file below it matching one of ``patterns``."""
+    if not path.is_dir():
+        return [path]
+    return sorted({found for pattern in patterns for found in path.rglob(pattern) if found.is_file()})
 
-    inputs = [p for p in (args.snapshot, args.cql, *args.valuesets, *args.include_dir) if p is not None]
-    validate_output_paths([args.output], inputs)
+
+def _protected_inputs(args: argparse.Namespace) -> list[Path]:
+    """Every file this command READS (PR124-R04): the snapshot, the main library, every CQL
+    file under each include directory (a superset of the includes the loader resolves, which
+    picks ``<Name>[-<version>].cql`` or ``<version>/<Name>.cql`` below them), every file under
+    a ``--valuesets`` directory (the loader reads ``*.json`` and ``*.ndjson`` there), and for
+    ``--suite`` the fixture's CQL, its include and value-set files and every file of its test
+    directory (the bundles the harness loads)."""
+    paths = [p for p in (args.snapshot, args.cql) if p is not None]
+    for directory in args.include_dir:
+        paths.extend(_files_under(directory, ("*.cql",)))
+    for value_set in args.valuesets:
+        paths.extend(_files_under(value_set))
+    if args.snapshot is None:
+        from fhir4ds.dqm.tests.conformance.cli import _discover_measures
+
+        configs = [c for c in _discover_measures(args.suite) if c.id == args.measure]
+        if not configs:
+            raise ValueError(f"the suite {args.suite!r} has no measure {args.measure!r}")
+        config = configs[0]
+        paths.append(config.cql_path)
+        for directory in config.include_paths:
+            paths.extend(_files_under(directory, ("*.cql",)))
+        for value_set in config.valueset_paths:
+            paths.extend(_files_under(value_set))
+        paths.extend(_files_under(config.test_dir))
+    return paths
+
+
+def _refuse_aliasing(outputs: list[Path], inputs: list[Path]) -> None:
+    """The workload CLI's contract (resolved path, then inode and device, so relative paths,
+    symlinks and hard links are all caught; outputs also against each other), with a message
+    for this command's own options."""
+    from fhir4ds.cli.workload import OutputPathError, validate_output_paths
+
+    try:
+        validate_output_paths(outputs, inputs)
+    except OutputPathError as exc:
+        raise ValueError(
+            f"{exc}; outputs ({', '.join(map(str, outputs))}) are written, inputs are read-only"
+        ) from exc
+
+
+def _check_paths(args: argparse.Namespace) -> None:
+    """Refuse an output that aliases an input or another output, before any work and again
+    before the artifact is written (the list is complete before the capture starts)."""
+    _refuse_aliasing([args.output], _protected_inputs(args))
 
 
 def _run_capture(args: argparse.Namespace) -> int:
@@ -346,6 +396,7 @@ def _run_report(args: argparse.Namespace) -> int:
 
     profile = Profile.from_dict(json.loads(args.profile.read_text(encoding="utf-8")))
     directory = args.output_dir or args.profile.parent
+    _refuse_aliasing([directory / MARKDOWN_NAME, directory / HTML_NAME], [args.profile])
     markdown, page = render_reports(profile)
     write_json_atomic(directory / MARKDOWN_NAME, markdown)
     write_json_atomic(directory / HTML_NAME, page)
@@ -360,7 +411,6 @@ def _read_profile(path: Path) -> Profile:
 
 
 def _compare(args: argparse.Namespace) -> int:
-    from fhir4ds.cli.workload import validate_output_paths
     from fhir4ds.profile import bindings
     from fhir4ds.profile.compare import (
         COMPARE_JSON_NAME,
@@ -370,7 +420,9 @@ def _compare(args: argparse.Namespace) -> int:
         result_to_dict,
     )
 
-    validate_output_paths([args.out / COMPARE_JSON_NAME, args.out / COMPARE_MARKDOWN_NAME], [args.before, args.after])
+    _refuse_aliasing(
+        [args.out / COMPARE_JSON_NAME, args.out / COMPARE_MARKDOWN_NAME], [args.before, args.after]
+    )
     comparison = compare_profiles(
         _read_profile(args.before), _read_profile(args.after),
         classify=bindings.classify_results, verify_field=bindings.verify_identity_field,

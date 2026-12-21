@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 from pathlib import Path
 
 import duckdb
@@ -264,3 +265,154 @@ def test_source_table_help_says_the_name_is_unqualified(tmp_path: Path, capsys) 
         "--population", "IP=IP", "--source-table", "main.resources", "--output", str(tmp_path / "p.json"),
     ]) == 2
     assert "no table 'main.resources' in its main schema" in capsys.readouterr().err
+
+
+# -- PR124-R04: an output never replaces an input -----------------------------------------
+
+MAIN_WITH_INCLUDE = """library Main version '1'
+using FHIR
+include Other version '1' called O
+context Patient
+define "IP": O."Active"
+"""
+OTHER = "library Other version '1'\nusing FHIR\ncontext Patient\ndefine \"Active\": true\n"
+PRIVATE = 0o600
+
+
+def _included_project(tmp_path: Path) -> tuple[Path, Path]:
+    includes = tmp_path / "nested" / "includes"
+    includes.mkdir(parents=True, exist_ok=True)
+    (includes / "Other.cql").write_text(OTHER)
+    main = tmp_path / "Main.cql"
+    main.write_text(MAIN_WITH_INCLUDE)
+    return main, includes
+
+
+def _run_included(tmp_path: Path, output: Path) -> int:
+    main, includes = _included_project(tmp_path)
+    _snapshot(tmp_path / "snap.duckdb")
+    return cli_main.main([
+        "profile", "run", "--snapshot", str(tmp_path / "snap.duckdb"), str(main), "--workload-id", "main",
+        "--population", "IP=IP", "--include-dir", str(includes), "--translate-only", "--output", str(output),
+    ])
+
+
+def includes_other(tmp_path: Path) -> Path:
+    return tmp_path / "nested" / "includes" / "Other.cql"
+
+
+def _assert_refused(code: int, capsys, first: Path, second: Path) -> None:
+    assert code == 2, code
+    err = capsys.readouterr().err
+    assert "fhir4ds profile:" in err and str(first) in err and str(second) in err, err
+
+
+def _artifact(tmp_path: Path) -> Path:
+    assert _run_snapshot(tmp_path) == 0
+    return tmp_path / "out" / "profile.json"
+
+
+@pytest.mark.parametrize("name", ["profile.md", "index.html"])
+def test_report_refuses_an_input_named_like_a_report_file(tmp_path: Path, capsys, name: str) -> None:
+    """Acceptance: report input named profile.md / index.html exits 2 with unchanged bytes."""
+    alias = tmp_path / name
+    alias.write_bytes(_artifact(tmp_path).read_bytes())
+    before = alias.read_bytes()
+    _assert_refused(cli_main.main(["profile", "report", str(alias)]), capsys, tmp_path / name, alias)
+    assert alias.read_bytes() == before
+    assert not (tmp_path / "profile.md").exists() or name == "profile.md"
+    assert sorted(p.name for p in tmp_path.iterdir() if p.suffix in (".md", ".html")) == [name]
+
+
+def test_output_may_not_alias_a_nested_included_library(tmp_path: Path, capsys, monkeypatch) -> None:
+    """The reviewer's reproduction: --output names the included library (a relative path
+    from inside the project)."""
+    monkeypatch.chdir(tmp_path)
+    main, _ = _included_project(tmp_path)
+    _snapshot(tmp_path / "snap.duckdb")
+    output = includes_other(tmp_path)
+    before = output.read_bytes()
+    _assert_refused(cli_main.main([
+        "profile", "run", "--snapshot", str(tmp_path / "snap.duckdb"), str(main), "--workload-id", "main",
+        "--population", "IP=IP", "--include-dir", str(tmp_path / "nested" / "includes"), "--translate-only",
+        "--output", "nested/includes/Other.cql",
+    ]), capsys, Path("nested/includes/Other.cql"), output)
+    assert output.read_bytes() == before
+    # An ordinary distinct output inside the project still works, private and atomic.
+    ordinary = tmp_path / "nested" / "profile.json"
+    assert cli_main.main([
+        "profile", "run", "--snapshot", str(tmp_path / "snap.duckdb"), str(main), "--workload-id", "main",
+        "--population", "IP=IP", "--include-dir", str(tmp_path / "nested" / "includes"), "--translate-only",
+        "--output", str(ordinary),
+    ]) == 0
+    assert ordinary.stat().st_mode & 0o777 == PRIVATE
+    assert output.read_bytes() == before
+
+
+def test_output_may_not_alias_an_input_through_a_symlink(tmp_path: Path, capsys) -> None:
+    main, includes = _included_project(tmp_path)
+    _snapshot(tmp_path / "snap.duckdb")
+    link = tmp_path / "link.json"
+    link.symlink_to(main)
+    before = main.read_bytes()
+    _assert_refused(cli_main.main([
+        "profile", "run", "--snapshot", str(tmp_path / "snap.duckdb"), str(main), "--workload-id", "main",
+        "--population", "IP=IP", "--include-dir", str(includes), "--translate-only", "--output", str(link),
+    ]), capsys, link, main)
+    assert main.read_bytes() == before and link.is_symlink()
+
+
+def test_output_may_not_alias_an_input_through_a_hard_link(tmp_path: Path, capsys) -> None:
+    main, _ = _included_project(tmp_path)
+    output = tmp_path / "hard.json"
+    os.link(includes_other(tmp_path), output)
+    before = output.read_bytes()
+    _assert_refused(_run_included(tmp_path, output), capsys, output, includes_other(tmp_path))
+    assert output.read_bytes() == before and output.stat().st_nlink == 2
+
+
+def test_output_may_not_alias_a_file_inside_a_valueset_directory(tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / "valuesets"
+    directory.mkdir()
+    valueset = directory / "vs.json"
+    valueset.write_text(json.dumps({"resourceType": "ValueSet", "id": "v", "url": "http://v", "expansion": {}}))
+    main = _library(tmp_path)
+    _snapshot(tmp_path / "snap.duckdb")
+    before = valueset.read_bytes()
+    _assert_refused(cli_main.main([
+        "profile", "run", "--snapshot", str(tmp_path / "snap.duckdb"), str(main), "--workload-id", "w",
+        "--population", "IP=IP", "--valuesets", str(directory), "--translate-only",
+        "--output", "valuesets/vs.json",
+    ]), capsys, Path("valuesets/vs.json"), valueset)
+    assert valueset.read_bytes() == before
+
+
+def test_two_report_destinations_may_not_be_one_file(tmp_path: Path, capsys) -> None:
+    artifact = _artifact(tmp_path)
+    (tmp_path / "index.html").write_text("x")
+    (tmp_path / "profile.md").symlink_to(tmp_path / "index.html")
+    _assert_refused(
+        cli_main.main(["profile", "report", str(artifact), "--output-dir", str(tmp_path)]), capsys,
+        tmp_path / "profile.md", tmp_path / "index.html",
+    )
+    assert (tmp_path / "index.html").read_text() == "x"
+
+
+@pytest.mark.skipif(not FIXTURE.is_dir(), reason="tests/data/ecqm-content-qicore-2025 is absent")
+def test_a_suite_fixture_file_may_not_be_the_output(tmp_path: Path, capsys) -> None:
+    """Acceptance: a fixture file as output for --suite (its CQL, an include, a test bundle)."""
+    from fhir4ds.dqm.tests.conformance.cli import _discover_measures
+
+    config = next(c for c in _discover_measures("qi-core-2025") if c.id == "CMS50")
+    include = next(config.include_paths[0].glob("*.cql"))
+    bundle = next(config.test_dir.glob("tests-*-bundle.json"))
+    valueset = next(
+        path for value_set in config.valueset_paths for path in ([value_set] if value_set.is_file() else sorted(value_set.glob("*.json")))
+    )
+    for target in (config.cql_path, include, bundle, valueset):
+        before = target.read_bytes()
+        _assert_refused(cli_main.main([
+            "profile", "run", "--suite", "qi-core-2025", "--measure", "CMS50", "--output", str(target),
+        ]), capsys, target, target)
+        assert target.read_bytes() == before

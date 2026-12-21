@@ -18,6 +18,13 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   written) when an identity field differs or a file is not a profile, `1` when
   the results are not equivalent (written, no cost table), `0` otherwise.
   `run --translate-only` implies `--repeats 0`; another `--repeats` with it is `2`.
+  Every output (`--output`, the report's `profile.md`/`index.html`, `compare.json`/
+  `compare.md`) is refused with `2` before anything is written when it is also a
+  file the command reads - snapshot, main CQL, every `*.cql` under `--include-dir`,
+  every file under a `--valuesets` directory, and for `--suite` the fixture CQL,
+  includes, value sets and test directory - or another output (PR124-R04;
+  `_protected_inputs` + `_refuse_aliasing`, the workload CLI's inode/device check).
+  A new input path goes into `_protected_inputs` in the same change.
 - `tests/` contains CLI-focused tests. Add tests here when changing parser
   behavior, exit codes, config translation, or user-visible output.
 
