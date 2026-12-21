@@ -55,6 +55,7 @@ from fhir4ds.workload.replay import parse_libraries
 
 from . import _sqlscan
 from . import backends as _backends
+from . import ctemap as _ctemap
 from . import operators as _operators
 from .schema import (
     LIMITATIONS,
@@ -108,6 +109,7 @@ __all__ = [
     "CaptureInputError",
     "capture_profile",
     "python_preferred_functions",
+    "definition_infos",
 ]
 
 import fhir4ds  # noqa: E402  (the one engine import of the package)
@@ -306,6 +308,27 @@ def _native_catalog(suffix: str | None) -> tuple[set[str], str | None]:
         connection.close()
     _NATIVE_NAMES_CACHE[suffix] = names
     return names, None
+
+
+def definition_infos(translator: _t.Any) -> list[_ctemap.DefinitionInfo]:
+    """The public ``DefinitionMeta`` fields of every define the translator
+    recorded, as plain values (the profiler reads ``context.definition_meta``
+    and nothing else of the translator; INV-1, INV-7)."""
+    meta = translator.context.definition_meta
+    infos = []
+    for name in sorted(meta):
+        item = meta[name]
+        shape = getattr(item.shape, "name", None) or (str(item.shape) if item.shape is not None else None)
+        sources = [str(c) for c in (getattr(item, "source_resource_ctes", None) or [])]
+        refs = [str(r) for r in (getattr(item, "referenced_definitions", None) or [])]
+        infos.append(
+            _ctemap.DefinitionInfo(
+                name=str(name), shape=shape, cql_type=str(item.cql_type) if item.cql_type else None,
+                has_resource=bool(item.has_resource) if item.has_resource is not None else None,
+                source_resource_ctes=tuple(sources), referenced_definitions=tuple(refs),
+            )
+        )
+    return infos
 
 
 # ---------------------------------------------------------------------------
@@ -775,6 +798,7 @@ class _Capture:
                 content=None,
                 status=unavailable(self.reason("execute"), "the first timed execution (fetchall)", unit="rows"),
             )
+        mapping, mapping_status = self._mapping()
         return Profile(
             schema_version=PROFILE_SCHEMA_VERSION,
             captured_at=self.captured_at,
@@ -806,17 +830,43 @@ class _Capture:
             memory=memory,
             operators=operators,
             function_backends=backends,
-            definitions=[],
-            ctes=[],
-            mapping_status=unavailable(
-                "the definition-to-CTE mapping is not built in this version of the profiler",
-                "none in this version",
-            ),
+            definitions=mapping.definitions,
+            ctes=mapping.ctes,
+            mapping_status=mapping_status,
+            unattributed_cpu_share=mapping.unattributed_cpu_share,
             sql=self.sql or None,
             results=results,
             limitations=list(LIMITATIONS),
             error=self.failure,
         )
+
+    def _mapping(self) -> tuple[_ctemap.CteMapping, Metric]:
+        """CTE rows, definition rows and the unattributed share (plan 5.5), from
+        the statement, the plan's CTE nodes and the translator's public
+        ``definition_meta``. Without a statement or a plan every figure is
+        ``unavailable`` with the reason."""
+        translator = getattr(self, "translator", None)
+        if not self.sql or translator is None:
+            reason = self.reason("generate") if not self.sql else self.reason("translate")
+            empty = _ctemap.CteMapping(
+                [], [],
+                unavailable(reason, _PROFILE_SOURCE, unit="share"),
+                unavailable(reason, _PROFILE_SOURCE, unit="ms"),
+            )
+            return empty, unavailable(reason, "the statement's WITH list and context.definition_meta")
+        plan = _operators.plan_ctes(self.doc) if self.doc is not None else []
+        total = _operators.total_own_time_ms(self.doc) if self.doc is not None else None
+        mapping = _ctemap.map_ctes(
+            self.sql, definitions=definition_infos(translator), plan=plan, total_cpu_ms=total,
+            no_plan_reason=None if self.doc is not None else self.reason("profile"),
+        )
+        mapped = sum(1 for d in mapping.definitions if d.attribution_status != "unavailable")
+        mapping_status = Metric(
+            f"{mapped} of {len(mapping.definitions)} definitions attributed; "
+            f"{len(mapping.ctes)} CTEs in the statement",
+            MEASURED, "ctemap.map_ctes over the statement and context.definition_meta",
+        )
+        return mapping, mapping_status
 
     def _setting_metric(self, name: str) -> Metric:
         value = self.settings_during.get(name)

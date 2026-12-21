@@ -1,0 +1,204 @@
+"""The CTE scanner and the definition attribution (plan 5.5; INV-8, INV-4)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from fhir4ds.profile.ctemap import (
+    MAIN_QUERY,
+    CteMapping,
+    CteSpan,
+    DefinitionInfo,
+    consumers_of,
+    kind_of,
+    map_ctes,
+    reconstruct,
+    split_ctes,
+)
+from fhir4ds.profile.operators import PlanCte, plan_ctes, total_own_time_ms
+from fhir4ds.profile.schema import ATTRIBUTION_STATUSES, MEASURED, UNAVAILABLE
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+# A statement whose CTE names and bodies contain "AS (", commas and quotes inside strings.
+SQL = (
+    "WITH \"A (x)\" AS (SELECT 'AS ( NOT a cte' AS s, 1 AS v),\n"
+    '  "B" AS MATERIALIZED (SELECT v FROM "A (x)" WHERE s = \'"C" AS (\'),\n'
+    '  "C" AS (SELECT (SELECT 2) AS n FROM "A (x)"), _rt_Obs AS (SELECT 3), "Obs: VS" AS (SELECT 4)\n'
+    'SELECT * FROM "B", "C" -- trailing\n'
+)
+NAMES = ["A (x)", "B", "C", "_rt_Obs", "Obs: VS"]
+TOTAL = 10.0
+
+
+def _node(name: str, index: int, own: float, rows: int | None = 1, body: float = 0.0) -> PlanCte:
+    return PlanCte(name, str(index), own + body, rows, own + body, 1 + bool(body), 0)
+
+
+def _definitions() -> list[DefinitionInfo]:
+    return [
+        DefinitionInfo("A (x)", "PATIENT_SCALAR", "Boolean", False, (), ()),
+        DefinitionInfo("B", "PATIENT_SCALAR", "Boolean", False, ("A (x)",), ()),
+        DefinitionInfo("C", "PATIENT_SCALAR", "Integer", False, ("A (x)", "_rt_Obs"), ()),
+        DefinitionInfo("Inlined", "PATIENT_SCALAR", "Boolean", False, ("_rt_Obs", "Obs: VS"), ("B",)),
+        DefinitionInfo("Orphan", "PATIENT_SCALAR", "Boolean", False, ("Nope",), ()),
+        DefinitionInfo("NoSource", None, "Any", None, (), ()),
+    ]
+
+
+def _mapping(plan: list[PlanCte], total: float | None = TOTAL, reason: str | None = None) -> CteMapping:
+    return map_ctes(SQL, definitions=_definitions(), plan=plan, total_cpu_ms=total, no_plan_reason=reason)
+
+
+# -- the scanner (INV-8) ---------------------------------------------------------------
+
+
+def test_the_ranges_reconstruct_the_statement() -> None:
+    spans = split_ctes(SQL)
+    assert [s.name for s in spans] == NAMES
+    assert reconstruct(SQL, spans) == SQL
+    for span in spans:
+        text = span.text(SQL)
+        assert (text.startswith('"' + span.name + '"') or text.startswith(span.name)) and text.endswith(")")
+        assert " AS " in text
+    # "AS (" inside a string, inside the body of another CTE, and a nested subquery are not CTEs.
+    positions = [s.start for s in spans]
+    assert positions == sorted(positions)
+    assert "'AS ( NOT a cte'" in spans[0].text(SQL)
+
+
+def test_reconstruct_refuses_overlapping_ranges() -> None:
+    with pytest.raises(ValueError, match="overlaps"):
+        reconstruct(SQL, [CteSpan("x", 10, 40), CteSpan("y", 20, 50)])
+    with pytest.raises(ValueError, match="overlaps"):
+        reconstruct(SQL, [CteSpan("x", 10, 5)])
+
+
+def test_a_statement_without_a_with_list_has_no_ctes() -> None:
+    sql = "SELECT 1 AS (x)"  # not valid SQL, but the scanner must not see a CTE in it
+    assert split_ctes(sql) == [] and reconstruct(sql, []) == sql
+    assert split_ctes("SELECT * FROM t WHERE s = 'WITH a AS ('") == []
+
+
+def test_kinds_and_consumers() -> None:
+    spans = split_ctes(SQL)
+    by_name = {s.name: s for s in spans}
+    assert [kind_of(n, {"A (x)", "B", "C"}) for n in NAMES] == [
+        "definition", "definition", "definition", "retrieve", "retrieve",
+    ]
+    assert kind_of("_patients", set()) == "helper" and kind_of("_fn_x", set()) == "helper"
+    consumers = consumers_of(SQL, spans)
+    # "A (x)" is read by B and by C; a mention inside a string is not a read.
+    assert consumers == {
+        "A (x)": ["B", "C"],
+        "B": [MAIN_QUERY],
+        "C": [MAIN_QUERY],
+        "_rt_Obs": [],
+        "Obs: VS": [],
+    }
+    assert by_name["B"].text(SQL).count('"A (x)"') == 1
+
+
+# -- the attribution statuses ----------------------------------------------------------
+
+
+def test_measured_shared_estimated_and_unavailable_are_each_reached() -> None:
+    plan = [
+        _node("A (x)", 0, 1.0, rows=5, body=1.0),
+        _node("B", 1, 2.0, rows=2),
+        _node("_rt_Obs", 2, 0.5, rows=7, body=0.5),
+    ]
+    mapping = _mapping(plan)
+    rows = {d.name: d for d in mapping.definitions}
+    assert set(rows) == {"A (x)", "B", "C", "Inlined", "Orphan", "NoSource"}
+    assert {d.attribution_status for d in mapping.definitions} == set(ATTRIBUTION_STATUSES)
+
+    a, b = rows["A (x)"], rows["B"]
+    assert a.attribution_status == "shared" and "2 consumers" in a.reason
+    assert a.ctes == ["A (x)"] and a.consumers == ["B", "C"]
+    assert b.attribution_status == "measured" and b.cpu_ms.value == 2.0 and b.cpu_share.value == pytest.approx(0.2)
+    assert b.rows.value == 2 and b.bytes.status == MEASURED
+
+    c = rows["C"]
+    assert c.attribution_status == "estimated" and "upper bound" in c.reason
+    # "A (x)" subtree 2.0 (own 1.0 + body 1.0) + "_rt_Obs" subtree 1.0
+    assert c.cpu_ms.value == pytest.approx(3.0) and c.cpu_share.value == pytest.approx(0.30)
+    # 5 + 7: a sum, not a count; its CTE is in the statement (bytes known) but has no plan node
+    assert c.rows.value == 12 and c.bytes.status == MEASURED
+    assert c.source_resource_ctes == ["A (x)", "_rt_Obs"] and c.referenced_definitions == []
+
+    assert rows["Inlined"].attribution_status == "unavailable" and "no plan node" in rows["Inlined"].reason
+    assert rows["Orphan"].attribution_status == "unavailable" and "Nope" in rows["Orphan"].reason
+    assert rows["NoSource"].attribution_status == "unavailable"
+    for row in (rows["Inlined"], rows["Orphan"], rows["NoSource"]):
+        assert row.cpu_ms.status == UNAVAILABLE and row.cpu_ms.value is None and row.cpu_share.value is None
+        assert row.rows.status == UNAVAILABLE and row.bytes.status == UNAVAILABLE
+
+
+def test_a_cte_listed_by_two_definitions_is_shared() -> None:
+    sql = 'WITH "Pop" AS (SELECT 1), "Other" AS (SELECT 2) SELECT * FROM "Pop"'
+    plan = [_node("Pop", 0, 1.0), _node("Other", 1, 1.0)]
+    infos = [
+        DefinitionInfo("Pop", "PATIENT_SCALAR", "Boolean", False, (), ()),
+        DefinitionInfo("Other", "PATIENT_SCALAR", "Boolean", False, ("Pop",), ()),
+        DefinitionInfo("Third", "PATIENT_SCALAR", "Boolean", False, ("Pop",), ()),
+    ]
+    rows = {d.name: d for d in map_ctes(sql, definitions=infos, plan=plan, total_cpu_ms=4.0).definitions}
+    row = rows["Pop"]
+    assert rows["Other"].attribution_status == "measured"
+    assert row.attribution_status == "shared" and "listed as a source by 2 definitions" in row.reason
+
+
+def test_the_unattributed_share_is_the_complement_of_the_measured_ctes() -> None:
+    plan = [_node("A (x)", 0, 1.0), _node("B", 1, 2.0), _node("_rt_Obs", 2, 0.5)]
+    mapping = _mapping(plan)
+    measured = [d for d in mapping.definitions if d.attribution_status == "measured"]
+    assert [d.name for d in measured] == ["B"]
+    assert mapping.unattributed_cpu_share.value == pytest.approx(1.0 - 2.0 / TOTAL)
+    assert mapping.unattributed_cpu_share.status == MEASURED
+    # No definition CTE with one consumer: everything measured lies outside the definitions.
+    only_shared = _mapping([_node("A (x)", 0, 1.0)])
+    assert only_shared.unattributed_cpu_share.value == 1.0
+    # a shared CTE is never counted as attributed to one definition
+    both = _mapping([_node("A (x)", 0, 1.0), _node("B", 1, 2.0)])
+    assert both.unattributed_cpu_share.value == pytest.approx(0.8)
+
+
+def test_without_a_plan_nothing_is_guessed() -> None:
+    mapping = _mapping([], total=None, reason="repeats=0: the profile stage is not run in this mode")
+    for row in mapping.definitions:
+        assert row.attribution_status == "unavailable"
+        assert row.cpu_ms.status == UNAVAILABLE and row.bytes.status in (MEASURED, UNAVAILABLE)
+    assert all(c.plan_node is None and c.cpu_ms.status == UNAVAILABLE for c in mapping.ctes)
+    assert mapping.unattributed_cpu_share.status == UNAVAILABLE
+    assert "repeats=0" in mapping.unattributed_cpu_share.reason
+    with pytest.raises(ValueError, match="either the plan"):
+        _mapping([], TOTAL, "a reason")
+
+
+def test_no_operator_time_makes_shares_unavailable() -> None:
+    mapping = _mapping([_node("B", 1, 2.0)], total=0.0)
+    row = next(d for d in mapping.definitions if d.name == "B")
+    assert row.attribution_status == "measured" and row.cpu_ms.value == 2.0
+    assert row.cpu_share.status == UNAVAILABLE
+
+
+# -- the recorded plan: a CTE's subtree is its body, not the chain of later CTEs ---------
+
+
+def test_the_recorded_plan_ctes_exclude_the_chain_of_later_ctes() -> None:
+    """DuckDB 1.5 nests the CTE nodes: each CTE node's children are its body and
+    the NEXT CTE node (measured on the recorded CMS50 plan, 31 nested CTE nodes)."""
+    doc = json.loads((FIXTURES / "CMS50_explain_analyze_duckdb-1.5.6.json").read_text())
+    ctes = plan_ctes(doc)
+    assert len(ctes) == 31
+    total = total_own_time_ms(doc)
+    assert total == pytest.approx(doc["cpu_time"] * 1000.0)
+    # The first CTE node's own cpu_time covers the whole chain (the statement total)...
+    assert ctes[0].cpu_ms < total and ctes[0].cpu_ms < doc["children"][0]["cpu_time"] * 1000.0
+    # ...and the bodies are disjoint parts of the statement.
+    assert sum(c.subtree_ms for c in ctes) <= total * 1.001
+    assert ctes[0].subtree_size >= 1 and all(c.index != "" for c in ctes)

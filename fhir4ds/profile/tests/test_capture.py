@@ -229,8 +229,9 @@ def test_inputs_memory_and_backends_are_labelled(database: BenchmarkDatabase) ->
     assert set(profile.identity.engine.bundles) == {"cql", "fhirpath"}
     assert profile.identity.engine.bundles["cql"].sha256.status == MEASURED
     assert profile.identity.workload == _inputs("CMS50")["identity"].to_dict()
-    assert profile.definitions == [] and profile.ctes == []
-    assert profile.mapping_status.status == UNAVAILABLE
+    assert len(profile.definitions) == 17 and len(profile.ctes) == 30
+    assert profile.mapping_status.status == MEASURED
+    assert profile.unattributed_cpu_share.status == MEASURED
     assert profile.limitations == list(LIMITATIONS)
 
 
@@ -384,3 +385,48 @@ def test_engine_as_is_reports_what_register_did() -> None:
     connection.close()
     assert profile.identity.run.requested_engine == "as-is"
     assert profile.identity.engine.mode == "native"
+
+
+# -- the definition and CTE mapping on the fixture measures (plan 5.5) ----------------------
+
+
+@pytest.mark.parametrize("measure_id", [*LIGHT, HEAVY])
+def test_every_definition_names_its_cte_and_has_a_status(database: BenchmarkDatabase, measure_id: str) -> None:
+    profile = _capture(database, measure_id, repeats=1)
+    from fhir4ds.profile.ctemap import MAIN_QUERY
+    from fhir4ds.profile.schema import ATTRIBUTION_STATUSES
+
+    from .test_ctemap import reconstruct, split_ctes
+
+    assert profile.error is None
+    assert reconstruct(profile.sql, split_ctes(profile.sql)) == profile.sql  # INV-8
+    assert [c.name for c in profile.ctes] == [s.name for s in split_ctes(profile.sql)]
+    assert len(profile.definitions) >= 15
+    by_name = {c.name: c for c in profile.ctes}
+    for row in profile.definitions:
+        assert row.attribution_status in ATTRIBUTION_STATUSES, row.name
+        assert row.reason and row.name
+        for cte in row.ctes:
+            assert by_name[cte].kind == "definition" and cte == row.name
+        if row.attribution_status in ("measured", "shared", "estimated"):
+            assert row.cpu_ms.status == MEASURED and row.cpu_share.status == MEASURED
+        else:
+            assert row.cpu_ms.status == UNAVAILABLE and row.cpu_share.status == UNAVAILABLE
+    statuses = {row.attribution_status for row in profile.definitions}
+    assert {"measured", "shared", "unavailable"} <= statuses
+    kinds = {c.kind for c in profile.ctes}
+    assert {"definition", "retrieve", "helper"} <= kinds
+    assert profile.mapping_status.status == MEASURED
+    assert profile.unattributed_cpu_share.status == MEASURED
+    assert 0.0 < profile.unattributed_cpu_share.value < 1.0
+    # the unattributed share is the complement of the 'measured' CTEs' shares
+    measured_share = sum(
+        by_name[row.name].cpu_share.value
+        for row in profile.definitions
+        if row.attribution_status == "measured"
+    )
+    assert profile.unattributed_cpu_share.value == pytest.approx(1.0 - measured_share, abs=1e-5)
+    assert MAIN_QUERY in {name for c in profile.ctes for name in c.consumers}
+    assert_every_number_is_labelled(profile)
+    assert Profile.from_dict(json.loads(json.dumps(profile.to_dict(), sort_keys=True))) == profile
+

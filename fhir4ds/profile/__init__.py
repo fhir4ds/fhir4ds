@@ -5,11 +5,12 @@ library on one connection (plan FEATURE_WORKLOAD_PROFILER v2).
 returns a ``Profile`` (``fhir4ds.profile.schema``) whose every number carries
 a ``status`` and a ``source``. ``operators`` turns the engine's ``EXPLAIN
 ANALYZE`` JSON into operator families, top nodes, repeated predicates and
-fanout; ``backends`` says which engine runs each function the statement uses.
+fanout; ``backends`` says which engine runs each function the statement uses; ``ctemap`` maps the
+statement's CTEs to its CQL definitions with an attribution status.
 
 Importing this package imports neither DuckDB nor the translator; only
 ``capture`` does (INV-7). The command line (``fhir4ds profile run|compare|
-report``) and the comparison and report modules are later milestones.
+report``); the comparison and report modules are later milestones.
 """
 
 from .backends import (

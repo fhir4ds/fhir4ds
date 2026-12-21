@@ -53,6 +53,9 @@ __all__ = [
     "QueryTotals",
     "detect_shape",
     "read_query_totals",
+    "PlanCte",
+    "plan_ctes",
+    "total_own_time_ms",
     "analyze",
     "family_of",
 ]
@@ -440,3 +443,85 @@ def analyze(doc: _t.Mapping[str, _t.Any], *, top_limit: int = TOP_LIMIT) -> Oper
         node_count=Metric(len(nodes), MEASURED, source, unit="nodes"),
         timing_note=TIMING_NOTE,
     )
+
+
+# ---------------------------------------------------------------------------
+# The plan's CTE nodes (definition and CTE mapping, plan 5.5)
+# ---------------------------------------------------------------------------
+
+CTE_SCAN = "CTE_SCAN"
+CTE = "CTE"
+
+
+@dataclass(frozen=True)
+class PlanCte:
+    """One ``CTE`` node of the plan. ``subtree_ms`` is the thread-summed OWN time
+    of the node and of every node under it that is not itself a ``CTE`` node:
+    on DuckDB 1.5 the CTE nodes form a nested chain (a CTE node's children are
+    its body and the NEXT CTE node, and the final projection sits under the
+    last one), so a CTE's subtree is its body only. ``rows`` its cardinality;
+    ``scans`` how many ``CTE_SCAN`` nodes read it. ``cpu_ms`` is the subtree
+    time (the 1.5 node ``cpu_time`` includes the chain of later CTEs and is
+    not used)."""
+
+    name: str
+    index: str
+    cpu_ms: float | None
+    rows: int | None
+    subtree_ms: float
+    subtree_size: int
+    scans: int
+
+
+def _body_children(node: _Node) -> list[_Node]:
+    return [child for child in node.children if child.type.upper() != CTE]
+
+
+def _subtree_ms(node: _Node) -> float:
+    return (node.timing or 0.0) * 1000.0 + sum(_subtree_ms(child) for child in _body_children(node))
+
+
+def _subtree_size(node: _Node) -> int:
+    return 1 + sum(_subtree_size(child) for child in _body_children(node))
+
+
+def _cte_name(node: _Node) -> str | None:
+    if node.type.upper() != CTE:
+        return None
+    value = node.extra.get("CTE Name")
+    return None if value is None else str(value)
+
+
+def plan_ctes(doc: _t.Mapping[str, _t.Any]) -> list[PlanCte]:
+    """Every ``CTE`` node of the plan in pre-order, with its subtree's own time."""
+    shape = detect_shape(doc)
+    nodes = _flatten(doc, shape)
+    scans: dict[str, int] = {}
+    for node in nodes:
+        if node.type.upper() == CTE_SCAN:
+            index = str(node.extra.get("CTE Index"))
+            scans[index] = scans.get(index, 0) + 1
+    out: list[PlanCte] = []
+    for node in nodes:
+        name = _cte_name(node)
+        if name is None:
+            continue
+        rows = node.cardinality if isinstance(node.cardinality, int) else None
+        out.append(
+            PlanCte(
+                name=name,
+                index=str(node.extra.get("Table Index")),
+                cpu_ms=_subtree_ms(node),
+                rows=rows,
+                subtree_ms=_subtree_ms(node),
+                subtree_size=_subtree_size(node),
+                scans=scans.get(str(node.extra.get("Table Index")), 0),
+            )
+        )
+    return out
+
+
+def total_own_time_ms(doc: _t.Mapping[str, _t.Any]) -> float:
+    """The sum of every node's own thread time (the query ``cpu_time`` on both shapes)."""
+    shape = detect_shape(doc)
+    return sum((node.timing or 0.0) * 1000.0 for node in _flatten(doc, shape))

@@ -123,6 +123,7 @@ def _profile_document(version: str = PROFILE_SCHEMA_VERSION, **overrides: _t.Any
         "definitions": [],
         "ctes": [],
         "mapping_status": _metric(UNAVAILABLE),
+        "unattributed_cpu_share": _metric(UNAVAILABLE),
         "sql": None,
         "results": {"columns": [], "rows": [], "content": None, "status": _metric(UNAVAILABLE)},
         "limitations": list(LIMITATIONS),

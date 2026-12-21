@@ -18,6 +18,7 @@ PURE_MODULES = (
     "fhir4ds.profile.operators",
     "fhir4ds.profile._sqlscan",
     "fhir4ds.profile.backends",
+    "fhir4ds.profile.ctemap",
     "fhir4ds.profile",
 )
 

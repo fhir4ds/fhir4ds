@@ -53,6 +53,11 @@ __all__ = [
     "RepeatedFilter",
     "FanoutRow",
     "FunctionBackend",
+    "ATTRIBUTION_STATUSES",
+    "MEASURED_ATTRIBUTION",
+    "SHARED_ATTRIBUTION",
+    "ESTIMATED_ATTRIBUTION",
+    "UNAVAILABLE_ATTRIBUTION",
     "DefinitionRow",
     "CteRow",
     "Results",
@@ -67,6 +72,13 @@ PROFILE_SCHEMA_VERSION = "1"
 
 #: Version of the profiler that wrote the artifact (``tool.profile_version``).
 PROFILE_VERSION = "1.0.0"
+
+#: Attribution statuses of a definition (plan 5.5).
+MEASURED_ATTRIBUTION = "measured"
+SHARED_ATTRIBUTION = "shared"
+ESTIMATED_ATTRIBUTION = "estimated"
+UNAVAILABLE_ATTRIBUTION = "unavailable"
+ATTRIBUTION_STATUSES = (MEASURED_ATTRIBUTION, SHARED_ATTRIBUTION, ESTIMATED_ATTRIBUTION, UNAVAILABLE_ATTRIBUTION)
 
 #: Metric statuses. ``provisional``: a value set before it was measured (the noise band).
 MEASURED = "measured"
@@ -93,7 +105,18 @@ LIMITATIONS = (
     "and the planner and optimizer totals of the 2.0 JSON are not recorded in this version.",
     "A node's inclusive cpu_time is reported by the DuckDB 1.5 JSON only; 2.0 reports own time.",
     "Per-definition wall time is not shown: operator figures are shares of thread-summed time.",
-    "Per-definition attribution (definition -> CTE -> share) is not built in this version.",
+    "The cpu_time outside every 'measured' definition CTE is reported as one unattributed share; "
+    "shared retrieve CTEs, helpers and the final projection lie in it (on DuckDB 1.5 the plan puts "
+    "the final projection under the last CTE node, so it is counted in that CTE).",
+    "A definition's figures are the thread-summed cpu_time of its CTE's plan subtree, a share of "
+    "the whole statement's thread-summed time; they are not wall time and do not add up across "
+    "definitions that share a CTE.",
+    "A definition's figures cover its own CTE's body only: the retrieve CTEs it reads are "
+    "separate plan subtrees, reported per CTE and never added to the definition.",
+    "An 'estimated' definition (no CTE of its own in the plan) shows the sum over its source "
+    "retrieve CTEs: an upper bound of its input cost, not its own cost.",
+    "A retrieve CTE's terminology (value set, profile) is not named in this version: the mapping "
+    "reads the statement and public definition metadata only.",
     "With engine='fallback' every function runs in Python, whatever its backend classification says.",
 )
 
@@ -500,7 +523,16 @@ class FunctionBackend(_Record):
 
 @dataclass(frozen=True)
 class DefinitionRow(_Record):
-    """One CQL define and how its cost can be attributed (plan 5.5)."""
+    """One CQL define and how its cost can be attributed (plan 5.5).
+
+    ``attribution_status`` is one of :data:`ATTRIBUTION_STATUSES`; ``reason``
+    says how it was decided. ``cpu_ms`` / ``cpu_share`` are the thread-summed
+    cpu_time of the definition's CTE subtree and its share of the statement's
+    (never wall time, INV-4); ``rows`` the subtree's cardinality; ``bytes`` the
+    length of its CTE's text. An ``estimated`` row carries the SUM over its
+    source retrieve CTEs (an upper bound of its input cost); an ``unavailable``
+    row carries ``bytes`` and consumers only when its CTE is in the statement.
+    """
 
     name: str
     shape: str | None
@@ -509,18 +541,32 @@ class DefinitionRow(_Record):
     source_resource_ctes: list[str]
     referenced_definitions: list[str]
     ctes: list[str]
-    attribution_status: Metric
+    consumers: list[str]
+    attribution_status: str
+    reason: str
+    cpu_ms: Metric
+    cpu_share: Metric
+    rows: Metric
+    bytes: Metric
 
 
 @dataclass(frozen=True)
 class CteRow(_Record):
+    """One CTE of the statement's ``WITH`` list: ``sql[start:end]`` is its text,
+    ``kind`` is ``definition``, ``retrieve`` or ``helper``; ``consumers`` the
+    CTEs (or ``MAIN_QUERY``) whose text references it. ``plan_node`` is None
+    when no plan was taken. The figures are the plan CTE node's subtree."""
+
     name: str
-    kind: str | None
+    kind: str
     start: int
     end: int
     bytes: Metric
     plan_node: bool | None
     consumers: list[str]
+    cpu_ms: Metric
+    cpu_share: Metric
+    rows: Metric
 
 
 @dataclass(frozen=True)
@@ -549,6 +595,7 @@ class Profile(_Record):
     definitions: list[DefinitionRow]
     ctes: list[CteRow]
     mapping_status: Metric
+    unattributed_cpu_share: Metric
     sql: str | None
     results: Results
     limitations: list[str]

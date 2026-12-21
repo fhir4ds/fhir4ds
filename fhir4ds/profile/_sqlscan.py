@@ -2,8 +2,8 @@
 
 A paren-, string- and comment-aware scanner over ONE statement. The capture
 uses it for the statement's top-level ``WITH`` names and the base relations it
-reads; the per-CTE ranges, kinds, consumers and attribution statuses (plan
-5.5, INV-8) are a later milestone and extend this scanner.
+reads; :mod:`fhir4ds.profile.ctemap` builds the per-CTE kinds, consumers and
+attribution statuses (plan 5.5) on ``cte_entries`` (INV-8).
 
 No DuckDB, no translator (INV-7). Names are returned as written (a quoted
 identifier unescaped); turning a name into SQL is the caller's job through
@@ -13,8 +13,9 @@ identifier unescaped); turning a name into SQL is the caller's job through
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
-__all__ = ["SqlToken", "tokenize", "cte_names", "base_tables", "mask_literals"]
+__all__ = ["SqlToken", "tokenize", "cte_names", "cte_entries", "base_tables", "mask_literals"]
 
 WORD = "word"
 IDENT = "ident"
@@ -118,9 +119,18 @@ def _kw(token: SqlToken, word: str) -> bool:
     return token.kind == WORD and token.text.upper() == word
 
 
-def _with_lists(tokens: list[SqlToken], top_level_only: bool) -> list[int]:
-    """Index of the name token of every ``<name> AS [MATERIALIZED] (`` entry."""
-    names: list[int] = []
+class CteEntry(NamedTuple):
+    """Token indexes of one ``<name> AS [MATERIALIZED] (`` entry: the name, the
+    body's opening parenthesis and its closing parenthesis."""
+
+    name: int
+    open: int
+    close: int
+
+
+def _with_entries(tokens: list[SqlToken], top_level_only: bool) -> list[CteEntry]:
+    """Every ``<name> AS [MATERIALIZED] (`` entry, in order."""
+    entries: list[CteEntry] = []
     i = 0
     while i < len(tokens):
         if not (_kw(tokens[i], "WITH") and (tokens[i].depth == 0 or not top_level_only)):
@@ -151,14 +161,31 @@ def _with_lists(tokens: list[SqlToken], top_level_only: bool) -> list[int]:
                 j += 1
             if not (j < len(tokens) and tokens[j].kind == PUNCT and tokens[j].text == "("):
                 break
-            names.append(name_index)
-            j = _skip_parens(tokens, j)
+            close = _skip_parens(tokens, j) - 1
+            entries.append(CteEntry(name_index, j, close))
+            j = close + 1
             if j < len(tokens) and tokens[j].kind == PUNCT and tokens[j].text == ",":
                 j += 1
                 continue
             break
         i += 1
-    return names
+    return entries
+
+
+def _with_lists(tokens: list[SqlToken], top_level_only: bool) -> list[int]:
+    """Index of the name token of every ``<name> AS [MATERIALIZED] (`` entry."""
+    return [entry.name for entry in _with_entries(tokens, top_level_only)]
+
+
+def cte_entries(sql: str) -> list[tuple[str, int, int, int]]:
+    """The statement's own ``WITH`` list: ``(name, start, end, body_start)`` per
+    CTE, in order. ``sql[start:end]`` runs from the name to the closing
+    parenthesis of the body; ``body_start`` is the offset of that parenthesis."""
+    tokens = tokenize(sql)
+    return [
+        (tokens[e.name].text, tokens[e.name].start, tokens[e.close].start + 1, tokens[e.open].start)
+        for e in _with_entries(tokens, top_level_only=True)
+    ]
 
 
 def cte_names(sql: str, *, top_level_only: bool = True) -> list[str]:
