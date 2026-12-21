@@ -1,0 +1,60 @@
+# fhir4ds.profile — working notes
+
+Rules for editing `fhir4ds/profile` (the workload profiler, AMUX-312).
+Module map: [docs/architecture/fhir4ds__profile.md](../../docs/architecture/fhir4ds__profile.md).
+Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never-changes-the-statement.md).
+
+## Rules to keep
+
+- Only `capture.py` imports DuckDB and the translator; `schema`, `operators`,
+  `ctemap`, `backends`, `report` import neither (INV-7; `tests/test_imports.py`
+  loads them under a stub package). `ctemap` receives `DefinitionMeta` fields
+  as plain values from `capture.definition_infos`; never hand it the translator.
+- `fhir4ds/cql`, `fhir4ds/operations`, `fhir4ds/dqm`, `benchmarks/` are read-only
+  (INV-1). The capture reads `context.definition_meta` and nothing else.
+- Passive capture (INV-2): the statement is executed as the translator wrote it;
+  only `PREPARE _fhir4ds_profile AS ` and `EXPLAIN ANALYZE ` go in front of it,
+  and only `enable_profiling` and (for an in-memory database) `temp_directory`
+  are set, each restored in `finally` and recorded in
+  `identity.settings.settings_changed_by_capture`.
+- Every number is a `Metric` with `status` and `source`; a missing measurement
+  is `unavailable` with a reason and value `None`, never 0 (INV-3).
+  `tests/test_schema.py::assert_every_number_is_labelled` fails on a bare
+  number anywhere in the document — a count that is a measurement is a `Metric`
+  too; only `repeats`, `warmup`, `depth`, `start`, `end` are structural.
+- No per-definition wall time (INV-4): definition and CTE figures are a plan
+  subtree's thread-summed `cpu_time` and its share. Wall time exists in
+  `stages` only; the report test pins that.
+- Names into SQL only through `quote_identifier`, text through
+  `quote_sql_literal`, values bound as parameters. In HTML every text goes
+  through `html.escape`; the report has no script and no stylesheet.
+- `repeats=0` is a documented mode (plan, stop, no execution): execution
+  stages and the operator section are `unavailable`, with that reason.
+- A statement that fails is recorded (`Profile.error`), not raised; bad
+  arguments raise `CaptureInputError` before anything runs.
+
+## Traps
+
+- DuckDB 1.5 nests the plan's `CTE` nodes in a chain: a CTE node's children are
+  its body AND the next CTE node, and the final projection sits under the last
+  one. A CTE's subtree must skip its child `CTE` nodes (`operators._body_children`),
+  or every CTE "contains" every later one and shares exceed 100 %. The node's
+  own `cpu_time` is chain-inclusive on 1.5 and is not used.
+- The 2.0 JSON is a different shape (`operator` list, `name`/`type`/`timing`);
+  `operators.detect_shape` refuses anything else by name. Its delim CTEs
+  (`__duckdb_delim_N`) are plan-only and simply match no SQL CTE.
+- A `LOAD` ed extension is permanent: `engine="fallback"` only takes effect on
+  a connection that has not registered. On the fixture database (`BenchmarkDatabase`)
+  the CLI goes through the harness's own `USE_CPP_EXTENSIONS=0`; on `--snapshot`
+  the connection is left unregistered for the capture. The artifact reports what
+  `register` returned, never what was asked for.
+- `python_only` + `function_type` `macro` is a macro registered from Python and
+  expanded by the engine: label it a macro (`report.backend_label`), never
+  "Python execution".
+- A shared CTE (two consumers, or two definitions listing it as a source) is
+  never counted as attributed to one definition and never enters the
+  "measured" set the unattributed share is the complement of.
+- A consumer is a CTE whose text references the name as an identifier; a name
+  inside a string literal is not a read (`cte_entries`, `consumers_of`).
+- The profile suite loads the fixture database once per module; run it capped
+  (`scripts/capped.sh 10`) and keep `TZ=UTC`.

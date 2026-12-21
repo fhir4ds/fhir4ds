@@ -10,6 +10,10 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
 - `workload.py` defines `fhir4ds workload extract|assess|baseline|replay` (plan
   FEATURE_WORKLOAD_AWARE_QUALITY_REPORTING §5.1); `python -m fhir4ds.workload`
   is the same command (`fhir4ds/workload/__main__.py`).
+- `profile.py` defines `fhir4ds profile run|report` (AMUX-312): a profile of a
+  suite fixture (`--suite --measure`) or a snapshot (`--snapshot`, attached
+  read-only like `workload assess`); a failed statement is written with its
+  failure and exits `1` (rules in `fhir4ds/profile/AGENTS.md`).
 - `tests/` contains CLI-focused tests. Add tests here when changing parser
   behavior, exit codes, config translation, or user-visible output.
 
