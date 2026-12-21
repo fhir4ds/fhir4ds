@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from fhir4ds.enrichment.contract import (
-    OUTCOMES,
     SUPPORTED_CONTRACT_VERSION,
     EnrichedCoding,
     EnrichedTarget,
@@ -109,9 +108,29 @@ def test_missing_required_keys_are_named():
 
 
 def test_the_outcome_vocabulary_mirrors_medterm4ds_when_it_is_installed():
-    medterm = pytest.importorskip("medterm4ds.core.enrichment_contract")
-    assert OUTCOMES == set(medterm.ENRICHMENT_OUTCOMES)
-    assert SUPPORTED_CONTRACT_VERSION == medterm.ENRICHMENT_CONTRACT_VERSION
+    """Run in a subprocess: importing medterm4ds here would pull the ML stack into this one."""
+    import subprocess
+    import sys
+
+    code = (
+        "import json, sys\n"
+        "try:\n"
+        "    import medterm4ds.core.enrichment_contract as m\n"
+        "except ImportError as exc:\n"
+        "    print(json.dumps({'skipped': str(exc)})); sys.exit(0)\n"
+        "from fhir4ds.enrichment.contract import OUTCOMES, SUPPORTED_CONTRACT_VERSION\n"
+        "print(json.dumps({'outcomes': sorted(OUTCOMES), 'release': sorted(m.ENRICHMENT_OUTCOMES), "
+        "'ours': SUPPORTED_CONTRACT_VERSION, 'theirs': m.ENRICHMENT_CONTRACT_VERSION}))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    import json
+
+    answer = json.loads(done.stdout.strip().splitlines()[-1])
+    if "skipped" in answer:
+        pytest.skip(f"medterm4ds is not installed: {answer['skipped']}")
+    assert answer["outcomes"] == answer["release"], "the mirrored outcome set drifted"
+    assert answer["ours"] == answer["theirs"], "the pinned contract version drifted"
 
 
 def test_the_run_record_round_trips_and_counts_by_outcome_and_pair():

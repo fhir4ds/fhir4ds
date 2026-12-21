@@ -41,6 +41,14 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 - Engine spelling gap (measured): undotted ICD-10-CM (`E119`) is `unresolved`, hence the
   normaliser. A 4-4-2 NDC is normalised correctly by the engine (`0002-0821-01` becomes
   `00002082101`): do not fix it here.
+- `test_enrichment_engine.py` imports medterm4ds, so it carries `pytest.mark.ml` and runs in
+  a child process through `tests/conftest.py` (the FHIR4-103 isolation plugin). Never import
+  medterm4ds at module level in another test here, and never `importorskip` it in-process:
+  `test_ml_isolation_fhir4_103` asserts the shared pytest process never imported it (a PR
+  CI run was red for exactly that).
+- The full sweep collects both this conftest and `cql/tests/integration/conftest.py`: the
+  plugin's option declaration is idempotent and its protocol hook tears down collectors when
+  an ml module's items end. Keep both properties.
 - Never run `black` or `ruff --fix` on `fhir4ds/claims/cli.py`: it is not black-formatted
   upstream and the whole file changes.
 - `inactive` comes from a suppressed atom or a replaced code; an ambiguous NDC needs two

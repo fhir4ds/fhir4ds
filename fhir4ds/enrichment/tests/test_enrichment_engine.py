@@ -29,6 +29,11 @@ from fhir4ds.enrichment.service import MedtermEnricher, open_terminology_engine
 
 from . import terminology_fixture as tf
 
+# medterm4ds pulls the native ML stack: this module runs in a child process (FHIR4-103),
+# and the shared pytest process must never import it.
+pytestmark = pytest.mark.ml
+
+
 ICD = "http://hl7.org/fhir/sid/icd-10-cm"
 NDC = "http://hl7.org/fhir/sid/ndc"
 CPT = "http://www.ama-assn.org/go/cpt"
