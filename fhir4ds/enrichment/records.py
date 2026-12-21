@@ -26,6 +26,8 @@ class EnrichmentEntry:
     targets: tuple[dict[str, Any], ...]
     engine_findings: tuple[str, ...]
     applied_codes: tuple[str, ...]  # target codes appended to the resource
+    patient_id: str | None = None
+    lookup_code: str | None = None  # the normalised spelling sent to the engine, if different
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -39,6 +41,8 @@ class EnrichmentEntry:
             "targets": [dict(t) for t in self.targets],
             "engine_findings": list(self.engine_findings),
             "applied_codes": list(self.applied_codes),
+            "patient_id": self.patient_id,
+            "lookup_code": self.lookup_code,
         }
 
     @classmethod
@@ -54,6 +58,8 @@ class EnrichmentEntry:
             targets=tuple(dict(t) for t in data.get("targets", ())),
             engine_findings=tuple(data.get("engine_findings", ())),
             applied_codes=tuple(data.get("applied_codes", ())),
+            patient_id=data.get("patient_id"),
+            lookup_code=data.get("lookup_code"),
         )
 
     @property
@@ -115,7 +121,12 @@ class EnrichmentRun:
         )
 
 
-def entry_from(ref: CodingRef, answer: EnrichedCoding, applied: tuple[str, ...]) -> EnrichmentEntry:
+def entry_from(
+    ref: CodingRef,
+    answer: EnrichedCoding,
+    applied: tuple[str, ...],
+    lookup_code: str | None = None,
+) -> EnrichmentEntry:
     return EnrichmentEntry(
         resource_ref=ref.resource_ref,
         path=ref.path,
@@ -127,4 +138,6 @@ def entry_from(ref: CodingRef, answer: EnrichedCoding, applied: tuple[str, ...])
         targets=tuple(t.to_dict() for t in answer.targets),
         engine_findings=answer.findings,
         applied_codes=applied,
+        patient_id=ref.patient_id,
+        lookup_code=lookup_code if lookup_code != ref.code else None,
     )

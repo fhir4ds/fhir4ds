@@ -6,9 +6,8 @@ spelling of every code below is chosen for the tests, not taken from a vocabular
 
 Outcome each row is there to produce through ``enrich_codes`` (measured):
 
-Codes are 5-4-2 NDCs and dotted ICD-10-CM on purpose: the engine's NDC normaliser
-left-pads a 10-digit 4-4-2 NDC (``0002-0821-01`` became ``00002082101``, measured) and
-does not join an undotted ICD-10-CM code (``E119``) to its dotted atom.
+ICD-10-CM atoms are dotted, as UMLS stores them: an undotted CCLF spelling (``E119``)
+does not join its atom (measured). NDCs are hyphenated; the engine normalises them itself.
 
 =====================================  ==========================================================
 coding                                 outcome
@@ -115,6 +114,8 @@ _EDGES = [("AI214", "AI219", "replaced_by", "RB")]
 _NDCS = [
     (RXNORM_500, "RXNORM", "NDC", "00093726710"),
     (RXNORM_850, "RXNORM", "NDC", "00173068110"),
+    # the 11-digit spelling of the claims fixture's 4-4-2 NDC ``0002-0821-01``
+    (RXNORM_850, "RXNORM", "NDC", "00002082101"),
 ]
 
 

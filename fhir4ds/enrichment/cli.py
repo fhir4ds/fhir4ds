@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import duckdb
+
 _RUN_FILES = ("enriched.ndjson", "enrichment_run.json", "conceptmap.json", "findings.json")
 
 
@@ -19,6 +21,17 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     run.add_argument("--terminology-db", required=True, help="medterm4ds terminology DuckDB file")
     run.add_argument("--out", required=True, help="output directory")
     run.add_argument("--paths", help="JSON object: resource type -> [coding locations]")
+    run.add_argument(
+        "--policy",
+        help="JSON file with the enrichment policy (catalogue, automatic_max_targets, "
+        "resolve_mode); omitted keys take medterm4ds's defaults",
+    )
+    run.add_argument(
+        "--no-normalize-formats",
+        action="store_true",
+        help="send codes exactly as written (default: undotted ICD-10-CM and non-5-4-2 NDC "
+        "spellings are normalised for lookup; the source coding is never changed)",
+    )
 
     compare = sub.add_parser("compare", help="before/after report of two enrichment runs")
     compare.add_argument("before")
@@ -38,9 +51,15 @@ def run(args: argparse.Namespace) -> int:
         if args.enrich_command == "compare":
             return _compare(args)
         return _measure(args)
-    except (ValueError, OSError, RuntimeError) as exc:
-        print(f"enrich: {exc}", file=sys.stderr)
-        return _exit_code(exc)
+    except (ValueError, OSError, RuntimeError, duckdb.Error) as exc:
+        detail = str(exc)
+        if isinstance(exc, duckdb.Error) and "does not exist" in detail:
+            detail = (
+                f"{args.terminology_db} is not a medterm4ds terminology database "
+                f"(a vocabulary table is missing): {detail.splitlines()[0]}"
+            )
+        print(f"enrich: {detail}", file=sys.stderr)
+        return 1 if isinstance(exc, duckdb.Error) else _exit_code(exc)
 
 
 def _exit_code(exc: Exception) -> int:
@@ -78,6 +97,7 @@ def _run(args: argparse.Namespace) -> int:
     from .collect import CODING_PATHS
     from .concept_map import build_concept_map
     from .findings import neutral_findings
+    from .normalize import policy_from_dict
     from .service import MedtermEnricher, open_terminology_engine
 
     paths = CODING_PATHS
@@ -90,8 +110,11 @@ def _run(args: argparse.Namespace) -> int:
             raise ValueError("--paths must map a resource type to a list of coding locations")
         paths = {k: tuple(v) for k, v in raw.items()}
     resources = _read_resources(args.input)
-    enricher = MedtermEnricher(open_terminology_engine(args.terminology_db))
-    result = enrich_resources(resources, enricher, paths=paths)
+    policy = policy_from_dict(_read_json(args.policy)) if args.policy else None
+    enricher = MedtermEnricher(open_terminology_engine(args.terminology_db), policy=policy)
+    result = enrich_resources(
+        resources, enricher, paths=paths, normalize_formats=not args.no_normalize_formats
+    )
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "enriched.ndjson").write_text(

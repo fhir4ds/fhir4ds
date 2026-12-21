@@ -13,12 +13,18 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
   (`MedtermEnricher`), imported lazily.
 - `provenance.py` — the appended Coding: autocoding extension + enrichment extension.
 - `apply.py` — `apply_enrichment` / `enrich_resources`: the safety-critical part.
+- `normalize.py` — `lookup_code` (the ICD-10-CM decimal), the `NORMALIZERS` registry and
+  `policy_from_dict`.
 - `records.py`, `findings.py`, `concept_map.py`, `compare.py`, `measure.py`, `cli.py`.
 
 ## Rules to keep
 
 - No clinical logic here: every answer comes from `enrich_codes`; this package never maps,
   resolves or ranks codes.
+- Format normalisation derives the *lookup* spelling only (`normalize.lookup_code`): the
+  source coding is never changed and the entry and provenance record `lookup_code`. Add a
+  vocabulary to `NORMALIZERS` only when the engine measurably fails to join its spelling:
+  NDC is absent because medterm4ds already normalises hyphenated NDCs.
 - Authored codings are never modified, reordered or removed; only `auto_enriched` appends a
   coding; a target equal to its source or without a `system_uri` is never appended.
 - Idempotency key of an appended coding: `(system, code, terminology release, policy digest)`.
@@ -32,8 +38,11 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 ## Traps
 
 - The claims conversion writes `ExplanationOfBenefit`, not `ClaimResponse`.
-- Engine spelling gaps (measured): undotted ICD-10-CM (`E119`) is `unresolved`; a 10-digit
-  4-4-2 NDC is left-padded by the normaliser. Use 5-4-2 NDCs and dotted ICD-10-CM in fixtures.
+- Engine spelling gap (measured): undotted ICD-10-CM (`E119`) is `unresolved`, hence the
+  normaliser. A 4-4-2 NDC is normalised correctly by the engine (`0002-0821-01` becomes
+  `00002082101`): do not fix it here.
+- Never run `black` or `ruff --fix` on `fhir4ds/claims/cli.py`: it is not black-formatted
+  upstream and the whole file changes.
 - `inactive` comes from a suppressed atom or a replaced code; an ambiguous NDC needs two
   different RxNorm codes carrying the same NDC attribute.
 - The claims CLI runs under `umask 077` and its output directory does not exist until
@@ -44,6 +53,6 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 ## Tests
 
 ```
-python3 -m pytest fhir4ds/enrichment/tests -q   # 45 run without medterm4ds; the engine and
+python3 -m pytest fhir4ds/enrichment/tests -q   # 53 run without medterm4ds; the engine and
                                                 # CLI end-to-end tests skip until it is installed
 ```

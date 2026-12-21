@@ -171,8 +171,39 @@ def test_the_concept_map_carries_pairs_equivalence_and_the_release(terminology_d
     }
 
 
-def test_an_unformatted_claims_code_is_not_resolved_by_the_engine(terminology_db):
-    """Measured: CCLF-style ``E119`` does not join the dotted ICD-10-CM atom."""
+def test_claims_spellings_are_normalised_for_lookup_and_the_source_is_kept(terminology_db):
+    """``E119`` is asked for as ``E11.9``; the coding on the resource still says ``E119``."""
+    resources = [
+        {
+            "resourceType": "Condition",
+            "id": "c1",
+            "subject": {"reference": "Patient/p1"},
+            "code": {"coding": [{"system": ICD, "code": "E119"}]},
+        },
+        {
+            "resourceType": "MedicationRequest",
+            "id": "mr1",
+            "medicationCodeableConcept": {"coding": [{"system": NDC, "code": "0002-0821-01"}]},
+        },
+    ]
+    run = enrich_resources(resources, MedtermEnricher(open_terminology_engine(str(terminology_db))))
+    assert [e.outcome for e in run.entries] == ["auto_enriched", "auto_enriched"]
+    assert [(e.code, e.lookup_code) for e in run.entries] == [
+        ("E119", "E11.9"),
+        ("0002-0821-01", None),
+    ]
+    assert resources[0]["code"]["coding"][0] == {"system": ICD, "code": "E119"}
+    added = resources[0]["code"]["coding"][1]
+    extension = next(e for e in added["extension"] if e["url"].endswith("terminology-enrichment"))
+    fields = {
+        i["url"]: next(v for k, v in i.items() if k.startswith("value"))
+        for i in extension["extension"]
+    }
+    assert fields["source-code"] == "E119" and fields["lookup-code"] == "E11.9"
+    assert run.entries[0].patient_id == "p1"
+
+
+def test_normalisation_can_be_switched_off(terminology_db):
     resources = [
         {
             "resourceType": "Condition",
@@ -180,8 +211,12 @@ def test_an_unformatted_claims_code_is_not_resolved_by_the_engine(terminology_db
             "code": {"coding": [{"system": ICD, "code": "E119"}]},
         }
     ]
-    run = enrich_resources(resources, MedtermEnricher(open_terminology_engine(str(terminology_db))))
-    assert run.entries[0].outcome == "unresolved" and run.applied == 0
+    run = enrich_resources(
+        resources,
+        MedtermEnricher(open_terminology_engine(str(terminology_db))),
+        normalize_formats=False,
+    )
+    assert run.entries[0].outcome == "unresolved" and run.entries[0].lookup_code is None
 
 
 # -- the CLIs, end to end -------------------------------------------------------
@@ -268,50 +303,79 @@ def _claims_mapping(tmp_path, *, dotted: bool) -> str:
     return str(mapping)
 
 
-def test_claims_convert_enrich_preserves_source_codings_and_reports_the_rest(
+def test_claims_convert_enrich_normalises_claim_codes_and_reports_the_rest(
     tmp_path, terminology_db
 ):
     out = tmp_path / "out"
-    code = main(
-        [
-            "claims",
-            "convert",
-            _claims_mapping(tmp_path, dotted=False),
-            "--out",
-            str(out),
-            "--enrich",
-            "--terminology-db",
-            str(terminology_db),
-        ]
+    mapping = _claims_mapping(tmp_path, dotted=False)
+    assert (
+        main(
+            [
+                "claims",
+                "convert",
+                mapping,
+                "--out",
+                str(out),
+                "--enrich",
+                "--terminology-db",
+                str(terminology_db),
+            ]
+        )
+        == 0
     )
-    assert code == 0, "terminology findings are MEDIUM/LOW and never abort the conversion"
     eobs = [
         json.loads(line) for line in (out / "ExplanationOfBenefit.ndjson").read_text().splitlines()
     ]
-    diagnoses = [
-        d["diagnosisCodeableConcept"]["coding"] for eob in eobs for d in eob.get("diagnosis", [])
-    ]
-    assert sorted(codings[0]["code"] for codings in diagnoses) == ["E119", "E119", "I214"]
-    assert all(
-        len(codings) == 1 for codings in diagnoses
-    ), "no coding was added to unformatted claims codes"
+    sources, added = [], []
+    for eob in eobs:
+        for where in ("diagnosis", "procedure"):
+            for group in eob.get(where, []):
+                for coding in group[f"{where}CodeableConcept"]["coding"]:
+                    (added if is_autocoded(coding) else sources).append(
+                        (coding["system"], coding["code"])
+                    )
+        for item in eob.get("item", []):
+            for coding in item["productOrService"]["coding"]:
+                (added if is_autocoded(coding) else sources).append(
+                    (coding["system"], coding["code"])
+                )
+    assert sorted(code for _, code in sources) == sorted(
+        code for _, code in _source_codes_of_plain_conversion(tmp_path, mapping)
+    ), "every source coding is exactly what the plain conversion wrote"
+    assert sorted(code for system, code in added if system == SNOMED) == [tf.SNOMED_TARGET] * 2
+    assert [code for system, code in added if system == RXNORM] == [tf.RXNORM_850]
     report = json.loads((out / "conversion_report.json").read_text())
-    rules = sorted({f["rule"] for f in report["findings"] if f["rule"].startswith("terminology.")})
-    assert rules == ["terminology.inactive", "terminology.unresolved"]
-    assert all(
-        f["severity"] in ("MEDIUM", "LOW")
-        for f in report["findings"]
-        if f["rule"].startswith("terminology.")
-    )
+    terminology = [f for f in report["findings"] if f["rule"].startswith("terminology.")]
+    assert {f["rule"] for f in terminology} == {"terminology.inactive", "terminology.unresolved"}
+    assert {f["severity"] for f in terminology} <= {"MEDIUM", "LOW"}
     run = EnrichmentRun.from_dict(json.loads((out / "enrichment_run.json").read_text()))
-    assert (
-        run.counters()["by_outcome"]["unresolved"] >= 2
-        and run.counters().get("applied", run.applied) == 0
-    )
-    assert json.loads((out / "conceptmap.json").read_text())["group"] == []
+    assert run.counters()["applied"] == 3 and run.counters()["by_outcome"]["inactive"] == 3
+    assert {
+        (g["source"], g["target"])
+        for g in json.loads((out / "conceptmap.json").read_text())["group"]
+    } == {(ICD, SNOMED), (NDC, RXNORM)}
 
 
-def test_claims_convert_enrich_adds_a_normalized_coding_for_a_resolvable_code(
+def _source_codes_of_plain_conversion(tmp_path, mapping):
+    plain = tmp_path / "plain"
+    assert main(["claims", "convert", mapping, "--out", str(plain), "--no-normalize-formats"]) == 0
+    eobs = [
+        json.loads(line)
+        for line in (plain / "ExplanationOfBenefit.ndjson").read_text().splitlines()
+    ]
+    codes = []
+    for eob in eobs:
+        for where in ("diagnosis", "procedure"):
+            for group in eob.get(where, []):
+                codes += [
+                    (c["system"], c["code"]) for c in group[f"{where}CodeableConcept"]["coding"]
+                ]
+        for item in eob.get("item", []):
+            codes += [(c["system"], c["code"]) for c in item["productOrService"]["coding"]]
+    return codes
+
+
+def test_claims_convert_enrich_adds_a_normalized_coding_for_an_already_dotted_code(
     tmp_path, terminology_db
 ):
     out = tmp_path / "out"
@@ -361,4 +425,95 @@ def test_claims_convert_enrich_adds_a_normalized_coding_for_a_resolvable_code(
             added += 1
     assert added == 2  # both versions of claim C100 carry the dotted code
     concept_map = json.loads((out / "conceptmap.json").read_text())
-    assert [(g["source"], g["target"]) for g in concept_map["group"]] == [(ICD, SNOMED)]
+    assert (ICD, SNOMED) in {(g["source"], g["target"]) for g in concept_map["group"]}
+
+
+def test_a_policy_file_decides_what_is_automatic(tmp_path, terminology_db):
+    """The same coding, a policy that makes its pair candidates-only: nothing is applied."""
+    policy = tmp_path / "policy.json"
+    policy.write_text(
+        json.dumps(
+            {
+                "catalogue": [
+                    {"source": "NDC", "target": "RXNORM", "mode": "automatic"},
+                    {"source": "ICD10CM", "target": "SNOMEDCT_US", "mode": "candidates_only"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    source = tmp_path / "in.ndjson"
+    source.write_text(json.dumps(_resources()[0]) + "\n", encoding="utf-8")
+    for name, extra, applied in (
+        ("default", [], 1),
+        ("candidates-only", ["--policy", str(policy)], 0),
+    ):
+        out = tmp_path / name
+        assert (
+            main(
+                [
+                    "enrich",
+                    "run",
+                    "--input",
+                    str(source),
+                    "--terminology-db",
+                    str(terminology_db),
+                    "--out",
+                    str(out),
+                    *extra,
+                ]
+            )
+            == 0
+        )
+        run = EnrichmentRun.from_dict(json.loads((out / "enrichment_run.json").read_text()))
+        assert run.applied == applied, name
+        assert run.entries[0].outcome == ("auto_enriched" if applied else "candidate")
+
+
+def test_a_database_that_is_not_a_terminology_database_is_an_explicit_error(tmp_path, capsys):
+    import duckdb
+
+    empty = tmp_path / "empty.duckdb"
+    duckdb.connect(str(empty)).close()
+    source = tmp_path / "in.ndjson"
+    source.write_text(json.dumps(_resources()[0]) + "\n", encoding="utf-8")
+    assert (
+        main(
+            [
+                "enrich",
+                "run",
+                "--input",
+                str(source),
+                "--terminology-db",
+                str(empty),
+                "--out",
+                str(tmp_path / "o"),
+            ]
+        )
+        == 1
+    )
+    assert "is not a medterm4ds terminology database" in capsys.readouterr().err
+
+
+def test_the_claims_stage_honours_the_normalisation_switch(tmp_path, terminology_db):
+    out = tmp_path / "out"
+    mapping = _claims_mapping(tmp_path, dotted=False)
+    assert (
+        main(
+            [
+                "claims",
+                "convert",
+                mapping,
+                "--out",
+                str(out),
+                "--enrich",
+                "--no-normalize-formats",
+                "--terminology-db",
+                str(terminology_db),
+            ]
+        )
+        == 0
+    )
+    run = EnrichmentRun.from_dict(json.loads((out / "enrichment_run.json").read_text()))
+    # without normalisation only the NDC resolves (the engine normalises NDCs itself)
+    assert run.applied == 1 and all(e.lookup_code is None for e in run.entries)

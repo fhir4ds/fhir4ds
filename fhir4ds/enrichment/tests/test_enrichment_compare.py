@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from fhir4ds.enrichment.compare import compare_runs
 from fhir4ds.enrichment.measure import measure
 from fhir4ds.enrichment.records import EnrichmentEntry, EnrichmentRun
@@ -130,3 +132,25 @@ def test_precision_and_coverage_are_reported_per_vocabulary_pair():
     )
     assert validation["outcome_agreement"] == 0.6667  # D and E agree; MISSING has no entry
     assert validation["outcomes"] == {"inactive": 1, "missing": 1, "validated": 1}
+
+
+# -- code-format normalisation (Joel's decision of 2026-12-20) -------------------
+
+
+@pytest.mark.parametrize(
+    ("system", "code", "expected"),
+    [
+        ("ICD10CM", "E119", "E11.9"),
+        ("http://hl7.org/fhir/sid/icd-10-cm", "I214", "I21.4"),
+        ("ICD10CM", "I21.4", "I21.4"),
+        ("ICD10CM", "I10", "I10"),
+        ("ICD10CM", "E11.65", "E11.65"),
+        ("NDC", "0002-0821-01", "0002-0821-01"),  # the engine normalises NDCs itself
+        ("CPT", "99213", "99213"),
+        ("http://www.ama-assn.org/go/cpt", "E119", "E119"),  # another vocabulary: untouched
+    ],
+)
+def test_lookup_spellings_are_derived_conservatively(system, code, expected):
+    from fhir4ds.enrichment.normalize import lookup_code
+
+    assert lookup_code(system, code) == expected

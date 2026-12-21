@@ -45,6 +45,7 @@ def build_enrichment_extension(
     source_code: str,
     source_version: str | None,
     provenance: Mapping[str, Any] | None,
+    lookup_code: str | None = None,
 ) -> dict:
     """The enrichment extension of one appended coding."""
     return {
@@ -66,7 +67,8 @@ def build_enrichment_extension(
                 ),
             },
         ]
-        + ([{"url": "source-version", "valueString": source_version}] if source_version else []),
+        + ([{"url": "source-version", "valueString": source_version}] if source_version else [])
+        + ([{"url": "lookup-code", "valueCode": lookup_code}] if lookup_code else []),
     }
 
 
@@ -86,6 +88,7 @@ def build_enriched_coding(
     source_system: str,
     source_code: str,
     source_version: str | None,
+    lookup_code: str | None = None,
 ) -> dict:
     """A Coding in the autocoding convention, plus its enrichment provenance."""
     if relationship not in _MATCH_GRADE:
@@ -112,6 +115,7 @@ def build_enriched_coding(
         source_code=source_code,
         source_version=source_version,
         provenance=provenance,
+        lookup_code=lookup_code,
     )
     coding: dict[str, Any] = {
         "system": target_system,

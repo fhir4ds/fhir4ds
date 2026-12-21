@@ -68,6 +68,18 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         "every other outcome joins the conversion report as a MEDIUM/LOW finding",
     )
     convert.add_argument(
+        "--enrich-policy",
+        default=None,
+        help="JSON file with the enrichment policy for --enrich (catalogue, "
+        "automatic_max_targets, resolve_mode)",
+    )
+    convert.add_argument(
+        "--no-normalize-formats",
+        action="store_true",
+        help="with --enrich: send codes exactly as written instead of normalizing "
+        "undotted ICD-10-CM and non-5-4-2 NDC spellings for lookup",
+    )
+    convert.add_argument(
         "--terminology-db",
         default=None,
         help="medterm4ds terminology DuckDB file (required with --enrich)",
@@ -150,9 +162,21 @@ def _enrich(resources: list, args: argparse.Namespace) -> EnrichmentRun:
     from fhir4ds.enrichment.apply import enrich_resources
     from fhir4ds.enrichment.service import MedtermEnricher, open_terminology_engine
 
+    from fhir4ds.enrichment.normalize import policy_from_dict
+
+    policy = policy_from_dict(_read_policy(args.enrich_policy)) if args.enrich_policy else None
     return enrich_resources(
-        resources, MedtermEnricher(open_terminology_engine(args.terminology_db))
+        resources,
+        MedtermEnricher(open_terminology_engine(args.terminology_db), policy=policy),
+        normalize_formats=not args.no_normalize_formats,
     )
+
+
+def _read_policy(path: str) -> dict:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ConversionError("the enrichment policy must be a JSON object")
+    return data
 
 
 def _write_enrichment_artifacts(out_dir: Path, enrichment: EnrichmentRun) -> None:

@@ -44,6 +44,7 @@ class CodingRef:
     system: str
     code: str
     version: str | None
+    patient_id: str | None = None
 
     @property
     def resource_ref(self) -> str:
@@ -95,6 +96,7 @@ def collect_codings(
             continue
         raw_id = resource.get("id")
         resource_id = raw_id if isinstance(raw_id, str) else None
+        patient_id = _patient_id(resource)
         for path in paths.get(resource_type, ()):
             for concept, where in _iter_concepts(resource, path, ""):
                 codings = concept.get("coding") if isinstance(concept, dict) else None
@@ -117,9 +119,19 @@ def collect_codings(
                             system=system,
                             code=code,
                             version=version if isinstance(version, str) else None,
+                            patient_id=patient_id,
                         )
                     )
     return refs
+
+
+def _patient_id(resource: Mapping[str, Any]) -> str | None:
+    """``Patient/<id>`` references the resource's subject or patient."""
+    for field in ("subject", "patient"):
+        reference = resource.get(field)
+        if isinstance(reference, dict) and isinstance(reference.get("reference"), str):
+            return reference["reference"].removeprefix("Patient/")
+    return None
 
 
 def concept_at(resource: Mapping[str, Any], path: str) -> dict | None:

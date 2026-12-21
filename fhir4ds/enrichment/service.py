@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from .normalize import lookup_code
+
 ENRICHMENT_MODULE = "medterm4ds.services.enrichment"
 
 
@@ -60,14 +62,26 @@ def open_terminology_engine(db_path: str) -> Any:
 
 
 def enrich_tuples(
-    tuples: list[tuple[str, str, str | None]], enricher: Enricher
+    tuples: list[tuple[str, str, str | None]],
+    enricher: Enricher,
+    *,
+    normalize_formats: bool = True,
 ) -> list[dict[str, Any]]:
-    """Answer distinct ``(system, code, declared version)`` tuples in one batch call."""
+    """Answer distinct ``(system, code, declared version)`` tuples in one batch call.
+
+    With ``normalize_formats`` the engine is asked for the vocabulary's own spelling of
+    each code (``normalize.lookup_code``). The answer keeps the input it was asked for,
+    so callers match results by the lookup key.
+    """
     distinct = sorted(set(tuples))
     if not distinct:
         return []
     inputs = [
-        {"system": system, "code": code, "declared_source_version": version}
+        {
+            "system": system,
+            "code": lookup_code(system, code) if normalize_formats else code,
+            "declared_source_version": version,
+        }
         for system, code, version in distinct
     ]
     answers = enricher.enrich(inputs)

@@ -51,16 +51,30 @@ the terminology release) and `findings.json`. The claims stage writes the run re
 ConceptMap next to its NDJSON and adds the findings to `conversion_report.json` at MEDIUM or
 LOW — an unresolvable code never fails a feed.
 
+## Code formats and policy
+
+Claims feeds spell ICD-10-CM without its decimal (`E119`). By default the engine is asked
+for the vocabulary's own spelling (`E11.9`); the coding on the resource is never changed and
+the normalised spelling is recorded as `lookup-code` in the provenance of anything added
+(`--no-normalize-formats` turns this off). medterm4ds normalises hyphenated NDCs itself.
+
+`--policy policy.json` (claims: `--enrich-policy`) sets what may be automatic, as data:
+
+```json
+{"catalogue": [{"source": "ICD10CM", "target": "SNOMEDCT_US", "mode": "candidates_only"}]}
+```
+
+The policy's digest is stamped on every result, so two runs can be compared by policy.
+
 ## Known limits (v0)
 
 - **medterm4ds 0.0.18 is unpublished** (PR fhir4ds/medterm4ds#35). The integration imports
   `medterm4ds.services.enrichment` lazily and refuses with a clear error when it is absent;
   the tests that need it skip until a release carries it.
-- **Claims code spellings are not normalised.** Measured on the synthetic fixture: a CCLF
-  ICD-10-CM code without its decimal (`E119`) does not join the dotted atom and comes out
-  `unresolved`; a 10-digit 4-4-2 NDC is left-padded by the engine's normaliser. Enrichment
-  preserves codes as authored and does not rewrite them — a format-normalisation step would
-  be a separate, explicit decision.
+- **Other code formats are not normalised.** Only undotted ICD-10-CM is; a code in any
+  other non-canonical spelling comes out `unresolved`. The source coding is never rewritten.
+- **Cost grows with distinct codes.** Measured on the synthetic fixture: about 71 distinct
+  unresolved codes per second (about 14 ms each), however many resources carry them.
 - Ambiguous mappings are never automatic; candidates are recorded, never applied.
 - Findings are adapted to the claims and PIQI report shapes; the workload-aware report
   (AMUX-308) is not on `dev` yet.
