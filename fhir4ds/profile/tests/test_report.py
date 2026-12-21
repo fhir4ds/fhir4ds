@@ -17,7 +17,15 @@ from fhir4ds.profile.report import (
     render_markdown,
     render_reports,
 )
-from fhir4ds.profile.schema import MEASURED, TIMING_NOTE, CteRow, FunctionBackend, Metric, Profile
+from fhir4ds.profile.schema import (
+    MEASURED,
+    TIMING_NOTE,
+    CteRow,
+    FunctionBackend,
+    Metric,
+    Profile,
+    Stages,
+)
 
 from .test_capture import _TINY_IDENTITY, _tiny
 
@@ -45,8 +53,30 @@ def _profile() -> Profile:
         FunctionBackend("a_macro_x", PYTHON_ONLY, "s", "macro", Metric(5, MEASURED, "n")),
         *profile.function_backends,
     ]
-    return dataclasses.replace(profile, ctes=[cte, *profile.ctes], definitions=[row, *profile.definitions[1:]],
-                               function_backends=backends)
+    profile = dataclasses.replace(profile, ctes=[cte, *profile.ctes], definitions=[row, *profile.definitions[1:]],
+                                   function_backends=backends)
+    return dataclasses.replace(profile, stages=_fixed_stages(profile.stages))
+
+
+def _fixed_stages(stages: Stages) -> Stages:
+    """Stage timings pinned to values no other figure in this profile can take.
+
+    The tiny capture behind ``_profile`` is real, so its timings change on every run; a
+    timing that happened to render as ``1.5 ms`` equalled the synthetic CTE's thread time
+    below ``## Input sizes`` and failed INV-4's check on the wrong figure.
+    """
+    def ms(value: float) -> Metric:
+        return Metric(value, MEASURED, "fixed by the test", unit="ms")
+    return dataclasses.replace(
+        stages,
+        parse_ms=ms(11.111), prepare_metadata_ms=ms(22.222), generate_sql_ms=ms(33.333),
+        translate_ms=ms(55.555), plan_ms=ms(44.444),
+        execute_ms=dataclasses.replace(
+            stages.execute_ms, samples=[ms(123.456)], median=ms(123.456), min=ms(123.456),
+            max=ms(123.456), first_run_ms=ms(234.567),
+        ),
+        profile_run_ms=ms(345.678), latency_ms=ms(456.789),
+    )
 
 
 def test_the_banner_is_the_first_line_and_names_the_engine() -> None:
