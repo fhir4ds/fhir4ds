@@ -22,7 +22,6 @@ from fhir4ds.dqm.tests.conformance.loader import load_test_suite
 from fhir4ds.dqm.tests.conformance.runner import _translate_measure
 from fhir4ds.profile import backends as backends_module
 from fhir4ds.profile.capture import (
-    PLAN_PREFIX,
     PROFILE_PREFIX,
     RECORDED_SETTINGS,
     CaptureInputError,
@@ -180,14 +179,14 @@ def test_the_statement_is_the_harness_statement_and_runs_unchanged(
     )
     assert profile.sql == harness_sql
     assert sent.count(profile.sql) == 3  # warm-up + two timed executions
-    assert sent.count(PLAN_PREFIX + profile.sql) == 1
+    assert sent.count(profile.identity.run.execution_prefixes["plan"] + profile.sql) == 1
     assert sent.count(PROFILE_PREFIX + profile.sql) == 1
     # No third shape of the statement is ever sent.
-    assert not [s for s in sent if profile.sql in s and s not in (profile.sql, PLAN_PREFIX + profile.sql, PROFILE_PREFIX + profile.sql)]
+    assert not [s for s in sent if profile.sql in s and s not in (profile.sql, profile.identity.run.execution_prefixes["plan"] + profile.sql, PROFILE_PREFIX + profile.sql)]
     # The translator's own statement carries the patient scope in its ``_patients`` CTE and is
     # executed unchanged (INV-2). Every OTHER statement the capture sends (its count queries)
     # binds patient ids as parameters: an id never appears as SQL text outside the statement.
-    statement_forms = (profile.sql, PLAN_PREFIX + profile.sql, PROFILE_PREFIX + profile.sql)
+    statement_forms = (profile.sql, profile.identity.run.execution_prefixes["plan"] + profile.sql, PROFILE_PREFIX + profile.sql)
     assert not [s for s in sent if _inputs("CMS50")["patient_ids"][0] in s and s not in statement_forms]
     assert [s for s in sent if "?" in s and s not in statement_forms], "no parameterised statement was sent"
 

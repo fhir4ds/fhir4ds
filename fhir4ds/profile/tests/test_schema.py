@@ -82,6 +82,8 @@ def _profile_document(version: str = PROFILE_SCHEMA_VERSION, **overrides: _t.Any
                 "populations": {"IP": "IP"},
                 "requested_engine": "as-is",
                 "execution_prefixes": {"plan": "PREPARE _fhir4ds_profile AS ", "profile": "EXPLAIN ANALYZE "},
+                "prepared_statement": "",
+                "prepared_statement_cleanup": "the plan stage did not run: translate-only capture",
             },
         },
         "stages": {

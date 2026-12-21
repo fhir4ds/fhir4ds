@@ -19,7 +19,12 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
 - `fhir4ds/cql`, `fhir4ds/operations`, `fhir4ds/dqm`, `benchmarks/` are read-only
   (INV-1). The capture reads `context.definition_meta` and nothing else.
 - Passive capture (INV-2): the statement is executed as the translator wrote it;
-  only `PREPARE _fhir4ds_profile AS ` and `EXPLAIN ANALYZE ` go in front of it,
+  only `PREPARE <name> AS ` and `EXPLAIN ANALYZE ` go in front of it (PR124-R05: the name
+  is `_fhir4ds_profile` when free, else `_fhir4ds_profile_<n>`, allocated from
+  `duckdb_prepared_statements()` right before PREPARE and quoted with `quote_identifier`;
+  a name the caller holds is never replaced, DEALLOCATE removes only the capture's own
+  statement and a failed cleanup is TEXT in `run.prepared_statement_cleanup`, never raised;
+  tests read the prefix from `run.execution_prefixes["plan"]`, not `PLAN_PREFIX`),
   and only `enable_profiling` and (for an in-memory database) `temp_directory`
   are set, each restored in `finally` TO ITS PRIOR VALUE (an empty prior goes
   back with `SET x = ''`, never `RESET`, which gives the default) and recorded

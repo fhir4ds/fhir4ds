@@ -8,7 +8,7 @@ times each stage around exactly one call, runs the statement unchanged except
 for two prefixes, and returns a :class:`~fhir4ds.profile.schema.Profile`.
 
 The capture is passive (INV-2): the statement is executed as the translator
-wrote it; ``PREPARE _fhir4ds_profile AS `` goes in front of the plan stage and
+wrote it; ``PREPARE <a name the capture allocates> AS `` goes in front of the plan stage and
 ``EXPLAIN ANALYZE `` in front of the profile run. Two settings are changed and
 restored in ``finally`` blocks, and each change is recorded in the artifact:
 ``enable_profiling='json'`` around the ``EXPLAIN ANALYZE``, and
@@ -128,13 +128,19 @@ from fhir4ds.cql import CQLToSQLTranslator, parse_cql  # noqa: E402
 from fhir4ds.dqm.tests.conformance.content_digest import measure_content  # noqa: E402
 
 #: Prefixes of the two prefixed executions (INV-2): the statement itself is sent as the
-#: translator wrote it, behind one of these. The capture's OWN statements are reading settings
+#: translator wrote it, behind one of these. ``PLAN_PREFIX`` is the plan prefix on a connection
+#: where ``PLAN_NAME`` is free; the capture allocates its own name when the caller already has
+#: a statement of that name (``_allocate_plan_name``), and ``RunInfo.execution_prefixes``
+#: records the prefix that actually ran. The capture's OWN statements are reading settings
 #: (``duckdb_settings()``, before and after), the two settings of plan 5.2 step 4, and - after
 #: the timings - the table counts of plan 5.2 step 1 (``_inputs``); none touches the statement.
 PLAN_PREFIX = "PREPARE _fhir4ds_profile AS "
 PROFILE_PREFIX = "EXPLAIN ANALYZE "
 PLAN_NAME = "_fhir4ds_profile"
 EXECUTION_PREFIXES = {"plan": PLAN_PREFIX, "profile": PROFILE_PREFIX}
+#: How many candidate names (``PLAN_NAME``, ``PLAN_NAME_2``, ...) one capture tries before it
+#: refuses to plan rather than touch a statement the caller has.
+PLAN_NAME_ATTEMPTS = 1000
 
 ENGINE_AS_IS = "as-is"
 ENGINE_FALLBACK = "fallback"
@@ -416,6 +422,9 @@ class _Capture:
         self.result_rows: list[tuple] = []
         self.result_records: list[dict[str, object]] = []
         self.doc: dict[str, object] | None = None
+        self.plan_name = ""
+        self.plan_prefix = PLAN_PREFIX
+        self.plan_cleanup = ""
 
     # -- failure bookkeeping -------------------------------------------------
     def fail(self, stage: str, exc: Exception) -> None:
@@ -549,16 +558,55 @@ class _Capture:
 
         self.stage_ms["generate"] = self._timed("generate", generate)
 
+    def _allocate_plan_name(self) -> str:
+        """A name no prepared statement of the connection holds (PR124-R05): ``PLAN_NAME`` when
+        it is free, else ``PLAN_NAME_<n>``. Raises before anything is prepared when every
+        candidate is taken, so a caller's statements are never replaced."""
+        for index in range(PLAN_NAME_ATTEMPTS):
+            name = PLAN_NAME if index == 0 else f"{PLAN_NAME}_{index + 1}"
+            if name not in self._prepared_names():
+                return name
+        raise duckdb.Error(
+            f"every candidate prepared-statement name {PLAN_NAME}[_n] is already in use on this "
+            f"connection ({PLAN_NAME_ATTEMPTS} tried); the capture does not replace a caller's statement"
+        )
+
+    def _prepared_names(self) -> set[str]:
+        return {
+            str(row[0])
+            for row in _execute(self.connection, "SELECT name FROM duckdb_prepared_statements()").fetchall()
+        }
+
+    def _deallocate_plan(self) -> str:
+        """Remove the statement THIS capture prepared, if PREPARE left one; returns the outcome
+        as text (a failing cleanup is recorded in the artifact, never raised or swallowed)."""
+        quoted = quote_identifier(self.plan_name)
+        try:
+            if self.plan_name not in self._prepared_names():
+                return "nothing to deallocate: PREPARE left no statement"
+            _execute(self.connection, f"DEALLOCATE {quoted}")
+        except duckdb.Error as exc:  # noqa: BLE001 - reported in the artifact
+            return f"deallocate failed: {_error_text(exc)}"
+        if self.plan_name in self._prepared_names():
+            return f"deallocate failed: {quoted} is still prepared"
+        return "deallocated"
+
     def _plan(self) -> None:
         if self.failure is not None or not self.plan:
             return
 
         def call() -> None:
-            _execute(self.connection, PLAN_PREFIX + self.sql)
+            # The name is allocated on the connection itself, right before PREPARE: nothing
+            # of the caller's is replaced, and a failure here precedes any mutation.
+            self.plan_name = self._allocate_plan_name()
+            self.plan_prefix = f"PREPARE {quote_identifier(self.plan_name)} AS "
+            _execute(self.connection, self.plan_prefix + self.sql)
 
-        self.stage_ms["plan"] = self._timed("plan", call)
-        if self.stage_ms["plan"] is not None:
-            _execute(self.connection, f"DEALLOCATE {PLAN_NAME}")
+        try:
+            self.stage_ms["plan"] = self._timed("plan", call)
+        finally:
+            if self.plan_name:
+                self.plan_cleanup = self._deallocate_plan()
 
     def _execute_repeats(self) -> None:
         if self.failure is not None:
@@ -894,7 +942,13 @@ class _Capture:
                     parameters=self.parameters,
                     populations=dict(sorted(self.populations.items())),
                     requested_engine=self.engine,
-                    execution_prefixes=dict(EXECUTION_PREFIXES),
+                    execution_prefixes={"plan": self.plan_prefix, "profile": PROFILE_PREFIX},
+                    prepared_statement=self.plan_name,
+                    prepared_statement_cleanup=self.plan_cleanup or (
+                        "the plan stage did not run: translate-only capture"
+                        if not self.plan
+                        else "no statement was prepared"
+                    ),
                 ),
             ),
             stages=stages,

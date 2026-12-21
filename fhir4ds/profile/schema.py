@@ -382,6 +382,10 @@ class RunInfo(_Record):
     populations: dict[str, str]
     requested_engine: str
     execution_prefixes: dict[str, str]
+    #: Name of the prepared statement the plan stage created (empty when it did not
+    #: plan); ``prepared_statement_cleanup`` says it was deallocated, or why not.
+    prepared_statement: str
+    prepared_statement_cleanup: str
 
 
 @dataclass(frozen=True)
