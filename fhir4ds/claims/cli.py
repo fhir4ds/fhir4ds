@@ -439,7 +439,17 @@ def _ensure_active_state(con) -> None:
         "source_system VARCHAR, source_kind VARCHAR, "
         "PRIMARY KEY (mapping_id, source_system, source_kind, claim_id))"
     )
-    _write_active_state(con, recovered)
+    if recovered:
+        columns = list(zip(*(
+            (v.claim_id, v.version, v.status, v.resource_id,
+             v.mapping_id, v.source_system, v.source_kind) for v in recovered
+        )))
+        con.execute(
+            "INSERT INTO claims_active_state SELECT "
+            "unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), "
+            "unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[])",
+            [list(column) for column in columns],
+        )
 
 
 def _recovered_active_state(con) -> list[ClaimVersion]:
