@@ -83,6 +83,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     package_cmd.configure_parser(package_parser)
 
+    from fhir4ds.dbt import cli as dbt_cmd
+
+    dbt_parser = subparsers.add_parser(
+        "dbt",
+        help="Generate a dbt project from a composition manifest (AMUX-313)",
+    )
+    dbt_cmd.configure_parser(dbt_parser)
+
     from fhir4ds.testgen import cli as testgen_cmd
 
     testgen_parser = subparsers.add_parser(
@@ -113,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "claims":
         return claims_cmd.run(args)
+    if args.command == "dbt":
+        return dbt_cmd.run(args)
     if args.command == "workload":
         return workload_cmd.run(args)
 

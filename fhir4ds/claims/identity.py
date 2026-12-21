@@ -36,6 +36,8 @@ def resource_id(
     kind: str,
     business_key: str,
     version_discriminator: str = "",
+    *,
+    namespace: str = "",
 ) -> str:
     """Stable digest identity for one generated resource."""
     normalized_kind = _KIND_ALIASES.get(kind, kind.lower())
@@ -49,6 +51,8 @@ def resource_id(
             str(version_discriminator or ""),
         )
     ).encode("utf-8")
+    if namespace:
+        payload += b"\x1f" + namespace.encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()[:16]
     return f"{prefix}-{digest}"
 
@@ -59,15 +63,18 @@ def identity_tuple(
     kind: str,
     business_key: Any,
     version_discriminator: Any = "",
-) -> tuple[str, str, str, str, str]:
+    *,
+    namespace: str = "",
+) -> tuple[str, ...]:
     """The exact tuple ids are derived from (for provenance and tests)."""
-    return (
+    parts = (
         mapping_id,
         source_system,
         kind,
         str(business_key or ""),
         str(version_discriminator or ""),
     )
+    return parts + ((namespace,) if namespace else ())
 
 
 __all__ = ["identity_tuple", "resource_id"]

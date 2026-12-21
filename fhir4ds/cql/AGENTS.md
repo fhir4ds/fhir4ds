@@ -31,6 +31,7 @@ Working rules for anyone editing the CQL engine under `fhir4ds/cql`. Full map wi
 - Keep the WP-59 bare-CTE passthrough and CR-013 alias passthrough in `fhir4ds/cql/translator/include_handler.py:103-151`.
 - The include-translation cache key must cover every translation-influencing knob (parameters, model config, UDF flag, audit mode, comparison-precision directive, CQL 2.0 bindings, alias) (`fhir4ds/cql/translator/include_handler.py:286-318`).
 - `type_map.py`'s builder is read-only: SQL must be byte-identical with or without it (`fhir4ds/cql/translator/type_map.py:10-13`).
+- `translate_library_to_population_sql` prepares definition metadata itself when the library's definitions have none; a caller never needs `prepare_population_metadata` first (`fhir4ds/cql/translator/translator.py`; test `test_amux322_population_sql_without_prepared_metadata.py`).
 - Facade errors intentionally carry status 200 (typed result inside a 200 envelope) (`fhir4ds/cql/fhir_server/expression_service.py:32`).
 - `AutoCoder.augment_resource` never raises (INV-9) and `NotesPipeline.extract_resources` never raises (INV-3); medterm4ds is imported lazily only (`fhir4ds/cql/loader/auto_coder.py:430`, `fhir4ds/cql/loader/notes_pipeline.py`).
 - Artifact tarballs must stay byte-deterministic (zeroed uid/gid/mtime, sorted members) (`fhir4ds/cql/artifacts/publisher.py:250-263`); offline mode must raise before any transport call (`fhir4ds/cql/artifacts/registry.py:180-184`).

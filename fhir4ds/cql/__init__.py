@@ -365,7 +365,7 @@ def evaluate_measure(
 
     This is the main entry point for population-first measure evaluation.
     It generates a single SQL query that returns one row per patient with
-    the specified output columns.
+    the specified output columns. No preparation step is needed before the call.
 
     Args:
         library_path: Path to the CQL library file (.cql).

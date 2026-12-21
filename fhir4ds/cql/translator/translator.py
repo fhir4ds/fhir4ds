@@ -381,6 +381,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # diamond dependencies (e.g. FHIRHelpers included by many libraries)
         # are translated only once instead of once per include path.
         self._library_cache: dict = _library_cache if _library_cache is not None else {}
+        # The library `prepare_population_metadata` last prepared (None = none).
+        self._prepared_library: Library | None = None
         self._library_ast_cache: dict = _library_ast_cache if _library_ast_cache is not None else {}
         self._resolving_stack: Set[tuple] = _resolving_stack if _resolving_stack is not None else set()
         self._included_definitions: Dict[str, SQLExpression] = {}
@@ -603,11 +605,18 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 self._context.expression_definitions[stmt.name] = getattr(stmt, 'expression', stmt)
 
     def prepare_population_metadata(self, library: Library) -> None:
-        """Populate definition metadata without optimizing disposable SQL."""
+        """Populate definition metadata without optimizing disposable SQL.
+
+        Optional before ``translate_library_to_population_sql``: that method calls
+        this itself for a library the translator has not prepared, so every caller
+        gets the same SQL. Call it yourself only to read definition metadata
+        (``context.definition_meta``) before translating.
+        """
         self._prepare_library_translation(library)
         run_optimization_phases(library, self._context, self, metadata_only=True)
         from .type_map import TypeMapBuilder
         TypeMapBuilder(self._context).attach()
+        self._prepared_library = library
 
     def translate_library(self, library: Library) -> Dict[str, SQLExpression]:
         """
@@ -617,6 +626,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         1. Translate definitions with retrieve placeholders
         2. Build retrieve CTEs with precomputed columns
         3. Resolve placeholders in definition ASTs
+
+        A reference to a definition that is defined later in the library is
+        classified from definition metadata; call ``prepare_population_metadata``
+        first to have it for every definition, as ``translate_library_to_population_sql``
+        does for itself.
 
         Args:
             library: The parsed CQL library AST.
@@ -954,6 +968,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         - Phase 2: Build retrieve CTEs with precomputed columns
         - Phase 3: Resolve placeholders
 
+        The method is self-sufficient: when the library's definitions have no
+        metadata yet it runs ``prepare_population_metadata`` first, so the SQL does
+        not depend on a preparation step by the caller.
+
         Args:
             library: The parsed CQL library AST.
             output_columns: Mapping of output column name to CQL definition name.
@@ -985,6 +1003,16 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 "patient_ids must be supplied at execution time when "
                 "patient_scope='target_table'"
             )
+
+        # AMUX-322: the population SQL classifies references to definitions from
+        # their metadata (row shape, value column), and the lowering below goes in
+        # library order. A forward reference therefore needs the metadata of EVERY
+        # definition before this method lowers anything; without it
+        # `_classify_definition_ref` falls back to a default shape. The method
+        # prepares the metadata itself for a library it has not prepared, so no
+        # caller depends on `prepare_population_metadata`.
+        if self._prepared_library is not library:
+            self.prepare_population_metadata(library)
 
         # Reset and initialize context from library declarations
         self._context.clear()

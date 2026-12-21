@@ -13,6 +13,7 @@ on a conflicting existing attachment (design A-004).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -25,6 +26,10 @@ VALID_PROVIDER_TYPES = ("csv", "parquet", "duckdb", "postgres")
 
 class ProviderError(ValueError):
     """Typed error for a misconfigured or conflicting input provider."""
+
+
+class PreflightError(ProviderError):
+    """A mapped table or required source column is unavailable."""
 
 
 class TableProvider(Protocol):
@@ -75,8 +80,11 @@ class FileProvider:
             path = self.table_map[table]
         except KeyError:
             raise ProviderError(f"this provider does not supply table {table!r}") from None
-        fn = "read_csv_auto" if self.kind == "csv" else "read_parquet"
-        return f"{fn}({quote_sql_literal(path)})"
+        if self.kind == "csv":
+            # The contract applies the intended types. CSV inference can
+            # reinterpret raw identifiers and code strings, losing their spelling.
+            return f"read_csv_auto({quote_sql_literal(path)}, all_varchar=true, header=true)"
+        return f"read_parquet({quote_sql_literal(path)})"
 
 
 class DuckDBProvider:
@@ -118,7 +126,7 @@ class PostgresProvider:
         if not self.schema.isidentifier():
             raise ProviderError(f"invalid Postgres schema name {self.schema!r}")
         self.table_map = _check_table_map(table_map)
-        self._attached = False
+        self._attached_connection = None
 
     def tables(self) -> tuple[str, ...]:
         return tuple(sorted(self.table_map))
@@ -130,8 +138,10 @@ class PostgresProvider:
         under the name (``ATTACH IF NOT EXISTS`` would silently keep the
         first database — the trap documented for ``fhir4ds_pg``).
         """
-        if self._attached:
+        if self._attached_connection is con:
             return
+        if self._attached_connection is not None:
+            raise ProviderError("Postgres provider is attached to another connection; detach it first")
         existing = con.execute(
             "SELECT database_name FROM duckdb_databases() WHERE database_name = ?",
             [POSTGRES_ATTACHMENT],
@@ -141,15 +151,22 @@ class PostgresProvider:
                 f"attachment {POSTGRES_ATTACHMENT!r} already exists; DETACH it "
                 "before running claims ingestion against another Postgres database"
             )
-        con.execute(
-            f"ATTACH {quote_sql_literal(self.connection_string)} AS "
-            f"{quote_identifier(POSTGRES_ATTACHMENT)} (TYPE postgres)"
-        )
-        self._attached = True
+        try:
+            con.execute(
+                f"ATTACH {quote_sql_literal(self.connection_string)} AS "
+                f"{quote_identifier(POSTGRES_ATTACHMENT)} (TYPE postgres, READ_ONLY)"
+            )
+        except Exception:
+            # The injected database driver may include the entire DSN in its
+            # exception. Keep credentials out of public diagnostics.
+            raise ProviderError("unable to attach Postgres claims source") from None
+        self._attached_connection = con
 
     def detach(self, con: Any) -> None:
+        if self._attached_connection is not con:
+            raise ProviderError("Postgres provider does not own an attachment on this connection")
         con.execute(f"DETACH {quote_identifier(POSTGRES_ATTACHMENT)}")
-        self._attached = False
+        self._attached_connection = None
 
     def relation_sql(self, table: str) -> str:
         try:
@@ -189,6 +206,19 @@ def provider_from_spec(spec: dict[str, Any]) -> TableProvider:
     )
 
 
+def _source_rows(cursor: Any, columns: list[str], table: str) -> Iterator[dict[str, Any]]:
+    """Iterate the injected query cursor without retaining raw row copies."""
+    while True:
+        try:
+            batch = cursor.fetchmany(8192)
+        except Exception:
+            raise PreflightError(f"unable to read source for mapped table {table!r}") from None
+        if not batch:
+            return
+        for row in batch:
+            yield dict(zip(columns, row, strict=True))
+
+
 def fetch_tables(
     con: Any,
     provider: TableProvider,
@@ -199,17 +229,32 @@ def fetch_tables(
     Returns contract-shaped rows (bindings applied). This is the only place
     claims ingestion reads source data.
     """
+    from .contract import CONTRACT_VERSION
     from .mapping import normalize_rows
 
+    if mapping.contract_version != CONTRACT_VERSION:
+        raise PreflightError(f"unsupported claims contract version {mapping.contract_version!r}")
     if isinstance(provider, PostgresProvider):
         provider.attach(con)
     rows_by_table: dict[str, list[dict[str, Any]]] = {}
-    for table in sorted(provider.tables()):
+    missing_tables = set(mapping.tables) - set(provider.tables())
+    if missing_tables:
+        raise PreflightError(f"provider does not supply mapped tables {sorted(missing_tables)}")
+    for table in sorted(mapping.tables):
         relation = provider.relation_sql(table)
-        cursor = con.execute(f"SELECT * FROM {relation}")
+        try:
+            cursor = con.execute(f"SELECT * FROM {relation}")
+        except Exception:
+            # Translate errors from the injected connection at the boundary.
+            raise PreflightError(f"unable to read source for mapped table {table!r}") from None
         columns = [d[0] for d in cursor.description]
-        raw = [dict(zip(columns, row)) for row in cursor.fetchall()]
-        rows_by_table[table] = normalize_rows(table, raw, mapping)
+        for fname, binding in mapping.tables[table].items():
+            if binding.column is not None and binding.column not in columns:
+                raise PreflightError(
+                    f"table {table!r}: bound column {binding.column!r} "
+                    f"(field {fname!r}) does not exist; available: {sorted(columns)}"
+                )
+        rows_by_table[table] = normalize_rows(table, _source_rows(cursor, columns, table), mapping)
     return rows_by_table
 
 
@@ -218,6 +263,7 @@ __all__ = [
     "FileProvider",
     "POSTGRES_ATTACHMENT",
     "PostgresProvider",
+    "PreflightError",
     "ProviderError",
     "TableProvider",
     "VALID_PROVIDER_TYPES",

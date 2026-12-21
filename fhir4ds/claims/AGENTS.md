@@ -1,19 +1,24 @@
 # fhir4ds.claims — working notes
 
 Working rules for editing the `fhir4ds/claims` package. Overview:
-[README.md](README.md). Design:
+[README.md](README.md), [architecture](../../docs/architecture/fhir4ds__claims.md). Design:
 `fhir4ds-private/docs/architecture/plans/FEATURE_CLAIMS_TO_FHIR_INGESTION.md` (AMUX-314).
 
 ## Rules to keep
 
 - `contract.py`, `mapping.py`, `identity.py`, `lifecycle.py`, `convert.py`,
-  `report.py` are pure: no duckdb, no I/O, no network — pinned by
+  `report.py` are pure except for `mapping.load_mapping_file`: no DuckDB or
+  network — pinned by
   `tests/test_import_isolation.py`. `sources.py`/`preflight.py` receive a
   connection; only `cli.py` constructs one (lazily inside `run()`).
 - Resource ids come from the identity tuple only (mapping, source system, kind,
-  business key, version discriminator). Content changes under the same tuple
-  update in place via the loader's delete-before-insert; provenance records
-  every contributing delivery.
+  business key, version discriminator). Separate medical and pharmacy claim
+  identities. Content changes under the same tuple update in place via the
+  loader's delete-before-insert; preserve contributing delivery provenance.
+- Associate medical children by effective claim version. An unversioned child
+  must have an unambiguous parent; do not send the same evidence to every version.
+- Coverage identity includes the eligibility plan and period grain. Select a
+  coverage only when supported by the claim and eligibility evidence.
 - Conversion invents nothing: values are copied, translated via explicit config
   tables, or reported as `dataAbsentReason`/findings. Cancelled EOBs deviate
   from the CARIN `status` constraint on purpose and are flagged in the coverage
@@ -21,7 +26,20 @@ Working rules for editing the `fhir4ds/claims` package. Overview:
 - NDJSON output is deterministic: fixed type order (Patient, Coverage,
   Organization, Practitioner, ExplanationOfBenefit), ids sorted within type, no
   run timestamps in resources. Two runs must be byte-identical.
-- `convert` materializes NDJSON before loading; output perms 0600/0700.
+- `convert` materializes NDJSON before loading; output perms 0600/0700. Load
+  the current output manifest only. Persist resources, accumulated provenance
+  and namespaced latest-claim state together in one database transaction.
+- Complete replacement of an existing claim version must not silently discard
+  previously supplied evidence due to omitted child/eligibility/provider tables.
+  Reject incomplete overlapping deliveries; mapped empty child tables remain
+  authoritative. Independent eligibility deliveries are valid.
+- Reconcile materialized claim state against generated EOBs at each load, and
+  refuse stale state in `status`. Publication backups protect old output on
+  recoverable failures; a retained publication lock requires recovery inspection.
+- HCPCS Level II uses the CMS release code set URI. Explicit institutional setting
+  bindings are supported. Eligibility-derived conflicting payer names produce a
+  finding; payer master takes precedence. A Postgres provider owns one connection
+  until detached.
 - SQL safety: identifiers via `quote_identifier`, paths/connection strings via
   `quote_sql_literal`; mapping configs carry no raw SQL. The Postgres provider
   attaches as `fhir4ds_claims_pg` and raises on a conflicting existing
@@ -29,19 +47,24 @@ Working rules for editing the `fhir4ds/claims` package. Overview:
 - Contract changes within a version are additive only; breaking changes bump
   `CONTRACT_VERSION` and mappings must declare it (preflight enforces).
 - `normalize_rows` canonicalizes types per contract field type — CSV/Parquet/
-  DuckDB/Postgres must yield identical rows (test pins this).
+  DuckDB/Postgres must yield equivalent rows. Preflight checks the same normalized
+  rows that conversion consumes; fail on missing mappings and malformed values.
 
 ## Traps
 
-- `read_csv_auto` types columns (ints, floats, NULLs); never compare raw fetch
-  results across source kinds — normalize first.
-- Amounts are canonicalized via `Decimal.normalize()` ("250.00" → "2.5E+2" is
-  the Decimal string form; the converter parses to float for FHIR Money).
+- Read CSV columns as strings, preserving identifier and code spelling before
+  contract normalization. A database column already stored as numeric has lost
+  its original code spelling.
+- The operations `validate_resource` verdict distinguishes envelope success
+  (`ok`) from resource validity (`valid`). Check both and serialize with strict
+  JSON numeric handling. Loader validation covers resource identity and JSON
+  serialization. CARIN profile coverage is mapping metadata and requires
+  separate IG validation for a conformance assertion.
 - `claim_type` values must have both a coding and a profile binding
   (professional/institutional/pharmacy) or preflight/conversion flags them;
   pharmacy claims imply the pharmacy profile when unbound.
-- The loader's `patient_ref` comes from EOB `subject`; claims EOBs reference
-  patients via `patient` — verified handled by the loader's candidate order.
+- EOB patients are referenced through `patient`. Keep the loader's
+  `patient_ref` extraction integration tests green.
 
 ## Tests
 

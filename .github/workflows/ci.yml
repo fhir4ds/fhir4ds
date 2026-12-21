@@ -141,6 +141,54 @@ jobs:
           fhir4ds/cql/tests/unit
           fhir4ds/viewdef
 
+  # AMUX-313 (PR121-R07): the generated dbt project is only exercised where dbt-duckdb
+  # is installed. The other jobs never install the opt-in `dbt` extra, so the dbt-run
+  # and plugin tests skip there; this focused job installs it on the measured slot
+  # (Python 3.10 / DuckDB 1.5.6) and fails on any skip. The Python 3.11 / DuckDB 2.0.1
+  # slot is not covered yet.
+  dbt-pilot:
+    name: dbt pilot (generator, plugin and a real dbt run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install package and the dbt extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "duckdb==1.5.6"
+          python -m pip install -e ".[dbt]" pytest
+
+      - name: Report the engine and dbt versions
+        run: |
+          python -c "import duckdb, dbt.version; from dbt.adapters.duckdb.__version__ import version; print('duckdb', duckdb.__version__); print('dbt-core', dbt.version.__version__); print('dbt-duckdb', version)"
+
+      - name: "Pytest: the dbt suite must run in full (any skip fails this job)"
+        env:
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "0"
+        run: |
+          python -m pytest fhir4ds/dbt/tests fhir4ds/viewdef/tests/runner -q -rs 2>&1 | tee dbt-pilot-tests.log
+          ! grep -q "^SKIPPED" dbt-pilot-tests.log
+
+      - name: Installed CLI smoke test (init, then a real dbt run)
+        env:
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "0"
+        run: |
+          fhir4ds dbt init --manifest fhir4ds/viewdef/resources/omop/manifest.json --out /tmp/dbt-smoke
+          cd /tmp/dbt-smoke
+          mkdir data
+          cp "$GITHUB_WORKSPACE/fhir4ds/viewdef/resources/omop/demo/resources.ndjson" data/
+          dbt run --profiles-dir . | tee dbt-run.log
+          grep -q "PASS=24" dbt-run.log
+
   cleanroom:
     name: CQL Cleanroom (cell parity + units + WASM parity Tier B + C)
     runs-on: ubuntu-latest
