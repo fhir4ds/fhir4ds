@@ -74,3 +74,11 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   inside a string literal is not a read (`cte_entries`, `consumers_of`).
 - The profile suite loads the fixture database once per module; run it capped
   (`scripts/capped.sh 10`) and keep `TZ=UTC`.
+- Analysis cost on a large statement: every `tokenize` / `mask_literals` of the
+  2 MB CMS0334 "before" SQL costs 0.2 to 0.7 s, and the capture tokenizes it
+  several times (`base_tables`, `cte_names`, `split_ctes`, `consumers_of`,
+  backends). Never scan it once PER function or per CTE: `backends.classify`
+  did (9.3 s for 25 names) and now counts every name in one pass.
+- A capture's wall time is more than its stages: `fhir4ds.register` (about 3 s
+  on the harness connection, 231 `duckdb_functions()` lookups) is not a stage.
+
