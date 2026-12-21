@@ -15,7 +15,9 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 - `apply.py` — `apply_enrichment` / `enrich_resources`: the safety-critical part.
 - `normalize.py` — `lookup_code` (the ICD-10-CM decimal), the `NORMALIZERS` registry and
   `policy_from_dict`.
-- `records.py`, `findings.py`, `concept_map.py`, `compare.py`, `measure.py`, `cli.py`.
+- `records.py`, `findings.py`, `concept_map.py`, `compare.py`, `measure.py`.
+- `publish.py` — the private, coherent publication of the `enrich run` artifacts.
+- `cli.py` — `run` / `compare` / `measure` and the Bundle-or-NDJSON input reader.
 
 ## Rules to keep
 
@@ -29,8 +31,14 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
   coding; a target equal to its source or without a `system_uri` is never appended.
 - Idempotency key of an appended coding: `(system, code, terminology release, policy digest)`.
   Codings that carry the enrichment extension are never re-submitted as source.
-- Every answer is validated before anything is written; a missing or duplicated answer for a
-  collected coding is `EnrichmentContractError` and applies nothing.
+- Every answer is validated before anything is written (`apply._plan` builds every coding to
+  add first): a missing, duplicated or unrequested answer, two releases or two policy digests
+  in one batch, or an automatic target outside the automatic relationship set (default
+  `{"equivalent"}`, a parameter) is `EnrichmentContractError` and applies nothing. A target
+  without `system_uri` is recorded, never a coding, and is not an error.
+- Request identity is the normalised lookup key: `enrich_tuples` normalises, then
+  deduplicates; keys with a `None` version sort through `normalize.nullable_sort_key`, never
+  as raw tuples.
 - An appended coding must satisfy `is_autocoded` (existing consumers key on it).
 - `import fhir4ds` imports neither medterm4ds nor this package's modules (`__init__` is lazy).
 - Findings are MEDIUM/LOW in the claims report (HIGH aborts the claims CLI).
@@ -53,14 +61,18 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
   upstream and the whole file changes.
 - `inactive` comes from a suppressed atom or a replaced code; an ambiguous NDC needs two
   different RxNorm codes carrying the same NDC attribute.
-- The claims CLI runs under `umask 077` and its output directory does not exist until
-  materialisation: create it before writing the enrichment artifacts.
+- Policy parsing is strict (`normalize.validate_policy`): an unknown key is a misspelled
+  safety knob and must fail naming the field, never fall back to defaults.
+- `enrich run` publishes through `publish.publish_files` (stage, swap, restore on failure)
+  under `umask 077`; `claims convert` stages `enrichment_run.json` and `conceptmap.json`
+  through `_materialize_and_load(extra=...)`. Never write a managed artifact any other way.
+- `claims convert --enrich-policy` without `--enrich` is refused, not ignored.
 - ConceptMap groups need the source named by its vocabulary: map the FHIR URI with
   `fhir_uri_to_system` first, otherwise the exporter prints `urn:medterm4ds:CodeSystem:…`.
 
 ## Tests
 
 ```
-python3 -m pytest fhir4ds/enrichment/tests -q   # 53 run without medterm4ds; the engine and
+python3 -m pytest fhir4ds/enrichment/tests -q   # 125 run without medterm4ds; the engine and
                                                 # CLI end-to-end tests skip until it is installed
 ```

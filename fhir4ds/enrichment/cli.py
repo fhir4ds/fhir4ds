@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,8 +24,8 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     run.add_argument("--paths", help="JSON object: resource type -> [coding locations]")
     run.add_argument(
         "--policy",
-        help="JSON file with the enrichment policy (catalogue, automatic_max_targets, "
-        "resolve_mode); omitted keys take medterm4ds's defaults",
+        help="JSON object with the enrichment policy (catalogue, automatic_max_targets, "
+        "resolve_mode); omitted keys take medterm4ds's defaults, unknown keys are refused",
     )
     run.add_argument(
         "--no-normalize-formats",
@@ -45,6 +46,16 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    # Every artifact of this command can carry patient-linked clinical evidence: create
+    # it privately whatever the caller's umask, restored on every exit path.
+    previous_umask = os.umask(0o077)
+    try:
+        return _dispatch(args)
+    finally:
+        os.umask(previous_umask)
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     try:
         if args.enrich_command == "run":
             return _run(args)
@@ -70,18 +81,33 @@ def _exit_code(exc: Exception) -> int:
 
 
 def _read_resources(path: str) -> list[dict[str, Any]]:
-    lines = [line for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
-    first = json.loads(lines[0]) if lines else None
-    documents: list[Any]
-    if isinstance(first, dict) and first.get("resourceType") == "Bundle":
-        documents = first.get("entry")  # a Bundle is one JSON document per file
-        if not isinstance(documents, list):
-            raise ValueError(f"{path}: the Bundle has no entry list")
-        documents = [
-            entry.get("resource") if isinstance(entry, dict) else entry for entry in documents
-        ]
+    """The FHIR resources of ``path``: one JSON document (a Bundle or a resource) or NDJSON.
+
+    A Bundle contributes ``entry[].resource``: an empty Bundle has no resources, an entry
+    without a ``resource`` contributes nothing, any other entry is an error. NDJSON is one
+    resource per non-blank line. The whole file is parsed before anything is returned, so
+    a malformed line late in the file publishes nothing.
+    """
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError:
+        document = None
+        if _starts_a_pretty_document(text):
+            raise _unreadable(path, text) from None
+    if isinstance(document, dict) and document.get("resourceType") == "Bundle":
+        documents = _bundle_resources(path, document)
+    elif document is not None:
+        documents = [document]
     else:
-        documents = [json.loads(line) for line in lines]
+        documents = []
+        for number, line in enumerate(text.splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                documents.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path}: line {number} is not JSON: {exc.msg}") from exc
     resources: list[dict[str, Any]] = []
     for document in documents:
         if not isinstance(document, dict) or not isinstance(document.get("resourceType"), str):
@@ -92,12 +118,42 @@ def _read_resources(path: str) -> list[dict[str, Any]]:
     return resources
 
 
+def _starts_a_pretty_document(text: str) -> bool:
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return first in ("{", "[")
+
+
+def _unreadable(path: str, text: str) -> ValueError:
+    try:
+        json.loads(text)
+    except json.JSONDecodeError as exc:
+        return ValueError(
+            f"{path}: not one JSON document ({exc.msg} at line {exc.lineno} column "
+            f"{exc.colno}) and not NDJSON: a multi-line document must be complete, with "
+            "nothing after it"
+        )
+    raise AssertionError("unreachable: the document failed to parse a moment ago")
+
+
+def _bundle_resources(path: str, bundle: dict[str, Any]) -> list[Any]:
+    if "entry" in bundle and not isinstance(bundle["entry"], list):
+        raise ValueError(f"{path}: Bundle.entry must be a list")
+    documents = []
+    for index, entry in enumerate(bundle.get("entry", [])):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path}: Bundle.entry[{index}] must be an object")
+        if entry.get("resource") is not None:
+            documents.append(entry["resource"])
+    return documents
+
+
 def _run(args: argparse.Namespace) -> int:
     from .apply import enrich_resources
     from .collect import CODING_PATHS
     from .concept_map import build_concept_map
     from .findings import neutral_findings
     from .normalize import policy_from_dict
+    from .publish import publish_files, refuse_aliases
     from .service import MedtermEnricher, open_terminology_engine
 
     paths = CODING_PATHS
@@ -109,21 +165,27 @@ def _run(args: argparse.Namespace) -> int:
         ):
             raise ValueError("--paths must map a resource type to a list of coding locations")
         paths = {k: tuple(v) for k, v in raw.items()}
-    resources = _read_resources(args.input)
+    # Everything that can be refused is refused before the output directory is touched.
     policy = policy_from_dict(_read_json(args.policy)) if args.policy else None
+    resources = _read_resources(args.input)
+    out = Path(args.out)
+    refuse_aliases(out, list(_inputs(args.input, args.policy, args.terminology_db, args.paths)))
     enricher = MedtermEnricher(open_terminology_engine(args.terminology_db), policy=policy)
     result = enrich_resources(
         resources, enricher, paths=paths, normalize_formats=not args.no_normalize_formats
     )
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "enriched.ndjson").write_text(
-        "".join(json.dumps(r, sort_keys=True) + "\n" for r in resources), encoding="utf-8"
+    publish_files(
+        Path(args.out),
+        {
+            "enriched.ndjson": "".join(json.dumps(r, sort_keys=True) + "\n" for r in resources),
+            "enrichment_run.json": _json(result.to_dict()),
+            "conceptmap.json": _json(build_concept_map(result)),
+            "findings.json": _json({"schema_version": 1, "findings": neutral_findings(result)}),
+        },
     )
-    _write_json(out / "enrichment_run.json", result.to_dict())
-    _write_json(out / "conceptmap.json", build_concept_map(result))
-    _write_json(out / "findings.json", {"schema_version": 1, "findings": neutral_findings(result)})
-    print(json.dumps({"out": str(out), "files": list(_RUN_FILES), **result.counters()}, indent=2))
+    print(
+        json.dumps({"out": str(args.out), "files": list(_RUN_FILES), **result.counters()}, indent=2)
+    )
     return 0
 
 
@@ -135,7 +197,7 @@ def _compare(args: argparse.Namespace) -> int:
         EnrichmentRun.from_dict(_read_json(args.before)),
         EnrichmentRun.from_dict(_read_json(args.after)),
     )
-    return _emit(report, args.out)
+    return _emit(report, args.out, _inputs(args.before, args.after))
 
 
 def _measure(args: argparse.Namespace) -> int:
@@ -145,20 +207,30 @@ def _measure(args: argparse.Namespace) -> int:
     expectations = _read_json(args.expectations)
     if not isinstance(expectations, dict):
         raise ValueError("expectations must be a JSON object")
-    return _emit(measure(EnrichmentRun.from_dict(_read_json(args.run)), expectations), args.out)
+    return _emit(
+        measure(EnrichmentRun.from_dict(_read_json(args.run)), expectations),
+        args.out,
+        _inputs(args.run, args.expectations),
+    )
+
+
+def _inputs(*paths: str | None) -> tuple[Path, ...]:
+    return tuple(Path(path) for path in paths if path)
 
 
 def _read_json(path: str) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def _write_json(path: Path, payload: Any) -> None:
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+def _json(payload: Any) -> str:
+    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
-def _emit(report: dict[str, Any], out: str | None) -> int:
+def _emit(report: dict[str, Any], out: str | None, protected: tuple[Path, ...]) -> int:
     if out:
-        _write_json(Path(out), report)
+        from .publish import write_private_file
+
+        write_private_file(Path(out), _json(report), protected=protected)
         print(out)
     else:
         print(json.dumps(report, indent=2, sort_keys=True))

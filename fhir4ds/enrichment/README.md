@@ -24,7 +24,9 @@ fhir4ds enrich measure run/enrichment_run.json expectations.json
 1. Collects the source codings under a bounded catalogue of locations (claims
    `ExplanationOfBenefit` items, diagnoses and procedures; `Condition.code`,
    `MedicationRequest.medicationCodeableConcept`, `Observation.code`, …).
-2. Asks medterm4ds once per distinct `(system, code, declared version)`.
+2. Normalises the lookup spelling, then asks medterm4ds once per distinct
+   `(system, lookup code, declared version)`: `E119` and `E11.9` are one question, and each
+   entry keeps the code as its source wrote it.
 3. Per answer:
 
 | Outcome | Resource | Record |
@@ -39,6 +41,13 @@ consumers treat it as derived) and carries a second extension,
 `https://fhir4ds.com/fhir/StructureDefinition/terminology-enrichment`, with the outcome,
 the contract version, the terminology release, the policy digest, the relationship, the
 source coding and the engine's provenance steps.
+
+Every answer is validated before anything is written: the batch must answer each collected
+coding exactly once and nothing else, carry one terminology release and one policy digest,
+name a known relationship and a FHIR equivalence that means the same thing, and an
+automatic answer must relate to each target as `equivalent` (the v0 policy; the set is a
+parameter of `apply_enrichment`) with provenance and an absolute `system_uri`. A malformed
+answer anywhere leaves every resource byte-identical.
 
 Running the same enrichment twice adds nothing. A different terminology release or policy
 adds a second, distinguishable coding — that is how a terminology change becomes visible.
@@ -65,6 +74,45 @@ the normalised spelling is recorded as `lookup-code` in the provenance of anythi
 ```
 
 The policy's digest is stamped on every result, so two runs can be compared by policy.
+
+The parser is strict: an unknown key (a misspelled `automatic_max_target` included), an
+unknown catalogue row key, an invalid cap, an unsupported mode or resolve mode, an unknown
+relationship, or two rows for one `(source, target)` pair is an error naming the field,
+raised before the terminology database is opened, so no output is produced.
+
+## Publication and privacy
+
+`enrich run` writes its four files as one set: staged in the output directory, then swapped
+in together, with the previous set restored if any step fails. Only the managed names are
+replaced; the output directory may not be an input or hold one under a managed name. Every
+output is private whatever the caller's umask — directory `0700`, files `0600`, including
+`compare --out` and `measure --out` — because the artifacts carry patient-linked evidence.
+The input is one JSON document (a Bundle, or a single resource; pretty-printed or minified)
+or NDJSON, one resource per non-blank line; the whole file is parsed before anything is
+written, so a malformed line late in the file publishes nothing.
+
+The claims conversion publishes `enrichment_run.json` and `conceptmap.json` with its
+resources and report: staged, backed up, committed and rolled back together, and removed
+by a later plain conversion. `--terminology-db` and `--enrich-policy` may not be an output
+destination.
+
+## Precision and coverage
+
+`enrich measure` scores a run against `{"<system>|<code>": {"outcome": ..., "version": ...,
+"targets": [["source", "code"], ...]}}` (a single expected target may be given as
+`"target": ["source", "code"]`). Per vocabulary pair and at two granularities — `unique`
+(one unit per `(system, code, version)`) and `occurrences` (one per collected coding):
+
+- `tp`: automatic, expected automatic, target **set** equal to the expected set;
+- `fp`: automatic for a gold code but not a `tp` (not expected automatic, wrong target,
+  extra unsupported targets);
+- `fn`: expected automatic, anything else delivered, including nothing;
+- `unreviewed`: automatic for a code absent from the gold set — reported, never correct;
+- `precision` = `tp / (tp + fp)`, `coverage` = `tp / (tp + fn)`, `null` on a zero
+  denominator; `outcome_agreement` = the share of expectations whose outcome was returned.
+
+`enrich compare` classifies every occurrence; a coding whose occurrences disagree within
+one run is counted under `conflicting`, never silently collapsed.
 
 ## Known limits (v0)
 

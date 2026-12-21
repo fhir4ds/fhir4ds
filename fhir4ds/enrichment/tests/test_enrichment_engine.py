@@ -522,3 +522,253 @@ def test_the_claims_stage_honours_the_normalisation_switch(tmp_path, terminology
     run = EnrichmentRun.from_dict(json.loads((out / "enrichment_run.json").read_text()))
     # without normalisation only the NDC resolves (the engine normalises NDCs itself)
     assert run.applied == 1 and all(e.lookup_code is None for e in run.entries)
+
+
+# -- review pr123-pr35: F123-R01/R03/R04/R06/R07 through the real engine and CLIs --------
+
+
+def test_dotted_and_undotted_spellings_and_a_declared_version_in_one_batch(terminology_db):
+    """The review's cases: one lookup key per normalised code, versions ordered without a TypeError."""
+    resources = [
+        {
+            "resourceType": "Condition",
+            "id": "a",
+            "code": {"coding": [{"system": ICD, "code": "E119"}]},
+        },
+        {
+            "resourceType": "Condition",
+            "id": "b",
+            "code": {"coding": [{"system": ICD, "code": tf.ICD_AUTO}]},
+        },
+        {
+            "resourceType": "Condition",
+            "id": "c",
+            "code": {"coding": [{"system": ICD, "code": tf.ICD_AUTO, "version": "2024"}]},
+        },
+    ]
+    run = enrich_resources(resources, MedtermEnricher(open_terminology_engine(str(terminology_db))))
+    assert [(e.code, e.version, e.outcome) for e in run.entries] == [
+        ("E119", None, "auto_enriched"),
+        (tf.ICD_AUTO, None, "auto_enriched"),
+        (tf.ICD_AUTO, "2024", "auto_enriched"),
+    ]
+    assert run.applied == 3
+    assert resources[0]["code"]["coding"][0]["code"] == "E119"
+
+
+def _run_input(tmp_path, resources, out, terminology_db, *extra):
+    source = tmp_path / "in.ndjson"
+    source.write_text("".join(json.dumps(r) + "\n" for r in resources), encoding="utf-8")
+    return main(
+        [
+            "enrich",
+            "run",
+            "--input",
+            str(source),
+            "--terminology-db",
+            str(terminology_db),
+            "--out",
+            str(out),
+            *extra,
+        ]
+    )
+
+
+def test_enrich_run_writes_private_artifacts_under_a_permissive_umask(tmp_path, terminology_db):
+    import os
+    import stat
+
+    out = tmp_path / "out"
+    out.mkdir()
+    os.chmod(out, 0o755)
+    (out / "enriched.ndjson").write_text("stale", encoding="utf-8")
+    os.chmod(out / "enriched.ndjson", 0o644)
+    previous = os.umask(0o022)
+    try:
+        assert _run_input(tmp_path, _resources()[:1], out, terminology_db) == 0
+        assert os.umask(0o022) == 0o022, "the caller's umask is restored"
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(out.stat().st_mode) == 0o700
+    for name in ("enriched.ndjson", "enrichment_run.json", "conceptmap.json", "findings.json"):
+        assert stat.S_IMODE((out / name).stat().st_mode) == 0o600, name
+    assert json.loads((out / "enriched.ndjson").read_text())["id"] == "c1"
+
+
+def test_enrich_run_reads_a_pretty_printed_bundle(tmp_path, terminology_db):
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text(
+        json.dumps(
+            {
+                "resourceType": "Bundle",
+                "type": "collection",
+                "entry": [{"resource": _resources()[0]}],
+            },
+            indent=4,
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        main(
+            [
+                "enrich",
+                "run",
+                "--input",
+                str(bundle),
+                "--terminology-db",
+                str(terminology_db),
+                "--out",
+                str(tmp_path / "o"),
+            ]
+        )
+        == 0
+    )
+    assert (tmp_path / "o" / "enriched.ndjson").is_file()
+
+
+def test_a_malformed_line_late_in_the_input_publishes_nothing(tmp_path, terminology_db, capsys):
+    source = tmp_path / "in.ndjson"
+    source.write_text(
+        "".join(json.dumps(_resources()[0]) + "\n" for _ in range(20)) + "{not json\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    assert (
+        main(
+            [
+                "enrich",
+                "run",
+                "--input",
+                str(source),
+                "--terminology-db",
+                str(terminology_db),
+                "--out",
+                str(out),
+            ]
+        )
+        == 2
+    )
+    assert "line 21 is not JSON" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_an_invalid_policy_stops_before_any_output(tmp_path, terminology_db, capsys):
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({"automatic_max_target": 1}), encoding="utf-8")
+    out = tmp_path / "out"
+    assert _run_input(tmp_path, _resources()[:1], out, terminology_db, "--policy", str(policy)) == 2
+    assert "automatic_max_target" in capsys.readouterr().err
+    assert not out.exists()
+    mapping = _claims_mapping(tmp_path / "claims", dotted=False)
+    claims_out = tmp_path / "claims-out"
+    assert (
+        main(
+            [
+                "claims",
+                "convert",
+                mapping,
+                "--out",
+                str(claims_out),
+                "--enrich",
+                "--terminology-db",
+                str(terminology_db),
+                "--enrich-policy",
+                str(policy),
+            ]
+        )
+        == 1
+    )
+    assert "invalid enrichment policy" in capsys.readouterr().err
+    assert not claims_out.exists()
+
+
+def test_a_plain_conversion_removes_the_previous_enriched_runs_artifacts(tmp_path, terminology_db):
+    out = tmp_path / "out"
+    mapping = _claims_mapping(tmp_path, dotted=False)
+    enriched = ["--enrich", "--terminology-db", str(terminology_db)]
+    assert main(["claims", "convert", mapping, "--out", str(out), *enriched]) == 0
+    run = EnrichmentRun.from_dict(json.loads((out / "enrichment_run.json").read_text()))
+    concept_map = json.loads((out / "conceptmap.json").read_text())
+    # one publication: the ConceptMap and the resources name the same run
+    assert concept_map["version"] == run.terminology_release
+    assert {e["code"] for g in concept_map["group"] for e in g["element"]} <= {
+        e.code for e in run.entries if e.outcome == "auto_enriched"
+    }
+    assert main(["claims", "convert", mapping, "--out", str(out)]) == 0
+    assert (out / "conversion_report.json").is_file()
+    assert not (out / "enrichment_run.json").exists() and not (out / "conceptmap.json").exists()
+
+
+def test_a_failed_claims_publication_restores_the_previous_enriched_artifacts(
+    tmp_path, terminology_db, monkeypatch
+):
+    from fhir4ds.claims import cli as claims_cli
+
+    out = tmp_path / "out"
+    mapping = _claims_mapping(tmp_path, dotted=False)
+    enriched = ["--enrich", "--terminology-db", str(terminology_db)]
+    assert main(["claims", "convert", mapping, "--out", str(out), *enriched]) == 0
+    prior = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+    replace = claims_cli.os.replace
+    failed = False
+
+    def inject(source, target):
+        nonlocal failed
+        if not failed and str(target).endswith("conceptmap.json"):
+            failed = True
+            raise OSError("injected failure")
+        return replace(source, target)
+
+    monkeypatch.setattr(claims_cli.os, "replace", inject)
+    assert main(["claims", "convert", mapping, "--out", str(out), *enriched]) == 1
+    assert failed
+    assert {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()} == prior
+
+
+def test_a_destination_that_is_not_a_regular_file_changes_nothing(tmp_path, terminology_db):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "conceptmap.json").mkdir()
+    mapping = _claims_mapping(tmp_path, dotted=False)
+    assert (
+        main(
+            [
+                "claims",
+                "convert",
+                mapping,
+                "--out",
+                str(out),
+                "--enrich",
+                "--terminology-db",
+                str(terminology_db),
+            ]
+        )
+        == 1
+    )
+    assert sorted(p.name for p in out.iterdir()) == ["conceptmap.json"]
+
+
+def test_the_output_may_not_alias_the_terminology_database_or_the_policy(tmp_path, terminology_db):
+    out = tmp_path / "out"
+    out.mkdir()
+    policy = out / "conceptmap.json"
+    policy.write_text(json.dumps({}), encoding="utf-8")
+    mapping = _claims_mapping(tmp_path, dotted=False)
+    assert (
+        main(
+            [
+                "claims",
+                "convert",
+                mapping,
+                "--out",
+                str(out),
+                "--enrich",
+                "--terminology-db",
+                str(terminology_db),
+                "--enrich-policy",
+                str(policy),
+            ]
+        )
+        == 1
+    )
+    assert policy.read_text() == "{}"
