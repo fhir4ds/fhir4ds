@@ -118,7 +118,9 @@ def figure(metric: Metric) -> str:
     if metric.status == UNAVAILABLE or metric.value is None:
         return f"unavailable ({metric.reason})"
     value, unit = _scaled(metric.value, metric.unit)
-    if isinstance(value, float):
+    if isinstance(value, float) and unit == "%" and 0 < abs(value) < 0.0005:
+        text = "<0.001" if value > 0 else ">-0.001"  # a measured share is never shown as 0 %
+    elif isinstance(value, float):
         text = _number(value, digits=2 if unit in ("%", "KiB", "MiB", "GiB") else 3)
     else:
         text = _fmt(value, unit)
@@ -126,8 +128,8 @@ def figure(metric: Metric) -> str:
 
 
 def _number(value: float, digits: int) -> str:
-    """``206.118``, ``1,255``, ``0.016 %`` (a small share keeps three decimals so
-    it is never shown as ``0``)."""
+    """``206.118``, ``1,255``, ``0.016 %`` (a share keeps three decimals; one below
+    the print resolution is printed by :func:`figure` as ``<0.001``, never ``0``)."""
     if value == int(value):
         return f"{int(value):,}"
     if 0 < abs(value) < 1:

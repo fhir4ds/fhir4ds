@@ -24,15 +24,17 @@ from fhir4ds.profile.compare import (
     EXIT_NOT_EQUIVALENT,
     EXIT_OK,
     EXIT_REFUSED,
+    NO_NOISE_BAND,
     NOT_COMPARABLE,
     REFUSED_FIELDS,
     SETTINGS_DIFFER,
     WITHIN_NOISE,
+    _format,
     compare_profiles,
     render_markdown,
     result_to_dict,
 )
-from fhir4ds.profile.schema import MEASURED, Metric, Profile
+from fhir4ds.profile.schema import MEASURED, UNAVAILABLE, Metric, Profile, unavailable
 from fhir4ds.workload.identity import WorkloadIdentity
 
 from .test_capture import TRIVIAL_CQL
@@ -332,3 +334,41 @@ def test_the_result_is_json(base: Profile) -> None:
     document = json.loads(json.dumps(result_to_dict(_compare(base, _read(base))), sort_keys=True))
     assert document["exit_code"] == 0 and document["schema_version"] == "1"
     assert document["costs"]["stages"][0]["delta"]["status"] == MEASURED
+
+
+# -- REV-001: no noise band -> no verdict about noise -------------------------------------
+
+
+def test_without_a_noise_band_no_stage_is_said_to_be_within_noise(base: Profile) -> None:
+    """Neither profile carries a band: a delta of any size gets ``no noise band``, the
+    one verdict that judges nothing (INV-3)."""
+    no_band = unavailable("neither profile carries a noise band", "none", unit="ms")
+    before = _read(dataclasses.replace(base, stages=dataclasses.replace(base.stages, noise_band_ms=no_band)))
+    after = before
+    generate = dataclasses.replace(after.stages.generate_sql_ms, value=after.stages.generate_sql_ms.value + 400000.0)
+    after = _read(dataclasses.replace(before, stages=dataclasses.replace(before.stages, generate_sql_ms=generate)))
+    comparison = _compare(before, after)
+    costs = comparison.costs
+    assert costs is not None and costs.noise_band_ms.status == UNAVAILABLE
+    for stage in costs.stages:
+        assert stage.verdict != WITHIN_NOISE and stage.verdict != ABOVE_NOISE, stage.name
+        if stage.delta is not None:
+            assert stage.verdict == NO_NOISE_BAND, stage.name
+    moved = next(s for s in costs.stages if s.name == "generate_sql_ms")
+    assert moved.delta is not None and moved.delta.value == 400000.0
+    assert "no noise band" in render_markdown(comparison)
+    # with a band the two verdicts are still reached
+    tiny_band = Metric(20.0, MEASURED, "test", unit="ms")
+    banded = _read(dataclasses.replace(before, stages=dataclasses.replace(before.stages, noise_band_ms=tiny_band)))
+    banded_costs = _compare(banded, after).costs
+    assert banded_costs is not None
+    verdicts = {s.name: s.verdict for s in banded_costs.stages}
+    assert verdicts["generate_sql_ms"] == ABOVE_NOISE and WITHIN_NOISE in verdicts.values()
+
+
+def test_a_non_zero_share_delta_is_never_printed_as_zero_pp() -> None:
+    """REV-002 in the compare tables: the mirror of the report's ``<0.001 %``."""
+    assert _format(1e-9, "share") == "<0.001 pp"
+    assert _format(-1e-9, "share") == ">-0.001 pp"
+    assert _format(0.0, "share") == "+0 pp"
+    assert _format(0.005, "share") == "+0.5 pp"

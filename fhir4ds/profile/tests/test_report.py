@@ -131,3 +131,11 @@ def test_unavailable_figures_say_why_and_are_never_zero() -> None:
     markdown = render_markdown(offline)
     assert "unavailable (" in markdown
     assert "None" not in markdown.replace("None)", "")
+
+
+def test_a_measured_share_is_never_printed_as_zero() -> None:
+    """REV-002: a measured non-zero share below the print resolution reads ``<0.001 %``."""
+    assert figure(Metric(1e-6, MEASURED, "x", unit="share")) == "<0.001 % (measured)"
+    assert figure(Metric(0.0, MEASURED, "x", unit="share")) == "0 % (measured)"
+    assert figure(Metric(1e-9, MEASURED, "x", unit="share")) == "<0.001 % (measured)"
+    assert figure(Metric(0.005, MEASURED, "x", unit="share")) == "0.5 % (measured)"

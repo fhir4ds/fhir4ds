@@ -33,7 +33,9 @@ Rules, each held by a test:
    ``missing`` = exit 1 and no costs either.
 4. **Cost differences** only when the results are equivalent: stage medians
    with deltas (``within noise`` when the absolute delta is not above
-   ``noise_band_ms``), family shares, top operators by change, CTE bytes and
+   ``noise_band_ms``; ``no noise band`` when neither profile has one, so no
+   delta is ever called within noise without a band to compare it with),
+   family shares, top operators by change, CTE bytes and
    cpu share per definition with its attribution status on each side, CTEs
    added or removed, function occurrence counts. No function name is special
    to the logic (INV-9).
@@ -95,6 +97,8 @@ REFUSED_FIELDS = ("snapshot", "contract_hash", "terminology", "populations", "pa
 
 WITHIN_NOISE = "within noise"
 ABOVE_NOISE = "above noise"
+#: No band on either profile: the delta is shown, but nothing is judged about noise.
+NO_NOISE_BAND = "no noise band"
 NOT_COMPARED = "not compared"
 NOT_COMPARABLE = "not comparable"
 ABSENT = "not in this profile"
@@ -191,7 +195,7 @@ class StageDelta:
     before: Metric
     after: Metric
     delta: Delta
-    verdict: str  # within noise | above noise | not compared
+    verdict: str  # within noise | above noise | no noise band | not compared
 
 
 @dataclass(frozen=True)
@@ -421,7 +425,9 @@ def _stages(before: Profile, after: Profile, band: float | None) -> list[StageDe
         delta = _delta(one, two, unit="ms", source="after - before of the stage medians (wall time)")
         if delta is None:
             verdict = NOT_COMPARED
-        elif band is not None and abs(float(delta.value)) > band:
+        elif band is None:
+            verdict = NO_NOISE_BAND
+        elif abs(float(delta.value)) > band:
             verdict = ABOVE_NOISE
         else:
             verdict = WITHIN_NOISE
@@ -597,7 +603,10 @@ def _signed(metric: Delta) -> str:
 def _format(delta: float, unit: str | None) -> str:
     """A delta in display units: shares as percentage points, bytes as KiB/MiB."""
     if unit == "share":
-        return f"{delta * 100.0:+,.3f}".rstrip("0").rstrip(".") + " pp"
+        pp = delta * 100.0
+        if 0 < abs(pp) < 0.0005:  # a measured difference is never printed as nothing
+            return ("<0.001 pp" if pp > 0 else ">-0.001 pp")
+        return f"{pp:+,.3f}".rstrip("0").rstrip(".") + " pp"
     if unit == "bytes":
         size = float(abs(delta))
         for factor, name in ((1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")):
@@ -644,7 +653,7 @@ def render_markdown(comparison: Comparison) -> str:
         return "\n".join(lines)
     costs = comparison.costs
     label = f" ({SETTINGS_DIFFER})" if comparison.settings_differ else ""
-    lines += [f"## Stages{label}", "", f"Noise band: {figure(costs.noise_band_ms)}; a stage whose delta is not above it is '{WITHIN_NOISE}'.", "",
+    lines += [f"## Stages{label}", "", f"Noise band: {figure(costs.noise_band_ms)}; a stage whose delta is not above it is '{WITHIN_NOISE}'; without a band every stage is '{NO_NOISE_BAND}' (nothing is judged).", "",
               "| stage | before | after | delta | verdict |", "|---|---|---|---|---|"]
     lines += [f"| {s.label} | {figure(s.before)} | {figure(s.after)} | {_signed(s.delta)} | {s.verdict} |" for s in costs.stages]
     note = "Wall time of the whole statement. Shares below are of thread-summed own time, not comparable to them."
