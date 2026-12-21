@@ -149,12 +149,23 @@ def kind_of(name: str, definition_names: _t.Container[str]) -> str:
 
 def consumers_of(sql: str, spans: _t.Sequence[CteSpan]) -> dict[str, list[str]]:
     """``{CTE name -> [consumers]}``: the OTHER CTEs (then ``MAIN_QUERY`` last)
-    whose text references the name as a quoted or bare identifier."""
+    whose text references the name as a quoted or bare identifier. Linear in the
+    number of tokens; ``reconstruct`` requires ordered ranges, but out-of-order
+    or unsorted ``spans`` are matched by position all the same."""
     tokens = tokenize(sql)
+    # Tokens and CTE ranges are both ordered by position, so ONE walk over the tokens with a
+    # moving range index names every token's owner. (A scan of every token against every range
+    # is quadratic in the CTEs: 15 s for 650 CTEs on a 2 MB statement.) Ranges given out of
+    # order are sorted by position; a token inside no range has no owner.
+    ordered = sorted(spans, key=lambda s: (s.start, s.end))
     owner: list[str | None] = []
+    index = 0
     for token in tokens:
-        owner.append(next((s.name for s in spans if s.start <= token.start < s.end), None))
-    tail = spans[-1].end if spans else 0
+        while index < len(ordered) and token.start >= ordered[index].end:
+            index += 1
+        span = ordered[index] if index < len(ordered) else None
+        owner.append(span.name if span is not None and span.start <= token.start else None)
+    tail = max((s.end for s in ordered), default=0)
     found: dict[str, list[str]] = {span.name: [] for span in spans}
     names = set(found)
     for token, holder in zip(tokens, owner, strict=True):

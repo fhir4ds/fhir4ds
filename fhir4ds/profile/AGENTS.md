@@ -76,6 +76,9 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   "measured" set the unattributed share is the complement of.
 - A consumer is a CTE whose text references the name as an identifier; a name
   inside a string literal is not a read (`cte_entries`, `consumers_of`).
+  `consumers_of` finds each token's owner with ONE walk over the tokens and a
+  moving CTE index; never scan every token against every CTE range (quadratic
+  in the CTEs: 15 s for 650 CTEs on a 2 MB statement, 1 s linear).
 - The profile suite loads the fixture database once per module; run it capped
   (`scripts/capped.sh 10`) and keep `TZ=UTC`.
 - Analysis cost on a large statement: every `tokenize` / `mask_literals` of the

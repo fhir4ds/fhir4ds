@@ -297,3 +297,71 @@ def test_cte_rows_without_a_scan_or_with_disagreeing_scans_is_unavailable() -> N
     assert rows["Read"] == 4
     assert rows["Skewed"] is None
     assert rows["Unread"] is None
+
+
+# -- REV-007: consumers_of is linear in the tokens ----------------------------------------
+
+
+def _reference_consumers(sql: str, spans: list[CteSpan]) -> dict[str, list[str]]:
+    """The definition of "consumer", written as the straightforward quadratic scan every
+    token against every CTE range. The optimised function must equal it."""
+    from fhir4ds.profile._sqlscan import IDENT, tokenize
+
+    tokens = tokenize(sql)
+    owner = [next((s.name for s in spans if s.start <= t.start < s.end), None) for t in tokens]
+    tail = spans[-1].end if spans else 0
+    found: dict[str, list[str]] = {s.name: [] for s in spans}
+    for token, holder in zip(tokens, owner, strict=True):
+        if token.kind != IDENT or token.text not in found or holder == token.text:
+            continue
+        reader = holder if holder is not None else (MAIN_QUERY if token.start >= tail else None)
+        if reader is not None and reader not in found[token.text]:
+            found[token.text].append(reader)
+    for readers in found.values():
+        readers.sort(key=lambda r: (r == MAIN_QUERY, r))
+    return found
+
+
+def _wide_statement(ctes: int, target_bytes: int) -> str:
+    """``ctes`` top-level CTEs (each reading the two before it) and a main query of short
+    tokens adding up to about ``target_bytes`` (about 450 tokens per KB), so a scan
+    that is quadratic in the CTEs shows."""
+    columns = ", ".join(f"{k} AS c{k}" for k in range(40))
+    line = f"SELECT {columns}, 'literal text that takes space' AS t UNION ALL SELECT {columns}, 'x' AS t\n"
+    parts = []
+    for i in range(ctes):
+        readers = [f'"cte_{j}"' for j in (i - 1, i - 2) if j >= 0]
+        reads = (" FROM " + ", ".join(readers)) if readers else " FROM (SELECT 1 AS v)"
+        parts.append(f'"cte_{i}" AS (SELECT v{reads})')
+    head = "WITH " + ",\n".join(parts) + "\n"
+    body = 'SELECT count(*) FROM "cte_0", (\n' + line * 4 + ") AS _wide\n"
+    while len(head) + len(body) < target_bytes:
+        body = body.replace(") AS _wide", line * 8 + ") AS _wide", 1)
+    return head + body
+
+
+def test_consumers_of_is_linear_on_a_wide_statement() -> None:
+    """650 CTEs and 2 MB are mapped in well under a few seconds (the old scan took 12 s)."""
+    import time
+
+    sql = _wide_statement(650, 2_000_000)
+    assert len(sql) >= 2_000_000 and len(split_ctes(sql)) == 650
+    spans = split_ctes(sql)
+    start = time.perf_counter()
+    found = consumers_of(sql, spans)
+    elapsed = time.perf_counter() - start
+    assert found["cte_0"] == ["cte_1", "cte_2", MAIN_QUERY] and found["cte_649"] == []
+    assert found["cte_300"] == ["cte_301", "cte_302"]
+    assert elapsed < 3.0, f"consumers_of took {elapsed:.2f} s on {len(sql):,} bytes and 650 CTEs"
+    assert found == _reference_consumers(sql, spans)
+
+
+def test_consumers_of_equals_the_reference_scan_on_kinds_of_statements() -> None:
+    spans = split_ctes(SQL)
+    assert consumers_of(SQL, spans) == _reference_consumers(SQL, spans)
+    middle = "WITH \"a\" AS (SELECT 1), \"b\" AS (SELECT x FROM \"a\"), \"a\" AS (SELECT 2)\nSELECT * FROM \"a\", \"b\""
+    assert consumers_of(middle, split_ctes(middle)) == _reference_consumers(middle, split_ctes(middle))
+    # ranges given out of order are matched by position, as before
+    unordered = [split_ctes(middle)[1], split_ctes(middle)[0], split_ctes(middle)[2]]
+    assert consumers_of(middle, unordered) == _reference_consumers(middle, unordered)
+    assert consumers_of("SELECT 1", []) == {}

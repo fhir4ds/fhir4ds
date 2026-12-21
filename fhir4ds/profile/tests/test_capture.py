@@ -547,3 +547,16 @@ def test_a_failing_temp_directory_set_leaves_no_directory_behind(monkeypatch: py
     finally:
         connection.close()
     assert made and not Path(made[0]).exists()
+
+
+def test_consumers_of_the_cms50_statement_equal_the_reference_scan(database: BenchmarkDatabase) -> None:
+    """REV-007: the linear ``consumers_of`` gives the reference (quadratic) scan's answer on
+    the harness's CMS50 statement."""
+    from fhir4ds.profile.ctemap import consumers_of, split_ctes
+    from fhir4ds.profile.tests.test_ctemap import _reference_consumers
+
+    sql = _capture(database, "CMS50", repeats=0).sql
+    assert sql
+    spans = split_ctes(sql)
+    assert len(spans) >= 20
+    assert consumers_of(sql, spans) == _reference_consumers(sql, spans)
