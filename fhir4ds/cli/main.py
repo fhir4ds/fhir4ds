@@ -76,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Extract what a CQL workload requires and assess it on a snapshot",
     )
     workload_cmd.configure_parser(workload_parser)
+
     from fhir4ds.enrichment import cli as enrich_cmd
 
     enrich_parser = subparsers.add_parser(
