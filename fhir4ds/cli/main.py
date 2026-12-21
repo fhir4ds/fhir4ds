@@ -70,6 +70,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     claims_cmd.configure_parser(claims_parser)
 
+    from fhir4ds.enrichment import cli as enrich_cmd
+
+    enrich_parser = subparsers.add_parser(
+        "enrich",
+        help="Terminology enrichment through medterm4ds: run, compare, measure (AMUX-315)",
+    )
+    enrich_cmd.configure_parser(enrich_parser)
+
     package_parser = subparsers.add_parser(
         "package",
         help="Resolve, lock, verify and publish CQL artifacts (FHIR packages)",
@@ -114,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "claims":
         return claims_cmd.run(args)
+    if args.command == "enrich":
+        return enrich_cmd.run(args)
     if args.command == "dbt":
         return dbt_cmd.run(args)
 

@@ -9,6 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from .convert import (
     PROVENANCE_EXTENSION_URL,
@@ -20,6 +21,9 @@ from .convert import (
 from .lifecycle import ClaimVersion, active_state
 from .mapping import load_mapping_file
 from .sources import FileProvider, PostgresProvider, fetch_tables, provider_from_spec
+
+if TYPE_CHECKING:  # imported for a return annotation only: enrichment stays optional
+    from fhir4ds.enrichment.records import EnrichmentRun
 
 _NDJSON_TYPES = RESOURCE_ORDER
 _STATE_COLUMNS = (
@@ -55,6 +59,18 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
     convert.add_argument(
         "--db", default=None, help="DuckDB database file for --load (default: in-memory)"
+    )
+    convert.add_argument(
+        "--enrich",
+        action="store_true",
+        help="run terminology enrichment (AMUX-315) over the converted resources: source "
+        "codings are preserved, auto-enriched targets are added with provenance, and "
+        "every other outcome joins the conversion report as a MEDIUM/LOW finding",
+    )
+    convert.add_argument(
+        "--terminology-db",
+        default=None,
+        help="medterm4ds terminology DuckDB file (required with --enrich)",
     )
     convert.add_argument(
         "--no-preflight",
@@ -129,6 +145,28 @@ def _run_preflight(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
+def _enrich(resources: list, args: argparse.Namespace) -> EnrichmentRun:
+    """Terminology enrichment over the converted resources, in place (AMUX-315)."""
+    from fhir4ds.enrichment.apply import enrich_resources
+    from fhir4ds.enrichment.service import MedtermEnricher, open_terminology_engine
+
+    return enrich_resources(
+        resources, MedtermEnricher(open_terminology_engine(args.terminology_db))
+    )
+
+
+def _write_enrichment_artifacts(out_dir: Path, enrichment: EnrichmentRun) -> None:
+    from fhir4ds.enrichment.concept_map import build_concept_map
+
+    (out_dir / "enrichment_run.json").write_text(
+        json.dumps(enrichment.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    (out_dir / "conceptmap.json").write_text(
+        json.dumps(build_concept_map(enrichment), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
 def _run_convert(args: argparse.Namespace) -> int:
     from .preflight import run_preflight
 
@@ -144,6 +182,13 @@ def _run_convert(args: argparse.Namespace) -> int:
             print(json.dumps(preflight.to_dict(), indent=2, sort_keys=True), file=sys.stderr)
             return 1
         result = convert_tables(rows, mapping)
+        if args.enrich:
+            if not args.terminology_db:
+                raise ConversionError("--enrich needs --terminology-db (a medterm4ds terminology database)")
+            from fhir4ds.enrichment.findings import to_claims_findings
+
+            enrichment = _enrich(result.resources, args)
+            result.findings.extend(to_claims_findings(enrichment, feed=mapping.source_system))
         if not args.no_preflight:
             known = {finding.id for finding in result.findings}
             result.findings.extend(
@@ -158,6 +203,9 @@ def _run_convert(args: argparse.Namespace) -> int:
             provider.detach(con)
         out_dir = Path(args.out)
         report = result.report(mapping, output_dir=str(out_dir))
+        if args.enrich:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            _write_enrichment_artifacts(out_dir, enrichment)
 
         if args.load:
             from fhir4ds.cql.loader.fhir_loader import FHIRDataLoader
@@ -219,7 +267,10 @@ def _validate_output_inputs(args, provider) -> None:
     if isinstance(provider, FileProvider):
         protected.extend(Path(value) for value in provider.table_map.values())
     output = Path(args.out)
-    names = [f"{kind}.ndjson" for kind in _NDJSON_TYPES] + ["conversion_report.json"]
+    names = (
+        [f"{kind}.ndjson" for kind in _NDJSON_TYPES]
+        + ["conversion_report.json", "enrichment_run.json", "conceptmap.json"]
+    )
     for destination in (output / name for name in names):
         for source in protected:
             if destination.resolve() == source.resolve() or (
