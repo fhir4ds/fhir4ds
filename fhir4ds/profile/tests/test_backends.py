@@ -80,3 +80,25 @@ def test_a_missing_constant_raises_instead_of_classifying() -> None:
             python_preferred_functions()
         finally:
             setattr(extension, PREFERRED_ATTRIBUTE, saved)
+
+
+def test_occurrences_are_counted_in_one_pass_and_match_the_regex_count() -> None:
+    """AMUX-312: ``classify`` used to mask and scan the statement once PER
+    FUNCTION (25 names on the 2 MB CMS0334 'before' statement: 9.3 s). The
+    one-pass count is pinned to the textual rule it replaces."""
+    import re
+
+    from fhir4ds.profile._sqlscan import mask_literals
+
+    sql = (
+        'SELECT Fhirpath_Text(r, \'Fhirpath_Text(x)\') AS "Fhirpath_Text", fhirpath_text (r, \'a\'), '
+        "q.fhirpath_text(r), fhirpath_textx(r), 'x' & fhirpath_text(r, 'b') FROM t -- fhirpath_text(no)\n"
+    )
+    rows = {row.name: row for row in classify(sql, catalog={"fhirpath_text": "scalar", "fhirpath_textx": "scalar"},
+                                               native_names=set(), preferred=())}
+    masked = mask_literals(sql)
+    regex = len(re.findall(r'(?<![A-Za-z0-9_".])fhirpath_text\s*\(', masked, flags=re.IGNORECASE))
+    assert regex == 3  # the quoted alias, the dotted call and the comment/literal do not count
+    assert rows["fhirpath_text"].occurrences_in_plan.value == 3 == count_occurrences(sql, "fhirpath_text")
+    assert rows["fhirpath_textx"].occurrences_in_plan.value == 1
+    assert plan_function_names(sql) == ["fhirpath_text", "fhirpath_textx"]

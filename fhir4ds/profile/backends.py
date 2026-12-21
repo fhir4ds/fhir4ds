@@ -26,10 +26,9 @@ passed in as ``preferred``; a test fails visibly when the constant disappears.
 
 from __future__ import annotations
 
-import re
 import typing as _t
 
-from ._sqlscan import IDENT, PUNCT, WORD, mask_literals, tokenize
+from ._sqlscan import PUNCT, WORD, mask_literals, tokenize
 from .schema import FunctionBackend, Metric
 
 __all__ = [
@@ -62,26 +61,36 @@ _NO_BUNDLE_SOURCE = (
 )
 
 
+def _calls(masked: str) -> dict[str, int]:
+    """``{lower-case name: how often a bare ``name`` stands right before a
+    ``(``}`` over the masked statement, in ONE pass. A quoted identifier, a
+    dotted name, a literal and a comment are not calls. The statement is
+    masked and scanned once for every function: scanning it per name cost
+    9.3 s for 25 names on the 2 MB CMS0334 "before" statement."""
+    tokens = tokenize(masked)
+    counts: dict[str, int] = {}
+    for index in range(1, len(tokens) - 1):
+        token, following = tokens[index], tokens[index + 1]
+        if token.kind != WORD or following.kind != PUNCT or following.text != "(":
+            continue
+        before = tokens[index - 1]
+        if before.kind == PUNCT and before.text == ".":  # schema-qualified: not this name's call
+            continue
+        name = token.text.lower()
+        counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
 def plan_function_names(sql: str) -> list[str]:
     """Every identifier written right before a ``(`` in ``sql`` (lower-cased,
     unique, sorted): the names the statement CALLS. Not every one is a
     function (``IN (`` is not); the caller drops names its catalog lacks."""
-    tokens = tokenize(mask_literals(sql))
-    names: set[str] = set()
-    for token, following in zip(tokens, tokens[1:], strict=False):
-        if token.kind in (WORD, IDENT) and following.kind == PUNCT and following.text == "(":
-            names.add(token.text.lower())
-    return sorted(names)
+    return sorted(_calls(mask_literals(sql)))
 
 
 def count_occurrences(sql: str, name: str) -> int:
     """Textual occurrences of ``name(`` in ``sql`` (not calls; literals masked)."""
-    masked = mask_literals(sql)
-    return len(
-        re.findall(
-            r"(?<![A-Za-z0-9_\".])" + re.escape(name) + r"\s*\(", masked, flags=re.IGNORECASE
-        )
-    )
+    return _calls(mask_literals(sql)).get(name.lower(), 0)
 
 
 def classify(
@@ -103,8 +112,9 @@ def classify(
     """
     native = {n.lower() for n in native_names}
     preferred_names = {n.lower() for n in preferred}
+    occurrences = _calls(mask_literals(sql))
     rows: list[FunctionBackend] = []
-    for name in plan_function_names(sql):
+    for name in sorted(occurrences):
         if name not in catalog:
             continue
         if native_unavailable_reason is not None:
@@ -122,7 +132,7 @@ def classify(
                 source=source,
                 function_type=catalog[name],
                 occurrences_in_plan=Metric(
-                    count_occurrences(sql, name),
+                    occurrences[name],
                     "measured",
                     "textual count of 'name(' in the statement",
                 ),

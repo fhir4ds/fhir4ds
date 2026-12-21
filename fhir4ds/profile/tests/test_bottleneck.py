@@ -41,24 +41,28 @@ FUNCTION = "lastEstimatedGestationalAge"
 
 
 @pytest.fixture(scope="module")
-def database() -> _t.Iterator[_t.Any]:
+def heavy() -> tuple[_t.Any, dict[str, _t.Any]]:
+    """The fixture database holding CMS0334, and the harness's inputs of the
+    measure, both read ONCE: the two captures differ only in the translator's
+    promotion denylist."""
     from fhir4ds.dqm.tests.conformance.cli import _discover_measures
     from fhir4ds.dqm.tests.conformance.database import BenchmarkDatabase
 
-    configs = [c for c in _discover_measures("qi-core-2025") if c.id in (HEAVY, *LIGHT)]
+    configs = [c for c in _discover_measures("qi-core-2025") if c.id == HEAVY]
     db = BenchmarkDatabase()
     db.load_all_test_data(configs)
     db.load_all_valuesets([p for c in configs for p in c.valueset_paths])
-    yield db
+    db.scope_to_measure(HEAVY)
+    inputs = _inputs(HEAVY)
+    inputs.pop("config")
+    yield db, inputs
     db.conn.close()
 
 
-def _capture_planned(database, measure_id: str) -> Profile:
+def _capture_planned(heavy: tuple[_t.Any, dict[str, _t.Any]]) -> Profile:
     from fhir4ds.profile.capture import capture_profile
 
-    database.scope_to_measure(measure_id)
-    inputs = _inputs(measure_id)
-    inputs.pop("config")
+    database, inputs = heavy
     profile = capture_profile(database.conn, **inputs, repeats=0, plan=False)
     assert profile.error is None
     assert profile.stages.generate_sql_ms.status == MEASURED
@@ -70,15 +74,15 @@ def _capture_planned(database, measure_id: str) -> Profile:
     return profile
 
 
-def test_the_bottleneck_cte_is_named_sized_and_put_first(database, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_bottleneck_cte_is_named_sized_and_put_first(heavy, monkeypatch: pytest.MonkeyPatch) -> None:
     from fhir4ds.cql import CQLToSQLTranslator
 
     denylist = set(CQLToSQLTranslator._FUNCTION_CTE_PROMOTION_DENYLIST)
     assert FUNCTION not in denylist  # the current state promotes it
     monkeypatch.setattr(CQLToSQLTranslator, "_FUNCTION_CTE_PROMOTION_DENYLIST", denylist | {FUNCTION})
-    before = _capture_planned(database, HEAVY)
+    before = _capture_planned(heavy)
     monkeypatch.undo()
-    after = _capture_planned(database, HEAVY)
+    after = _capture_planned(heavy)
 
     # the oversized CTE of the "before" translation
     largest = max(before.ctes, key=lambda c: int(c.bytes.value))
@@ -106,6 +110,7 @@ def test_the_bottleneck_cte_is_named_sized_and_put_first(database, monkeypatch: 
     assert first.startswith("| 1 | " + BOTTLENECK + " |")
     assert "MiB" in first or "KiB" in first  # the size stands beside the name
     assert CTE_SIZE_LIMIT >= 1 and f"the {CTE_SIZE_LIMIT} largest" in markdown
+    assert "unavailable (translate-only capture" in markdown and "repeats 0" in markdown
     assert BOTTLENECK.replace("Greater Than Or Equal To", "&gt;") not in html  # names are escaped, never re-worded
     assert BOTTLENECK in html
     # the after report does not carry it as its largest CTE
@@ -113,13 +118,6 @@ def test_the_bottleneck_cte_is_named_sized_and_put_first(database, monkeypatch: 
     after_table = after_markdown[after_markdown.index("CTEs by size") :].splitlines()
     after_first = after_table[next(i for i, line in enumerate(after_table) if line.startswith("| rank")) + 2]
     assert not after_first.startswith("| 1 | " + BOTTLENECK)
-
-
-def test_the_report_of_a_translate_only_capture_says_nothing_ran(database) -> None:
-    profile = _capture_planned(database, LIGHT[0])
-    markdown, html = render_reports(profile)
-    assert "unavailable (" in markdown and "translate-only" in markdown
-    assert "## Stages" in markdown and "repeats 0" in markdown
 
 
 def test_translate_only_is_refused_with_repeats_and_kept_everything_labelled() -> None:
@@ -160,7 +158,7 @@ def _run_cli(engine: str, out: Path) -> int:
     return done.returncode
 
 
-def test_a_fallback_profile_says_so_and_compares_with_the_native_one(tmp_path: Path, database) -> None:
+def test_a_fallback_profile_says_so_and_compares_with_the_native_one(tmp_path: Path) -> None:
     """Two engine profiles are two processes (a LOADed extension is permanent):
     both come from the command line here, one per process."""
     native, fallback = tmp_path / "native.json", tmp_path / "fallback.json"
