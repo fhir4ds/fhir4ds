@@ -21,8 +21,12 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
 - Passive capture (INV-2): the statement is executed as the translator wrote it;
   only `PREPARE _fhir4ds_profile AS ` and `EXPLAIN ANALYZE ` go in front of it,
   and only `enable_profiling` and (for an in-memory database) `temp_directory`
-  are set, each restored in `finally` and recorded in
-  `identity.settings.settings_changed_by_capture`.
+  are set, each restored in `finally` TO ITS PRIOR VALUE (an empty prior goes
+  back with `SET x = ''`, never `RESET`, which gives the default) and recorded
+  with prior, set and restored value in
+  `identity.settings.settings_changed_by_capture`. `temp_directory` is set only
+  when its prior value is empty (a fresh connection holds `.tmp`, so usually it
+  is not set); a failing `SET` removes the directory it made.
 - Every number is a `Metric` with `status` and `source`; a missing measurement
   is `unavailable` with a reason and value `None`, never 0 (INV-3).
   `tests/test_schema.py::assert_every_number_is_labelled` fails on a bare

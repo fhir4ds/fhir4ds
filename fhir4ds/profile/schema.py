@@ -329,11 +329,14 @@ class EngineFacts(_Record):
 
 @dataclass(frozen=True)
 class SettingChange(_Record):
-    """A setting the capture changed (plan 5.2 step 3) and what it was restored to."""
+    """A setting the capture changed (plan 5.2 step 3): ``prior_to`` is the value the
+    connection held before, ``set_to`` what the capture gave it and ``restored_to`` what the
+    connection holds again afterwards (the prior value, or why restoring it failed)."""
 
     name: str
     set_to: str
     restored_to: str
+    prior_to: str
 
 
 @dataclass(frozen=True)

@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import typing as _t
 from pathlib import Path
 
@@ -430,3 +432,118 @@ def test_every_definition_names_its_cte_and_has_a_status(database: BenchmarkData
     assert_every_number_is_labelled(profile)
     assert Profile.from_dict(json.loads(json.dumps(profile.to_dict(), sort_keys=True))) == profile
 
+
+
+# -- temp_directory is restored to ITS PRIOR VALUE (REV-A, REV-011a) -------------------
+
+
+def _empty_temp(connection: duckdb.DuckDBPyConnection) -> None:
+    """The one prior value for which the capture sets ``temp_directory`` (plan 5.2 step 4).
+    A fresh connection here holds ``.tmp``, so the empty value is set explicitly."""
+    connection.execute("SET temp_directory = ''")
+    assert _temp_setting(connection) == ""
+
+
+def _temp_setting(connection: duckdb.DuckDBPyConnection) -> str:
+    value = connection.execute(
+        "SELECT value FROM duckdb_settings() WHERE name = 'temp_directory'"
+    ).fetchone()[0]
+    return str(value or "")
+
+
+def _assert_temp_restored(profile: Profile, prior: str) -> None:
+    change = next(c for c in profile.identity.settings.settings_changed_by_capture if c.name == "temp_directory")
+    assert change.prior_to == prior and change.restored_to == prior
+    assert change.set_to.startswith(tempfile.gettempdir()) and not Path(change.set_to).exists()
+    assert Profile.from_dict(json.loads(json.dumps(profile.to_dict(), sort_keys=True))) == profile
+
+
+def test_temp_directory_is_restored_to_the_empty_prior_value() -> None:
+    """REV-A: prior ``''`` -> the capture's directory -> ``''`` again; a RESET would leave ``.tmp``."""
+    connection = duckdb.connect(config={"allow_unsigned_extensions": True})
+    connection.execute("CREATE TABLE resources(patient_ref VARCHAR, resourceType VARCHAR, resource VARCHAR, id VARCHAR)")
+    connection.execute("INSERT INTO resources VALUES ('p1', 'Patient', '{}', 'p1')")
+    _empty_temp(connection)
+    try:
+        profile = capture_profile(
+            connection, identity=_TINY_IDENTITY, cql_text=TRIVIAL_CQL, library_loader=None,
+            populations={"IP": "IP"}, patient_ids=["p1"],
+        )
+        assert profile.error is None
+        assert _temp_setting(connection) == ""
+    finally:
+        connection.close()
+    _assert_temp_restored(profile, "")
+
+
+def test_temp_directory_is_restored_when_the_statement_fails() -> None:
+    """The exception path (the statement fails at the plan stage) restores the prior value too."""
+    connection = duckdb.connect(config={"allow_unsigned_extensions": True})
+    _empty_temp(connection)
+    try:
+        profile = capture_profile(
+            connection, identity=_TINY_IDENTITY, cql_text=TRIVIAL_CQL, library_loader=None,
+            populations={"IP": "IP"}, patient_ids=["p1"],
+        )
+        assert profile.error is not None
+        assert _temp_setting(connection) == ""
+    finally:
+        connection.close()
+    _assert_temp_restored(profile, "")
+
+
+def test_a_non_empty_temp_directory_is_not_changed() -> None:
+    """The capture sets ``temp_directory`` only when it is empty; any other value is left alone."""
+    prior = tempfile.mkdtemp(prefix="prior-temp-")
+    connection = duckdb.connect(config={"allow_unsigned_extensions": True})
+    try:
+        connection.execute(f"SET temp_directory = '{prior}'")
+        connection.execute("CREATE TABLE resources(patient_ref VARCHAR, resourceType VARCHAR, resource VARCHAR, id VARCHAR)")
+        connection.execute("INSERT INTO resources VALUES ('p1', 'Patient', '{}', 'p1')")
+        profile = capture_profile(
+            connection, identity=_TINY_IDENTITY, cql_text=TRIVIAL_CQL, library_loader=None,
+            populations={"IP": "IP"}, patient_ids=["p1"],
+        )
+        assert profile.error is None
+        assert _temp_setting(connection) == prior
+        assert [c.name for c in profile.identity.settings.settings_changed_by_capture] == ["enable_profiling"]
+        assert Path(prior).is_dir()
+    finally:
+        connection.close()
+        shutil.rmtree(prior, ignore_errors=True)
+
+
+def test_a_failing_temp_directory_set_leaves_no_directory_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """REV-011a: the SET fails -> the directory the capture made is removed and the error propagates."""
+    from fhir4ds.profile import capture as capture_module
+
+    made: list[str] = []
+    real_mkdtemp = tempfile.mkdtemp
+    real_execute = capture_module._execute
+
+    def spy_mkdtemp(*args: object, **kwargs: object) -> str:
+        path = real_mkdtemp(prefix="fhir4ds-profile-")
+        made.append(path)
+        return path
+
+    def refusing_execute(
+        connection: duckdb.DuckDBPyConnection, sql: str, parameters: list | None = None
+    ) -> duckdb.DuckDBPyConnection:
+        if sql.startswith("SET temp_directory"):
+            raise duckdb.Error("SET refused")
+        return real_execute(connection, sql, parameters)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", spy_mkdtemp)
+    monkeypatch.setattr(capture_module, "_execute", refusing_execute)
+    connection = duckdb.connect(config={"allow_unsigned_extensions": True})
+    _empty_temp(connection)
+    try:
+        with pytest.raises(duckdb.Error, match="SET refused"):
+            capture_profile(
+                connection, identity=_TINY_IDENTITY, cql_text=TRIVIAL_CQL, library_loader=None,
+                populations={"IP": "IP"}, patient_ids=["p1"],
+            )
+        assert _temp_setting(connection) == ""
+    finally:
+        connection.close()
+    assert made and not Path(made[0]).exists()

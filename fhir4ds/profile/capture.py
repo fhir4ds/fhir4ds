@@ -398,6 +398,21 @@ class _Capture:
             return f"not measured: the {stage} stage did not run"
         return f"not measured: the statement failed at {failure.stage} ({_error_text_summary(failure)})"
 
+    def _restore_setting(self, name: str, prior: str) -> str:
+        """Put ``name`` back to ``prior`` (verbatim) and return what the connection then holds;
+        a failed restore is reported as text, never as a value."""
+        try:
+            if prior == "":
+                _execute(self.connection, f"RESET {name}")
+                if name == TEMP_DIRECTORY_SETTING:
+                    # RESET gives the default directory, not the empty value the connection had.
+                    _execute(self.connection, f"SET {name} = {quote_sql_literal('')}")
+            else:
+                _execute(self.connection, f"SET {name} = {quote_sql_literal(prior)}")
+            return _read_settings(self.connection, (name,)).get(name, "")
+        except duckdb.Error as exc:  # noqa: BLE001 - reported in the artifact
+            return f"restore failed: {_error_text(exc)}"
+
     def _timed(self, stage: str, call: _t.Callable[[], _t.Any]) -> float | None:
         """Seconds -> ms around exactly one call; a failing call is recorded, not raised."""
         start = time.perf_counter()
@@ -414,11 +429,18 @@ class _Capture:
         self.in_memory = _database_is_in_memory(self.connection)
         self.temp_dir: str | None = None
         before = _read_settings(self.connection, RECORDED_SETTINGS + (PROFILING_SETTING,))
-        if self.in_memory and before.get(TEMP_DIRECTORY_SETTING, "") == "":
+        self.temp_prior = before.get(TEMP_DIRECTORY_SETTING, "")
+        if self.in_memory and self.temp_prior == "":
+            # An empty prior is the capture's one reason to set the setting (plan 5.2 step 4).
             self.temp_dir = tempfile.mkdtemp(prefix="fhir4ds-profile-")
-            _execute(
-                self.connection, f"SET {TEMP_DIRECTORY_SETTING} = {quote_sql_literal(self.temp_dir)}"
-            )
+            try:
+                _execute(
+                    self.connection, f"SET {TEMP_DIRECTORY_SETTING} = {quote_sql_literal(self.temp_dir)}"
+                )
+            except duckdb.Error:
+                shutil.rmtree(self.temp_dir, ignore_errors=True)  # nothing was set: nothing to restore
+                self.temp_dir = None
+                raise
         self.settings_during = _read_settings(self.connection, RECORDED_SETTINGS)
         try:
             self._parse()
@@ -431,16 +453,10 @@ class _Capture:
             backends = self._function_backends()
         finally:
             if self.temp_dir is not None:
-                restored = "RESET"
-                try:
-                    _execute(self.connection, f"RESET {TEMP_DIRECTORY_SETTING}")
-                    restored = _read_settings(self.connection, (TEMP_DIRECTORY_SETTING,)).get(
-                        TEMP_DIRECTORY_SETTING, ""
-                    )
-                except duckdb.Error as exc:  # noqa: BLE001 - reported in the artifact
-                    restored = f"RESET failed: {_error_text(exc)}"
+                # The EXACT prior value, an empty one included: a RESET would give the default.
+                restored = self._restore_setting(TEMP_DIRECTORY_SETTING, self.temp_prior)
                 self.settings_changed.insert(
-                    0, SettingChange(TEMP_DIRECTORY_SETTING, self.temp_dir, restored)
+                    0, SettingChange(TEMP_DIRECTORY_SETTING, self.temp_dir, restored, self.temp_prior)
                 )
                 shutil.rmtree(self.temp_dir, ignore_errors=True)
         return self._build(inputs, memory, backends)
@@ -564,7 +580,7 @@ class _Capture:
                 )
             except duckdb.Error as exc:  # noqa: BLE001 - reported in the artifact
                 restored = f"restore failed: {_error_text(exc)}"
-            self.settings_changed.append(SettingChange(PROFILING_SETTING, "json", restored))
+            self.settings_changed.append(SettingChange(PROFILING_SETTING, "json", restored, prior))
         if self.failure is not None:
             return
         try:
