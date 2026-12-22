@@ -411,7 +411,8 @@ def set_evaluation_request(
       ``evaluation_timestamp`` / ``evaluation_offset_minutes`` renders the
       current-time family from this request;
     * the native engines, when they provide ``cql_set_evaluation_offset``
-      (minutes) - guarded on its presence.
+      (minutes) and ``cql_set_evaluation_timestamp`` (epoch milliseconds; 0 is
+      the live clock) - guarded on their presence.
 
     Args:
         connection: A DuckDB connection (its Now/Today/TimeOfDay/ToString
@@ -465,21 +466,30 @@ def set_evaluation_request(
             f"could not register the current-time macros for evaluation request {request}: {exc}"
         ) from exc
 
-    # Native engines (stage 2 of FHIR4-167 adds this function to the C++ and
-    # WASM extensions); guarded on its presence.
+    # The native engines read ONE process-wide request state
+    # (extensions/common/evaluation_request.hpp); both bundled extensions
+    # register these setters over it.  Guarded on their presence.
     has_native = connection.execute(
         """
-        SELECT count(*) FROM duckdb_functions()
-        WHERE lower(function_name) = 'cql_set_evaluation_offset'
+        SELECT
+            max(lower(function_name) = 'cql_set_evaluation_offset'),
+            max(lower(function_name) = 'cql_set_evaluation_timestamp')
+        FROM duckdb_functions()
         """
-    ).fetchall()[0][0]
-    if has_native:
-        connection.execute("SELECT cql_set_evaluation_offset(?)", [request.offset_minutes])
-    else:
+    ).fetchone()
+    if not has_native[0]:
         _logger.debug(
             "cql_set_evaluation_offset is not provided by the loaded extensions; "
             "native evaluation offset not set"
         )
+    else:
+        connection.execute("SELECT cql_set_evaluation_offset(?)", [request.offset_minutes])
+    if has_native[1]:
+        fixed_ms = (
+            int(request.timestamp.timestamp() * 1000) if request.timestamp is not None else 0
+        )
+        connection.execute("SELECT cql_set_evaluation_timestamp(?)", [fixed_ms])
+    return request
     return request
 
 
