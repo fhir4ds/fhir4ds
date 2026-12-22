@@ -94,6 +94,7 @@ __all__ = [
     "Results",
     "FailureInfo",
     "Tool",
+    "STAGE_OVERLAP_NOTE",
     "TIMING_NOTE",
     "LIMITATIONS",
 ]
@@ -141,6 +142,17 @@ MetricValue = int | float | str | bool | None
 #: Stored in every artifact and printed with every operator table (plan 5.4).
 TIMING_NOTE = (
     "cpu_time and operator timing are summed across worker threads; only shares are comparable"
+)
+
+#: Stored beside ``TIMING_NOTE`` on the stage section and printed with the stage table
+#: (PR124-R08): the stage figures OVERLAP and are never added, except the prepared split.
+STAGE_OVERLAP_NOTE = (
+    "plan_ms: a separate PREPARE probe (binding + planning). execute_ms: the statement text "
+    "submitted as is, end to end: binding, planning, execution and fetch - so plan_ms and "
+    "execute_ms overlap and must not be added. latency_ms / profile_run_ms: the engine's own "
+    "figures from EXPLAIN ANALYZE. execute_prepared_ms: EXECUTE of the capture's own prepared "
+    "statement (the statement unchanged), after its PREPARE; where it is complete, plan_ms + "
+    "execute_prepared_ms is the non-overlapping split of one execution."
 )
 
 #: What no profile of this version can say (plan 5.3 / 5.4).
@@ -603,9 +615,13 @@ class Stages(_Record):
     translate_ms: Metric
     plan_ms: Metric
     execute_ms: ExecuteStage
+    #: PR124-R08: the same sample structure over ``EXECUTE <the capture's prepared statement>``.
+    execute_prepared_ms: ExecuteStage
     profile_run_ms: Metric
     latency_ms: Metric
     noise_band_ms: Metric
+    #: :data:`STAGE_OVERLAP_NOTE`, printed with the stage table.
+    overlap_note: str
 
 
 @dataclass(frozen=True)

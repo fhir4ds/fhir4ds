@@ -232,6 +232,10 @@ def _stage_rows(profile: Profile) -> list[tuple[str, ...]]:
         ("execute_ms median", figure(s.execute_ms.median)),
         ("execute_ms min", figure(s.execute_ms.min)),
         ("execute_ms max", figure(s.execute_ms.max)),
+        ("execute_prepared_ms first run (warm-up EXECUTE)", figure(s.execute_prepared_ms.first_run_ms)),
+        ("execute_prepared_ms median", figure(s.execute_prepared_ms.median)),
+        ("execute_prepared_ms min", figure(s.execute_prepared_ms.min)),
+        ("execute_prepared_ms max", figure(s.execute_prepared_ms.max)),
         ("profile_run_ms (EXPLAIN ANALYZE)", figure(s.profile_run_ms)),
         ("latency_ms (the engine's own figure)", figure(s.latency_ms)),
         ("noise_band_ms", figure(s.noise_band_ms)),
@@ -246,6 +250,7 @@ def sections(profile: Profile) -> list[Section]:
     """The report as data; the two renderers only format it."""
     out: list[Section] = []
     run = profile.identity.run
+    stages = profile.stages
 
     execute = profile.stages.execute_ms
     stability = profile.results.stable_across_samples
@@ -261,6 +266,7 @@ def sections(profile: Profile) -> list[Section]:
         f"{len(run.populations)} population column(s); {figure(run.patient_count)}; "
         f"repeats {run.repeats} (warm-up {run.warmup}). Every stage is wall time, measured "
         "around exactly one call; a difference within noise_band_ms is within noise.",
+        stages.overlap_note,
         *extra,
     ], tables=[
         _table("Completion of the execution stage and stability of the result (PR124-R03)", ("figure", "value"), [

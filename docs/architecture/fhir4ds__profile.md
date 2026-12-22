@@ -71,6 +71,12 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    Python fallback by the engine flags (per the providing bundle when mixed); a registered
    macro is named as one; a name several providers share is "cannot be established by name".
    The report's "what runs" column prints it; occurrences are textual, an estimate.
+   PR124-R08: `plan_ms` (a separate PREPARE probe) and `execute_ms` (the statement text
+   submitted as is: binding, planning, execution, fetch) OVERLAP and are never added;
+   `Stages.overlap_note` says so beside the timing note and the report and compare print it
+   with the stage table. `execute_prepared_ms` times `EXECUTE` of the capture's own prepared
+   statement (same samples and median; deallocation moved after it); where complete,
+   `plan_ms + execute_prepared_ms` is the non-overlapping split.
 5. **Report.** `report.sections` builds the content from a `Profile`; the renderers format it.
    The banner is the first line; every figure carries its status; wall time appears in the stage
    table only. A by-size table lists the largest CTEs of the statement text first.

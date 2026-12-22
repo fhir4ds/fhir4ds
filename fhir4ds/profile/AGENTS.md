@@ -19,7 +19,8 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
 - `fhir4ds/cql`, `fhir4ds/operations`, `fhir4ds/dqm`, `benchmarks/` are read-only
   (INV-1). The capture reads `context.definition_meta` and nothing else.
 - Passive capture (INV-2): the statement is executed as the translator wrote it;
-  only `PREPARE <name> AS ` and `EXPLAIN ANALYZE ` go in front of it (PR124-R05: the name
+  only `PREPARE <name> AS ` and `EXPLAIN ANALYZE ` go in front of it (and, PR124-R08,
+  `EXECUTE`/`DEALLOCATE` of the capture's own statement name, which carry no SQL) (PR124-R05: the name
   is `_fhir4ds_profile` when free, else `_fhir4ds_profile_<n>`, allocated from
   `duckdb_prepared_statements()` right before PREPARE and quoted with `quote_identifier`;
   a name the caller holds is never replaced, DEALLOCATE removes only the capture's own
@@ -122,6 +123,18 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   `unavailable` for a reason in `INPUT_IDENTITY_NOT_APPLICABLE` (a snapshot has no suite
   fixture): that input does not exist, so it is not unverified.
 
+- PR124-R08: the stage figures OVERLAP. `plan_ms` is a separate `PREPARE` probe; `execute_ms`
+  is the statement text submitted as is, end to end (binding, planning, execution, fetch): never
+  add them. `Stages.overlap_note` (`schema.STAGE_OVERLAP_NOTE`, beside `TIMING_NOTE`) says so and
+  is printed by the report's stage section and by compare; wall time stays in that section only.
+  `execute_prepared_ms` (an `ExecuteStage`, same samples/median structure) times
+  `EXECUTE <the capture's own prepared statement>` - warm-up, then `repeats` samples - between
+  the raw samples and the `DEALLOCATE`, which moved after it (still text in
+  `prepared_statement_cleanup`). Passive: the statement is unchanged; the prefixes sent are in
+  `run.execution_prefixes` (`plan`, `execute_prepared`, `profile`, `deallocate`). A failing
+  EXECUTE is the stage's reason (incomplete / unavailable), the raw execution stays the answer.
+  Where it is complete, `plan_ms + execute_prepared_ms` is the non-overlapping split. Verified
+  on DuckDB 1.5.6 and 2.0.1 (same rows as the raw statement). Compare lists its median too.
 - PR124-R07: `compare` warns on EVERY recorded difference. `Difference.kind`:
   `cost_comparability` (settings `threads`, `memory_limit`, `temp_directory`,
   `scalar_subquery_error_on_multiple_rows`; `native.*` flags; `mode`; a name in

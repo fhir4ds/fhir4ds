@@ -165,6 +165,7 @@ _STAGES: tuple[tuple[str, str], ...] = (
     ("translate_ms", "translate"),
     ("plan_ms", "plan (PREPARE)"),
     ("execute_median", "execute (median)"),
+    ("execute_prepared_median", "execute_prepared (median; EXECUTE of the prepared statement)"),
     ("profile_run_ms", "profile_run (EXPLAIN ANALYZE)"),
 )
 
@@ -300,6 +301,8 @@ class Costs:
     ctes_removed: list[str]
     sql_bytes: ShareDelta
     statement_identical: bool | None
+    #: ``stages.overlap_note`` of the two profiles when they carry the same one (PR124-R08).
+    overlap_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -687,6 +690,8 @@ def _equivalence(before: Profile, after: Profile, classify: Classifier) -> Equiv
 def _stage_value(profile: Profile, name: str) -> Metric:
     if name == "execute_median":
         return profile.stages.execute_ms.median
+    if name == "execute_prepared_median":
+        return profile.stages.execute_prepared_ms.median
     value = getattr(profile.stages, name)
     if not isinstance(value, Metric):  # a stage name that is not a metric is a programming error
         raise TypeError(f"{name} of the stages is a {type(value).__name__}, not a Metric")
@@ -814,6 +819,10 @@ def _costs(before: Profile, after: Profile) -> Costs:
         ctes_removed=sorted(names_one - names_two),
         sql_bytes=ShareDelta("statement bytes", sql_one, sql_two, _delta(sql_one, sql_two, unit="bytes", source="after - before")),
         statement_identical=(hash_one == hash_two) if hash_one is not None and hash_two is not None else None,
+        overlap_note=(
+            before.stages.overlap_note if before.stages.overlap_note == after.stages.overlap_note
+            else f"before: {before.stages.overlap_note} after: {after.stages.overlap_note}"
+        ),
     )
 
 
@@ -960,7 +969,8 @@ def render_markdown(comparison: Comparison) -> str:
         return "\n".join(lines)
     costs = comparison.costs
     label = f" ({SETTINGS_DIFFER})" if comparison.settings_differ else ""
-    lines += [f"## Stages{label}", "", f"Noise band: {figure(costs.noise_band_ms)}; a stage whose delta is not above it is '{WITHIN_NOISE}'; without a band every stage is '{NO_NOISE_BAND}' (nothing is judged).", "",
+    lines += [f"## Stages{label}", "", f"Noise band: {figure(costs.noise_band_ms)}; a stage whose delta is not above it is '{WITHIN_NOISE}'; without a band every stage is '{NO_NOISE_BAND}' (nothing is judged).",
+              "", f"_{costs.overlap_note}_", "",
               "| stage | before | after | delta | verdict |", "|---|---|---|---|---|"]
     lines += [f"| {s.label} | {figure(s.before)} | {figure(s.after)} | {_signed(s.delta)} | {s.verdict} |" for s in costs.stages]
     note = "Wall time of the whole statement. Shares below are of thread-summed own time, not comparable to them."

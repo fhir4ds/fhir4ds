@@ -88,6 +88,7 @@ from .schema import (
     NOT_RUN,
     PROFILE_SCHEMA_VERSION,
     PROFILE_VERSION,
+    STAGE_OVERLAP_NOTE,
     TIMING_NOTE,
     BundleInfo,
     EngineFacts,
@@ -188,6 +189,14 @@ RECORDED_SETTINGS = (
 #: Source text of ``execute_ms.first_run_ms``: the warm-up run before the timed samples.
 #: It is timed (that time is the figure); it is simply not one of the samples.
 _WARM_UP_SOURCE = "time.perf_counter around the warm-up execution (timed; not among the samples)"
+#: Sources of ``execute_prepared_ms`` (PR124-R08).
+PREPARED_SAMPLE_SOURCE = (
+    "time.perf_counter around one EXECUTE of the capture's prepared statement, fetchall included"
+)
+PREPARED_WARM_UP_SOURCE = (
+    "time.perf_counter around the warm-up EXECUTE of the capture's prepared statement "
+    "(timed; not among the samples)"
+)
 
 #: Stage noise band (plan 5.4), from the M0 repeated captures. Rule: the larger of 20 ms and
 #: the largest spread (max - min over five captures) of any stage median on the light measures
@@ -747,6 +756,12 @@ class _Capture:
         self.plan_name = ""
         self.plan_prefix = PLAN_PREFIX
         self.plan_cleanup = ""
+        # PR124-R08: EXECUTE of the capture's own prepared statement.
+        self.prepared_samples: list[float] = []
+        self.prepared_first_run_ms: float | None = None
+        self.prepared_error = ""
+        self.prepared_prefix = ""
+        self.deallocate_prefix = ""
 
     # -- failure bookkeeping -------------------------------------------------
     def fail(self, stage: str, exc: Exception) -> None:
@@ -754,9 +769,9 @@ class _Capture:
             self.failure = FailureInfo(stage, type(exc).__name__, str(exc).strip()[:1000])
 
     def reason(self, stage: str) -> str:
-        if not self.plan and stage in ("plan", "execute", "profile"):
+        if not self.plan and stage in ("plan", "execute", "execute_prepared", "profile"):
             return f"translate-only capture (plan=False): the statement is not planned or executed, so the {stage} stage is not run"
-        if self.repeats == 0 and stage in ("execute", "profile"):
+        if self.repeats == 0 and stage in ("execute", "execute_prepared", "profile"):
             return f"repeats=0: the {stage} stage is not run in this mode"
         failure = self.failure
         if failure is None:
@@ -816,6 +831,7 @@ class _Capture:
             self._translate()
             self._plan()
             self._execute_repeats()
+            self._execute_prepared()
             self._profile()
             inputs = self._inputs()
             memory = self._memory()
@@ -828,6 +844,9 @@ class _Capture:
                     0, SettingChange(TEMP_DIRECTORY_SETTING, self.temp_dir, restored, self.temp_prior)
                 )
                 shutil.rmtree(self.temp_dir, ignore_errors=True)
+        if self.plan_name and not self.plan_cleanup:  # PR124-R08: AFTER the prepared execution
+            self.deallocate_prefix = f"DEALLOCATE {quote_identifier(self.plan_name)}"
+            self.plan_cleanup = self._deallocate_plan()
         return self._build(inputs, memory, backends)
 
     def _register(self) -> None:
@@ -983,11 +1002,7 @@ class _Capture:
             self.plan_prefix = f"PREPARE {quote_identifier(self.plan_name)} AS "
             _execute(self.connection, self.plan_prefix + self.sql)
 
-        try:
-            self.stage_ms["plan"] = self._timed("plan", call)
-        finally:
-            if self.plan_name:
-                self.plan_cleanup = self._deallocate_plan()
+        self.stage_ms["plan"] = self._timed("plan", call)
 
     def _execute_repeats(self) -> None:
         if self.failure is not None:
@@ -1017,6 +1032,40 @@ class _Capture:
                 self.result_columns = [column[0] for column in cursor.description]
                 self.result_records = [dict(zip(self.result_columns, row, strict=True)) for row in rows]
             self._digest(cursor, rows)
+
+    def _execute_prepared(self) -> None:
+        """PR124-R08: ``EXECUTE <the capture's own prepared statement>`` for the warm-up and the
+        same number of repeats, between the raw samples and the deallocation. Passive: the
+        statement is the one the plan stage prepared, unchanged. A failing EXECUTE is recorded
+        as the stage's reason (the raw execution stays the capture's answer), never raised."""
+        if self.failure is not None or self.repeats == 0 or not self.plan_name:
+            return
+        try:
+            if self.plan_name not in self._prepared_names():
+                self.prepared_error = "the prepared statement is gone before EXECUTE"
+                return
+            self.prepared_prefix = "EXECUTE " + quote_identifier(self.plan_name)
+
+            def run() -> None:
+                # The rows are fetched as the raw samples fetch them (the same end-to-end figure).
+                # They are not digested: `results.stable_across_samples` counts the raw executions.
+                _execute(self.connection, self.prepared_prefix).fetchall()
+
+            first = True
+            for _ in range(1 + self.repeats):
+                start = time.perf_counter()
+                try:
+                    run()
+                except Exception as exc:  # noqa: BLE001 - recorded as the stage's reason
+                    self.prepared_error = f"EXECUTE of the prepared statement failed ({_error_text(exc)})"
+                    break
+                elapsed = _ms(start)
+                if first:
+                    self.prepared_first_run_ms, first = elapsed, False
+                else:
+                    self.prepared_samples.append(elapsed)
+        except duckdb.Error as exc:  # noqa: BLE001 - recorded as the stage's reason
+            self.prepared_error = f"duckdb_prepared_statements() could not be read ({_error_text(exc)})"
 
     def _digest(self, cursor: duckdb.DuckDBPyConnection, rows: list[tuple]) -> None:
         """The content digest of one execution's rows (``results.stable_across_samples``).
@@ -1288,6 +1337,34 @@ class _Capture:
             samples_completed=measured(completed, "the timed executions that returned rows"),
             completion=completion,
         )
+        # PR124-R08: the same structure over EXECUTE of the prepared statement.
+        prepared_samples = [Metric(sample, MEASURED, PREPARED_SAMPLE_SOURCE, unit="ms") for sample in self.prepared_samples]
+        p_completed, p_requested = len(prepared_samples), self.repeats
+        prepared_reason = self.prepared_error or self.reason("execute_prepared")
+        p_completion = NOT_RUN if p_requested == 0 or not self.prepared_prefix else COMPLETE if p_completed == p_requested else INCOMPLETE
+        p_incomplete = (
+            f"incomplete: {p_completed} of {p_requested} samples; {prepared_reason.capitalize()}"
+            if p_completion == INCOMPLETE else None
+        )
+
+        def prepared_of(function: _t.Callable[[list[float]], float], source: str) -> Metric:
+            metric = _of_samples(function, source, prepared_samples, prepared_reason)
+            return Metric(metric.value, metric.status, metric.source, p_incomplete, unit="ms") if p_incomplete else metric
+
+        execute_prepared = ExecuteStage(
+            samples=prepared_samples,
+            median=prepared_of(statistics.median, "statistics.median of the prepared samples"),
+            min=prepared_of(min, "min of the prepared samples"),
+            max=prepared_of(max, "max of the prepared samples"),
+            first_run_ms=(
+                measured(self.prepared_first_run_ms, PREPARED_WARM_UP_SOURCE, unit="ms")
+                if self.prepared_first_run_ms is not None
+                else unavailable(prepared_reason, PREPARED_WARM_UP_SOURCE, unit="ms")
+            ),
+            samples_requested=measured(p_requested, "identity.run.repeats (the timed executions asked for)"),
+            samples_completed=measured(p_completed, "the timed prepared executions that returned rows"),
+            completion=p_completion,
+        )
         profile_run = stage("profile")
         totals = _operators.read_query_totals(self.doc) if self.doc is not None else None
         if totals is not None and totals.latency_s is not None:
@@ -1314,9 +1391,11 @@ class _Capture:
             translate_ms=translate,
             plan_ms=plan,
             execute_ms=execute,
+            execute_prepared_ms=execute_prepared,
             profile_run_ms=profile_run,
             latency_ms=latency,
             noise_band_ms=Metric(NOISE_BAND_MS, NOISE_BAND_STATUS, NOISE_BAND_SOURCE, unit="ms"),
+            overlap_note=STAGE_OVERLAP_NOTE,
         )
         if self.sql:
             sql_identity = SqlIdentity(
@@ -1400,7 +1479,14 @@ class _Capture:
                     parameters=self.parameters,
                     populations=dict(sorted(self.populations.items())),
                     requested_engine=self.engine,
-                    execution_prefixes={"plan": self.plan_prefix, "profile": PROFILE_PREFIX},
+                    execution_prefixes={
+                        key: value
+                        for key, value in (
+                            ("plan", self.plan_prefix), ("profile", PROFILE_PREFIX),
+                            ("execute_prepared", self.prepared_prefix), ("deallocate", self.deallocate_prefix),
+                        )
+                        if value
+                    },
                     mode=(
                         MODE_EXECUTE if self.repeats
                         else MODE_PLAN_ONLY if self.plan
