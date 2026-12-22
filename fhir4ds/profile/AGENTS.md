@@ -85,6 +85,16 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   stage, an unstable result or a non-`execute` mode exit 1 with no equivalence and no cost
   table (`Comparison.not_comparable`), before `classify` runs; the report keeps the
   structural sections of a translate-only profile.
+- PR124-R01: `identity.input_identity` (block version `INPUT_IDENTITY_VERSION`, schema major
+  unchanged) records what ACTUALLY ran - `source_relation` (row count +
+  `bit_xor(hash(row))` of the relation the CLI named; `hash(COLUMNS(*))` gives one hash PER
+  COLUMN, never use it), `terminology` (per-URL member digest of the `valueset_codes` table
+  the loader filled, loaded-empty URLs included), `patient_scope`, `libraries`, `fixture` -
+  taken once, after `register` and before the parse stage, from `capture_profile(
+  input_sources=InputSources(...))`: what only the CLI knows is PASSED in, never re-derived in
+  `capture.py`. Every value is a `Metric`; what cannot be taken is `unavailable` with the
+  reason, never raised. An artifact without the block loads as `absent_input_identity()`
+  (unverified). `compare` binding is PART 2: until then it ignores the block.
 
 ## Traps
 
