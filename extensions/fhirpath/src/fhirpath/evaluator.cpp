@@ -1,5 +1,6 @@
 #include "fhirpath/evaluator.hpp"
 #include "duckdb_compat.hpp"
+#include "evaluation_request.hpp"
 #include "shared/ucum_units.hpp"
 #include "utf8proc_wrapper.hpp"
 #include "yyjson.hpp"
@@ -3871,6 +3872,10 @@ Evaluator::~Evaluator() {
 }
 
 time_t Evaluator::currentTime() {
+	// A fixed evaluation request timestamp is a constant: no clock is read.
+	if (fhir4ds::evaluation_request_has_fixed_timestamp()) {
+		return static_cast<time_t>(fhir4ds::evaluation_now_epoch_ms() / 1000);
+	}
 	if (!current_time_cached_) {
 		current_time_ = time(nullptr);
 		current_time_cached_ = true;
@@ -5322,33 +5327,29 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 		}
 		return result;
 	}
-	if (name == "now") {
-		time_t t = currentTime();
-		struct tm tm_buf;
-		gmtime_r(&t, &tm_buf);
+	// FHIRPath §5.9.2 now()/today()/timeOfDay(): the evaluation request
+	// timestamp (FHIR4-167; extensions/common/evaluation_request.hpp) - the
+	// fixed timestamp when one is set, else the live clock - rendered at the
+	// request's offset.  One instant per evaluation (currentTime() caches), so
+	// now() = now() within an expression.  Second precision, as before.
+	if (name == "now" || name == "today" || name == "timeOfDay") {
+		const auto c = fhir4ds::evaluation_now_components(currentTime() * 1000);
 		char buf[64];
-		std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d+00:00",
-		              tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
-		              tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
-		FPValue v; v.type = FPValue::Type::DateTime; v.string_val = buf;
-		return {v};
-	}
-	if (name == "today") {
-		time_t t = currentTime();
-		struct tm tm_buf;
-		gmtime_r(&t, &tm_buf);
-		char buf[32];
-		std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday);
-		FPValue v; v.type = FPValue::Type::Date; v.string_val = buf;
-		return {v};
-	}
-	if (name == "timeOfDay") {
-		time_t t = currentTime();
-		struct tm tm_buf;
-		gmtime_r(&t, &tm_buf);
-		char buf[32];
-		std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.000", tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
-		FPValue v; v.type = FPValue::Type::Time; v.string_val = buf;
+		FPValue v;
+		if (name == "now") {
+			std::snprintf(buf, sizeof(buf), "%04d-%02u-%02uT%02u:%02u:%02u", c.year, c.month, c.day, c.hour, c.minute,
+			              c.second);
+			v.type = FPValue::Type::DateTime;
+			v.string_val = std::string(buf) + fhir4ds::evaluation_offset_suffix();
+		} else if (name == "today") {
+			std::snprintf(buf, sizeof(buf), "%04d-%02u-%02u", c.year, c.month, c.day);
+			v.type = FPValue::Type::Date;
+			v.string_val = buf;
+		} else {
+			std::snprintf(buf, sizeof(buf), "%02u:%02u:%02u.000", c.hour, c.minute, c.second);
+			v.type = FPValue::Type::Time;
+			v.string_val = buf;
+		}
 		return {v};
 	}
 
