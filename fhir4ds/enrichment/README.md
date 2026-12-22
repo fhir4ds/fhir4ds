@@ -1,0 +1,130 @@
+# fhir4ds.enrichment — terminology enrichment through medterm4ds
+
+Validates the codings of FHIR resources with [medterm4ds](https://github.com/fhir4ds/medterm4ds)
+and, only where the mapping relationship justifies it, adds a normalized coding with full
+provenance. Source codings are never modified. Everything that is not automatic becomes a
+finding a person can review. Card AMUX-315 (developer tooling opportunity 8).
+
+```bash
+pip install 'fhir4ds-v2[terminology]'      # medterm4ds 0.0.18+ once published
+
+# clinical FHIR inputs (NDJSON or a Bundle)
+fhir4ds enrich run --input resources.ndjson --terminology-db terminology.duckdb --out enriched/
+
+# inside the claims conversion
+fhir4ds claims convert mapping.json --out out/ --enrich --terminology-db terminology.duckdb
+
+# two runs, or a run against hand-authored expectations
+fhir4ds enrich compare before/enrichment_run.json after/enrichment_run.json --out report.json
+fhir4ds enrich measure run/enrichment_run.json expectations.json
+```
+
+## What a run does
+
+1. Collects the source codings under a bounded catalogue of locations (claims
+   `ExplanationOfBenefit` items, diagnoses and procedures; `Condition.code`,
+   `MedicationRequest.medicationCodeableConcept`, `Observation.code`, …).
+2. Normalises the lookup spelling, then asks medterm4ds once per distinct
+   `(system, lookup code, declared version)`: `E119` and `E11.9` are one question, and each
+   entry keeps the code as its source wrote it.
+3. Per answer:
+
+| Outcome | Resource | Record |
+|---|---|---|
+| `auto_enriched` | one coding appended per target | applied |
+| `candidate` | nothing | finding with the proposed targets |
+| `unresolved`, `invalid_code`, `inactive` | nothing | finding |
+| `validated` | nothing | counter (a declared-version mismatch is a finding) |
+
+The appended coding follows the autocoding convention (`is_autocoded` is true, so existing
+consumers treat it as derived) and carries a second extension,
+`https://fhir4ds.com/fhir/StructureDefinition/terminology-enrichment`, with the outcome,
+the contract version, the terminology release, the policy digest, the relationship, the
+source coding and the engine's provenance steps.
+
+Every answer is validated before anything is written: the batch must answer each collected
+coding exactly once and nothing else, carry one terminology release and one policy digest,
+name a known relationship and a FHIR equivalence that means the same thing, and an
+automatic answer must relate to each target as `equivalent` (the v0 policy; the set is a
+parameter of `apply_enrichment`) with provenance and an absolute `system_uri`. A malformed
+answer anywhere leaves every resource byte-identical.
+
+Running the same enrichment twice adds nothing. A different terminology release or policy
+adds a second, distinguishable coding — that is how a terminology change becomes visible.
+
+## Artifacts
+
+`enrich run` writes `enriched.ndjson`, `enrichment_run.json` (the run record: one entry per
+source coding), `conceptmap.json` (a FHIR R4 ConceptMap of the applied mappings, `version` =
+the terminology release) and `findings.json`. The claims stage writes the run record and the
+ConceptMap next to its NDJSON and adds the findings to `conversion_report.json` at MEDIUM or
+LOW — an unresolvable code never fails a feed.
+
+## Code formats and policy
+
+Claims feeds spell ICD-10-CM without its decimal (`E119`). By default the engine is asked
+for the vocabulary's own spelling (`E11.9`); the coding on the resource is never changed and
+the normalised spelling is recorded as `lookup-code` in the provenance of anything added
+(`--no-normalize-formats` turns this off). medterm4ds normalises hyphenated NDCs itself.
+
+`--policy policy.json` (claims: `--enrich-policy`) sets what may be automatic, as data:
+
+```json
+{"catalogue": [{"source": "ICD10CM", "target": "SNOMEDCT_US", "mode": "candidates_only"}]}
+```
+
+The policy's digest is stamped on every result, so two runs can be compared by policy.
+
+The parser is strict: an unknown key (a misspelled `automatic_max_target` included), an
+unknown catalogue row key, an invalid cap, an unsupported mode or resolve mode, an unknown
+relationship, or two rows for one `(source, target)` pair is an error naming the field,
+raised before the terminology database is opened, so no output is produced.
+
+## Publication and privacy
+
+`enrich run` writes its four files as one set: staged in the output directory, then swapped
+in together, with the previous set restored if any step fails. Only the managed names are
+replaced; the output directory may not be an input or hold one under a managed name. Every
+output is private whatever the caller's umask — directory `0700`, files `0600`, including
+`compare --out` and `measure --out` — because the artifacts carry patient-linked evidence.
+The input is one JSON document (a Bundle, or a single resource; pretty-printed or minified)
+or NDJSON, one resource per non-blank line; the whole file is parsed before anything is
+written, so a malformed line late in the file publishes nothing.
+
+The claims conversion publishes `enrichment_run.json` and `conceptmap.json` with its
+resources and report: staged, backed up, committed and rolled back together, and removed
+by a later plain conversion. `--terminology-db` and `--enrich-policy` may not be an output
+destination.
+
+## Precision and coverage
+
+`enrich measure` scores a run against `{"<system>|<code>": {"outcome": ..., "version": ...,
+"targets": [["source", "code"], ...]}}` (a single expected target may be given as
+`"target": ["source", "code"]`). Per vocabulary pair and at two granularities — `unique`
+(one unit per `(system, code, version)`) and `occurrences` (one per collected coding):
+
+- `tp`: automatic, expected automatic, target **set** equal to the expected set;
+- `fp`: automatic for a gold code but not a `tp` (not expected automatic, wrong target,
+  extra unsupported targets);
+- `fn`: expected automatic, anything else delivered, including nothing;
+- `unreviewed`: automatic for a code absent from the gold set — reported, never correct;
+- `precision` = `tp / (tp + fp)`, `coverage` = `tp / (tp + fn)`, `null` on a zero
+  denominator; `outcome_agreement` = the share of expectations whose outcome was returned.
+
+`enrich compare` classifies every occurrence; a coding whose occurrences disagree within
+one run is counted under `conflicting`, never silently collapsed.
+
+## Known limits (v0)
+
+- **medterm4ds 0.0.18 is unpublished** (PR fhir4ds/medterm4ds#35). The integration imports
+  `medterm4ds.services.enrichment` lazily and refuses with a clear error when it is absent;
+  the tests that need it skip until a release carries it.
+- **Other code formats are not normalised.** Only undotted ICD-10-CM is; a code in any
+  other non-canonical spelling comes out `unresolved`. The source coding is never rewritten.
+- **Cost grows with distinct codes.** Measured on the synthetic fixture: about 71 distinct
+  unresolved codes per second (about 14 ms each), however many resources carry them.
+- Ambiguous mappings are never automatic; candidates are recorded, never applied.
+- Findings are adapted to the claims and PIQI report shapes; the workload-aware report
+  (AMUX-308) is not on `dev` yet.
+- Reference corpora for real precision and coverage numbers need pair-level licences; the
+  `measure` command reports them for any expectation file you supply.

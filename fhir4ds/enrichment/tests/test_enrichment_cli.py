@@ -1,0 +1,138 @@
+"""``fhir4ds enrich`` (compare, measure, input validation) and the claims ``--enrich`` flag.
+
+The parts that need medterm4ds live in ``test_enrichment_engine.py``.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from fhir4ds.cli.main import main
+
+
+def _write(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _record(outcome: str, targets: list, applied: list) -> dict:
+    return {
+        "schema_version": 1,
+        "contract_version": "1.0.0",
+        "terminology_release": "r1",
+        "policy_digest": "d",
+        "counters": {},
+        "entries": [
+            {
+                "resource_ref": "Condition/A",
+                "path": "code.coding[0]",
+                "system": "ICD10CM",
+                "code": "A",
+                "version": None,
+                "outcome": outcome,
+                "canonical_display": "d",
+                "targets": targets,
+                "engine_findings": [],
+                "applied_codes": applied,
+            }
+        ],
+    }
+
+
+TARGET = [
+    {
+        "source": "SNOMEDCT_US",
+        "code": "1",
+        "display": "x",
+        "system_uri": "http://snomed.info/sct",
+        "relationship": "equivalent",
+        "fhir_equivalence": "equivalent",
+        "match_type": None,
+        "provenance": None,
+    }
+]
+
+
+def test_the_enrich_command_is_registered():
+    with pytest.raises(SystemExit):
+        main(["enrich", "--help"])
+
+
+def test_compare_writes_a_before_after_report(tmp_path):
+    before, after, report = tmp_path / "b.json", tmp_path / "a.json", tmp_path / "r.json"
+    _write(before, _record("unresolved", [], []))
+    _write(after, _record("auto_enriched", TARGET, ["1"]))
+    assert main(["enrich", "compare", str(before), str(after), "--out", str(report)]) == 0
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["totals"]["newly_resolved"] == 1 and payload["release_changed"] is False
+
+
+def test_measure_prints_precision_and_coverage(tmp_path, capsys):
+    run, expectations = tmp_path / "run.json", tmp_path / "exp.json"
+    _write(run, _record("auto_enriched", TARGET, ["1"]))
+    _write(
+        expectations, {"ICD10CM|A": {"outcome": "auto_enriched", "targets": [["SNOMEDCT_US", "1"]]}}
+    )
+    assert main(["enrich", "measure", str(run), str(expectations)]) == 0
+    numbers = json.loads(capsys.readouterr().out)
+    stats = numbers["ICD10CM->SNOMEDCT_US"]
+    assert (stats["expected"], stats["expected_auto"], stats["outcome_agreement"]) == (1, 1, 1.0)
+    assert (
+        stats["unique"]
+        == stats["occurrences"]
+        == {
+            "tp": 1,
+            "fp": 0,
+            "fn": 0,
+            "unreviewed": 0,
+            "precision": 1.0,
+            "coverage": 1.0,
+        }
+    )
+    assert stats["outcomes"] == {"auto_enriched": 1}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "enrich compare {bad} {bad}",
+        "enrich measure {run} {bad}",
+        "enrich measure {bad} {run}",
+        "enrich run --input {bad} --terminology-db x.duckdb --out {out}",
+        "enrich run --input {paths_file} --terminology-db x.duckdb --out {out} --paths {paths}",
+    ],
+    ids=["compare", "expectations", "run-record", "input", "paths"],
+)
+def test_invalid_input_exits_2_and_names_the_problem(tmp_path, capsys, body):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    paths_file = tmp_path / "paths.json"
+    paths_file.write_text('{"Condition": "code"}', encoding="utf-8")
+    run = tmp_path / "run.json"
+    _write(run, _record("validated", [], []))
+    args = [
+        a.format(bad=bad, run=run, paths_file=paths_file, paths=paths_file, out=tmp_path / "o")
+        for a in body.split(" ")
+    ]
+    assert main(args) == 2, body
+    assert "enrich:" in capsys.readouterr().err
+
+
+def test_a_run_record_of_another_schema_is_invalid_input(tmp_path, capsys):
+    bad = tmp_path / "bad.json"
+    _write(bad, {"schema_version": 99, "entries": []})
+    assert main(["enrich", "compare", str(bad), str(bad)]) == 2
+    assert "schema" in capsys.readouterr().err
+
+
+def test_claims_convert_refuses_enrich_without_a_terminology_database(tmp_path, capsys):
+    from fhir4ds.claims.tests.fixtures import mapping_dict, write_csvs
+
+    mapping = tmp_path / "mapping.json"
+    _write(mapping, mapping_dict({"type": "csv", "tables": write_csvs(tmp_path / "csv")}))
+    assert (
+        main(["claims", "convert", str(mapping), "--out", str(tmp_path / "out"), "--enrich"]) == 1
+    )
+    assert "--enrich needs --terminology-db" in capsys.readouterr().err

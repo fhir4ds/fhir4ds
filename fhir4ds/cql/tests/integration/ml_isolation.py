@@ -430,15 +430,30 @@ _RUNS: dict[Path, tuple[dict[tuple[str, str], Outcome], str]] = {}
 _SUMMARY: dict[str, str] = {}
 
 
+def _add_option(group: pytest.OptionGroup, option: str, **kwargs: object) -> None:
+    """Declare ``option`` unless another conftest carrying this plugin already did.
+
+    ``fhir4ds/enrichment/tests/conftest.py`` re-exports this plugin for its own directory;
+    when the full ``testpaths`` sweep collects both directories, each option is declared
+    twice and pytest aborts on the second declaration.
+    """
+    try:
+        group.addoption(option, **kwargs)
+    except ValueError:
+        pass
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("fhir4ds", "fhir4ds test infrastructure")
-    group.addoption(
+    _add_option(
+        group,
         OPT_IN_PROCESS,
         action="store_true",
         default=False,
-        help="run ml-marked tests in this process instead of a child process (FHIR4-103); skips this plugin's own isolation self-test",
+        help="run ml-marked tests in this process instead of a child process (FHIR4-103); skips this plugin's own isolation self-tests",
     )
-    group.addoption(
+    _add_option(
+        group,
         OPT_TIMEOUT,
         type=float,
         default=DEFAULT_TIMEOUT_S,
@@ -485,6 +500,13 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
             "failed", reason or "the test process did not report this test"
         )
     _emit(item, outcome)
+    if nextitem is None or getattr(nextitem, "path", None) != item.path:
+        # This hook replaces pytest's own protocol, which also tears down the collectors
+        # the next item does not share. Do the same once the module's last item is
+        # reported: without it a later test from another directory fails its setup with
+        # "previous item was not torn down properly" (seen when an ml module under
+        # fhir4ds/enrichment/tests precedes a test under fhir4ds/cql/tests/integration).
+        item.session._setupstate.teardown_exact(nextitem)
     return True
 
 
