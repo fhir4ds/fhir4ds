@@ -71,8 +71,12 @@ The appender has a fixed cost per write (about 0.6 ms to open and flush, plus
   `record_dedup_audit_many` 1,543 to 12,772 rows/s (8.3×); `flatten_view`
   2,114 to 12,369 rows/s (5.9×). Writes of one or two rows are unchanged
   (1.00 and 1.00; 0.998 and 0.993 over four interleaved rounds).
-- DuckDB 1.x is unchanged: the same SQL, the same behaviour, and the same speed
-  within measurement noise (under 1 µs per call of helper overhead).
+- DuckDB 1.x is unchanged in behaviour and in speed: the same statement with
+  quoted identifiers times the same as the bare one (−9 to +4 µs per call).
+- A one- or two-row write costs about 2 % more on DuckDB 2.0.1, because the
+  quoted statement is longer (median ≈16 µs on a ≈900 µs call). Accepted:
+  small writes are not a bulk path, and quoting is what keeps an identifier
+  from being SQL.
 - Two tripwires in `fhir4ds/tests/test_bulk_insert.py` list exactly what is
   allowed: every `executemany` outside tests by file and line (with a reason),
   and every line that reads the version string. A new one fails with its line
