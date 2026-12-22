@@ -866,6 +866,13 @@ class _Capture:
             memory = self._memory()
             backends = self._function_backends()
         finally:
+            # PR124-R2-009: the deallocation belongs to EVERY path out of the block between
+            # PREPARE and here - an exception (a recorded duckdb error is handled above; an
+            # unsupported EXPLAIN ANALYZE column or an interrupt is not) must not leave the
+            # capture's statement on a caller's connection. Recorded as text, never raised.
+            if self.plan_name and not self.plan_cleanup:
+                self.deallocate_prefix = f"DEALLOCATE {quote_identifier(self.plan_name)}"
+                self.plan_cleanup = self._deallocate_plan()
             if self.temp_dir is not None:
                 # The EXACT prior value, an empty one included: a RESET would give the default.
                 restored = self._restore_setting(TEMP_DIRECTORY_SETTING, self.temp_prior)
@@ -873,9 +880,6 @@ class _Capture:
                     0, SettingChange(TEMP_DIRECTORY_SETTING, self.temp_dir, restored, self.temp_prior)
                 )
                 shutil.rmtree(self.temp_dir, ignore_errors=True)
-        if self.plan_name and not self.plan_cleanup:  # PR124-R08: AFTER the prepared execution
-            self.deallocate_prefix = f"DEALLOCATE {quote_identifier(self.plan_name)}"
-            self.plan_cleanup = self._deallocate_plan()
         return self._build(inputs, memory, backends)
 
     def _register(self) -> None:
@@ -989,11 +993,13 @@ class _Capture:
 
     def _allocate_plan_name(self) -> str:
         """A name no prepared statement of the connection holds (PR124-R05): ``PLAN_NAME`` when
-        it is free, else ``PLAN_NAME_<n>``. Raises before anything is prepared when every
+        it is free, else ``PLAN_NAME_<n>``. "Free" ignores case, as DuckDB does (PR124-R2-002). Raises before anything is prepared when every
         candidate is taken, so a caller's statements are never replaced."""
+        # PR124-R2-002: DuckDB resolves a prepared-statement name case-INSENSITIVELY while
+        # ``duckdb_prepared_statements()`` reports it as written, so the comparison folds case.
         for index in range(PLAN_NAME_ATTEMPTS):
             name = PLAN_NAME if index == 0 else f"{PLAN_NAME}_{index + 1}"
-            if name not in self._prepared_names():
+            if name.lower() not in self._prepared_names():
                 return name
         raise duckdb.Error(
             f"every candidate prepared-statement name {PLAN_NAME}[_n] is already in use on this "
@@ -1001,8 +1007,10 @@ class _Capture:
         )
 
     def _prepared_names(self) -> set[str]:
+        """The connection's prepared-statement names, folded to lower case: DuckDB resolves
+        them case-insensitively, so that is the set that says whether a name is taken."""
         return {
-            str(row[0])
+            str(row[0]).lower()
             for row in _execute(self.connection, "SELECT name FROM duckdb_prepared_statements()").fetchall()
         }
 
@@ -1011,12 +1019,12 @@ class _Capture:
         as text (a failing cleanup is recorded in the artifact, never raised or swallowed)."""
         quoted = quote_identifier(self.plan_name)
         try:
-            if self.plan_name not in self._prepared_names():
+            if self.plan_name.lower() not in self._prepared_names():
                 return "nothing to deallocate: PREPARE left no statement"
             _execute(self.connection, f"DEALLOCATE {quoted}")
         except duckdb.Error as exc:  # noqa: BLE001 - reported in the artifact
             return f"deallocate failed: {_error_text(exc)}"
-        if self.plan_name in self._prepared_names():
+        if self.plan_name.lower() in self._prepared_names():
             return f"deallocate failed: {quoted} is still prepared"
         return "deallocated"
 
@@ -1070,7 +1078,7 @@ class _Capture:
         if self.failure is not None or self.repeats == 0 or not self.plan_name:
             return
         try:
-            if self.plan_name not in self._prepared_names():
+            if self.plan_name.lower() not in self._prepared_names():
                 self.prepared_error = "the prepared statement is gone before EXECUTE"
                 return
             self.prepared_prefix = "EXECUTE " + quote_identifier(self.plan_name)

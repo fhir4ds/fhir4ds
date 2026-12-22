@@ -23,8 +23,11 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   `EXECUTE`/`DEALLOCATE` of the capture's own statement name, which carry no SQL) (PR124-R05: the name
   is `_fhir4ds_profile` when free, else `_fhir4ds_profile_<n>`, allocated from
   `duckdb_prepared_statements()` right before PREPARE and quoted with `quote_identifier`;
-  a name the caller holds is never replaced, DEALLOCATE removes only the capture's own
-  statement and a failed cleanup is TEXT in `run.prepared_statement_cleanup`, never raised;
+  "free" compares FOLDED case - DuckDB resolves prepared names case-insensitively while
+  the catalog reports them as written (PR124-R2-002); a name the caller holds is never
+  replaced, DEALLOCATE removes only the capture's own statement, it runs in the `finally` of
+  the block that starts at PREPARE (an exception after PREPARE deallocates too, PR124-R2-009)
+  and a failed cleanup is TEXT in `run.prepared_statement_cleanup`, never raised;
   tests read the prefix from `run.execution_prefixes["plan"]`, not `PLAN_PREFIX`),
   and only `enable_profiling` and (for an in-memory database) `temp_directory`
   are set, each restored in `finally` TO ITS PRIOR VALUE (an empty prior goes

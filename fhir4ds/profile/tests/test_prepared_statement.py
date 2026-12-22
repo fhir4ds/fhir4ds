@@ -162,3 +162,62 @@ def test_sent_text_carries_the_quoted_name_and_an_unchanged_body(monkeypatch: py
     assert f"DEALLOCATE {capture_module.quote_identifier(name)}" in sent
     assert [s for s in sent if s.startswith("DEALLOCATE")] == [f"DEALLOCATE {capture_module.quote_identifier(name)}"]
     assert not [s for s in sent if s.startswith("DEALLOCATE") and name not in s]
+
+
+# -- PR124-R2-002 / R2-009 ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("spelling", ["_Fhir4ds_Profile", "_FHIR4DS_PROFILE", "_FHIR4DS_profile"])
+def test_a_callers_statement_in_another_case_of_the_fixed_name_survives_repeated_captures(
+    spelling: str,
+) -> None:
+    """PR124-R2-002: DuckDB resolves prepared-statement names case-insensitively while the
+    catalog reports them as written. ``_Fhir4ds_Profile`` was replaced by the capture's
+    statement and never deallocated (the lower-case name was "not there")."""
+    connection = _connection()
+    try:
+        connection.execute(f"PREPARE {spelling} AS SELECT 42 AS old")
+        assert _prepared(connection) == {spelling}
+        for _ in range(2):
+            profile = _capture(connection, repeats=1)
+            assert profile.error is None
+            name = profile.identity.run.prepared_statement
+            assert name is not None and name != PLAN_NAME  # the caller's name is taken, in any case
+            assert _prepared(connection) == {spelling}, _prepared(connection)
+            assert connection.execute(f"EXECUTE {spelling}").fetchall() == [(42,)]
+            assert profile.identity.run.prepared_statement_cleanup == "deallocated"
+    finally:
+        connection.close()
+
+
+def test_the_allocation_never_picks_a_case_variant_of_a_taken_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_FHIR4DS_PROFILE_2`` on the connection: the capture must skip candidate 2 as well."""
+    connection = _connection()
+    try:
+        for spelling in ("_FHIR4DS_PROFILE", "_fhir4ds_profile_2"):
+            connection.execute(f"PREPARE {spelling} AS SELECT 42 AS old")
+        profile = _capture(connection, repeats=1)
+        name = profile.identity.run.prepared_statement
+        assert name == f"{PLAN_NAME}_3"
+        assert _prepared(connection) == {"_FHIR4DS_PROFILE", "_fhir4ds_profile_2"}
+    finally:
+        connection.close()
+
+
+def test_an_exception_after_prepare_still_deallocates_the_capture_s_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR124-R2-009: an exception between PREPARE and the end of the run (here raised by the
+    raw execution, which is not a duckdb.Error the capture records) used to leave the
+    capture's statement on the caller's connection."""
+    def explode(self: object, *args: object, **kwargs: object) -> None:
+        raise RuntimeError("injected after PREPARE")
+
+    monkeypatch.setattr(capture_module._Capture, "_execute_repeats", explode, raising=True)
+    connection = _connection()
+    try:
+        with pytest.raises(RuntimeError, match="injected after PREPARE"):
+            _capture(connection, repeats=1)
+        assert _prepared(connection) == set(), _prepared(connection)
+    finally:
+        connection.close()
