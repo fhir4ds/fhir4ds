@@ -36,8 +36,8 @@
     {
       "extension": "fhirpath",
       "path": "web/cql-cleanroom/public/extensions/fhirpath.duckdb_extension.wasm",
-      "sha256": "af34f7988dc18dfb27e9f2fa0d7f6fda9be67208872dbfb1b66f75e3d35cb5d3",
-      "size": 872985,
+      "sha256": "effbe80b57b2a281ebe34437d644368c9e0a590270c74538b873f3b2f5c6cf68",
+      "size": 878729,
       "install": [
         "web/cql-cleanroom/public/extensions",
         "web/cql-clinic/public/extensions",
@@ -57,12 +57,12 @@
         "web/website/static/bulk-publisher-app/workers"
       ],
       "source": {
-        "commit": "ec5c1a695cab2097934fd9facb235e94806c5eae",
-        "fhirpath_source": "files-sha256:c69a553d1beadef3f9142257adbfbf1abb507573623618666d7abe298a453989",
-        "common_source": "files-sha256:03b7b3eaca9c118b574d8d4982f5da74c7725ffb32d2fc99b00c779db7521a1c",
+        "commit": "6cbcaeae5ecf3e0b5623e63395752e6a420e49c6",
+        "fhirpath_source": "files-sha256:06359b21698344499bf3770e15cfb4f8a6fea0b0f5420d198f1c7a3297b80b1f",
+        "common_source": "files-sha256:6f63a6c74673ea951eaf0f85d6f294ee49bd00ab2351a95140d53f44982136e4",
         "duckdb_tag": "v2.0.1",
         "emsdk": "emsdk-6.0.9",
-        "built_at": "2026-12-15T00:43:39+00:00"
+        "built_at": "2026-12-22T19:08:19+00:00"
       }
     }
   ]
