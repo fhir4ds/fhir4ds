@@ -92,9 +92,16 @@ def run_linkage(dataset_root: Path, claims_ndjson: Path, out: Path) -> dict[str,
         ]
     finally:
         conn.close()
-    dedup_metrics = dedup_evaluation.evaluate_dedup_golden(
-        identity.dedup_corpus(records, seeded_records, record_seeds), conn=duckdb.connect()
-    )
+    # Each step reports its own outcome: a failure in one is recorded by name and
+    # leaves the other's result intact. Nothing is swallowed.
+    dedup: dict[str, Any] = {"failed": True}
+    try:
+        dedup_metrics = dedup_evaluation.evaluate_dedup_golden(
+            identity.dedup_corpus(records, seeded_records, record_seeds), conn=duckdb.connect()
+        )
+        dedup = _metrics(dedup_metrics)
+    except Exception as error:  # noqa: BLE001 -- reported by name in the report
+        dedup = {"failed": True, "error": f"{type(error).__name__}: {error}"}
 
     crosswalk_resources = crosswalk_linkages(crosswalk)
     linkage_dir = out / "linkage"
@@ -119,7 +126,7 @@ def run_linkage(dataset_root: Path, claims_ndjson: Path, out: Path) -> dict[str,
             "records": len(records),
         },
         "matching": _metrics(match_metrics),
-        "dedup": _metrics(dedup_metrics),
+        "dedup": dedup,
         "linkage_resources": {
             "crosswalk": len(crosswalk_resources),
             "from_matcher": len(matcher_linkages),
@@ -156,10 +163,18 @@ def main(argv: list[str] | None = None) -> int:
         f"field_disagreements={len(report['crosswalk']['field_disagreements'])} | "
         f"matching precision={report['matching']['precision']:.3f} recall={report['matching']['recall']:.3f} "
         f"(duplicates={report['matching']['duplicate_pairs']}, non-duplicates={report['matching']['non_duplicate_pairs']}) | "
-        f"dedup precision={report['dedup']['precision']:.3f} recall={report['dedup']['recall']:.3f} "
-        f"(clusters={report['dedup']['labeled_clusters']}, negatives={report['dedup']['labeled_negatives']})"
+        + dedup_line(report["dedup"])
     )
     return 0
+
+
+def dedup_line(dedup: dict[str, Any]) -> str:
+    if dedup.get("failed"):
+        return f"dedup FAILED: {dedup.get('error', '')[:200]}"
+    return (
+        f"dedup precision={dedup['precision']:.3f} recall={dedup['recall']:.3f} "
+        f"(clusters={dedup['labeled_clusters']}, negatives={dedup['labeled_negatives']})"
+    )
 
 
 if __name__ == "__main__":

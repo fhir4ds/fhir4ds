@@ -73,35 +73,81 @@ def reference_run(dataset_root: Path, out: Path, only: list[str] | None = None) 
     (out / "lifecycle_report.json").write_text(json.dumps(lifecycle, indent=2, default=str) + "\n")
     problems = [p for s in lifecycle["scenarios"] for p in s["problems"]]
     first = out / "work" / "first_delivery" / "delivery-1" / "out"
-    link = linkage_step.run_linkage(dataset_root, first, out / "linkage")
+    try:
+        link = linkage_step.run_linkage(dataset_root, first, out / "linkage")
+    except Exception as error:  # noqa: BLE001 -- a failed stage is reported by name, never swallowed
+        problems.append(f"linkage: the identity stage raised {type(error).__name__}: {error}")
+        snapshot = build_snapshot(dataset_root, first, _empty_linkage(out / "linkage"), out / "snapshot")
+        summary = _summary(dataset_root, problems, lifecycle, None, snapshot)
+        (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        return summary
     (out / "linkage" / "linkage_report.json").write_text(json.dumps(link, indent=2, default=str) + "\n")
     for step in ("matching", "dedup"):
-        if link[step]["precision"] != 1.0:
+        if link[step].get("failed"):
+            problems.append(f"linkage/{step}: {link[step].get('error')}")
+        elif link[step]["precision"] != 1.0:
             problems.append(f"linkage/{step}: a pair that is not a duplicate was linked (precision {link[step]['precision']:.3f})")
     for row in link["crosswalk"]["claims_patients_unmatched"]:
         problems.append(f"linkage/crosswalk: claims Patient {row['claims_patient_id']} has no clinical patient")
     for row in link["crosswalk"]["field_disagreements"]:
         problems.append(f"linkage/crosswalk: {row['field']} differs for beneficiary {row['beneficiary_id']}")
     snapshot = build_snapshot(dataset_root, first, out / "linkage", out / "snapshot")
-    summary = {
+    summary = _summary(dataset_root, problems, lifecycle, link, snapshot)
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary
+
+
+_IDENTITY_KEYS = {
+    "matching": ("precision", "recall", "duplicate_pairs", "non_duplicate_pairs"),
+    "dedup": ("precision", "recall", "labeled_clusters", "labeled_negatives"),
+}
+
+
+def _summary(
+    dataset_root: Path, problems: list[str], lifecycle: dict[str, Any], link: dict[str, Any] | None, snapshot: dict[str, Any]
+) -> dict[str, Any]:
+    identity = (
+        {
+            "crosswalk_linked": link["crosswalk"]["linked"],
+            **{
+                step: (
+                    {"failed": True, "error": link[step].get("error")}
+                    if link[step].get("failed")
+                    else {k: link[step][k] for k in keys}
+                )
+                for step, keys in _IDENTITY_KEYS.items()
+            },
+        }
+        if link
+        else None
+    )
+    return {
         "dataset_root": str(dataset_root),
         "ok": not problems,
         "problems": problems,
         "reports": {
             "lifecycle": "lifecycle_report.json",
-            "linkage": "linkage/linkage_report.json",
+            "linkage": "linkage/linkage_report.json" if link else None,
             "snapshot": "snapshot/manifest.json",
         },
-        "identity": {
-            "crosswalk_linked": link["crosswalk"]["linked"],
-            "matching": {k: link["matching"][k] for k in ("precision", "recall", "duplicate_pairs", "non_duplicate_pairs")},
-            "dedup": {k: link["dedup"][k] for k in ("precision", "recall", "labeled_clusters", "labeled_negatives")},
-        },
+        "identity": identity,
         "snapshot_counts": snapshot["counts"],
         "snapshot_digests": snapshot["normalized_digests"],
     }
-    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    return summary
+
+
+def _empty_linkage(linkage_out: Path) -> Path:
+    """Placeholder files for the snapshot when the identity stage did not complete.
+
+    The snapshot is still built so the ingestion output is usable on its own; the
+    summary names the stage that failed.
+    """
+    (linkage_out / "linkage").mkdir(parents=True, exist_ok=True)
+    for name in ("Linkage.ndjson", "crosswalk.json", "seeds.json"):
+        target = linkage_out / "linkage" / name
+        if not target.is_file():
+            target.write_text("" if name.endswith(".ndjson") else "{}\n")
+    return linkage_out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -116,11 +162,13 @@ def main(argv: list[str] | None = None) -> int:
     identity = summary["identity"]
     print(
         f"ok={summary['ok']} problems={len(summary['problems'])} | "
-        f"crosswalk linked={identity['crosswalk_linked']} | "
-        f"matching precision={identity['matching']['precision']:.3f} recall={identity['matching']['recall']:.3f} "
-        f"(duplicates={identity['matching']['duplicate_pairs']}) | "
-        f"dedup precision={identity['dedup']['precision']:.3f} recall={identity['dedup']['recall']:.3f} "
-        f"(clusters={identity['dedup']['labeled_clusters']})"
+        + (f"crosswalk linked={identity['crosswalk_linked']} | " if identity else "identity stage incomplete | ")
+        + (
+            f"matching precision={identity['matching']['precision']:.3f} recall={identity['matching']['recall']:.3f} "
+            f"(duplicates={identity['matching']['duplicate_pairs']}) | " + linkage_step.dedup_line(identity["dedup"])
+            if identity
+            else ""
+        )
     )
     print(f"snapshot: {summary['snapshot_counts']}")
     return 0 if summary["ok"] else 1

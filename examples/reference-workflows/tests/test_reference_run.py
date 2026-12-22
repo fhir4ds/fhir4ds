@@ -78,3 +78,44 @@ def test_snapshot_contains_clinical_claims_and_linkage_with_file_hashes(runs):
     assert linkage and all(r["resourceType"] == "Linkage" and len(r["item"]) == 2 for r in linkage)
     # One Linkage per crosswalk row, plus whatever the matcher linked.
     assert len(linkage) >= EXPECTED["beneficiaries"]["value"]
+
+
+@pytest.mark.parametrize(
+    ("module", "extra"),
+    [
+        ("rt_b.reference_run", ["--dataset-root", str(FIXTURE), "--out", "{out}"]),
+        ("rt_b.run", ["--dataset-root", str(FIXTURE), "--out", "{out}", "--scenario", "first_delivery"]),
+        ("rt_b.derive_expected", ["--dataset-root", str(FIXTURE), "--out", "{out}/expected.json"]),
+    ],
+)
+def test_the_command_line_entry_points_run_and_exit_zero(module, extra, tmp_path):
+    """The documented commands, run the way the README says: as a module in a subprocess."""
+    import os
+    import subprocess
+    import sys
+
+    args = [a.format(out=str(tmp_path)) for a in extra]
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    proc = subprocess.run([sys.executable, "-m", module, *args], capture_output=True, text=True, check=False, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_the_entry_point_exits_non_zero_and_names_each_problem(tmp_path):
+    """A dataset with one claim removed from the expected facts is not detectable by the
+    entry point (it derives nothing), but a broken feed is: a claim row whose patient has
+    no beneficiary row leaves the count of patients short, which the reconciliation reports."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    broken_root = tmp_path / "broken"
+    shutil.copytree(FIXTURE, broken_root)
+    lines = (broken_root / "csv" / "patients.csv").read_text().splitlines()
+    (broken_root / "csv" / "patients.csv").write_text("\n".join(lines[:-1]) + "\n")
+    proc = subprocess.run(
+        [sys.executable, "-m", "rt_b.run", "--dataset-root", str(broken_root), "--out", str(tmp_path / "o"), "--scenario", "first_delivery"],
+        capture_output=True, text=True, check=False, env={**os.environ, "PYTHONPATH": str(ROOT)},
+    )
+    assert proc.returncode == 1
+    assert "PROBLEM first_delivery/delivery-1" in proc.stdout and "unaccounted" in proc.stdout
