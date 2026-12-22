@@ -71,3 +71,39 @@ silently follows the host.
   (`system_clock::now`, local) render from the request (fixed timestamp honoured).
 - `cql_timezone_offset` (`boundary.cpp:968`) through the same request.
 - Rebuild every native slot and WASM; re-capture the browser catalog; Step 0 green.
+
+## Stage 2b (browser surface and one rule for a supplied request)
+
+- WASM bundles rebuilt from the stage-2a sources
+  (`scripts/build_wasm_extensions.py --build --extension <cql|fhirpath>`); the
+  browser catalog, re-captured, lists `cql_set_evaluation_offset` and
+  `cql_set_evaluation_timestamp` (Step 0 green with `FHIR4DS_REQUIRE_WASM_PARITY=1`).
+- The desktop macros (the single source of the generated browser bundle) no longer
+  embed a rendered request: `Now()` is `dateTimeNow()`, `Today()`
+  `CAST(dateTimeToday() AS DATE)`, `TimeOfDay()` `dateTimeTimeOfDay()`, and
+  `ToString` appends `substr(dateTimeNow(), -6)`. They therefore answer from the
+  engine's request exactly as the native `DateTimeNowFunc` does, on desktop and in
+  a browser without Python. Measured on real duckdb-wasm (Tier B,
+  `test_b8_evaluation_request_reaches_the_now_family_on_the_real_engine`):
+  after `cql_set_evaluation_timestamp(1893558840000)` and
+  `cql_set_evaluation_offset(330)`, `Now()` is `2030-01-02T10:04:00.000+05:30`,
+  `Today()` `2030-01-02` (DATE), `TimeOfDay()` `T10:04:00`, and
+  `ToString('2024-01-01T10:00')` `2024-01-01T10:00+05:30`; the default is `+00:00`.
+  `ENGINE_MACRO_DIFFS` pins `today` for the 1.5.6 -> 2.0.1 pair (the engines print
+  the cast target as `"DATE"` and `DATE`).
+- ONE RULE for a caller-supplied request: `evaluate_measure(..., evaluation_timestamp=...)`
+  has a connection, so it applies the request to the engines through
+  `fhir4ds.set_evaluation_request`. The pure translation entry points
+  (`CQLToSQLTranslator`, `translate_cql`, `translate_library`,
+  `translate_library_to_sql`, `translate_library_to_population_sql`) configure the
+  translator only; their docstrings say `set_evaluation_request(connection, ...)` is
+  required before executing the SQL. Pinned by
+  `fhir4ds/cql/duckdb/tests/integration/test_fhir4_167_engine_agreement.py`
+  (translator literal == native UDF == Python UDF == SQL macros).
+- Observed, not changed: on a LIVE clock the native `dateTimeNow` reads the clock
+  per expression, so two calls in one SELECT can differ by a millisecond (the
+  translator's own SQL has the same property). A fixed timestamp is exact. Marking
+  the function consistent-within-query is a C++ change for a later step.
+- NOTE for the web apps: nothing in the apps calls `cql_set_evaluation_*` yet, so a
+  browser evaluation runs on the default (UTC, live clock) until an app sets it.
+
