@@ -140,6 +140,17 @@ NOT_COMPARED = "not compared"
 NOT_COMPARABLE = "not comparable"
 ABSENT = "not in this profile"
 SETTINGS_DIFFER = "settings differ"
+#: What a warning bears on (PR124-R07, ``Difference.kind``): ``COST`` differences change the
+#: conditions the timings were taken under and label the timing table ``settings differ``;
+#: ``INFORMATIONAL`` ones do not; ``""``: a workload-name or input-identity warning.
+COST = "cost_comparability"
+INFORMATIONAL = "informational"
+#: Setting fields whose change makes the timings not comparable under the same conditions
+#: (every other recorded setting is informational).
+COST_SETTINGS: frozenset[str] = frozenset({"threads", "memory_limit", "temp_directory", "scalar_subquery_error_on_multiple_rows"})
+#: Run fields compared as written in the artifact (``repeats`` / ``warmup`` are structural ints).
+COST_RUN_FIELDS: tuple[str, ...] = ("repeats", "warmup")
+INFORMATIONAL_RUN_FIELDS: tuple[str, ...] = ("patient_count",)
 INPUTS_UNVERIFIED = "inputs unverified"
 EQUIVALENT = "results equivalent"
 DIFFER = "results differ"
@@ -182,15 +193,18 @@ def _source(*parts: str) -> str:
 
 @dataclass(frozen=True)
 class Difference:
-    """One engine or setting field that differs. ``before`` / ``after`` are the
+    """One engine, setting or run field that differs. ``before`` / ``after`` are the
     values as text (``None``: unavailable on that side). ``effect`` is empty
-    unless the difference changes what a table may be read to say."""
+    unless the difference changes what a table may be read to say. ``kind``
+    (PR124-R07) is ``cost_comparability`` (the timing table is labelled
+    ``settings differ``), ``informational``, or ``""`` for a workload or input warning."""
 
-    area: str  # "engine" or "settings"
+    area: str  # "engine", "settings" or "run"
     field: str
     before: str | None
     after: str | None
     effect: str = ""
+    kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -488,39 +502,81 @@ def _workload_differences(before: Profile, after: Profile) -> list[Difference]:
     return out
 
 
+_COST_TEXT = f"affects cost comparability: the timing table is labelled '{SETTINGS_DIFFER}'"
+_INFORMATIONAL_TEXT = "informational: the timing conditions are the same"
+
+
 def _engine_differences(before: Profile, after: Profile) -> list[Difference]:
     out: list[Difference] = []
     first, second = before.identity.engine, after.identity.engine
     for name in ("duckdb_version", "platform"):
         if getattr(first, name) != getattr(second, name):
-            out.append(Difference("engine", name, getattr(first, name), getattr(second, name)))
+            out.append(Difference("engine", name, getattr(first, name), getattr(second, name), _INFORMATIONAL_TEXT, INFORMATIONAL))
     for name in ("fhirpath_cpp", "cql_cpp"):
         if getattr(first.native, name) != getattr(second.native, name):
             out.append(Difference("engine", f"native.{name}", str(getattr(first.native, name)), str(getattr(second.native, name)),
-                                  "the two profiles were not run on the same engine"))
+                                  "the two profiles were not run on the same engine: what runs each function differs", COST))
     for name in sorted(set(first.bundles) | set(second.bundles)):
         one, two = first.bundles.get(name), second.bundles.get(name)
         for part in ("slot", "sha256"):
             a = _text(getattr(one, part)) if one else None
             b = _text(getattr(two, part)) if two else None
             if a != b:
-                out.append(Difference("engine", f"bundle {name} {part}", a, b))
+                out.append(Difference("engine", f"bundle {name} {part}", a, b, _INFORMATIONAL_TEXT, INFORMATIONAL))
     if before.tool.fhir4ds_version != after.tool.fhir4ds_version:
-        out.append(Difference("engine", "fhir4ds_version", before.tool.fhir4ds_version, after.tool.fhir4ds_version))
+        out.append(Difference("engine", "fhir4ds_version", before.tool.fhir4ds_version, after.tool.fhir4ds_version,
+                              _INFORMATIONAL_TEXT, INFORMATIONAL))
+    # PR124-R07: the loaded extensions and the shadow-preference list, as SETS (the order of a
+    # list is informational; a name present on one side only is named)
+    one, two = sorted(first.extensions_loaded), sorted(second.extensions_loaded)
+    if one != two:
+        for name in sorted((set(one) | set(two)) - (set(one) & set(two))):
+            out.append(Difference("engine", "extensions_loaded", ", ".join(one) or None, ", ".join(two) or None,
+                                  f"extension {name!r} is loaded on one side only; " + _COST_TEXT, COST))
+    elif first.extensions_loaded != second.extensions_loaded:
+        out.append(Difference("engine", "extensions_loaded", ", ".join(first.extensions_loaded), ", ".join(second.extensions_loaded),
+                              "the same extensions in another order; " + _INFORMATIONAL_TEXT, INFORMATIONAL))
+    one, two = sorted(first.python_preferred_functions), sorted(second.python_preferred_functions)
+    if one != two:
+        for name in sorted((set(one) | set(two)) - (set(one) & set(two))):
+            out.append(Difference("engine", "python_preferred_functions", ", ".join(one) or None, ", ".join(two) or None,
+                                  f"{name!r} is Python-preferred on one side only, so what runs it differs; " + _COST_TEXT, COST))
     if first.mode != second.mode:
         out.append(Difference("engine", "mode", first.mode, second.mode,
-                              "one profile ran the fallback engine: its costs are another engine's"))
+                              "one profile ran the fallback engine: its costs are another engine's; " + _COST_TEXT, COST))
     return out
 
 
 def _setting_differences(before: Profile, after: Profile) -> list[Difference]:
+    """Every recorded setting (each ``Metric`` field of ``Settings``; a test pins that these are
+    ``capture.RECORDED_SETTINGS``). Cost comparability: ``COST_SETTINGS``; the rest informational."""
     out: list[Difference] = []
     first, second = before.identity.settings, after.identity.settings
-    for name in ("threads", "memory_limit", "temp_directory"):
+    for spec in dataclasses.fields(type(first)):
+        metric = getattr(first, spec.name)
+        if not isinstance(metric, Metric):
+            continue
+        name = spec.name
+        a, b = _text(metric), _text(getattr(second, name))
+        if a != b:
+            cost = name in COST_SETTINGS
+            out.append(Difference("settings", name, a, b, _COST_TEXT if cost else _INFORMATIONAL_TEXT, COST if cost else INFORMATIONAL))
+    return out
+
+
+def _run_differences(before: Profile, after: Profile) -> list[Difference]:
+    """``run.repeats`` and ``run.warmup`` (the medians then rest on different sample counts) and
+    ``run.patient_count`` (informational: the size of the result)."""
+    out: list[Difference] = []
+    first, second = before.identity.run, after.identity.run
+    for name in COST_RUN_FIELDS + INFORMATIONAL_RUN_FIELDS:
         a, b = _text(getattr(first, name)), _text(getattr(second, name))
         if a != b:
-            effect = f"the timing table is labelled '{SETTINGS_DIFFER}'" if name in ("threads", "memory_limit") else ""
-            out.append(Difference("settings", name, a, b, effect))
+            if name in COST_RUN_FIELDS:
+                effect = (f"the medians rest on different sample counts ({name} {a} before, {b} after); " + _COST_TEXT)
+                out.append(Difference("run", name, a, b, effect, COST))
+            else:
+                out.append(Difference("run", name, a, b, _INFORMATIONAL_TEXT, INFORMATIONAL))
     return out
 
 
@@ -805,8 +861,9 @@ def compare_profiles(
         reason = not_comparable_reason(profile, label)
         if reason is not None:
             return _not_comparable(before, after, before_name, after_name, reason)
-    warnings = _workload_differences(before, after) + _engine_differences(before, after) + _setting_differences(before, after)
-    settings_differ = any(d.area == "settings" and d.field in ("threads", "memory_limit") for d in warnings)
+    warnings = (_workload_differences(before, after) + _engine_differences(before, after)
+                + _setting_differences(before, after) + _run_differences(before, after))
+    settings_differ = any(d.kind == COST for d in warnings)  # PR124-R07: every cost-comparability warning
     equivalence = _equivalence(before, after, classify)
     costs = _costs(before, after) if equivalence.comparable else None
     code = EXIT_OK if equivalence.comparable else EXIT_NOT_EQUIVALENT
@@ -884,7 +941,8 @@ def render_markdown(comparison: Comparison) -> str:
         lines.append("- inputs: identical on both sides (identity.input_identity)")
     for d in comparison.warnings:
         effect = f" ({d.effect})" if d.effect else ""
-        lines.append(f"- WARNING, {d.area}: {md_cell(d.field)} differs: {d.before!r} before, {d.after!r} after{effect}")
+        kind = f" [{d.kind}]" if d.kind else ""
+        lines.append(f"- WARNING, {d.area}{kind}: {md_cell(d.field)} differs: {d.before!r} before, {d.after!r} after{effect}")
     if not comparison.warnings:
         lines.append("- engine and settings: identical on both sides")
     eq = comparison.equivalence

@@ -86,9 +86,15 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    an artifact without the block, is an `input_warnings` entry and the comparison is labelled
    `inputs unverified` in `compare.json`, `compare.md` and the summary line; the one exception is
    a reason in `INPUT_IDENTITY_NOT_APPLICABLE` (a snapshot capture has no suite fixture), which
-   says the input does not exist. Then warnings (engine: DuckDB version, native flags, bundles, fhir4ds
-   version, mode; settings: threads, memory limit, temp directory; threads or memory limit also
-   label the timing table). Then equivalence with the harness's `classify` over
+   says the input does not exist. Then warnings (PR124-R07: EVERY recorded difference - engine:
+   DuckDB version, native flags, bundles, fhir4ds version, mode, the loaded-extension list and
+   the shadow-preference list as sets; settings: every `RECORDED_SETTINGS` field, the
+   scalar-subquery mode included; run: repeats, warm-up, patient count). Each warning is
+   `cost_comparability` (settings threads, memory limit, temp directory, scalar-subquery mode;
+   native flags; engine mode; a list name on one side only; repeats or warm-up, which also say
+   the medians rest on different sample counts) and labels the timing table "settings differ",
+   or `informational` (extension order, DuckDB version, platform, fhir4ds version, bundle
+   slot/sha256, patient count). Then equivalence with the harness's `classify` over
    `results.content`: `same` / `order` are equivalent, `content` lists the moved columns and
    cells, `missing` says which side has no result; both exit 1 with no cost table. Before the
    comparator runs, each profile must be a complete, stable, executed capture

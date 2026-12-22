@@ -21,9 +21,11 @@ from fhir4ds.profile import bindings
 from fhir4ds.profile.capture import capture_profile
 from fhir4ds.profile.compare import (
     ABOVE_NOISE,
+    COST,
     EXIT_NOT_EQUIVALENT,
     EXIT_OK,
     EXIT_REFUSED,
+    INFORMATIONAL,
     NO_NOISE_BAND,
     NOT_COMPARABLE,
     REFUSED_FIELDS,
@@ -234,14 +236,108 @@ def test_every_engine_and_setting_difference_is_a_warning(base: Profile) -> None
     assert [d.field for d in comparison.warnings] == ["bundle cql sha256"]
 
 
-def test_only_threads_or_memory_label_the_timing_table(base: Profile) -> None:
-    comparison = _compare(base, _setting(base, threads=Metric(1, MEASURED, "duckdb_settings()")))
-    assert comparison.settings_differ is True
-    assert SETTINGS_DIFFER in render_markdown(comparison)
-    comparison = _compare(base, _setting(base, temp_directory=Metric("/elsewhere", MEASURED, "duckdb_settings()")))
-    assert comparison.settings_differ is False and SETTINGS_DIFFER not in render_markdown(comparison)
+def test_cost_comparability_settings_label_the_timing_table_and_the_others_do_not(base: Profile) -> None:
+    """PR124-R07: every COST_SETTINGS field labels the table (temp_directory included since then)."""
+    for name in ("threads", "memory_limit", "temp_directory"):
+        comparison = _compare(base, _setting(base, **{name: Metric("changed", MEASURED, "duckdb_settings()")}))
+        assert comparison.settings_differ is True, name
+        assert SETTINGS_DIFFER in render_markdown(comparison), name
     version = _read(dataclasses.replace(base, tool=dataclasses.replace(base.tool, fhir4ds_version="0.0.0")))
     assert _compare(base, version).settings_differ is False
+
+
+# -- PR124-R07: every recorded difference is a warning ----------------------------------------
+
+
+def test_the_settings_compared_are_the_settings_recorded() -> None:
+    """``compare`` derives them from ``Settings`` (it imports no capture module); this pins
+    that they are exactly ``capture.RECORDED_SETTINGS``."""
+    from fhir4ds.profile import capture as capture_module
+    from fhir4ds.profile.schema import Settings
+
+    recorded = sorted(f.name for f in dataclasses.fields(Settings) if f.type in ("Metric", Metric))
+    assert tuple(recorded) == tuple(sorted(capture_module.RECORDED_SETTINGS)), recorded
+
+
+def _replace_run(profile: Profile, **changes: object) -> Profile:
+    return _read(dataclasses.replace(profile, identity=dataclasses.replace(
+        profile.identity, run=dataclasses.replace(profile.identity.run, **changes))))
+
+
+@pytest.mark.parametrize("name", ["threads", "memory_limit", "temp_directory", "scalar_subquery_error_on_multiple_rows"])
+def test_every_recorded_setting_difference_is_a_warning_that_labels_the_table(base: Profile, name: str) -> None:
+    before = getattr(base.identity.settings, name)
+    other = _setting(base, **{name: Metric(True if isinstance(before.value, bool) else "changed", MEASURED, "duckdb_settings()")})
+    comparison = _compare(base, other)
+    assert [(d.area, d.field) for d in comparison.warnings] == [("settings", name)], name
+    warning = comparison.warnings[0]
+    assert (warning.before, warning.after) == (str(before.value), str(getattr(other.identity.settings, name).value))
+    assert warning.kind == COST and SETTINGS_DIFFER in warning.effect and comparison.settings_differ is True
+    assert SETTINGS_DIFFER in render_markdown(comparison) and f"WARNING, settings [{COST}]: {name} differs" in render_markdown(comparison)
+
+
+@pytest.mark.parametrize("field,make", [
+    ("native.cql_cpp", lambda p: _engine(p, native=dataclasses.replace(p.identity.engine.native, cql_cpp=False))),
+    ("mode", lambda p: _engine(p, mode="fallback")),
+])
+def test_a_native_flag_or_engine_mode_difference_affects_cost_comparability(base: Profile, field: str) -> None:
+    make = {
+        "native.cql_cpp": lambda p: _engine(p, native=dataclasses.replace(p.identity.engine.native, cql_cpp=False)),
+        "mode": lambda p: _engine(p, mode="fallback"),
+    }[field]
+    comparison = _compare(base, make(base))
+    warning = next(d for d in comparison.warnings if d.field == field)
+    assert warning.kind == COST and comparison.settings_differ is True
+
+
+def test_the_loaded_extension_list_is_compared_as_a_set(base: Profile) -> None:
+    loaded = list(base.identity.engine.extensions_loaded)
+    assert len(loaded) >= 2, loaded
+    # another order: informational only
+    comparison = _compare(base, _engine(base, extensions_loaded=list(reversed(loaded))))
+    warning = comparison.warnings[0]
+    assert warning.field == "extensions_loaded" and warning.kind == INFORMATIONAL and comparison.settings_differ is False
+    # a name on one side only: cost comparability
+    comparison = _compare(base, _engine(base, extensions_loaded=loaded[1:]))
+    warning = next(d for d in comparison.warnings if d.field == "extensions_loaded")
+    assert loaded[0] in warning.effect and warning.kind == COST and comparison.settings_differ is True
+
+
+def test_the_shadow_preference_list_is_compared_as_a_set(base: Profile) -> None:
+    preferred = sorted(set(base.identity.engine.python_preferred_functions) | {"added"})
+    comparison = _compare(base, _engine(base, python_preferred_functions=preferred))
+    warning = next(d for d in comparison.warnings if d.field == "python_preferred_functions")
+    assert "'added'" in warning.effect and warning.kind == COST and comparison.settings_differ is True
+    assert "added" in str(warning.after) and "added" not in str(warning.before)
+
+
+def test_informational_differences_do_not_label_the_table(base: Profile) -> None:
+    for field, make in (
+        ("duckdb_version", lambda p: _engine(p, duckdb_version="v0.0.0-test")),
+        ("platform", lambda p: _engine(p, platform="other-os")),
+        ("fhir4ds_version", lambda p: _read(dataclasses.replace(p, tool=dataclasses.replace(p.tool, fhir4ds_version="0.0.0")))),
+    ):
+        comparison = _compare(base, make(base))
+        assert [d.field for d in comparison.warnings] == [field] and comparison.warnings[0].kind == INFORMATIONAL, field
+        assert comparison.settings_differ is False and SETTINGS_DIFFER not in render_markdown(comparison), field
+
+
+@pytest.mark.parametrize("name", ["repeats", "warmup"])
+def test_a_repeats_or_warmup_difference_warns_about_the_sample_counts(base: Profile, name: str) -> None:
+    other = _replace_run(base, **{name: getattr(base.identity.run, name) + 2})
+    comparison = _compare(base, other)
+    assert [(d.area, d.field) for d in comparison.warnings] == [("run", name)], comparison.warnings
+    warning = comparison.warnings[0]
+    assert warning.kind == COST and "different sample counts" in warning.effect and comparison.settings_differ is True
+    assert str(getattr(base.identity.run, name)) in warning.effect and str(getattr(other.identity.run, name)) in warning.effect
+
+
+def test_a_patient_count_difference_is_an_informational_warning(base: Profile) -> None:
+    count = base.identity.run.patient_count
+    other = _replace_run(base, patient_count=Metric((count.value or 0) + 1, MEASURED, "test"))
+    comparison = _compare(base, other)
+    assert [(d.area, d.field, d.kind) for d in comparison.warnings] == [("run", "patient_count", INFORMATIONAL)]
+    assert comparison.settings_differ is False
 
 
 # -- INV-6: one test per equivalence class --------------------------------------------------

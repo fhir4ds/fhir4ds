@@ -122,6 +122,17 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   `unavailable` for a reason in `INPUT_IDENTITY_NOT_APPLICABLE` (a snapshot has no suite
   fixture): that input does not exist, so it is not unverified.
 
+- PR124-R07: `compare` warns on EVERY recorded difference. `Difference.kind`:
+  `cost_comparability` (settings `threads`, `memory_limit`, `temp_directory`,
+  `scalar_subquery_error_on_multiple_rows`; `native.*` flags; `mode`; a name in
+  `extensions_loaded` or `python_preferred_functions` present on one side only; `run.repeats`,
+  `run.warmup` - they also say the medians rest on different sample counts) labels the timing
+  table "settings differ" (`Comparison.settings_differ`); `informational` (another order of the
+  extension list, `duckdb_version`, `platform`, `fhir4ds_version`, bundle slot/sha256,
+  `run.patient_count`) does not; workload and input-identity warnings have no kind. The two lists
+  are compared as SETS. The settings compared are the `Metric` fields of `Settings`; a test pins
+  that they are `capture.RECORDED_SETTINGS` (compare imports no capture module).
+
 ## Traps
 
 - DuckDB 1.5 nests the plan's `CTE` nodes in a chain: a CTE node's children are
