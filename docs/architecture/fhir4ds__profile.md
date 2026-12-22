@@ -43,7 +43,10 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    A failure after the first timed sample keeps the completed samples and the first result,
    labelled: `stages.execute_ms.completion` (`complete`, `incomplete`, `not run`) with
    `samples_requested` / `samples_completed`; the median, min and max over a partial set carry
-   `incomplete: N of M samples`. `run.mode` says `execute`, `plan-only` or `translate-only`.
+   `incomplete: N of M samples` - for `execute_prepared_ms` too. The loader recomputes the
+   label: `complete` with other counts, other samples or a capture `error` outside the
+   `profile` stage is refused by name; `compare` refuses an incomplete prepared stage as well
+   as the raw one. `run.mode` says `execute`, `plan-only` or `translate-only`.
    `results.stable_across_samples` digests the rows of every execution that returned rows
    (warm-up and timed samples) and says whether they all answered the same; rows are stored once. Two stop
    modes for a statement too slow to run, each leaving what it did not measure `unavailable` with

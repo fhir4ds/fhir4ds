@@ -623,7 +623,7 @@ def not_comparable_reason(profile: Profile, label: str) -> str | None:
     """PR124-R03: why ``compare`` claims nothing about ``profile`` (``label`` is its file or
     the word before/after); ``None`` when it is a complete, stable, executed capture. The
     first reason found is returned: an error, then the mode, then an incomplete execute
-    stage, then a result that changed across the executions."""
+    stage, then an incomplete ``execute_prepared_ms`` stage, then a result that changed across the executions."""
     error = profile.error
     if error is not None:
         return (
@@ -645,6 +645,14 @@ def not_comparable_reason(profile: Profile, label: str) -> str | None:
             f"the profile {label!r} has an execute stage that is {execute.completion} "
             f"({figure(execute.samples_completed)} of {figure(execute.samples_requested)}): "
             "its timings are not a complete measurement, so no cost is claimed"
+        )
+    prepared = profile.stages.execute_prepared_ms  # PR124-R2-003: the prepared stage is gated too
+    if prepared.completion != COMPLETE:
+        return (
+            f"the profile {label!r} has an execute_prepared_ms stage that is {prepared.completion} "
+            f"({figure(prepared.samples_completed)} of {figure(prepared.samples_requested)}; "
+            f"{figure(prepared.median)}): the non-overlapping plan_ms + execute_prepared_ms split is "
+            "not a complete measurement, so no cost is claimed"
         )
     stability = profile.results.stable_across_samples
     if stability.status == MEASURED and stability.value is False:

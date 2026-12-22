@@ -49,6 +49,7 @@ __all__ = [
     "Metric",
     "Profile",
     "identity_contradiction",
+    "completion_contradiction",
     "json_text",
     "Identity",
     "EngineFacts",
@@ -865,6 +866,12 @@ class Profile(_Record):
         contradiction = identity_contradiction(self.identity.workload, self.identity.run)
         if contradiction is not None:
             raise ProfileSchemaError(f"the profile contradicts itself: {contradiction}")
+        # PR124-R2-004: the completion labels are recomputed, not trusted (``_build`` derives
+        # them from the same counts; a loaded artifact is only believed once they agree).
+        for name, stage in (("execute_ms", self.stages.execute_ms), ("execute_prepared_ms", self.stages.execute_prepared_ms)):
+            stage_contradiction = completion_contradiction(stage, self.error)
+            if stage_contradiction is not None:
+                raise ProfileSchemaError(f"the profile contradicts itself: {name}.completion {stage_contradiction}")
 
     @classmethod
     def from_dict(cls, data: object, where: str = "profile") -> _t.Self:
@@ -908,6 +915,31 @@ def _iter_metrics(node: object, path: str) -> _t.Iterator[tuple[str, Metric]]:
     elif isinstance(node, (list, tuple)):
         for i, item in enumerate(node):
             yield from _iter_metrics(item, f"{path}[{i}]")
+
+
+def completion_contradiction(stage: ExecuteStage, error: FailureInfo | None) -> str | None:
+    """PR124-R2-004: why the ``completion`` label of a stage (``execute_ms`` or
+    ``execute_prepared_ms``) contradicts the figures beside it; ``None`` when they agree.
+    ``complete`` requires ``samples_completed == samples_requested``, as many ``samples`` as
+    completed executions, both counts taken, and no capture ``error`` that would have stopped
+    the stage. (A failure recorded at ``profile`` - ``EXPLAIN ANALYZE``, after both stages ran -
+    stops neither; the capture is still refused as failed, by the ``error`` itself.)
+    ``not_run`` and
+    ``incomplete`` are not second-guessed: a label that claims less is never read as a
+    measurement (:func:`fhir4ds.profile.compare.not_comparable_reason`)."""
+    if stage.completion != COMPLETE:
+        return None
+    if error is not None and error.stage != "profile":
+        return f"is {COMPLETE!r} while the capture records an error at {error.stage}"
+    requested, completed = stage.samples_requested, stage.samples_completed
+    if requested.status != MEASURED or completed.status != MEASURED:
+        return f"is {COMPLETE!r} while its sample counts are not taken ({requested.status}, {completed.status})"
+    assert requested.value is not None and completed.value is not None  # narrowed by status
+    if requested.value != completed.value:
+        return f"is {COMPLETE!r} while {completed.value} of {requested.value} samples were completed"
+    if len(stage.samples) != completed.value:
+        return f"is {COMPLETE!r} while it carries {len(stage.samples)} samples for {completed.value} completed"
+    return None
 
 
 def identity_contradiction(workload: JsonObject, run: RunInfo) -> str | None:

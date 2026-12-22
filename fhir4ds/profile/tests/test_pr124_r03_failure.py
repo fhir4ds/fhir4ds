@@ -30,7 +30,7 @@ from fhir4ds.profile.compare import (
 )
 from fhir4ds.profile.report import figure
 from fhir4ds.profile.report import render_markdown as render_profile_markdown
-from fhir4ds.profile.schema import MEASURED, UNAVAILABLE, Profile
+from fhir4ds.profile.schema import MEASURED, UNAVAILABLE, Profile, ProfileSchemaError
 from fhir4ds.workload.identity import WorkloadIdentity
 
 from .test_capture import TRIVIAL_CQL
@@ -295,8 +295,15 @@ def test_a_capture_with_an_error_set_and_a_fabricated_complete_stage_is_still_re
     """``error`` alone refuses, whatever the stage figures say."""
     from fhir4ds.profile.schema import FailureInfo
 
-    tampered = dataclasses.replace(good, error=FailureInfo("execute", "RuntimeException", "later execution failed"))
-    comparison = _compare(good, _read(tampered))
+    document = good.to_dict()
+    document["error"] = dataclasses.asdict(FailureInfo("execute", "RuntimeException", "later execution failed"))
+    # since PR124-R2-003 the loader refuses the contradiction by name ...
+    with pytest.raises(ProfileSchemaError, match="error at execute"):
+        Profile.from_dict(document)
+    # ... so what reaches compare is a real failed capture: its stage says ``incomplete``
+    document["stages"]["execute_ms"]["completion"] = "incomplete"
+    document["stages"]["execute_prepared_ms"]["completion"] = "not run"
+    comparison = _compare(good, Profile.from_dict(document))
     assert comparison.exit_code == EXIT_NOT_EQUIVALENT and "execute" in comparison.not_comparable
     _assert_no_cost_table(comparison)
 
@@ -395,3 +402,70 @@ def test_cli_compare_refuses_a_translate_only_profile_naming_the_mode(tmp_path, 
 def assert_profile_round_trips(profile: Profile) -> None:
     assert Profile.from_dict(json.loads(json.dumps(profile.to_dict(), sort_keys=True))) == profile
     assert_every_number_is_labelled(profile)
+
+
+# -- PR124-R2-003 / R2-004: the completion label is recomputed on load -------------------------------
+
+
+def _fabricated_complete(document: dict[str, object]) -> dict[str, object]:
+    """``complete`` with 1 of 2 samples and no error: what a writer bug or a hand edit produces."""
+    edited = json.loads(json.dumps(document))
+    stages = edited["stages"]
+    execute = stages["execute_ms"]
+    execute["samples"] = execute["samples"][:1]
+    execute["samples_completed"]["value"] = 1
+    execute["completion"] = "complete"
+    for name in ("median", "min", "max"):
+        execute[name]["reason"] = None
+    edited["error"] = None
+    return edited
+
+
+def test_the_loader_refuses_a_complete_label_on_an_incomplete_execute_stage_by_name(good: Profile) -> None:
+    document = good.to_dict()
+    assert document["stages"]["execute_ms"]["completion"] == "complete"
+    edited = _fabricated_complete(document)
+    with pytest.raises(ProfileSchemaError, match="execute_ms.completion"):
+        Profile.from_dict(edited)
+    # counts that agree still load
+    assert Profile.from_dict(document) == good
+
+
+def test_the_loader_refuses_a_complete_label_with_an_error_set_by_name(good: Profile) -> None:
+    from fhir4ds.profile.schema import FailureInfo
+
+    document = good.to_dict()
+    document["error"] = dataclasses.asdict(FailureInfo("execute", "RuntimeException", "later execution failed"))
+    with pytest.raises(ProfileSchemaError, match="execute_ms.completion"):
+        Profile.from_dict(document)
+
+
+def test_the_loader_refuses_a_complete_label_on_an_incomplete_prepared_stage_by_name(good: Profile) -> None:
+    document = good.to_dict()
+    prepared = document["stages"]["execute_prepared_ms"]
+    assert prepared["completion"] == "complete"
+    prepared["samples"] = prepared["samples"][:1]
+    prepared["samples_completed"]["value"] = 1
+    with pytest.raises(ProfileSchemaError, match="execute_prepared_ms.completion"):
+        Profile.from_dict(document)
+
+
+def test_compare_refuses_an_incomplete_prepared_stage_naming_it(connection, good: Profile) -> None:
+    """PR124-R2-003: the prepared stage ``incomplete`` (its EXECUTE failed) used to compare with
+    the stage 'not compared' and the cost table printed."""
+    prepared = good.stages.execute_prepared_ms
+    incomplete = dataclasses.replace(
+        prepared, samples=prepared.samples[:1], samples_completed=dataclasses.replace(prepared.samples_completed, value=1),
+        completion="incomplete",
+    )
+    stages = dataclasses.replace(good.stages, execute_prepared_ms=incomplete)
+    edited = _read(dataclasses.replace(good, stages=stages))
+    assert edited.stages.execute_ms.completion == "complete" and edited.error is None
+    comparison = _compare(good, edited)
+    assert comparison.exit_code == EXIT_NOT_EQUIVALENT
+    assert comparison.not_comparable is not None and "execute_prepared_ms" in comparison.not_comparable
+    _assert_no_cost_table(comparison)
+    assert "execute_prepared_ms" in render_markdown(comparison)
+    for label, one, two in (("after", good, edited), ("before", edited, good)):
+        reversed_comparison = _compare(two, one)
+        assert reversed_comparison.not_comparable is not None and "execute_prepared_ms" in reversed_comparison.not_comparable, label

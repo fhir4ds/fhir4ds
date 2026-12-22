@@ -106,7 +106,16 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   once. `compare.not_comparable_reason` makes a capture `error`, a non-`complete` execute
   stage, an unstable result or a non-`execute` mode exit 1 with no equivalence and no cost
   table (`Comparison.not_comparable`), before `classify` runs; the report keeps the
-  structural sections of a translate-only profile.
+  structural sections of a translate-only profile. PR124-R2-003/R2-004: the same gate covers
+  an `execute_prepared_ms` stage that is not `complete` (the reason names the stage: the
+  non-overlapping `plan_ms + execute_prepared_ms` split is not a measurement then), and the
+  label is RECOMPUTED on load (`schema.completion_contradiction`, also in
+  `Profile.__post_init__`): `complete` needs `samples_completed == samples_requested`, as many
+  `samples` as completed executions, both counts `measured`, and no capture `error` outside
+  the `profile` stage (`EXPLAIN ANALYZE` runs after both stages; such a capture is still
+  refused as failed). A contradictory artifact is refused by name
+  (`execute_ms.completion`, `execute_prepared_ms.completion`); a label claiming LESS is not
+  second-guessed.
 - PR124-R01: `identity.input_identity` (block version `INPUT_IDENTITY_VERSION`, schema major
   unchanged; block version 2 since PR124-R2-001) records what ACTUALLY ran - `source_relation` (row count +
   `RELATION_FINGERPRINT_EXPRESSION` of the relation the CLI named: `sum(hash(row)::HUGEINT)`
