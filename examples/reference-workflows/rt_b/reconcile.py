@@ -1,0 +1,267 @@
+"""Reconciliation and independent expectation rules for the RT-B reference workflow.
+
+Everything here is pure: it takes rows and resources and returns tables. It never
+reads files, talks to DuckDB, or builds a FHIR resource. The rules are written from
+the source contract and the published FHIR shape, not from the converter's code, so
+that a converter regression shows up as a disagreement.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable
+from typing import Any
+
+PROVENANCE_URL = "https://fhir4ds.org/StructureDefinition/claims-mapping-provenance"
+
+# Spellings the public lifecycle treats as "cancelled", restated here from the
+# contract's documentation so the expectation does not import the rule it checks.
+CANCEL_TRUE = frozenset({"1", "true", "y", "yes", "void", "canceled", "cancelled"})
+
+_SOURCE_RECORD = re.compile(r"^(?P<table>[a-z_]+):(?P<rest>.*)$", re.DOTALL)
+
+
+def provenance(resource: dict[str, Any]) -> list[dict[str, Any]]:
+    """The provenance extension's inner entries (empty when the resource has none)."""
+    for ext in resource.get("extension", []):
+        if ext.get("url") == PROVENANCE_URL:
+            return list(ext.get("extension", []))
+    return []
+
+
+def _provenance_value(resource: dict[str, Any], name: str) -> str | None:
+    for ext in provenance(resource):
+        if ext.get("url") == name:
+            return ext.get("valueString")
+    return None
+
+
+def claim_identity(resource: dict[str, Any]) -> tuple[str, str] | None:
+    """``(claim_id, claim_version)`` as recorded on an ExplanationOfBenefit."""
+    claim_id = _provenance_value(resource, "claim-id")
+    if claim_id is None:
+        return None
+    return claim_id, str(_provenance_value(resource, "claim-version") or "0")
+
+
+def beneficiary_id(patient: dict[str, Any]) -> str | None:
+    """The source beneficiary id a claims-derived Patient carries as its identifier."""
+    identifiers = patient.get("identifier") or []
+    return identifiers[0].get("value") if identifiers else None
+
+
+def source_record_keys(resource: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(table, key)`` for every source row a resource says it was built from."""
+    joined = _provenance_value(resource, "source-record-ids")
+    if not joined:
+        return []
+    keys: list[tuple[str, str]] = []
+    for part in joined.split(","):
+        match = _SOURCE_RECORD.match(part.strip())
+        if match:
+            keys.append((match["table"], match["rest"]))
+    return keys
+
+
+def expected_active_state(
+    header_rows: Iterable[dict[str, Any]],
+) -> dict[str, tuple[int, bool]]:
+    """Current claim state computed from the delivered header rows alone.
+
+    For each claim the active version is the highest numeric version delivered,
+    and it is cancelled when that version's cancel flag is set. A missing version
+    is version 0.
+    """
+    state: dict[str, tuple[int, bool]] = {}
+    for row in header_rows:
+        claim_id = str(row["claim_id"])
+        version = int(str(row.get("claim_version") or "0"))
+        flag = str(row.get("cancel_flag") or "").strip().lower()
+        current = state.get(claim_id)
+        if current is None or version > current[0]:
+            state[claim_id] = (version, flag in CANCEL_TRUE)
+    return state
+
+
+def state_from_resources(
+    resources: Iterable[dict[str, Any]],
+) -> dict[str, tuple[int, str, str]]:
+    """Active state read back from ExplanationOfBenefit resources.
+
+    Returns ``claim_id -> (version, resource_id, status)`` for the highest version
+    present per claim. Resources are never deleted by a later delivery, so the
+    highest version present is the current one.
+    """
+    state: dict[str, tuple[int, str, str]] = {}
+    for resource in resources:
+        if resource.get("resourceType") != "ExplanationOfBenefit":
+            continue
+        identity = claim_identity(resource)
+        if identity is None:
+            continue
+        claim_id, version_text = identity
+        version = int(version_text)
+        current = state.get(claim_id)
+        if current is None or version > current[0]:
+            state[claim_id] = (version, resource["id"], str(resource.get("status")))
+    return state
+
+
+def compare_active_state(
+    expected: dict[str, tuple[int, bool]],
+    actual: dict[str, tuple[int, str, str]],
+) -> list[dict[str, Any]]:
+    """One row per disagreement between expected and observed current claim state."""
+    rows: list[dict[str, Any]] = []
+    for claim_id in sorted(set(expected) | set(actual)):
+        want = expected.get(claim_id)
+        have = actual.get(claim_id)
+        want_status = None if want is None else ("cancelled" if want[1] else "active")
+        have_status = None if have is None else ("cancelled" if have[2] == "cancelled" else "active")
+        want_version = None if want is None else want[0]
+        have_version = None if have is None else have[0]
+        if (want_version, want_status) != (have_version, have_status):
+            rows.append(
+                {
+                    "claim_id": claim_id,
+                    "expected_version": want_version,
+                    "actual_version": have_version,
+                    "expected_status": want_status,
+                    "actual_status": have_status,
+                }
+            )
+    return rows
+
+
+def _count(resources: list[dict[str, Any]], kind: str) -> int:
+    return sum(1 for r in resources if r.get("resourceType") == kind)
+
+
+RECONCILED_TABLES = ("beneficiary", "medical_header", "medical_line", "diagnosis", "payer", "eligibility")
+
+
+def reconciliation_table(
+    contract_counts: dict[str, int], resources: list[dict[str, Any]], accepted: bool
+) -> list[dict[str, int | str]]:
+    """Source rows against emitted resources, per contract table.
+
+    ``lost`` is source rows that became no part of a resource; ``duplicated`` is
+    resources beyond the source rows. ``unaccounted`` is their sum and must be
+    zero for an accepted delivery. When preflight refused the delivery every row
+    is ``refused`` and nothing may have been emitted.
+
+    Coverage is the one table that may legitimately exceed its source rows: a
+    claim can name a plan the eligibility table does not, and the converter
+    reports that case as an inferred-insurance finding. The excess is reported
+    as ``extra`` and not counted against the run.
+    """
+    eobs = [r for r in resources if r.get("resourceType") == "ExplanationOfBenefit"]
+    emitted = {
+        "beneficiary": _count(resources, "Patient"),
+        "medical_header": len(eobs),
+        "medical_line": sum(len(r.get("item") or []) for r in eobs),
+        "diagnosis": sum(len(r.get("diagnosis") or []) for r in eobs),
+        "payer": _count(resources, "Organization"),
+        "eligibility": _count(resources, "Coverage"),
+    }
+    rows: list[dict[str, int | str]] = []
+    for table in RECONCILED_TABLES:
+        source = contract_counts.get(table, 0)
+        got = emitted[table] if accepted else 0
+        lost = max(source - got, 0)
+        extra = max(got - source, 0)
+        duplicated = 0 if table == "eligibility" else extra
+        rows.append(
+            {
+                "table": table,
+                "source_rows": source,
+                "refused": 0 if accepted else source,
+                "emitted": got,
+                "lost": lost,
+                "duplicated": duplicated,
+                "extra": extra,
+                "unaccounted": lost + duplicated,
+            }
+        )
+    return rows
+
+
+def patient_isolation_violations(
+    resources: list[dict[str, Any]], claim_beneficiary: dict[str, str]
+) -> list[dict[str, str]]:
+    """Every ExplanationOfBenefit whose patient is not the patient of its own claim.
+
+    ``claim_beneficiary`` maps a claim id to the beneficiary on the delivered
+    header row. Each beneficiary is carried as the identifier of exactly one
+    Patient, so the test is: the EOB's patient reference resolves to the Patient
+    whose identifier is the claim's beneficiary. A violation means evidence
+    moved across patients.
+    """
+    patient_by_identifier = {
+        beneficiary_id(r): r["id"] for r in resources if r.get("resourceType") == "Patient"
+    }
+    violations: list[dict[str, str]] = []
+    for resource in resources:
+        if resource.get("resourceType") != "ExplanationOfBenefit":
+            continue
+        identity = claim_identity(resource)
+        if identity is None:
+            continue
+        claim_id = identity[0]
+        beneficiary = claim_beneficiary.get(claim_id)
+        expected_patient = patient_by_identifier.get(beneficiary or "")
+        reference = ((resource.get("patient") or {}).get("reference") or "").split("/")[-1]
+        if beneficiary is None or expected_patient is None or reference != expected_patient:
+            violations.append(
+                {
+                    "resource_id": resource.get("id", ""),
+                    "claim_id": claim_id,
+                    "claim_beneficiary": str(beneficiary),
+                    "expected_patient": str(expected_patient),
+                    "actual_patient": reference,
+                }
+            )
+    return violations
+
+
+def version_isolation_violations(resources: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Child rows attached to the wrong claim version.
+
+    Every source record an EOB cites must carry that EOB's own claim id and
+    version, so a revised claim cannot inherit lines or diagnoses from another
+    version.
+    """
+    violations: list[dict[str, str]] = []
+    for resource in resources:
+        if resource.get("resourceType") != "ExplanationOfBenefit":
+            continue
+        identity = claim_identity(resource)
+        if identity is None:
+            continue
+        claim_id, version = identity
+        for table, rest in source_record_keys(resource):
+            parts = rest.split(":")
+            if len(parts) >= 2 and (parts[0] != claim_id or parts[1] != version):
+                violations.append(
+                    {"resource_id": resource.get("id", ""), "table": table, "source_record": rest, "eob": f"{claim_id}:{version}"}
+                )
+    return violations
+
+
+def canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def normalized_digest(resources: Iterable[dict[str, Any]]) -> str:
+    """Content digest over resources, independent of file order and byte layout."""
+    payload = "\n".join(sorted(canonical_json(r) for r in resources))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def state_digest(active_state_rows: Iterable[Any]) -> str:
+    """Digest over ``claims_active_state`` rows, order independent."""
+    payload = "\n".join(sorted(canonical_json([str(v) for v in row]) for row in active_state_rows))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
