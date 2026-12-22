@@ -6079,7 +6079,6 @@ static void DateComponentFunc(DataChunk &args, ExpressionState &state, Vector &r
 static void DateTimeTimeOfDayFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	const auto c = fhir4ds::evaluation_now_components();
 	char buf[16];
-	char buf[16];
 	snprintf(buf, sizeof(buf), "T%02u:%02u:%02u", c.hour, c.minute, c.second);
 	std::string time_str(buf);
 
