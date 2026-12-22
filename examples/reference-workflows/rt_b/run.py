@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -198,9 +199,11 @@ def run_scenario(scenario, db_source: Path, work: Path) -> dict[str, Any]:
             "state_unchanged": _full(previous) == _full(after),
             "content_unchanged": _content(previous) == _content(after),
             "report_parsed": report is not None,
-            "findings": sorted(
-                f"{f.get('severity')} {f.get('rule')}" for f in (report or {}).get("findings", [])
-            ),
+            "findings": dict(sorted(
+                Counter(
+                    f"{f.get('severity')} {f.get('rule')}" for f in (report or {}).get("findings", [])
+                ).items()
+            )),
             "finding_count": len((report or {}).get("findings", [])),
             "loaded_resources": (loaded or {}).get("loaded_resources"),
             "profile_coverage": sorted(

@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -181,8 +181,12 @@ def run_desynpuf(dataset_root: Path, out: Path) -> dict[str, Any]:
         "accepted": accepted,
         "exit_code": code,
         "preflight_ok": preflight.get("ok"),
-        "preflight_findings": sorted(f"{f.get('severity')} {f.get('rule')}" for f in preflight.get("findings", [])),
-        "convert_findings": sorted(f"{f.get('severity')} {f.get('rule')}" for f in report.get("findings", [])),
+        "preflight_findings": dict(sorted(Counter(
+            f"{f.get('severity')} {f.get('rule')}" for f in preflight.get("findings", [])
+        ).items())),
+        "convert_findings": dict(sorted(Counter(
+            f"{f.get('severity')} {f.get('rule')}" for f in report.get("findings", [])
+        ).items())),
         "resources_by_type": report.get("resources_by_type"),
         "loaded_resources": loaded.get("loaded_resources"),
         "profile_coverage": report.get("coverage"),
