@@ -180,6 +180,7 @@ def test_a_fallback_profile_says_so_and_compares_with_the_native_one(tmp_path: P
     assert python_only and "coalesce" in {b.name for b in python_only}
     assert any("What RUNS on the engine the profile ran on is each row's 'execution'" in text for text in after.limitations)
     # the report is true for the engine: those rows say the Python fallback ran (PR124-R06)
+    from fhir4ds.profile.compare import COST
     from fhir4ds.profile.report import FALLBACK_NOTE, FALLBACK_ROW
 
     both = [b for b in after.function_backends if b.backend == "native_or_builtin" and b.name in {"fhirpath_text", "coding_matches"}]
@@ -204,6 +205,10 @@ def test_a_fallback_profile_says_so_and_compares_with_the_native_one(tmp_path: P
     # compare warns about the engine and goes on: same identity
     comparison = compare_profiles(before, after, classify=bindings.classify_results, verify_field=bindings.verify_identity_field)
     assert comparison.refusal is None and comparison.exit_code == EXIT_OK
-    assert [d.field for d in comparison.warnings if d.area == "engine"] == ["native.fhirpath_cpp", "native.cql_cpp", "mode"]
+    engine = [d for d in comparison.warnings if d.area == "engine"]
+    # PR124-R07: the flags, the mode, and whatever the two registrations load or shadow differently
+    assert [d.field for d in engine][:2] == ["native.fhirpath_cpp", "native.cql_cpp"] and engine[-1].field == "mode"
+    assert {d.field for d in engine} <= {"native.fhirpath_cpp", "native.cql_cpp", "mode", "extensions_loaded", "python_preferred_functions"}
+    assert all(d.kind == COST for d in engine) and comparison.settings_differ is True
     markdown = render_compare_markdown(comparison)
-    assert "WARNING, engine: mode differs" in markdown and "|---" in markdown
+    assert "WARNING, engine [cost_comparability]: mode differs" in markdown and "|---" in markdown
