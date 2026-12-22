@@ -9,6 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from .convert import (
     PROVENANCE_EXTENSION_URL,
@@ -21,7 +22,12 @@ from .lifecycle import ClaimVersion, active_state
 from .mapping import load_mapping_file
 from .sources import FileProvider, PostgresProvider, fetch_tables, provider_from_spec
 
+if TYPE_CHECKING:  # imported for a return annotation only: enrichment stays optional
+    from fhir4ds.enrichment.records import EnrichmentRun
+
 _NDJSON_TYPES = RESOURCE_ORDER
+#: The other owned artifacts of an enriched conversion (AMUX-315).
+_ENRICHMENT_FILES = ("enrichment_run.json", "conceptmap.json")
 _STATE_COLUMNS = (
     "claim_id",
     "version",
@@ -55,6 +61,30 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
     convert.add_argument(
         "--db", default=None, help="DuckDB database file for --load (default: in-memory)"
+    )
+    convert.add_argument(
+        "--enrich",
+        action="store_true",
+        help="run terminology enrichment (AMUX-315) over the converted resources: source "
+        "codings are preserved, auto-enriched targets are added with provenance, and "
+        "every other outcome joins the conversion report as a MEDIUM/LOW finding",
+    )
+    convert.add_argument(
+        "--enrich-policy",
+        default=None,
+        help="JSON file with the enrichment policy for --enrich (catalogue, "
+        "automatic_max_targets, resolve_mode)",
+    )
+    convert.add_argument(
+        "--no-normalize-formats",
+        action="store_true",
+        help="with --enrich: send codes exactly as written instead of normalizing "
+        "undotted ICD-10-CM and non-5-4-2 NDC spellings for lookup",
+    )
+    convert.add_argument(
+        "--terminology-db",
+        default=None,
+        help="medterm4ds terminology DuckDB file (required with --enrich)",
     )
     convert.add_argument(
         "--no-preflight",
@@ -129,12 +159,65 @@ def _run_preflight(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
+def _enrichment_policy(args: argparse.Namespace):
+    """The validated enrichment policy, or None: an invalid one stops the conversion here."""
+    from fhir4ds.enrichment.normalize import policy_from_dict
+
+    if not getattr(args, "enrich", False):
+        if getattr(args, "enrich_policy", None):
+            raise ConversionError("--enrich-policy needs --enrich")
+        return None
+    if not args.terminology_db:
+        raise ConversionError("--enrich needs --terminology-db (a medterm4ds terminology database)")
+    try:
+        policy = policy_from_dict(_read_policy(args.enrich_policy)) if args.enrich_policy else None
+    except ValueError as exc:
+        raise ConversionError(f"invalid enrichment policy: {exc}") from exc
+    return policy
+
+
+def _enrich(resources: list, args: argparse.Namespace, policy) -> EnrichmentRun:
+    """Terminology enrichment over the converted resources, in place (AMUX-315)."""
+    from fhir4ds.enrichment.apply import enrich_resources
+    from fhir4ds.enrichment.service import MedtermEnricher, open_terminology_engine
+
+    return enrich_resources(
+        resources,
+        MedtermEnricher(open_terminology_engine(args.terminology_db), policy=policy),
+        normalize_formats=not args.no_normalize_formats,
+    )
+
+
+def _read_policy(path: str) -> dict:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ConversionError("the enrichment policy must be a JSON object")
+    return data
+
+
+def _enrichment_artifacts(enrichment: EnrichmentRun) -> list[tuple[str, str]]:
+    """The enrichment artifacts of one enriched conversion, as (name, text) to stage."""
+    from fhir4ds.enrichment.concept_map import build_concept_map
+
+    return [
+        (
+            "enrichment_run.json",
+            json.dumps(enrichment.to_dict(), indent=2, sort_keys=True) + "\n",
+        ),
+        (
+            "conceptmap.json",
+            json.dumps(build_concept_map(enrichment), indent=2, sort_keys=True) + "\n",
+        ),
+    ]
+
+
 def _run_convert(args: argparse.Namespace) -> int:
     from .preflight import run_preflight
 
     mapping = load_mapping_file(_mapping_path(args))
     provider = provider_from_spec(mapping.source)
     _validate_output_inputs(args, provider)
+    enrichment_policy = _enrichment_policy(args)  # refused here, before anything is read
     con = _connection(args)
     try:
         # Preflight and conversion use exactly the same normalized input rows.
@@ -144,6 +227,11 @@ def _run_convert(args: argparse.Namespace) -> int:
             print(json.dumps(preflight.to_dict(), indent=2, sort_keys=True), file=sys.stderr)
             return 1
         result = convert_tables(rows, mapping)
+        if args.enrich:
+            from fhir4ds.enrichment.findings import to_claims_findings
+
+            enrichment = _enrich(result.resources, args, enrichment_policy)
+            result.findings.extend(to_claims_findings(enrichment, feed=mapping.source_system))
         if not args.no_preflight:
             known = {finding.id for finding in result.findings}
             result.findings.extend(
@@ -158,6 +246,10 @@ def _run_convert(args: argparse.Namespace) -> int:
             provider.detach(con)
         out_dir = Path(args.out)
         report = result.report(mapping, output_dir=str(out_dir))
+        # The enrichment artifacts are owned destinations of the same publication:
+        # staged with the resources, committed and rolled back with them. A plain
+        # conversion stages none, so a previous enriched run's files are removed.
+        extra = _enrichment_artifacts(enrichment) if args.enrich else []
 
         if args.load:
             from fhir4ds.cql.loader.fhir_loader import FHIRDataLoader
@@ -175,7 +267,8 @@ def _run_convert(args: argparse.Namespace) -> int:
                     return 1
                 _write_active_state(con, result.active_state)
                 total = _materialize_and_load(out_dir, result.resources, report, loader,
-                                              commit=lambda: con.execute("COMMIT"))
+                                              commit=lambda: con.execute("COMMIT"),
+                                              extra=extra)
             except BaseException:
                 con.execute("ROLLBACK")
                 raise
@@ -183,7 +276,7 @@ def _run_convert(args: argparse.Namespace) -> int:
         else:
             if not _valid_resources(result.resources):
                 return 1
-            _materialize_and_load(out_dir, result.resources, report)
+            _materialize_and_load(out_dir, result.resources, report, extra=extra)
         print(report.to_json())
         return 0
     finally:
@@ -212,14 +305,20 @@ def _valid_resources(resources: list[dict]) -> bool:
 
 
 def _validate_output_inputs(args, provider) -> None:
-    """Prevent publication from replacing an input file or open database."""
+    """Prevent publication from replacing an input file, database or configuration."""
     protected = [Path(_mapping_path(args))]
     if args.db:
         protected.extend((Path(args.db), Path(f"{args.db}.wal")))
     if isinstance(provider, FileProvider):
         protected.extend(Path(value) for value in provider.table_map.values())
+    for option in ("terminology_db", "enrich_policy"):
+        if getattr(args, option, None):
+            protected.append(Path(getattr(args, option)))
     output = Path(args.out)
-    names = [f"{kind}.ndjson" for kind in _NDJSON_TYPES] + ["conversion_report.json"]
+    names = (
+        [f"{kind}.ndjson" for kind in _NDJSON_TYPES]
+        + ["conversion_report.json", "enrichment_run.json", "conceptmap.json"]
+    )
     for destination in (output / name for name in names):
         for source in protected:
             if destination.resolve() == source.resolve() or (
@@ -246,8 +345,14 @@ def _publication_lock(out_dir):
             print(f"claims publication cleanup pending at {lock}: {exc}", file=sys.stderr)
 
 
-def _materialize_and_load(out_dir, resources, report, loader=None, commit=None) -> int:
-    """Stage the current delivery privately and load only its manifest."""
+def _materialize_and_load(out_dir, resources, report, loader=None, commit=None, extra=()) -> int:
+    """Stage the current delivery privately and load only its manifest.
+
+    ``extra`` are further owned destinations as (name, text): they are staged and
+    published with the resources and the report. Every owned name is a destination
+    even when this delivery stages none for it: a stale file of an earlier run is
+    then replaced (removed), never left next to newer resources.
+    """
     _prepare_private_dir(out_dir)
     with _publication_lock(out_dir) as backup, TemporaryDirectory(prefix=".claims-", dir=out_dir, ignore_cleanup_errors=True) as staging:
         stage = Path(staging)
@@ -266,11 +371,18 @@ def _materialize_and_load(out_dir, resources, report, loader=None, commit=None) 
         report_path = stage / "conversion_report.json"
         report_path.write_text(report.to_json(), encoding="utf-8")
         os.chmod(report_path, 0o600)
+        extra_paths = []
+        for name, text in extra:
+            path = stage / name
+            path.write_text(text, encoding="utf-8")
+            os.chmod(path, 0o600)
+            extra_paths.append(path)
         # NDJSON already exists before loading. Never re-read the previous
         # output directory, even if paths for a resource type are absent here.
         total = sum(loader.load_ndjson(path, strict=True) for path in paths) if loader else 0
         destinations = [out_dir / f"{kind}.ndjson" for kind in _NDJSON_TYPES]
         destinations.append(out_dir / report_path.name)
+        destinations.extend(out_dir / name for name in _ENRICHMENT_FILES)
         for destination in destinations:
             if destination.is_symlink() or (destination.exists() and not destination.is_file()):
                 raise ConversionError(f"output destination is not a regular file: {destination}")
@@ -283,7 +395,7 @@ def _materialize_and_load(out_dir, resources, report, loader=None, commit=None) 
                 if destination.exists():
                     os.replace(destination, backup / destination.name)
                     moved.append(destination)
-            for path in [*paths, report_path]:
+            for path in [*paths, report_path, *extra_paths]:
                 destination = out_dir / path.name
                 os.replace(path, destination)
                 published.append(destination)
