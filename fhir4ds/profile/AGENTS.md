@@ -122,7 +122,7 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   keeps multiplicity - `bit_xor` alone cancelled duplicated rows and gave two tables of one row
   count one digest - plus `bit_xor` and `count(DISTINCT)`; `hash(COLUMNS(*))` gives one hash PER
   COLUMN, never use it), `terminology` (per-URL member digest of the `valueset_codes` table
-  the loader filled, loaded-empty URLs included), `patient_scope`, `libraries`, `fixture` -
+  the loader filled, loaded-empty URLs included on the `--snapshot` path; on the `--suite` path only URLs that have rows can be read, a limitation stated in `LIMITATIONS`), `patient_scope`, `libraries`, `fixture` -
   taken once, after `register` and before the parse stage, from `capture_profile(
   input_sources=InputSources(...))`: what only the CLI knows is PASSED in, never re-derived in
   `capture.py`. Every value is a `Metric`; what cannot be taken is `unavailable` with the

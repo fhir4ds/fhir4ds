@@ -190,6 +190,10 @@ LIMITATIONS = (
     "Python implementation there. A name several providers share is not resolved by name and says so, and the "
     "comparison is by name: a Python UDF registered under a DuckDB built-in's name AND function type cannot be "
     "told from the built-in.",
+    "A ValueSet that is loaded with no member is recorded as loaded only on the --snapshot path "
+    "(the loader reports every URL it loaded); on the --suite path the loaded URLs are read from the "
+    "valueset_codes table, so a loaded-empty set cannot be recorded there and is covered only by the "
+    "suite fixture digest.",
 )
 
 
