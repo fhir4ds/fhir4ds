@@ -64,6 +64,8 @@ __all__ = [
     "INPUT_IDENTITY_VERSION",
     "INPUT_IDENTITY_METHOD",
     "INPUT_IDENTITY_ABSENT",
+    "INPUT_IDENTITY_NOT_APPLICABLE",
+    "NOT_A_SUITE_FIXTURE",
     "InputIdentity",
     "RelationIdentity",
     "TerminologyIdentity",
@@ -463,6 +465,17 @@ INPUT_IDENTITY_ABSENT = (
     "not recorded: the artifact was written before identity.input_identity existed, so its "
     "inputs are unverified"
 )
+
+
+#: Why ``input_identity.fixture`` is ``unavailable`` for a capture that was given no fixture
+#: file: a ``--snapshot`` capture reads a database file (its content is ``source_relation``).
+#: This reason says the input does not EXIST for the capture, so two profiles ``unavailable``
+#: for it are not unverified (``compare``, :data:`INPUT_IDENTITY_NOT_APPLICABLE`).
+NOT_A_SUITE_FIXTURE = (
+    "not a suite fixture: the capture was given no fixture file (a --snapshot capture reads a "
+    "database file, whose content is source_relation)"
+)
+INPUT_IDENTITY_NOT_APPLICABLE = frozenset({NOT_A_SUITE_FIXTURE})
 
 
 @dataclass(frozen=True)

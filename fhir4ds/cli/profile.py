@@ -27,9 +27,14 @@ failure recorded and every later figure ``unavailable``, and the command exits
 ``1``.
 
 ``compare`` reads two artifacts of the same workload and writes ``compare.json``
-and ``compare.md`` to ``--out``. It refuses (exit 2, no cost table) profiles of
-another schema major version or another workload identity (snapshot, contract
-hash, terminology, populations, parameters); it warns in the header and goes on
+and ``compare.md`` to ``--out``. It refuses (exit 2, nothing written, one line per
+differing input) profiles of another schema major version or another workload identity
+(snapshot, contract hash, terminology, populations, parameters), and - whatever the results
+are - profiles whose INPUTS differ: ``identity.input_identity`` (the source relation's content,
+the loaded terminology, the patient scope, a library text by alias, the suite fixture;
+PR124-R01). An input nobody could take on either side (or an artifact without the block) does
+not refuse: the header warns and the comparison is labelled "inputs unverified". It warns in
+the header and goes on
 when the workload id or version, the engine or a setting differs; it decides whether the RESULTS are
 equivalent before any cost is compared, and prints no cost table when they are
 not (exit 1). A profile with a capture ``error``, an incomplete execute stage, an
@@ -452,6 +457,7 @@ def _compare(args: argparse.Namespace) -> int:
     from fhir4ds.profile.compare import (
         COMPARE_JSON_NAME,
         COMPARE_MARKDOWN_NAME,
+        INPUTS_UNVERIFIED,
         compare_profiles,
         render_markdown,
         result_to_dict,
@@ -465,10 +471,15 @@ def _compare(args: argparse.Namespace) -> int:
         classify=bindings.classify_results, verify_field=bindings.verify_identity_field,
         before_name=str(args.before), after_name=str(args.after),
     )
-    if comparison.refusal is not None:
-        refusal = comparison.refusal
-        print(f"fhir4ds profile compare: REFUSED, {refusal.field}: {refusal.reason}", file=sys.stderr)
+    if comparison.refusal is not None:  # PR124-R01: one line per differing input, nothing else
+        first = comparison.refusal
+        for refusal in comparison.input_refusals or [first]:
+            print(f"fhir4ds profile compare: REFUSED, {refusal.field}: {refusal.reason}: "
+                  f"{refusal.before} vs {refusal.after}", file=sys.stderr)
         return comparison.exit_code
+    for warning in comparison.input_warnings:
+        print(f"fhir4ds profile compare: WARNING, {INPUTS_UNVERIFIED}, {warning.field}: "
+              f"{warning.before} before, {warning.after} after", file=sys.stderr)
     args.out.mkdir(parents=True, exist_ok=True)
     write_json_atomic(args.out / COMPARE_JSON_NAME, json.dumps(result_to_dict(comparison), sort_keys=True, indent=1) + "\n")
     write_json_atomic(args.out / COMPARE_MARKDOWN_NAME, render_markdown(comparison))
@@ -477,7 +488,8 @@ def _compare(args: argparse.Namespace) -> int:
         return comparison.exit_code
     equivalence = comparison.equivalence
     print(f"results: {equivalence.statement} (class {equivalence.cls}); "
-          f"{len(comparison.warnings)} workload, engine or setting difference(s); written to {args.out}")
+          f"{len(comparison.warnings)} workload, engine or setting difference(s); "
+          f"{INPUTS_UNVERIFIED + '; ' if comparison.inputs_unverified else ''}written to {args.out}")
     return comparison.exit_code
 
 

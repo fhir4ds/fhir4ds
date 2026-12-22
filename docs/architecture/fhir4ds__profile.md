@@ -69,7 +69,16 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
 6. **Compare** (`fhir4ds profile compare BEFORE AFTER --out DIR`). Refusal first: any identity
    field of plan 5.6 step 1 (`snapshot`, `contract_hash`, `terminology`, `populations`,
    `parameters`) -> exit 2 and no cost table (a profile of another schema major version is
-   refused by the reader). Then warnings (engine: DuckDB version, native flags, bundles, fhir4ds
+   refused by the reader). Then the inputs that ran (PR124-R01): a difference in any
+   `identity.input_identity` field - `source_relation` (its content digest: row count, column
+   names, `bit_xor(hash(row))`; the relation's name, table or view, is shown but not compared),
+   `terminology` (the per-URL member digest), `patient_scope`, `libraries` (each text by alias),
+   `fixture` - refuses with one line per field naming both sides, whatever the results are
+   (`Comparison.input_refusals`; the first is `refusal`). A field nobody took on either side, or
+   an artifact without the block, is an `input_warnings` entry and the comparison is labelled
+   `inputs unverified` in `compare.json`, `compare.md` and the summary line; the one exception is
+   a reason in `INPUT_IDENTITY_NOT_APPLICABLE` (a snapshot capture has no suite fixture), which
+   says the input does not exist. Then warnings (engine: DuckDB version, native flags, bundles, fhir4ds
    version, mode; settings: threads, memory limit, temp directory; threads or memory limit also
    label the timing table). Then equivalence with the harness's `classify` over
    `results.content`: `same` / `order` are equivalent, `content` lists the moved columns and

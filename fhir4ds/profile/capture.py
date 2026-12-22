@@ -84,6 +84,7 @@ from .schema import (
     MODE_EXECUTE,
     MODE_PLAN_ONLY,
     MODE_TRANSLATE_ONLY,
+    NOT_A_SUITE_FIXTURE,
     NOT_RUN,
     PROFILE_SCHEMA_VERSION,
     PROFILE_VERSION,
@@ -308,10 +309,7 @@ IDENTITY_VERIFICATION = (
 #: arguments before anything runs.
 _ENTRY_SOURCE = "the capture's arguments at entry"
 _ABSENT_SOURCES = "no input sources were given to the capture (capture_profile(input_sources=None))"
-_NOT_A_FIXTURE = (
-    "not a suite fixture: the capture was given no fixture file (a --snapshot capture reads a "
-    "database file, whose content is source_relation)"
-)
+_NOT_A_FIXTURE = NOT_A_SUITE_FIXTURE
 _NO_PATIENTS = "no patient_ids were given"
 
 

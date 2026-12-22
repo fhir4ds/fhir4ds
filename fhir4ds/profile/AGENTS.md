@@ -94,7 +94,15 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   input_sources=InputSources(...))`: what only the CLI knows is PASSED in, never re-derived in
   `capture.py`. Every value is a `Metric`; what cannot be taken is `unavailable` with the
   reason, never raised. An artifact without the block loads as `absent_input_identity()`
-  (unverified). `compare` binding is PART 2: until then it ignores the block.
+  (unverified). `compare` binds to it (PART 2): a DIFFERENCE in any field refuses (exit 2, nothing written,
+  one line per field naming both sides; `Comparison.input_refusals`) BEFORE the not-comparable
+  and equivalence steps - independent of whether the results match. What is compared is the
+  CONTENT (`content_sha256`, the patient-scope and fixture digests, each library text by alias):
+  the relation's name (table or view) is shown but not compared, and rows and ValueSets may come
+  in any order. A field `unavailable` on either side, or an absent block, is an
+  `input_warnings` entry (NOT in `warnings`) and `inputs_unverified` - except two
+  `unavailable` for a reason in `INPUT_IDENTITY_NOT_APPLICABLE` (a snapshot has no suite
+  fixture): that input does not exist, so it is not unverified.
 
 ## Traps
 

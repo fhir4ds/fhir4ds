@@ -26,6 +26,17 @@ Rules, each held by a test:
    version, native flags, bundles, fhir4ds version, threads, memory limit,
    temp directory. A threads or memory-limit
    difference also labels the timing table "settings differ".
+2b. **Refuse on the inputs that ran** (PR124-R01 part 2): a difference in any
+    ``identity.input_identity`` field (:data:`INPUT_IDENTITY_FIELDS`: the source relation's
+    content digest, the terminology digest, the patient scope, each library text by alias, the
+    fixture digest) is exit 2 with one refusal per field naming both sides, whatever the
+    results are - the check is independent of result coincidence. A field nobody took on
+    either side (or a whole block absent from an older artifact) does not refuse: it is an
+    ``input_warnings`` entry and the comparison is "inputs unverified"
+    (``Comparison.inputs_unverified``). Two ``unavailable`` for a reason that says the input
+    does not exist for the capture (a snapshot has no suite fixture) are not unverified.
+    What is compared is the CONTENT: the relation's name (table or view) is shown but not
+    compared, rows and ValueSets may come in any order.
 3. **Equivalence first** (INV-6): ``classify(before.results.content,
    after.results.content)``. ``same`` / ``order`` = results equivalent (order
    named); ``content`` = results differ, the moved columns and cells are
@@ -61,6 +72,7 @@ from dataclasses import dataclass, field
 from .report import Table, figure, md_cell
 from .schema import (
     COMPLETE,
+    INPUT_IDENTITY_NOT_APPLICABLE,
     MEASURED,
     MODE_EXECUTE,
     PROFILE_SCHEMA_VERSION,
@@ -81,6 +93,8 @@ __all__ = [
     "EXIT_REFUSED",
     "REFUSED_FIELDS",
     "WARNED_IDENTITY_FIELDS",
+    "INPUT_IDENTITY_FIELDS",
+    "INPUTS_UNVERIFIED",
     "Classifier",
     "FieldVerifier",
     "Difference",
@@ -113,6 +127,11 @@ EXIT_REFUSED = 2
 #: The identity fields two profiles must share (plan 5.6 step 1).
 REFUSED_FIELDS = ("snapshot", "contract_hash", "terminology", "populations", "parameters")
 
+#: The ``identity.input_identity`` fields two profiles must agree on (PR124-R01 part 2): what
+#: ACTUALLY ran, beyond the caller-attested envelope. A DIFFERENCE refuses; a field nobody
+#: could take is a warning and the comparison is "inputs unverified".
+INPUT_IDENTITY_FIELDS = ("source_relation", "terminology", "patient_scope", "libraries", "fixture")
+
 WITHIN_NOISE = "within noise"
 ABOVE_NOISE = "above noise"
 #: No band on either profile: the delta is shown, but nothing is judged about noise.
@@ -121,6 +140,7 @@ NOT_COMPARED = "not compared"
 NOT_COMPARABLE = "not comparable"
 ABSENT = "not in this profile"
 SETTINGS_DIFFER = "settings differ"
+INPUTS_UNVERIFIED = "inputs unverified"
 EQUIVALENT = "results equivalent"
 DIFFER = "results differ"
 MISSING = "results missing"
@@ -283,6 +303,13 @@ class Comparison:
     equivalence: Equivalence | None
     costs: Costs | None
     exit_code: int
+    #: PR124-R01 part 2. ``input_refusals``: one per differing ``identity.input_identity`` field
+    #: (then ``refusal`` is the first); ``input_warnings``: one per field nobody could take, in
+    #: ``warnings`` NOT (those are the engine, setting and workload-name differences);
+    #: ``inputs_unverified``: ``input_warnings`` is not empty.
+    input_refusals: list[Refusal] = field(default_factory=list)
+    input_warnings: list[Difference] = field(default_factory=list)
+    inputs_unverified: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +348,130 @@ def _absent(unit: str, source: str) -> Metric:
 
 #: Identity fields that are reported but not refused (plan 5.6 step 1 against step 2).
 WARNED_IDENTITY_FIELDS = ("workload_id", "workload_version")
+
+
+# ---------------------------------------------------------------------------
+# the inputs that ran (PR124-R01 part 2)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Input:
+    """One ``input_identity`` field of one profile: ``key`` is what two profiles must share
+    (``None``: nobody took it, ``reason`` says why); ``text`` reads it in a refusal."""
+
+    field: str
+    key: str | None
+    text: str
+    reason: str | None
+
+
+def _short(value: str) -> str:
+    """A digest as its first four characters."""
+    return value[:4] + "…"
+
+
+def _taken(metric: Metric) -> str | None:
+    """A metric's value as text when it was taken, else ``None``."""
+    text = _text(metric)
+    return None if metric.status == UNAVAILABLE else text
+
+
+def _unavailable(field: str, metric: Metric) -> _Input:
+    return _Input(field, None, f"not taken ({metric.reason or 'unavailable'})", metric.reason)
+
+
+def _relation(profile: Profile) -> _Input:
+    identity = profile.identity.input_identity.source_relation
+    rows, digest = _taken(identity.row_count), _taken(identity.content_sha256)
+    if digest is None:
+        return _unavailable("source_relation", identity.content_sha256)
+    name = str(_text(identity.relation) or "relation not named").split(" (asked for")[0].replace('"', "")
+    return _Input("source_relation", digest, f"{name} ({rows} row{'s' if rows != '1' else ''}, {_short(digest)})",
+                  None)
+
+
+def _terminology(profile: Profile) -> _Input:
+    identity = profile.identity.input_identity.terminology
+    digest = _taken(identity.content_sha256)
+    if digest is None:
+        return _unavailable("terminology", identity.content_sha256)
+    sets, members = _text(identity.value_set_count), _text(identity.member_count)
+    return _Input("terminology", digest, f"{sets} value set{'s' if sets != '1' else ''}, {members} member"
+                  f"{'s' if members != '1' else ''}, digest {_short(digest)}", None)
+
+
+def _scope(profile: Profile) -> _Input:
+    metric = profile.identity.input_identity.patient_scope
+    digest = _taken(metric)
+    if digest is None:
+        return _unavailable("patient_scope", metric)
+    return _Input("patient_scope", digest, f"digest {_short(digest)}", None)
+
+
+def _libraries(profile: Profile) -> tuple[_Input, dict[str, str]]:
+    """``(the field, alias -> digest of its text)``. The key is the digest of every library
+    text by alias; a text nobody hashed makes the whole field unverified."""
+    libraries = profile.identity.input_identity.libraries
+    if not libraries:
+        block = profile.identity.input_identity.source_relation.content_sha256
+        return _unavailable("libraries", block), {}
+    digests: dict[str, str] = {}
+    for library in libraries:
+        digest = _taken(library.sha256)
+        if digest is None:  # one text not hashed: nothing is claimed about the others either
+            return _Input("libraries", None, f"not taken (alias {library.alias}: {library.sha256.reason})",
+                          library.sha256.reason), {}
+        digests[library.alias] = digest
+    return _Input("libraries", json_text(digests), f"{len(digests)} librar{'ies' if len(digests) != 1 else 'y'}", None), digests
+
+
+def _fixture(profile: Profile) -> _Input:
+    metric = profile.identity.input_identity.fixture
+    digest = _taken(metric)
+    if digest is None:
+        return _unavailable("fixture", metric)
+    return _Input("fixture", digest, f"digest {_short(digest)}", None)
+
+
+def _inputs(profile: Profile) -> dict[str, _Input]:
+    block = _relation(profile), _terminology(profile), _scope(profile), _libraries(profile)[0], _fixture(profile)
+    return {one.field: one for one in block}
+
+
+def _input_differences(before: Profile, after: Profile) -> tuple[list[Refusal], list[Difference]]:
+    """``(refusals, warnings)`` over :data:`INPUT_IDENTITY_FIELDS`, in that order. A difference
+    refuses whatever the results are; a field not taken on either side warns, unless the reason
+    on both sides says the input does not exist for the capture (:data:`INPUT_IDENTITY_NOT_APPLICABLE`)."""
+    one, two = _inputs(before), _inputs(after)
+    refusals: list[Refusal] = []
+    warnings: list[Difference] = []
+    for name in INPUT_IDENTITY_FIELDS:
+        first, second = one[name], two[name]
+        if first.key is not None and second.key is not None:
+            if first.key == second.key:
+                continue
+            if name == "libraries":
+                left, right = _libraries(before)[1], _libraries(after)[1]
+                changed = sorted(alias for alias in set(left) | set(right) if left.get(alias) != right.get(alias))
+                for alias in changed:
+                    refusals.append(Refusal(
+                        f"input_identity.libraries {alias}",
+                        f"text sha256 {_short(left[alias])}" if alias in left else "not in this profile",
+                        f"text sha256 {_short(right[alias])}" if alias in right else "not in this profile",
+                        "the two profiles ran on a different library text",
+                    ))
+                continue
+            refusals.append(Refusal(f"input_identity.{name}", first.text, second.text, "the inputs that ran differ"))
+        elif first.key is None or second.key is None:
+            if (first.key is None and second.key is None and first.reason == second.reason
+                    and first.reason in INPUT_IDENTITY_NOT_APPLICABLE):
+                continue
+            warnings.append(Difference(
+                "inputs", f"input_identity.{name}", first.text, second.text,
+                "this input could not be verified on both sides: the comparison is 'inputs unverified'",
+            ))
+    return refusals, warnings
 
 
 def _workload_differences(before: Profile, after: Profile) -> list[Difference]:
@@ -646,6 +797,10 @@ def compare_profiles(
                 f"the two profiles were not computed for the same {name}: {exc}",
             )
             return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, refusal, [], False, None, None, None, EXIT_REFUSED)
+    refusals, input_warnings = _input_differences(before, after)
+    if refusals:  # PR124-R01: the inputs, not the results, decide - before anything else is read
+        return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, refusals[0], [], False, None, None, None,
+                          EXIT_REFUSED, input_refusals=refusals)
     for profile, label in ((before, before_name), (after, after_name)):
         reason = not_comparable_reason(profile, label)
         if reason is not None:
@@ -655,7 +810,8 @@ def compare_profiles(
     equivalence = _equivalence(before, after, classify)
     costs = _costs(before, after) if equivalence.comparable else None
     code = EXIT_OK if equivalence.comparable else EXIT_NOT_EQUIVALENT
-    return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, None, warnings, settings_differ, None, equivalence, costs, code)
+    return Comparison(COMPARE_SCHEMA_VERSION, before_name, after_name, None, warnings, settings_differ, None, equivalence,
+                      costs, code, input_warnings=input_warnings, inputs_unverified=bool(input_warnings))
 
 
 def json_text(value: object) -> str:
@@ -710,13 +866,22 @@ def render_markdown(comparison: Comparison) -> str:
         f"- profiles of schema major version {PROFILE_SCHEMA_VERSION}; exit code {comparison.exit_code}",
     ]
     if comparison.refusal is not None:
-        r = comparison.refusal
-        lines += ["", f"**REFUSED ({r.field})**: {r.reason}", "", f"- before: `{r.before}`", f"- after: `{r.after}`", ""]
+        for r in comparison.input_refusals or [comparison.refusal]:
+            lines += ["", f"**REFUSED ({r.field})**: {r.reason}", "", f"- before: `{r.before}`", f"- after: `{r.after}`"]
+        lines.append("")
         return "\n".join(lines)
     if comparison.not_comparable is not None:  # PR124-R03: no equivalence, no cost table
         lines += ["", f"**{NOT_COMPARABLE.title()}**: {comparison.not_comparable}", "",
                   f"Cost tables are {NOT_COMPARABLE}: no equivalence and no cost is claimed.", ""]
         return "\n".join(lines)
+    for d in comparison.input_warnings:
+        lines.append(f"- WARNING, inputs: {md_cell(d.field)} is not verified on both sides: {d.before} before, "
+                     f"{d.after} after ({d.effect})")
+    if comparison.inputs_unverified:
+        lines.append(f"- **{INPUTS_UNVERIFIED}**: the comparison could not be tied to the inputs that ran "
+                     "(identity.input_identity); read it as a comparison of two unverified captures")
+    else:
+        lines.append("- inputs: identical on both sides (identity.input_identity)")
     for d in comparison.warnings:
         effect = f" ({d.effect})" if d.effect else ""
         lines.append(f"- WARNING, {d.area}: {md_cell(d.field)} differs: {d.before!r} before, {d.after!r} after{effect}")

@@ -5,7 +5,7 @@ say which physical relation the statement read nor what the loaded terminology c
 so two captures of unequal inputs compared equal. This file pins the block at the capture
 API: its digests, their order-insensitivity, the point each figure is taken, the labelling
 of every value and the round trip. The CLI paths are in ``fhir4ds/cli/tests/
-test_profile_cli_r01.py``. The compare RULES are PART 2 (compare ignores the block for now).
+test_profile_cli_r01.py``. The compare RULES are in ``test_pr124_r01_compare_inputs.py``.
 """
 
 from __future__ import annotations

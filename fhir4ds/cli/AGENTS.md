@@ -17,6 +17,10 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   AFTER --out DIR` writes `compare.json` and `compare.md`: exit `2` (nothing
   written) when an identity field differs or a file is not a profile, `1` when
   the results are not equivalent (written, no cost table), `0` otherwise.
+  A differing input (`identity.input_identity`: source relation content, terminology, patient
+  scope, a library text by alias, suite fixture; PR124-R01) is also `2`, one line per field,
+  whatever the results; an input not taken on either side is a warning and the summary line
+  says `inputs unverified` (exit `0`).
   `run --translate-only` implies `--repeats 0`; another `--repeats` with it is `2`.
   Every output (`--output`, the report's `profile.md`/`index.html`, `compare.json`/
   `compare.md`) is refused with `2` before anything is written when it is also a
