@@ -403,6 +403,9 @@ class IncludeHandlerMixin:
                 _inherited_comparison_precision=child_comparison_directive,
             )
 
+            # The evaluation request is translation-wide (FHIR4-167): an
+            # included library's Now/Today/TimeOfDay denote the includer's.
+            included_translator._evaluation_request = self._evaluation_request
             try:
                 # Set up context from included library declarations
                 included_translator._setup_context(included_library)

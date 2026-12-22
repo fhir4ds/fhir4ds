@@ -37,6 +37,7 @@ _logger = logging.getLogger(__name__)
 _DEFAULT_FINAL_DEFINITION = "Initial Population"
 
 if TYPE_CHECKING:
+    from datetime import datetime
     import duckdb
     from ..translator.query_builder import SQLQueryBuilder
 
@@ -306,6 +307,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         terminology_endpoint: Optional[Any] = None,
         strict_profiles: bool = True,
         cql_version: str = DEFAULT_CQL_VERSION,
+        evaluation_timestamp: Optional[datetime] = None,
+        evaluation_offset_minutes: Optional[int] = None,
         _inherited_comparison_precision: Optional[tuple] = None,
     ) -> None:
         """
@@ -354,8 +357,26 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 INCLUDED library's translator by the includer, or None.
                 Consumed in _setup_context together with the library's own
                 directive; never set by external callers.
+            evaluation_timestamp: The CQL evaluation request timestamp
+                (CQL 1.5.3 Appendix B, Now/Today/TimeOfDay: "the evaluation
+                request timestamp"). A timezone-AWARE ``datetime`` renders
+                Now()/Today()/TimeOfDay() as literals of that instant and
+                supplies the request offset; a naive one is rejected (the
+                offset comes from the request timestamp, so it must name
+                one). ``None`` keeps the live clock at offset 0 unless
+                ``evaluation_offset_minutes`` is given. Included libraries
+                inherit the request.
+            evaluation_offset_minutes: The evaluation request offset in
+                MINUTES from UTC (+05:30 is 330), when only the offset is
+                configured. ``None`` = UTC (the fhir4ds evaluation policy).
+
+        Raises:
+            TypeError: ``evaluation_timestamp`` is not a ``datetime``.
+            ValueError: ``evaluation_timestamp`` is naive, or the two
+                arguments contradict each other.
         """
         from .model_config import ModelConfig, DEFAULT_MODEL_CONFIG
+        from ..duckdb.evaluation import current_evaluation_request, evaluation_request_from
         self._model_config = model_config or DEFAULT_MODEL_CONFIG
 
         errors = self._model_config.validate()
@@ -366,6 +387,16 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         self._connection = connection
         self._strict_profiles = strict_profiles
+        # The evaluation request (FHIR4-167): explicit, default UTC, shared by
+        # the translator's Now family and (through the process-wide request)
+        # the Python engine. Nothing reads the host clock for the offset.
+        self._evaluation_request = (
+            current_evaluation_request()
+            if evaluation_timestamp is None and evaluation_offset_minutes is None
+            else evaluation_request_from(
+                evaluation_timestamp, offset_minutes=evaluation_offset_minutes
+            )
+        )
         # CQL specification version policy for version-dependent operator
         # semantics (successor/predecessor Decimal step). Validated eagerly
         # so a typo surfaces at construction, not mid-translation.
@@ -4535,6 +4566,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # every context this translator creates inherits the policy so
         # included libraries translate with the same semantics.
         self._context.cql_version = getattr(self, "_cql_version", DEFAULT_CQL_VERSION)
+        # The evaluation request is translation-wide: an included library's
+        # Now/Today/TimeOfDay denote the same instant as the includer's.
+        from ..duckdb.evaluation import current_evaluation_request
+
+        self._context.evaluation_request = getattr(
+            self, "_evaluation_request", None
+        ) or current_evaluation_request()
 
         # FHIR4-116: the data models THIS library declares, by local name (`using X`
         # declares X; `using a.b.X called Z` declares Z). A model-qualified retrieve

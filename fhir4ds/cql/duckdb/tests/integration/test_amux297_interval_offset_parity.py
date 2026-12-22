@@ -14,10 +14,14 @@ the same date.  With differing precisions both engines already compared the
 instants.  A trailing ``Z`` was also stripped first, so ``Z`` behaved as "no
 offset".
 
-The evaluation-request offset is the machine's local offset on both engines,
-so every case here runs with it pinned to UTC (see ``utc_evaluation``); on a
-machine outside UTC the same operands answer differently BY SPEC, and a test
-that mixed the two would depend on the host (the finding recorded on #113).
+The evaluation-request offset is now an explicit ``EvaluationRequest`` on the
+Python engine and in the translator - the default is UTC on every host
+(FHIR4-167; ``fhir4ds.cql.duckdb.evaluation``) - while the C++ extension
+still takes it from the host clock until stage 2 lands.  Every case here
+therefore still pins the zone to UTC (see ``utc_evaluation``) so that both
+engines answer the same thing on a machine outside UTC.  On the C++ engine
+the same operands answer differently BY SPEC under another evaluation
+offset; a caller sets that offset with ``fhir4ds.set_evaluation_request``.
 """
 
 from __future__ import annotations
@@ -42,10 +46,11 @@ def _interval(low, high, low_closed=True, high_closed=True):
 
 @pytest.fixture
 def utc_evaluation(monkeypatch):
-    """Both engines take the evaluation-request offset from the system clock:
-    Python through ``_evaluation_request_offset_minutes``, the C++ extension
-    through ``localtime_r``.  Pin the zone to UTC for the test and tell the C
-    library to reload it (``tzset``); restore both afterwards."""
+    """Pin the evaluation-request offset to UTC for the test.  The Python engine
+    reads the explicit ``EvaluationRequest`` (default UTC since FHIR4-167;
+    the monkeypatch is belt and braces); the C++ extension reads the host
+    zone through ``localtime_r`` until stage 2, so the zone is set and the C
+    library told to reload it (``tzset``); restore both afterwards."""
     previous = os.environ.get("TZ")
     os.environ["TZ"] = "UTC"
     time.tzset()

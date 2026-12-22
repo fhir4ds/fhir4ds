@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
+if TYPE_CHECKING:
     import duckdb
     from fhir4ds.cql.terminology.endpoint import TerminologyEndpoint
 
@@ -21,6 +24,8 @@ def evaluate_measure(
     audit_mode: str = "none",
     terminology_endpoint: "TerminologyEndpoint | None" = None,
     closure_loaded: bool = False,
+    evaluation_timestamp: datetime | None = None,
+    evaluation_offset_minutes: int | None = None,
     **kwargs: Any,
 ) -> Any:
     """
@@ -49,6 +54,13 @@ def evaluate_measure(
         routes ``~``, ``is`` and ``Descendents`` through the
         ``terminology_closure`` table (which the caller must have loaded).
         Default ``False`` preserves byte-identical SQL output.
+    evaluation_timestamp : datetime, optional
+        The CQL evaluation request timestamp (CQL 1.5.3 Appendix B:
+        Now/Today/TimeOfDay denote "the evaluation request timestamp"). Must
+        be timezone-aware; ``None`` keeps the live clock at UTC unless
+        ``evaluation_offset_minutes`` is given.
+    evaluation_offset_minutes : int, optional
+        The request offset in minutes from UTC (330 = +05:30).
     **kwargs
         Additional keyword arguments passed through to the underlying evaluator
         (e.g. ``verbose``, ``patient_ids``, ``include_paths``).
@@ -83,6 +95,8 @@ def evaluate_measure(
         "audit_mode": audit_mode,
         "terminology_endpoint": terminology_endpoint,
         "closure_loaded": closure_loaded,
+        "evaluation_timestamp": evaluation_timestamp,
+        "evaluation_offset_minutes": evaluation_offset_minutes,
     }
     # Preserve None semantics: None means "all definitions"
     if output_columns is not None:

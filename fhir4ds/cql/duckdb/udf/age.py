@@ -32,7 +32,7 @@ Supports both scalar (row-by-row) and Arrow vectorized implementations.
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timezone
+from datetime import date
 from typing import TYPE_CHECKING, Callable
 
 import orjson
@@ -62,11 +62,17 @@ def _age_unit_key(unit: str) -> str:
 
 
 def _age_current_reference(unit_key: str) -> str:
-    """CQL §Age: AgeInYears/AgeInMonths use Today(); finer precisions use Now()."""
-    now = datetime.now(timezone.utc)
+    """CQL §Age: AgeInYears/AgeInMonths use Today(); finer precisions use Now().
+
+    Both come from the evaluation request (``fhir4ds.cql.duckdb.evaluation``),
+    never from the host's zone (FHIR4-167).
+    """
+    from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
+
+    request = current_evaluation_request()
     if unit_key in ("hour", "minute", "second", "millisecond"):
-        return now.strftime("%Y-%m-%dT%H:%M:%S")
-    return now.date().isoformat()
+        return request.now().strftime("%Y-%m-%dT%H:%M:%S")
+    return request.today_text()
 
 
 def _age_with_uncertainty(birth_text: str | None, unit: str, as_of_text: str | None) -> str | None:

@@ -108,6 +108,9 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, Set, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
+if TYPE_CHECKING:
     from ..parser.ast_nodes import Library
 
 
@@ -132,6 +135,8 @@ def translate_cql(
     connection: Optional[Any] = None,
     strict_profiles: bool = True,
     cql_version: str = DEFAULT_CQL_VERSION,
+    evaluation_timestamp: Optional["datetime"] = None,
+    evaluation_offset_minutes: Optional[int] = None,
 ) -> Dict[str, "SQLExpression"]:
     """
     Translate CQL text to SQL expressions.
@@ -146,6 +151,13 @@ def translate_cql(
             profile-qualified retrieve requires the profile canonical in the
             resource's ``meta.profile``; when False the filter is omitted and
             the retrieve matches the base resource type.
+        evaluation_timestamp: The CQL evaluation request timestamp (CQL 1.5.3
+            Appendix B: Now/Today/TimeOfDay denote "the evaluation request
+            timestamp"). A timezone-aware ``datetime`` renders them as
+            literals of that instant and sets the request offset; a naive one
+            is a ValueError (the offset comes from the request timestamp).
+        evaluation_offset_minutes: The request offset in minutes from UTC
+            (330 = +05:30) when only the offset is configured. None = UTC.
         cql_version: CQL specification version (default ``"2.0"``),
             selecting version-dependent operator semantics (the
             ``successor of`` / ``predecessor of`` Decimal/Quantity step:
@@ -172,7 +184,9 @@ def translate_cql(
 
     library = parse_cql(cql_text)
     translator = CQLToSQLTranslator(
-        connection=connection, strict_profiles=strict_profiles, cql_version=cql_version
+        connection=connection, strict_profiles=strict_profiles, cql_version=cql_version,
+        evaluation_timestamp=evaluation_timestamp,
+        evaluation_offset_minutes=evaluation_offset_minutes,
     )
     return translator.translate_library(library)
 
@@ -182,6 +196,8 @@ def translate_library(
     connection: Optional[Any] = None,
     strict_profiles: bool = True,
     cql_version: str = DEFAULT_CQL_VERSION,
+    evaluation_timestamp: Optional["datetime"] = None,
+    evaluation_offset_minutes: Optional[int] = None,
 ) -> Dict[str, "SQLExpression"]:
     """
     Translate a parsed CQL library to SQL expressions.
@@ -196,6 +212,13 @@ def translate_library(
             profile-qualified retrieve requires the profile canonical in the
             resource's ``meta.profile``; when False the filter is omitted and
             the retrieve matches the base resource type.
+        evaluation_timestamp: The CQL evaluation request timestamp (CQL 1.5.3
+            Appendix B: Now/Today/TimeOfDay denote "the evaluation request
+            timestamp"). A timezone-aware ``datetime`` renders them as
+            literals of that instant and sets the request offset; a naive one
+            is a ValueError (the offset comes from the request timestamp).
+        evaluation_offset_minutes: The request offset in minutes from UTC
+            (330 = +05:30) when only the offset is configured. None = UTC.
 
     Returns:
         Dictionary mapping definition names to SQL expressions.
@@ -208,7 +231,9 @@ def translate_library(
         results = translate_library(library)
     """
     translator = CQLToSQLTranslator(
-        connection=connection, strict_profiles=strict_profiles, cql_version=cql_version
+        connection=connection, strict_profiles=strict_profiles, cql_version=cql_version,
+        evaluation_timestamp=evaluation_timestamp,
+        evaluation_offset_minutes=evaluation_offset_minutes,
     )
     return translator.translate_library(library)
 
@@ -219,6 +244,8 @@ def translate_library_to_sql(
     connection: Optional[Any] = None,
     strict_profiles: bool = True,
     cql_version: str = DEFAULT_CQL_VERSION,
+    evaluation_timestamp: Optional["datetime"] = None,
+    evaluation_offset_minutes: Optional[int] = None,
 ) -> str:
     """
     Translate a parsed CQL library to a complete SQL statement.
@@ -235,6 +262,13 @@ def translate_library_to_sql(
             profile-qualified retrieve requires the profile canonical in the
             resource's ``meta.profile``; when False the filter is omitted and
             the retrieve matches the base resource type.
+        evaluation_timestamp: The CQL evaluation request timestamp (CQL 1.5.3
+            Appendix B: Now/Today/TimeOfDay denote "the evaluation request
+            timestamp"). A timezone-aware ``datetime`` renders them as
+            literals of that instant and sets the request offset; a naive one
+            is a ValueError (the offset comes from the request timestamp).
+        evaluation_offset_minutes: The request offset in minutes from UTC
+            (330 = +05:30) when only the offset is configured. None = UTC.
         cql_version: CQL specification version (default ``"2.0"``), selecting
             version-dependent operator semantics (the ``successor of`` /
             ``predecessor of`` Decimal/Quantity step).
@@ -251,7 +285,9 @@ def translate_library_to_sql(
         print(sql)
     """
     translator = CQLToSQLTranslator(
-        connection=connection, strict_profiles=strict_profiles, cql_version=cql_version
+        connection=connection, strict_profiles=strict_profiles, cql_version=cql_version,
+        evaluation_timestamp=evaluation_timestamp,
+        evaluation_offset_minutes=evaluation_offset_minutes,
     )
     return translator.translate_library_to_sql(library, final_definition)
 

@@ -654,6 +654,11 @@ class SQLTranslationContext:
     # authored precision). Set from the translator's `cql_version` option;
     # included libraries inherit the including library's value.
     cql_version: str = DEFAULT_CQL_VERSION
+    # The CQL evaluation request (FHIR4-167): an ``EvaluationRequest`` from
+    # ``fhir4ds.cql.duckdb.evaluation`` whose timestamp Now/Today/TimeOfDay
+    # denote and whose offset offset-less DateTimes assume. Explicit; default
+    # UTC. Typed loosely because context.py must not import the DuckDB layer.
+    evaluation_request: Optional[object] = None
 
     # Execution context type
     _context_type: str = "Unfiltered"

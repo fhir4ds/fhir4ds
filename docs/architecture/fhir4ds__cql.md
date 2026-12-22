@@ -129,7 +129,8 @@ Notes consistently mark these as superseded by the translator expressions sub-pa
 | `fhir4ds/cql/duckdb/macros/aggregate.py` | Statistical/boolean list aggregates as native SQL macros. | `registerAggregateMacros` |
 | `fhir4ds/cql/duckdb/macros/audit.py` | Audit-mode macros propagating boolean results with evidence structs. | `register_audit_macros`, `AUDIT_MACROS_SQL` |
 | `fhir4ds/cql/duckdb/macros/conversion.py` | Type-conversion macros (ToString, ToInteger, ...). | `registerConversionMacros` |
-| `fhir4ds/cql/duckdb/macros/datetime.py` | DateTime macros (Now, Today, date parts, constructors); `system.` prefix is load-bearing. | `registerDateTimeMacros` |
+| `fhir4ds/cql/duckdb/macros/datetime.py` | DateTime macros (date parts, constructors); `system.` prefix is load-bearing. | `registerDateTimeMacros` |
+| `fhir4ds/cql/duckdb/macros/evaluation.py` | `Now()`/`Today()`/`TimeOfDay()` and the `ToString` offset, rendered from the explicit evaluation request (`fhir4ds/cql/duckdb/evaluation.py`, `fhir4ds/cql/translator/evaluation_sql.py`). The default evaluation is UTC; `fhir4ds.set_evaluation_request(con, timestamp=..., offset_minutes=...)` sets the request for the Python engine, the translator's Now family and (where provided) the native engines. Nothing reads the host clock or the session `TimeZone`. | `register_current_time_macros`, `register_to_string_macro` |
 | `fhir4ds/cql/duckdb/macros/list.py` | List-accessor and list-equality macros; 1-based slicing, single-evaluation rule. | `registerListMacros`, `CQLListDistinctEq` |
 | `fhir4ds/cql/duckdb/macros/math.py` | Math macros plus one Python UDF (`cqlDivide`) for exact decimal division. | `registerMathMacros`, `RoundTo` |
 | `fhir4ds/cql/duckdb/macros/valueset.py` | No-Python `ExpandValueSet` macro over the `valueset_codes` table. | `registerValuesetMacros` |

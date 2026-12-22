@@ -357,6 +357,8 @@ def evaluate_measure(
     closure_loaded: bool = False,
     strict_profiles: bool = True,
     cql_version: str = "2.0",
+    evaluation_timestamp: Optional[datetime] = None,
+    evaluation_offset_minutes: Optional[int] = None,
     *,
     membership_columns: Optional[Collection[str]] = None,
 ) -> Any:
@@ -375,6 +377,13 @@ def evaluate_measure(
                        If None, includes all definitions.
                        If empty dict {}, returns patient_id only.
         membership_columns: Output aliases representing population membership.
+        evaluation_timestamp: The CQL evaluation request timestamp (CQL 1.5.3
+            Appendix B: Now/Today/TimeOfDay denote "the evaluation request
+            timestamp"). A timezone-aware ``datetime`` renders them as
+            literals of that instant and sets the request offset; a naive one
+            is a ValueError (the offset comes from the request timestamp).
+        evaluation_offset_minutes: The request offset in minutes from UTC
+            (330 = +05:30) when only the offset is configured. None = UTC.
                        None treats all Boolean outputs as membership. Other Boolean
                        outputs preserve CQL null values.
         parameters: Runtime parameter values as {"param_name": python_value}.
@@ -539,6 +548,8 @@ def evaluate_measure(
         terminology_endpoint=terminology_endpoint,
         strict_profiles=strict_profiles,
         cql_version=cql_version,
+        evaluation_timestamp=evaluation_timestamp,
+        evaluation_offset_minutes=evaluation_offset_minutes,
     )
 
     # Set up library loader if include_paths provided

@@ -13,7 +13,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     import duckdb
+
+    from fhir4ds.cql.duckdb.evaluation import EvaluationRequest as EvaluationRequest  # noqa: F401 - re-exported for the annotation
 
 
 def _register_in_valueset_cache(con: "duckdb.DuckDBPyConnection", valueset_cache: dict) -> None:
@@ -380,6 +384,103 @@ def _warn_tuning(name: str, exc: Exception) -> None:
 
 
 _PLANNER_TUNING_WARNED = False
+
+
+def set_evaluation_request(
+    connection: "duckdb.DuckDBPyConnection",
+    timestamp: datetime | None = None,
+    *,
+    offset_minutes: int | None = None,
+) -> EvaluationRequest:
+    """Set the CQL evaluation request timestamp (and its timezone offset) for an evaluation.
+
+    CQL 1.5.3 (2019May STU4) Appendix B defines every "current" date and time
+    through the *evaluation request timestamp*: Now "returns the date and time
+    in the evaluation request timestamp", Today and TimeOfDay likewise; and a
+    DateTime without an offset "assume[s] the timezone offset of the
+    evaluation request timestamp".  By fhir4ds EVALUATION POLICY the default
+    request is UTC on the live clock, on every host; nothing reads the host's
+    timezone.  This function makes the request explicit.
+
+    It configures, for ONE evaluation:
+
+    * the Python engine: ``offset_minutes`` is the offset offset-less
+      DateTimes assume, and the Now/Today/TimeOfDay UDFs and macros;
+    * the translator: every ``CQLToSQLTranslator`` / ``translate_cql`` /
+      ``evaluate_measure`` built afterwards without its own
+      ``evaluation_timestamp`` / ``evaluation_offset_minutes`` renders the
+      current-time family from this request;
+    * the native engines, when they provide ``cql_set_evaluation_offset``
+      (minutes) - guarded on its presence.
+
+    Args:
+        connection: A DuckDB connection (its Now/Today/TimeOfDay/ToString
+            macros are re-registered from the request).
+        timestamp: An optional timezone-AWARE ``datetime``: the instant Now(),
+            Today() and TimeOfDay() denote (the evaluation is then
+            repeatable). Its own offset becomes the request offset. A naive
+            timestamp is a ``ValueError``: the rule derives the offset from
+            the request timestamp, so it must name one.
+        offset_minutes: The request offset in MINUTES from UTC (330 = +05:30,
+            585 = +09:45) when only the offset is configured. Must agree with
+            ``timestamp`` when both are given.
+
+    Returns:
+        The ``EvaluationRequest`` in force.
+
+    Note:
+        The Python UDFs are registered per connection but carry no connection
+        state, so the Python engine reads ONE process-wide request; set it
+        once per process for a given evaluation.
+    """
+    import logging
+
+    import duckdb as _duckdb_mod
+
+    from fhir4ds.cql.duckdb.evaluation import (
+        EvaluationRequest,
+        evaluation_request_from,
+        set_evaluation_request as _set_process_request,
+    )
+
+    _logger = logging.getLogger("fhir4ds.core")
+    if not isinstance(connection, _duckdb_mod.DuckDBPyConnection):
+        raise TypeError(
+            f"Expected a DuckDB connection for 'connection', got {type(connection).__name__}"
+        )
+    request = evaluation_request_from(timestamp, offset_minutes=offset_minutes)
+    _set_process_request(request)
+
+    # The SQL macros of the current-time family embed the request.
+    from fhir4ds.cql.duckdb.macros.evaluation import (
+        register_current_time_macros,
+        register_to_string_macro,
+    )
+
+    try:
+        register_current_time_macros(connection, request)
+        register_to_string_macro(connection, request)
+    except _duckdb_mod.Error as exc:
+        raise RuntimeError(
+            f"could not register the current-time macros for evaluation request {request}: {exc}"
+        ) from exc
+
+    # Native engines (stage 2 of FHIR4-167 adds this function to the C++ and
+    # WASM extensions); guarded on its presence.
+    has_native = connection.execute(
+        """
+        SELECT count(*) FROM duckdb_functions()
+        WHERE lower(function_name) = 'cql_set_evaluation_offset'
+        """
+    ).fetchall()[0][0]
+    if has_native:
+        connection.execute("SELECT cql_set_evaluation_offset(?)", [request.offset_minutes])
+    else:
+        _logger.debug(
+            "cql_set_evaluation_offset is not provided by the loaded extensions; "
+            "native evaluation offset not set"
+        )
+    return request
 
 
 def register(
