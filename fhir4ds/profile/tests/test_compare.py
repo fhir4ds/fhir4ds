@@ -276,10 +276,7 @@ def test_every_recorded_setting_difference_is_a_warning_that_labels_the_table(ba
     assert SETTINGS_DIFFER in render_markdown(comparison) and f"WARNING, settings [{COST}]: {name} differs" in render_markdown(comparison)
 
 
-@pytest.mark.parametrize("field,make", [
-    ("native.cql_cpp", lambda p: _engine(p, native=dataclasses.replace(p.identity.engine.native, cql_cpp=False))),
-    ("mode", lambda p: _engine(p, mode="fallback")),
-])
+@pytest.mark.parametrize("field", ["native.cql_cpp", "mode"])
 def test_a_native_flag_or_engine_mode_difference_affects_cost_comparability(base: Profile, field: str) -> None:
     make = {
         "native.cql_cpp": lambda p: _engine(p, native=dataclasses.replace(p.identity.engine.native, cql_cpp=False)),
