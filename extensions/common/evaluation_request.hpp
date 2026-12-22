@@ -4,8 +4,8 @@
 // CQL 1.5.3 (2019May STU4) Appendix B defines every "current" date and time
 // through the *evaluation request timestamp*, and a DateTime written without
 // an offset assumes that timestamp's offset.  Before this state existed the
-// native engines took the offset from the host clock (`localtime_r`) and the
-// current time from `system_clock::now()`, so DQM answers depended on the
+// native engines took the offset from the host clock's LOCAL time and the
+// current time straight from the system clock, so DQM answers depended on the
 // host's TZ (qi-core 47/47 in UTC, 44/47 in America/Chicago).
 //
 // By the fhir4ds EVALUATION POLICY the default request is UTC on the live
@@ -62,6 +62,7 @@ inline int64_t evaluation_now_epoch_ms() {
 	if (fixed != 0) {
 		return fixed;
 	}
+	// The ONLY clock read in the extensions: the live instant, in UTC.
 	const auto now = std::chrono::system_clock::now().time_since_epoch();
 	return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
 }

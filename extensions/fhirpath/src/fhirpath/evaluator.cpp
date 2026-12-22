@@ -3872,12 +3872,11 @@ Evaluator::~Evaluator() {
 }
 
 time_t Evaluator::currentTime() {
-	// A fixed evaluation request timestamp is a constant: no clock is read.
-	if (fhir4ds::evaluation_request_has_fixed_timestamp()) {
-		return static_cast<time_t>(fhir4ds::evaluation_now_epoch_ms() / 1000);
-	}
+	// The evaluation request instant (FHIR4-167): the fixed timestamp when one
+	// is set, else the live clock - read ONCE per evaluation through the ONE
+	// shared clock reader, so now() = now() within an expression.
 	if (!current_time_cached_) {
-		current_time_ = time(nullptr);
+		current_time_ = static_cast<time_t>(fhir4ds::evaluation_now_epoch_ms() / 1000);
 		current_time_cached_ = true;
 	}
 	return current_time_;
