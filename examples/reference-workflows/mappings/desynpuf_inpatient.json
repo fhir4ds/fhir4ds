@@ -1,0 +1,62 @@
+{
+  "mapping_id": "desynpuf-inpatient",
+  "mapping_version": "1",
+  "source_system": "cms-de-synpuf",
+  "contract_version": "0.1",
+  "delivery_id": "desynpuf-1",
+  "source": {
+    "type": "duckdb",
+    "tables": {
+      "beneficiary": "desynpuf_contract_beneficiary",
+      "medical_header": "desynpuf_contract_medical_header",
+      "medical_line": "desynpuf_contract_medical_line",
+      "diagnosis": "desynpuf_contract_diagnosis"
+    }
+  },
+  "gender_codes": {"1": "male", "2": "female"},
+  "code_systems": {
+    "icd-9-cm": {"system": "http://hl7.org/fhir/sid/icd-9-cm"},
+    "hcpcs": {"system": "http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets"}
+  },
+  "claim_type_codings": {
+    "institutional": {"system": "http://terminology.hl7.org/CodeSystem/claim-type", "code": "institutional", "display": "Institutional"}
+  },
+  "tables": {
+    "beneficiary": {
+      "beneficiary_id": "beneficiary_id",
+      "birth_date": "birth_date",
+      "gender": "gender",
+      "death_date": "death_date"
+    },
+    "medical_header": {
+      "claim_id": "claim_id",
+      "claim_version": "claim_version",
+      "cancel_flag": "cancel_flag",
+      "beneficiary_id": "beneficiary_id",
+      "claim_type": "claim_type",
+      "from_date": "from_date",
+      "through_date": "through_date",
+      "admission_date": "admission_date",
+      "discharge_date": "discharge_date",
+      "rendering_provider_npi": "rendering_provider_npi",
+      "currency": "currency",
+      "total_paid": "total_paid",
+      "patient_paid": "patient_paid"
+    },
+    "medical_line": {
+      "claim_id": "claim_id",
+      "claim_version": "claim_version",
+      "line_number": "line_number",
+      "code": "code",
+      "code_system": "code_system"
+    },
+    "diagnosis": {
+      "claim_id": "claim_id",
+      "claim_version": "claim_version",
+      "sequence": "sequence",
+      "code": "code",
+      "code_system": "code_system",
+      "diagnosis_type": "diagnosis_type"
+    }
+  }
+}

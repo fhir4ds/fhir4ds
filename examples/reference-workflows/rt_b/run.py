@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -40,16 +41,26 @@ def run_cli(args: list[str]) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def extract_json(text: str) -> dict[str, Any] | None:
-    """The first top-level JSON object printed on a line of its own."""
-    for line in text.splitlines():
-        if line.startswith("{"):
-            try:
-                value = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(value, dict):
+def extract_json(text: str, require: str | None = None) -> dict[str, Any] | None:
+    """A JSON object the CLI printed: pretty-printed or on one line.
+
+    ``fhir4ds claims convert`` prints two objects, a short ``loaded_resources``
+    count and then the conversion report. ``require`` names a key the wanted
+    object carries; without it the first object is returned.
+    """
+    decoder = json.JSONDecoder()
+    objects: list[dict[str, Any]] = []
+    for match in re.finditer(r"(?m)^\{", text):
+        try:
+            value, _ = decoder.raw_decode(text[match.start() :])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            if require is None:
                 return value
+            if require in value:
+                return value
+            objects.append(value)
     return None
 
 
@@ -164,7 +175,8 @@ def run_scenario(scenario, db_source: Path, work: Path) -> dict[str, Any]:
         code, stdout, stderr = run_cli(
             ["claims", "convert", str(mapping), "--out", str(out), "--load", "--db", str(db_path)]
         )
-        report = extract_json(stdout)
+        report = extract_json(stdout, require="mapping_id")
+        loaded = extract_json(stdout, require="loaded_resources")
         resources = load_ndjson_dir(out) if out.is_dir() else []
         with duckdb.connect(str(db_path)) as con:
             after = db_state(con)
@@ -185,8 +197,14 @@ def run_scenario(scenario, db_source: Path, work: Path) -> dict[str, Any]:
             "db_after": _full(after),
             "state_unchanged": _full(previous) == _full(after),
             "content_unchanged": _content(previous) == _content(after),
+            "report_parsed": report is not None,
             "findings": sorted(
                 f"{f.get('severity')} {f.get('rule')}" for f in (report or {}).get("findings", [])
+            ),
+            "finding_count": len((report or {}).get("findings", [])),
+            "loaded_resources": (loaded or {}).get("loaded_resources"),
+            "profile_coverage": sorted(
+                f"{item.get('status')} {item.get('element')}" for item in (report or {}).get("coverage", [])
             ),
             "refusal_reason_expected": delivery.refusal_reason,
             "refusal_reason_seen": delivery.refusal_reason in stdout + stderr if delivery.refusal_reason else None,
@@ -214,6 +232,8 @@ def scenario_problems(result: dict[str, Any]) -> list[str]:
         if d["accepted"] != d["expected_accepted"]:
             problems.append(f"{tag}: exit code {d['exit_code']} but acceptance was expected to be {d['expected_accepted']}")
         unaccounted = sum(r["unaccounted"] for r in d["reconciliation"])
+        if d["accepted"] and not d["report_parsed"]:
+            problems.append(f"{tag}: the conversion report could not be read; findings are unknown")
         if d["accepted"] and unaccounted:
             problems.append(f"{tag}: {unaccounted} source row(s) unaccounted: " + ", ".join(f"{r['table']}={r['unaccounted']}" for r in d["reconciliation"] if r["unaccounted"]))
         if d["accepted"] and d["disagreements"]:

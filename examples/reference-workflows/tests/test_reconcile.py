@@ -134,3 +134,18 @@ def test_a_refused_delivery_refuses_every_row_and_emits_nothing():
 @pytest.mark.parametrize("cancel_flag", ["1", "true", "Y", "void", "cancelled"])
 def test_cancel_spellings(cancel_flag):
     assert reconcile.expected_active_state([{"claim_id": "a", "claim_version": "1", "cancel_flag": cancel_flag}]) == {"a": (1, True)}
+
+
+def test_the_cli_report_is_parsed_and_selected_by_its_key():
+    from rt_b.run import extract_json
+
+    pretty = 'INFO something\n{\n  "ok": true,\n  "findings": [\n    {"rule": "x"}\n  ]\n}\nWARN after\n'
+    assert extract_json(pretty) == {"ok": True, "findings": [{"rule": "x"}]}
+    assert extract_json('{"ok": false, "findings": []}\n') == {"ok": False, "findings": []}
+    assert extract_json("no report here\n{not json\n") is None
+    # convert prints a short count first and the conversion report second
+    convert = '{\n  "loaded_resources": 4\n}\n{\n  "mapping_id": "m",\n  "findings": []\n}\n'
+    assert extract_json(convert, require="mapping_id") == {"mapping_id": "m", "findings": []}
+    assert extract_json(convert, require="loaded_resources") == {"loaded_resources": 4}
+    assert extract_json(convert) == {"loaded_resources": 4}
+    assert extract_json(convert, require="absent") is None
