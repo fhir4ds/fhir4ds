@@ -24,6 +24,7 @@ Architecture page: [docs/architecture/extensions__cql__src.md](../../../docs/arc
 - **List vectors**: PushBack all child values before writing `list_entries`, then `SetListSize` (PushBack can reallocate).
 - **Exact decimals**: divide quantizes half-up at scale 8; quantity add/subtract uses integer 1e-8 unit counts with overflow checks before each ×10; don't reintroduce binary64 paths where exact-text paths exist.
 - Keep snake_case aliases alongside CamelCase UDF registrations — callers use both.
+- **The evaluation request is explicit state, never the host clock (FHIR4-167).** Read the request offset ONLY through `cql::evaluation_request_offset_minutes()` and the "current" instant ONLY through `fhir4ds::evaluation_now_epoch_ms()` / `evaluation_now_components()` (`extensions/common/evaluation_request.hpp`); do not add `localtime_r`, `tzset`, `getenv("TZ")` or another `system_clock::now()` reader - a source test fails on it. `fhir4ds.set_evaluation_request` sets the state through `cql_set_evaluation_offset` / `cql_set_evaluation_timestamp`, which both bundled extensions register over the ONE shared object.
 
 ## Traps
 
@@ -71,3 +72,6 @@ Python-layer conformance suites.
   `_t_compare_with_offsets` in `udf/interval.py` is the same rule; keep them in
   step. `intervalContains` (point in interval, which `during` lowers to) is not
   on this path and still compares written components.
+- The evaluation ZONE of that rule comes from the explicit request (default
+  UTC, FHIR4-167), not the host: the comparison logic is unchanged, only the
+  source of the offset (`extensions/common/evaluation_request.hpp`).
