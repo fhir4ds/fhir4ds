@@ -14,14 +14,15 @@ the same date.  With differing precisions both engines already compared the
 instants.  A trailing ``Z`` was also stripped first, so ``Z`` behaved as "no
 offset".
 
-The evaluation-request offset is now an explicit ``EvaluationRequest`` on the
+The evaluation-request offset is an explicit ``EvaluationRequest`` on the
 Python engine and in the translator - the default is UTC on every host
-(FHIR4-167; ``fhir4ds.cql.duckdb.evaluation``) - while the C++ extension
-still takes it from the host clock until stage 2 lands.  Every case here
-therefore still pins the zone to UTC (see ``utc_evaluation``) so that both
-engines answer the same thing on a machine outside UTC.  On the C++ engine
-the same operands answer differently BY SPEC under another evaluation
-offset; a caller sets that offset with ``fhir4ds.set_evaluation_request``.
+(FHIR4-167; ``fhir4ds.cql.duckdb.evaluation``) - and, since stage 2a
+(``extensions/common/evaluation_request.hpp``), the same explicit request
+in the C++ extension.  ``utc_evaluation`` therefore pins nothing that the
+engines do not already default to; it stays as belt and braces (a test that
+ran after one setting a request in-process would otherwise see it).  Under
+another evaluation offset the same operands answer differently BY SPEC; a
+caller sets that offset with ``fhir4ds.set_evaluation_request``.
 """
 
 from __future__ import annotations
@@ -46,11 +47,11 @@ def _interval(low, high, low_closed=True, high_closed=True):
 
 @pytest.fixture
 def utc_evaluation(monkeypatch):
-    """Pin the evaluation-request offset to UTC for the test.  The Python engine
-    reads the explicit ``EvaluationRequest`` (default UTC since FHIR4-167;
-    the monkeypatch is belt and braces); the C++ extension reads the host
-    zone through ``localtime_r`` until stage 2, so the zone is set and the C
-    library told to reload it (``tzset``); restore both afterwards."""
+    """Pin the evaluation-request offset to UTC for the test.  Both engines read
+    the explicit ``EvaluationRequest`` / native request state (default UTC
+    since FHIR4-167); the monkeypatch is belt and braces against a request
+    another test left in the process.  The host zone is not read by either
+    engine any more, but a request is process-wide, so restore what was set."""
     previous = os.environ.get("TZ")
     os.environ["TZ"] = "UTC"
     time.tzset()
