@@ -15,6 +15,8 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 - `apply.py` — `apply_enrichment` / `enrich_resources`: the safety-critical part.
 - `normalize.py` — `lookup_code` (the ICD-10-CM decimal), the `NORMALIZERS` registry and
   `policy_from_dict`.
+- `strategies.py` — matching strategies beyond the identifier path (WP-69): `run_strategies`
+  over a `StrategyEngine` (search and hierarchy), `specs_by_source`, `INDEX_COVERAGE`.
 - `records.py`, `findings.py`, `concept_map.py`, `compare.py`, `measure.py`.
 - `publish.py` — the private, coherent publication of the `enrich run` artifacts.
 - `cli.py` — `run` / `compare` / `measure` and the Bundle-or-NDJSON input reader.
@@ -42,9 +44,26 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 - An appended coding must satisfy `is_autocoded` (existing consumers key on it).
 - `import fhir4ds` imports neither medterm4ds nor this package's modules (`__init__` is lazy).
 - Findings are MEDIUM/LOW in the claims report (HIGH aborts the claims CLI).
+- A strategy never changes a contract outcome and never adds a coding: it adds
+  `candidates` and `strategy_outcomes` to the run entry. `apply: automatic` on a strategy is
+  a `PolicyError` until a measurement supports it (design §11 D-5).
+- Strategy outcomes are told apart: `found`, `not_found`, `not_indexed`, `unavailable`,
+  `no_display`, `error`. "Not indexed" and "unavailable" are never reported as "no such
+  concept".
+- Ask the engine for index coverage and index version first (`SearchService.index_coverage`,
+  `SearchResult.index_version`, medterm4ds PR #38); `strategies.INDEX_COVERAGE` is only the
+  fallback for an older medterm4ds.
+- `strategies` is a fhir4ds-side policy field: `policy_from_dict` strips it before building
+  medterm4ds's policy, and fills a missing `target` with None (its entry takes it positionally).
 
 ## Traps
 
+- The medterm4ds mapping is one-way by design (SNOMED CT → ICD-10-CM). For breadth in the
+  other direction use the hierarchy strategy on the pair entry, or search.
+- Lexical and semantic search read the *serving* index, not the engine passed in a test:
+  search tests are not hermetic on the synthetic fixture (they skip without a local index).
+- `strategy_outcomes` keys are `kind` or `kind->TARGET`; a strategy with `when: always` is
+  skipped once an earlier one found candidates for the code.
 - The claims conversion writes `ExplanationOfBenefit`, not `ClaimResponse`.
 - Engine spelling gap (measured): undotted ICD-10-CM (`E119`) is `unresolved`, hence the
   normaliser. A 4-4-2 NDC is normalised correctly by the engine (`0002-0821-01` becomes

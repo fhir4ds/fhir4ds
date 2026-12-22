@@ -114,6 +114,40 @@ destination.
 `enrich compare` classifies every occurrence; a coding whose occurrences disagree within
 one run is counted under `conflicting`, never silently collapsed.
 
+## Matching strategies beyond the identifier path
+
+The identifier step resolves codes by spelling, shared concept, crosswalk or NDC attribute.
+A catalogue entry may name further strategies, tried in order for the codes left unsettled:
+
+```json
+{"catalogue": [
+  {"source": "ICD10CM", "target": "SNOMEDCT_US", "strategies": [
+    {"kind": "search", "mode": "semantic", "min_match_grade": "certain", "max_candidates": 3},
+    {"kind": "umls_hierarchy"}]},
+  {"source": "SNOMEDCT_US", "strategies": [{"kind": "umls_hierarchy", "directions": ["ancestors"], "max_depth": 2}]}
+]}
+```
+
+- `search` (default `unresolved`: only codes the identifier path could not settle) asks the
+  engine's name search restricted to the target vocabulary, using the coding's own display.
+  `semantic` is the default mode; `hybrid` and `lexical` are alternatives. Only hits at or
+  above `min_match_grade` are kept.
+- `umls_hierarchy` (default `always`) walks the UMLS hierarchy. On a pair entry it starts
+  from the code's equivalent in the target vocabulary (broader and narrower codes on the
+  other side of a one-way mapping); on a target-less entry, in the code's own vocabulary.
+
+What a strategy finds is a **candidate** for review, written to `candidates` on the run
+entry with its strategy, match grade, score, depth and index version; nothing is applied.
+`apply: automatic` is refused until a measurement supports it. Each strategy reports one
+outcome per code — `found`, `not_found`, `not_indexed` (the vocabulary is outside the search
+index; never "no such concept"), `unavailable` (the mode's model or index is not installed
+here), `no_display`, or `error` — summarised under `counters.by_strategy`. Candidates
+become `terminology.candidate` findings; a failing call becomes `terminology.search-error`.
+
+Measured on 2026-12-21 (design §2, §10): semantic search finds the shared-concept code first
+in 54–78% of cases across SNOMED CT ↔ ICD-10-CM and RxNorm → SNOMED CT (lexical 38–72%); a
+top-1 `certain` hit is right 80.4% of the time — hence candidates only.
+
 ## Known limits (v0)
 
 - **medterm4ds 0.0.18 is unpublished** (PR fhir4ds/medterm4ds#35). The integration imports

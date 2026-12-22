@@ -772,3 +772,237 @@ def test_the_output_may_not_alias_the_terminology_database_or_the_policy(tmp_pat
         == 1
     )
     assert policy.read_text() == "{}"
+
+
+# -- matching strategies (WP-69) ------------------------------------------------
+
+
+def _hierarchy_db(path):
+    """The synthetic database plus one SNOMED CT hierarchy: DM2 is-a diabetes mellitus."""
+    return tf.build_terminology_db(
+        path,
+        extra_atoms=[
+            (
+                "73211009",
+                "PT",
+                "Diabetes mellitus (disorder)",
+                "A73211009",
+                "N",
+                "SNOMEDCT_US",
+                "C0010010",
+            )
+        ],
+        extra_edges=[
+            ("A44054006", "A73211009", "inverse_isa", "PAR"),
+            ("A73211009", "A44054006", "isa", "CHD"),
+        ],
+    )
+
+
+def test_hierarchy_candidates_come_from_the_engine_and_nothing_is_applied(tmp_path):
+    from fhir4ds.enrichment.normalize import policy_from_dict
+    from fhir4ds.enrichment.service import MedtermStrategyEngine
+
+    engine = open_terminology_engine(str(_hierarchy_db(tmp_path / "t.duckdb")))
+    resources = [
+        {
+            "resourceType": "Condition",
+            "id": "c1",
+            "code": {
+                "coding": [{"system": ICD, "code": tf.ICD_AUTO, "display": "Type 2 diabetes"}]
+            },
+        }
+    ]
+    policy = {
+        "catalogue": [
+            {
+                "source": "ICD10CM",
+                "target": "SNOMEDCT_US",
+                "mode": "candidates_only",
+                "strategies": [{"kind": "umls_hierarchy"}],
+            }
+        ]
+    }
+    before = copy.deepcopy(resources[0]["code"]["coding"][0])
+    enricher = MedtermEnricher(engine, policy=policy_from_dict(policy))
+    (out,) = enrich_resources(
+        resources, enricher, policy_data=policy, strategy_engine=MedtermStrategyEngine(engine)
+    ).entries
+    assert resources[0]["code"]["coding"] == [before], "a strategy adds no coding"
+    assert out.outcome == "candidate" and out.strategy_outcomes == {
+        "umls_hierarchy->SNOMEDCT_US": "found"
+    }
+    (ancestor,) = [c for c in out.candidates if c["direction"] == "ancestors"]
+    # the fixture gives DM2 a parent but no child, so the descendant walk finds nothing
+    assert [c for c in out.candidates if c["direction"] == "descendants"] == []
+    strategy_engine = MedtermStrategyEngine(engine)
+    try:
+        indexed = strategy_engine.covered("lexical", "SNOMEDCT_US")
+    except Exception as exc:  # noqa: BLE001 - no local index or model: nothing to observe here
+        pytest.skip(f"the local medterm4ds has no usable search index: {exc}")
+    if indexed is False:
+        pytest.skip("the local medterm4ds has no search index for SNOMED CT")
+    policy = {
+        "catalogue": [
+            {
+                "source": "ICD10CM",
+                "target": "SNOMEDCT_US",
+                "strategies": [
+                    {"kind": "search", "mode": "lexical", "min_match_grade": "possible"}
+                ],
+            }
+        ]
+    }
+    resources = [
+        {
+            "resourceType": "Condition",
+            "id": "c1",
+            "code": {
+                "coding": [
+                    {"system": ICD, "code": tf.ICD_UNKNOWN, "display": "Diabetes mellitus type 2"}
+                ]
+            },
+        }
+    ]
+    (out,) = enrich_resources(
+        resources, MedtermEnricher(engine), policy_data=policy, strategy_engine=strategy_engine
+    ).entries
+    assert out.outcome == "unresolved"
+    outcome = out.strategy_outcomes["search->SNOMEDCT_US"]
+    assert outcome in ("found", "not_found")
+    for candidate in out.candidates:
+        assert candidate["strategy"] == "search" and candidate["system_uri"] == SNOMED
+        assert isinstance(
+            candidate["index_version"], str
+        ), "every hit names the index that produced it"
+    cpt = {
+        "catalogue": [
+            {
+                "source": "ICD10CM",
+                "target": "CPT",
+                "strategies": [{"kind": "search", "mode": "lexical"}],
+            }
+        ]
+    }
+    (none,) = enrich_resources(
+        [
+            {
+                "resourceType": "Condition",
+                "id": "c",
+                "code": {"coding": [{"system": ICD, "code": tf.ICD_UNKNOWN, "display": "x"}]},
+            }
+        ],
+        MedtermEnricher(engine),
+        policy_data=cpt,
+        strategy_engine=strategy_engine,
+    ).entries
+    assert none.strategy_outcomes["search->CPT"] == "not_indexed" and none.candidates == ()
+
+
+def test_the_clis_run_strategies_from_the_policy_file(tmp_path, terminology_db):
+    policy = tmp_path / "policy.json"
+    policy.write_text(
+        json.dumps(
+            {"catalogue": [{"source": "ICD10CM", "strategies": [{"kind": "umls_hierarchy"}]}]}
+        ),
+        encoding="utf-8",
+    )
+    source = tmp_path / "in.ndjson"
+    source.write_text(
+        json.dumps(
+            {
+                "resourceType": "Condition",
+                "id": "c1",
+                "code": {
+                    "coding": [
+                        {"system": ICD, "code": tf.ICD_UNKNOWN, "display": "nothing like it"}
+                    ]
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    assert (
+        main(
+            [
+                "enrich",
+                "run",
+                "--input",
+                str(source),
+                "--terminology-db",
+                str(terminology_db),
+                "--out",
+                str(out),
+                "--policy",
+                str(policy),
+            ]
+        )
+        == 0
+    )
+    run = EnrichmentRun.from_dict(json.loads((out / "enrichment_run.json").read_text()))
+    assert run.entries[0].strategy_outcomes == {"umls_hierarchy": "not_found"}
+    assert run.counters()["by_strategy"]["umls_hierarchy"]["not_found"] == 1
+
+    bad = tmp_path / "bad.json"
+    bad.write_text(
+        json.dumps(
+            {
+                "catalogue": [
+                    {
+                        "source": "ICD10CM",
+                        "target": "SNOMEDCT_US",
+                        "strategies": [{"kind": "search", "apply": "automatic"}],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    denied = tmp_path / "denied"
+    assert (
+        main(
+            [
+                "enrich",
+                "run",
+                "--input",
+                str(source),
+                "--terminology-db",
+                str(terminology_db),
+                "--out",
+                str(denied),
+                "--policy",
+                str(bad),
+            ]
+        )
+        == 2
+    )
+    assert not (denied / "enrichment_run.json").exists(), "an inadmissible policy publishes nothing"
+
+    mapping = _claims_mapping(tmp_path, dotted=False)
+    claims_out = tmp_path / "claims"
+    assert (
+        main(
+            [
+                "claims",
+                "convert",
+                mapping,
+                "--out",
+                str(claims_out),
+                "--enrich",
+                "--terminology-db",
+                str(terminology_db),
+                "--enrich-policy",
+                str(policy),
+            ]
+        )
+        == 0
+    )
+    claims_run = EnrichmentRun.from_dict(
+        json.loads((claims_out / "enrichment_run.json").read_text())
+    )
+    assert claims_run.counters()["by_strategy"]["umls_hierarchy"]["not_found"] >= 1
+    assert (
+        claims_run.applied == 0
+    ), "this policy has no mapping pair: strategies change what is reviewed, not what is applied"

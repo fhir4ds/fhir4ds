@@ -94,3 +94,56 @@ def enrich_tuples(
     if len(answers) != len(inputs):
         raise EnrichmentUnavailable(f"the enricher answered {len(answers)} of {len(inputs)} inputs")
     return answers
+
+
+class MedtermStrategyEngine:
+    """The strategy services of medterm4ds over an open terminology engine (lazy import)."""
+
+    def __init__(self, engine: Any) -> None:
+        self._engine = engine
+
+    def resolve_system(self, system_uri: str) -> str | None:
+        from medterm4ds.engines.fhir import fhir_uri_to_system
+
+        return fhir_uri_to_system(system_uri)
+
+    def system_uri(self, source: str) -> str | None:
+        from medterm4ds.engines.fhir import system_to_fhir_uri
+
+        return system_to_fhir_uri(source)
+
+    def search(self, query: str, *, mode: str, sources: list[str], count: int) -> list[Any]:
+        from medterm4ds.services.search import get_search_service
+
+        return list(
+            get_search_service().search(
+                query, mode=mode, sources=sources, count=count, engine=self._engine
+            )
+        )
+
+    def ancestors(self, source: str, code: str, *, max_depth: int) -> list[Any]:
+        from medterm4ds.core.models import CodeRef
+        from medterm4ds.services.hierarchy import get_ancestors
+
+        return list(get_ancestors([CodeRef(source, code)], self._engine, max_depth=max_depth))
+
+    def descendants(self, source: str, code: str, *, max_depth: int) -> list[Any]:
+        from medterm4ds.core.models import CodeRef
+        from medterm4ds.services.hierarchy import get_descendants
+
+        return list(get_descendants([CodeRef(source, code)], self._engine, max_depth=max_depth))
+
+    def covered(self, mode: str, source: str) -> bool | None:
+        """Whether the serving index holds ``source`` (medterm4ds PR #38, WP-68 item 3), or
+        None when the installed medterm4ds cannot say."""
+        from medterm4ds.services.search import get_search_service
+
+        service = get_search_service()
+        if not hasattr(service, "index_coverage"):
+            return None
+        modes = ("lexical", "semantic") if mode == "hybrid" else (mode,)
+        return any(str(source).upper() in service.index_coverage(m)["vocabularies"] for m in modes)
+
+    @property
+    def index_version(self) -> str | None:
+        return None  # each hit carries its own index version (WP-68 item 2); no run-wide one

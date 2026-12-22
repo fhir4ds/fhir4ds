@@ -45,6 +45,7 @@ class CodingRef:
     code: str
     version: str | None
     patient_id: str | None = None
+    display: str | None = None
 
     @property
     def resource_ref(self) -> str:
@@ -121,6 +122,12 @@ def collect_codings(
                             code=code,
                             version=version if isinstance(version, str) and version else None,
                             patient_id=patient_id,
+                            display=(
+                                display
+                                if isinstance(display := coding.get("display"), str)
+                                and display.strip()
+                                else None
+                            ),
                         )
                     )
     return refs
