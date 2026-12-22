@@ -265,8 +265,17 @@ def test_g_native_against_fallback_on_identical_inputs_compares_with_the_engine_
     assert native.identity.input_identity == fallback.identity.input_identity
     assert _compare(tmp_path, tmp_path / "native.json", tmp_path / "fallback.json") == 0
     document, markdown = _document(tmp_path)
-    assert [d["field"] for d in document["warnings"] if d["area"] == "engine"] == ["native.fhirpath_cpp", "native.cql_cpp", "mode"]
-    assert "WARNING, engine: mode differs" in markdown, markdown
+    # PR124-R07 / R2-012: five engine warnings. Two native flags (the fallback loads no
+    # bundled engine), then one ``extensions_loaded`` PER name that is loaded on one side only
+    # (``cql``, ``fhirpath``: absent from ``duckdb_extensions()`` on the fallback connection),
+    # then ``mode``. All five are cost comparability: they all say what runs each function.
+    engine = [d for d in document["warnings"] if d["area"] == "engine"]
+    assert [d["field"] for d in engine] == [
+        "native.fhirpath_cpp", "native.cql_cpp", "extensions_loaded", "extensions_loaded", "mode",
+    ]
+    assert "'cql' is loaded on one side only" in engine[2]["effect"] and "'fhirpath' is loaded on one side only" in engine[3]["effect"]
+    assert {d["kind"] for d in engine} == {"cost_comparability"}
+    assert "WARNING, engine [cost_comparability]: mode differs" in markdown, markdown
     assert document["inputs_unverified"] is False and document["input_warnings"] == []
     assert document["costs"] is not None
 
