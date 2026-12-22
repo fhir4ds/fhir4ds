@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import orjson
 
 from fhir4ds import native_slots
+from fhir4ds.duckdb_version import running_version
 
 try:
     import duckdb
@@ -190,7 +191,8 @@ def _try_load_bundled_cpp_extension(con: "duckdb.DuckDBPyConnection") -> bool:
         return False
 
     # duckdb 2.x Python client requires pytz for TIMESTAMPTZ rendering.
-    if _duckdb_version.startswith("2."):
+    _running = running_version()
+    if _running is not None and _running.major == 2:
         try:
             import pytz  # noqa: F401
         except ImportError:

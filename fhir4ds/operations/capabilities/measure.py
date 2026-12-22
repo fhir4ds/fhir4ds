@@ -33,6 +33,7 @@ from ..envelopes import (
 )
 from ..errors import OperationError, diagnostic_from_exception
 from ..library_sources import LibraryResolver
+from fhir4ds.bulk_insert import insert_rows
 
 # Canonical order for FHIR CQM population roles (UI labels + Sankey
 # ordering source; replaces string-prefix heuristics).
@@ -627,8 +628,9 @@ def flatten_view(
             "CREATE OR REPLACE TEMP TABLE __cleanroom_flatten_src "
             "(resource JSON)"
         )
-        conn.executemany(
-            "INSERT INTO __cleanroom_flatten_src VALUES (?)",
+        insert_rows(
+            conn,
+            "__cleanroom_flatten_src",
             [(_json.dumps(r),) for r in resources],
         )
         try:

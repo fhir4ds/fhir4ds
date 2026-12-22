@@ -17,6 +17,8 @@ from typing import Any
 import duckdb
 import numpy as np
 
+from fhir4ds.bulk_insert import insert_rows
+
 try:
     import pandas as pd
 except ImportError as exc:  # actionable: name the missing extra, not the module
@@ -1723,8 +1725,9 @@ class MeasureEvaluator:
         )
         self.conn.execute(f"DELETE FROM {_TARGET_PATIENT_TABLE}")
         if patient_ids:
-            self.conn.executemany(
-                f"INSERT INTO {_TARGET_PATIENT_TABLE} VALUES (?)",
+            insert_rows(
+                self.conn,
+                _TARGET_PATIENT_TABLE,
                 [(patient_id,) for patient_id in patient_ids],
             )
 

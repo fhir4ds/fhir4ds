@@ -29,6 +29,7 @@ from typing import Iterable, Optional
 
 import duckdb
 
+from fhir4ds.bulk_insert import insert_rows
 from .audit import record_match_audit
 from .fuzzy import dob_fuzzy_matches
 from .linkage import create_linkage_tables, upsert_linkage
@@ -249,7 +250,7 @@ def build_membership(
     conn.execute("DELETE FROM patient_membership")
     rows = [(m, roots[m]) for m in members]  # members sorted -> deterministic order
     if rows:
-        conn.executemany("INSERT INTO patient_membership VALUES (?, ?)", rows)
+        insert_rows(conn, "patient_membership", rows)
     return len(set(roots.values()))
 
 

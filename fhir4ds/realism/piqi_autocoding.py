@@ -81,6 +81,7 @@ from typing import Any, Optional, Union
 
 import logging
 
+from fhir4ds.bulk_insert import insert_rows
 from .corpus import load_corpus
 
 _logger = logging.getLogger(__name__)
@@ -560,8 +561,9 @@ def _fresh_connection(threads: Optional[int] = None):
 
 def _load_resources_table(conn, resources: list[dict]) -> None:
     conn.execute("CREATE OR REPLACE TABLE resources (resource JSON)")
-    conn.executemany(
-        "INSERT INTO resources VALUES (?)",
+    insert_rows(
+        conn,
+        "resources",
         [(json.dumps(r, sort_keys=True),) for r in sorted(
             resources, key=lambda x: (str(x.get("resourceType", "")),
                                       str(x.get("id", ""))))])

@@ -17,6 +17,7 @@ import json
 
 import duckdb
 
+from fhir4ds.bulk_insert import insert_rows
 from .engine import MatchResult
 from ._conn import require_open_connection
 
@@ -102,9 +103,12 @@ def record_match_audit(
                 evidence_json,
             )
         )
-    conn.executemany(
-        "INSERT INTO match_audit (run_id, patient_id, candidate_id, outcome, "
-        "rule_id, confidence, evidence) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    insert_rows(
+        conn,
+        "match_audit",
         rows,
+        columns=[
+            "run_id", "patient_id", "candidate_id", "outcome", "rule_id", "confidence", "evidence",
+        ],
     )
     return len(rows)

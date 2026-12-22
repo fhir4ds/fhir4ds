@@ -11,6 +11,7 @@ import os
 import warnings
 from typing import Any
 
+from fhir4ds.duckdb_version import running_version
 from fhir4ds.sources.base import (
     SchemaValidationError,
     quote_identifier,
@@ -333,14 +334,9 @@ class FileSystemSource:
         # ``for`` included: Task's patient compartment reference (same
         # Patient-typed guard; mirrors the loader's path tuple).
         # Lambda syntax is duckdb-version dependent (2.0 deprecates the
-        # bare ``r ->`` arrow form); pick per connection version.
-        try:
-            import duckdb as _duckdb
-
-            _duckdb_major = int(_duckdb.__version__.split(".")[0])
-        except Exception:
-            _duckdb_major = 1
-        _lam = "lambda r:" if _duckdb_major >= 2 else "r ->"
+        # bare ``r ->`` arrow form); pick per running version.
+        _version = running_version()
+        _lam = "lambda r:" if _version is not None and _version.major >= 2 else "r ->"
         for path in ("$.subject", "$.patient", "$.beneficiary", "$.for"):
             ref_expr = (
                 f"CASE WHEN json_type({resource_expr}, '{path}') = 'ARRAY' THEN "

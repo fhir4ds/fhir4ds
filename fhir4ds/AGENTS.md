@@ -1,6 +1,6 @@
 # fhir4ds — working notes
 
-Working rules for editing the top-level files of the `fhir4ds` package (`fhir4ds/__init__.py`, `fhir4ds/connection.py`, `fhir4ds/core.py`, `fhir4ds/measure.py`, `fhir4ds/native_slots.py`). Architecture overview: [docs/architecture/fhir4ds.md](../docs/architecture/fhir4ds.md).
+Working rules for editing the top-level files of the `fhir4ds` package (`fhir4ds/__init__.py`, `fhir4ds/connection.py`, `fhir4ds/core.py`, `fhir4ds/measure.py`, `fhir4ds/native_slots.py`, `fhir4ds/duckdb_version.py`, `fhir4ds/bulk_insert.py`). Architecture overview: [docs/architecture/fhir4ds.md](../docs/architecture/fhir4ds.md).
 
 ## Where things live
 
@@ -9,6 +9,8 @@ Working rules for editing the top-level files of the `fhir4ds` package (`fhir4ds
 - `fhir4ds/core.py` — UDF registration core (`register`, `register_cql`, `register_fhirpath`, ValueSet-cache helpers, DuckDB 2.x tuning).
 - `fhir4ds/measure.py` — `evaluate_measure`, a thin validated wrapper delegating to the cql subpackage evaluator.
 - `fhir4ds/native_slots.py` — the single authority for bundled native-engine version slots (`SUPPORTED_SLOTS`, `resolve_no_matching_slot`, ...).
+- `fhir4ds/duckdb_version.py` — the one place the DuckDB version string is parsed (`running_version`, `parse_version`).
+- `fhir4ds/bulk_insert.py` — the one way to insert many rows (`insert_rows`): DuckDB 2.x native appender for a batch of 3 or more rows, otherwise a prepared statement.
 
 ## Rules to keep
 
@@ -21,6 +23,8 @@ Working rules for editing the top-level files of the `fhir4ds` package (`fhir4ds
 - Keep native-slot version matching EXACT on the release triple, not semver-compatible (`fhir4ds/native_slots.py:50`, `fhir4ds/native_slots.py:58`); both engine loaders consult this file so they cannot disagree.
 - Add new bundled DuckDB versions to `SUPPORTED_SLOTS` (`fhir4ds/native_slots.py:19`); a dropped or future patch release is an error, not a silent neighbour-binary fallback.
 - Treat `False` from `resolve_no_matching_slot` as Python-fallback success, not failure (`fhir4ds/native_slots.py:97`).
+- Any code that behaves differently per DuckDB version asks `fhir4ds.duckdb_version.running_version()`; never parse or compare `duckdb.__version__` elsewhere (`fhir4ds/tests/test_bulk_insert.py` lists the exact lines allowed to read the string). Decision: [ADR 0014](../docs/adr/0014-bulk-row-writes-go-through-one-dispatch-and-the-appender-only-where-it-is-faster.md).
+- A plain bulk `INSERT` goes through `fhir4ds.bulk_insert.insert_rows`, never a hand-written `executemany` (`fhir4ds/tests/test_bulk_insert.py` fails on a new one). Pass raw table and column names; the helper quotes them. Conflict-shaped statements (`OR IGNORE`, `OR REPLACE`, `ON CONFLICT DO UPDATE`) keep their own SQL.
 - In `fhir4ds/measure.py`, keep `output_columns=None` omitted from the delegated call — None means "return all CQL definitions" (`fhir4ds/measure.py:87`); and keep closure_loaded=False as the default to preserve byte-identical SQL output (`fhir4ds/measure.py:48`).
 - Export changes go through `__all__` in `fhir4ds/__init__.py`.
 
@@ -33,6 +37,8 @@ Working rules for editing the top-level files of the `fhir4ds` package (`fhir4ds
 - `fhir4ds/core.py` tuning mutates session state on DuckDB >= 2 (division-by-zero returns NULL, single-arrow lambda enabled); users can restore with SET.
 - `FHIR4DS_ALLOW_PYTHON_FALLBACK` is not truthiness-parsed: only 1/true/yes/on enable it (`fhir4ds/native_slots.py:42`); `FHIR4DS_REQUIRE_CPP=1` still raises even with an override or the forced-Python switch (`fhir4ds/native_slots.py:106`).
 - The version regex tolerates trailing text ("1.5.6-dev" matches) (`fhir4ds/native_slots.py:37`).
+- `insert_rows` is slower than `executemany` for one or two rows on DuckDB 2.x if forced onto the appender (about 0.8 ms against 0.5 ms); the size threshold exists for that reason. Do not lower `_APPENDER_MIN_ROWS` without measuring.
+- The appender writes nothing when any row of a call fails; the prepared statement keeps the rows before the failing one. Do not rely on what a failed call leaves behind (`fhir4ds/bulk_insert.py`).
 - Extra kwargs in `evaluate_measure` are forwarded verbatim to the evaluator, so typos surface only as evaluator errors (`fhir4ds/measure.py:90`).
 - Wrong-typed input to `generate_view_sql` raises TypeError (`fhir4ds/__init__.py:71`); ViewDefinition instances pass through unvalidated.
 

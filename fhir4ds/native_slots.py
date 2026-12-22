@@ -13,7 +13,8 @@ loaders both ask it, so the two cannot disagree.
 from __future__ import annotations
 
 import os
-import re
+
+from fhir4ds.duckdb_version import VERSION_PREFIX_RE as _VERSION_RE
 
 #: Supported DuckDB release -> bundled filename suffix.
 SUPPORTED_SLOTS: dict[str, str] = {
@@ -33,8 +34,6 @@ ALLOW_PYTHON_FALLBACK_ENV = "FHIR4DS_ALLOW_PYTHON_FALLBACK"
 #: ``duckdb.__version__``. It is a deliberate switch, not an unknown release,
 #: so it never raises the no-matching-slot error.
 FORCED_PYTHON_FALLBACK_VERSION = "0.0.0-forced-python-fallback"
-
-_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 
 #: The only values of ``FHIR4DS_ALLOW_PYTHON_FALLBACK`` that turn it on. Anything
 #: else, including ``false``, ``no`` and ``0``, leaves it off: an override must be
