@@ -369,6 +369,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             evaluation_offset_minutes: The evaluation request offset in
                 MINUTES from UTC (+05:30 is 330), when only the offset is
                 configured. ``None`` = UTC (the fhir4ds evaluation policy).
+                These arguments configure the TRANSLATOR only: before
+                executing the SQL, call
+                ``fhir4ds.set_evaluation_request(connection, ...)``
+                with the same request so the engine's Now/Today/TimeOfDay
+                and offset rule agree.
 
         Raises:
             TypeError: ``evaluation_timestamp`` is not a ``datetime``.
@@ -1021,6 +1026,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                                 None treats all Boolean outputs as membership.
                                 Other Boolean outputs preserve CQL null values.
 
+        Note:
+            ``evaluation_timestamp`` / ``evaluation_offset_minutes`` (the
+            translator's request) configure the TRANSLATOR only: before
+            executing the SQL, call
+            ``fhir4ds.set_evaluation_request(connection, ...)``
+            with the same request so the engine's Now/Today/TimeOfDay and
+            offset rule agree.
         Returns:
             Complete SQL query string for population evaluation.
         """

@@ -30,13 +30,13 @@ def registerConversionMacros(con: "duckdb.DuckDBPyConnection") -> None:
     """
     # String conversion. CQL Appendix B defines String conversions for scalar
     # primitive/temporal/Quantity/Ratio values, not structural List/Tuple values.
-    # ToString embeds the evaluation-request offset (CQL #datetime-2); it is
-    # registered from the request so it follows set_evaluation_request.
-    from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
+    # ToString appends the evaluation-request offset (CQL #datetime-2); it
+    # reads it from the engine (dateTimeNow), so it follows
+    # set_evaluation_request on every surface, the browser included.
 
     from .evaluation import register_to_string_macro
 
-    register_to_string_macro(con, current_evaluation_request())
+    register_to_string_macro(con)
 
     # Numeric conversions
     con.execute("""

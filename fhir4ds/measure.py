@@ -61,6 +61,9 @@ def evaluate_measure(
         ``evaluation_offset_minutes`` is given.
     evaluation_offset_minutes : int, optional
         The request offset in minutes from UTC (330 = +05:30).
+        A request given here is also applied to ``conn`` (as
+        ``fhir4ds.set_evaluation_request``), so the translator's literals and
+        the engine's Now/Today/TimeOfDay answer from one timestamp.
     **kwargs
         Additional keyword arguments passed through to the underlying evaluator
         (e.g. ``verbose``, ``patient_ids``, ``include_paths``).

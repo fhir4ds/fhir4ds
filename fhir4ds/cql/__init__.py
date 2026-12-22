@@ -384,6 +384,9 @@ def evaluate_measure(
             is a ValueError (the offset comes from the request timestamp).
         evaluation_offset_minutes: The request offset in minutes from UTC
             (330 = +05:30) when only the offset is configured. None = UTC.
+            The request given here is also applied to ``conn`` (as
+            ``fhir4ds.set_evaluation_request``), so the translator's literals
+            and the engine's Now/Today/TimeOfDay agree.
                        None treats all Boolean outputs as membership. Other Boolean
                        outputs preserve CQL null values.
         parameters: Runtime parameter values as {"param_name": python_value}.
@@ -534,6 +537,18 @@ def evaluate_measure(
     # Validate runtime parameter types against CQL declarations
     if parameters:
         _validate_parameters(library, parameters)
+
+    # ONE RULE (FHIR4-167): a request given here configures the engines of this
+    # connection as well as the translator, through the same path as
+    # `fhir4ds.set_evaluation_request` - the Now/Today/TimeOfDay literals and
+    # the CQL UDFs then answer from one timestamp.  A duck-typed connection
+    # (not a DuckDBPyConnection) is left alone.
+    if (evaluation_timestamp is not None or evaluation_offset_minutes is not None) and isinstance(
+        conn, duckdb.DuckDBPyConnection
+    ):
+        from fhir4ds.core import set_evaluation_request as _set_request
+
+        _set_request(conn, evaluation_timestamp, offset_minutes=evaluation_offset_minutes)
 
     # Create translator — translate_library_to_population_sql() handles the full
     # three-phase optimization pipeline internally.  Do NOT call translate_library()

@@ -28,13 +28,11 @@ def registerDateTimeMacros(con: "duckdb.DuckDBPyConnection") -> None:
     # ============================================
     # Current time functions (no conflict with built-ins)
     # ============================================
-    from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
-
     from .evaluation import register_current_time_macros
 
-    # From the evaluation request (explicit; default UTC), never the session
-    # TimeZone or host clock (FHIR4-167).
-    register_current_time_macros(con, current_evaluation_request())
+    # These read the evaluation request from the engine (explicit; default
+    # UTC), never the session TimeZone or host clock (FHIR4-167).
+    register_current_time_macros(con)
 
     # ============================================
     # Date part extraction (use system. prefix to avoid recursion)

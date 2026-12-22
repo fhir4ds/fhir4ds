@@ -400,7 +400,9 @@ def _register_python_supplements(
         def __getattr__(self, name):
             return getattr(self._real, name)
 
-    reg_con = _SafeConnection(con) if cpp_loaded else con
+    # Always through the safe wrapper: it skips a name that is already
+    # registered (the dateTimeNow family is created before the macros below).
+    reg_con = _SafeConnection(con)
 
     # Regex-backed string macros depend on these helper UDFs. Register them
     # before macro creation for Python fallback connections; native C++ builds
@@ -410,6 +412,21 @@ def _register_python_supplements(
         registerRegexStringUdfs(reg_con)
     except Exception as e:
         _logger.warning("Regex string UDF registration failed: %s", e)
+
+    # The Now/Today/TimeOfDay/ToString SQL macros call the dateTimeNow family,
+    # which reads the evaluation request from the engine (FHIR4-167 stage 2b).
+    # DuckDB resolves a macro body's functions at CREATE MACRO, so on a
+    # Python-only connection that family is registered before the macros (the
+    # C++ extension registers it itself).
+    if not cpp_loaded:
+        from .udf.datetime import dateTimeNow, dateTimeTimeOfDay, dateTimeToday
+
+        for name, function in (
+            ("dateTimeNow", dateTimeNow),
+            ("dateTimeToday", dateTimeToday),
+            ("dateTimeTimeOfDay", dateTimeTimeOfDay),
+        ):
+            reg_con.create_function(name, function, null_handling="special")
 
     # SQL macros always register — they supplement both C++ and Python UDFs.
     from .macros import register_all_macros

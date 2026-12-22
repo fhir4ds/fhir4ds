@@ -158,6 +158,10 @@ def translate_cql(
             is a ValueError (the offset comes from the request timestamp).
         evaluation_offset_minutes: The request offset in minutes from UTC
             (330 = +05:30) when only the offset is configured. None = UTC.
+            These keywords configure the TRANSLATOR only (pure translation
+            has no engine): before executing the SQL, call
+            ``fhir4ds.set_evaluation_request(connection, ...)`` with the same
+            request so the engine's Now/Today/TimeOfDay and offset rule agree.
         cql_version: CQL specification version (default ``"2.0"``),
             selecting version-dependent operator semantics (the
             ``successor of`` / ``predecessor of`` Decimal/Quantity step:
@@ -219,6 +223,10 @@ def translate_library(
             is a ValueError (the offset comes from the request timestamp).
         evaluation_offset_minutes: The request offset in minutes from UTC
             (330 = +05:30) when only the offset is configured. None = UTC.
+            These keywords configure the TRANSLATOR only (pure translation
+            has no engine): before executing the SQL, call
+            ``fhir4ds.set_evaluation_request(connection, ...)`` with the same
+            request so the engine's Now/Today/TimeOfDay and offset rule agree.
 
     Returns:
         Dictionary mapping definition names to SQL expressions.
@@ -269,6 +277,10 @@ def translate_library_to_sql(
             is a ValueError (the offset comes from the request timestamp).
         evaluation_offset_minutes: The request offset in minutes from UTC
             (330 = +05:30) when only the offset is configured. None = UTC.
+            These keywords configure the TRANSLATOR only (pure translation
+            has no engine): before executing the SQL, call
+            ``fhir4ds.set_evaluation_request(connection, ...)`` with the same
+            request so the engine's Now/Today/TimeOfDay and offset rule agree.
         cql_version: CQL specification version (default ``"2.0"``), selecting
             version-dependent operator semantics (the ``successor of`` /
             ``predecessor of`` Decimal/Quantity step).

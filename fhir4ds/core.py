@@ -452,19 +452,8 @@ def set_evaluation_request(
     request = evaluation_request_from(timestamp, offset_minutes=offset_minutes)
     _set_process_request(request)
 
-    # The SQL macros of the current-time family embed the request.
-    from fhir4ds.cql.duckdb.macros.evaluation import (
-        register_current_time_macros,
-        register_to_string_macro,
-    )
-
-    try:
-        register_current_time_macros(connection, request)
-        register_to_string_macro(connection, request)
-    except _duckdb_mod.Error as exc:
-        raise RuntimeError(
-            f"could not register the current-time macros for evaluation request {request}: {exc}"
-        ) from exc
+    # The Now/Today/TimeOfDay/ToString SQL macros read the engine's request
+    # (they call the dateTimeNow family), so nothing is re-registered here.
 
     # The native engines read ONE process-wide request state
     # (extensions/common/evaluation_request.hpp); both bundled extensions
