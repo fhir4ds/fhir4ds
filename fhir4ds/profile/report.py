@@ -24,7 +24,12 @@ import html
 import typing as _t
 from dataclasses import dataclass, field
 
-from .backends import NATIVE_OR_BUILTIN, PYTHON_ONLY, PYTHON_PREFERRED
+from .backends import (
+    EXEC_FALLBACK,
+    NATIVE_OR_BUILTIN,
+    PYTHON_ONLY,
+    PYTHON_PREFERRED,
+)
 from .operators import SHAPE_15
 from .schema import (
     INCOMPLETE,
@@ -159,20 +164,21 @@ def backend_label(row: FunctionBackend) -> str:
     return "unknown"
 
 
-#: What a ``native_or_builtin`` row "what runs" says in a profile that ran on the FALLBACK engine.
-FALLBACK_ROW = "provided by the C++ extension; run by the Python fallback in this profile (fallback engine)"
-FALLBACK_NOTE = ("In a fallback profile every function runs in Python; the backend column names what the "
-                 "bundles provide, not what ran.")
+#: What "what runs" says for a function only a bundled extension provides, in a profile that ran
+#: on the FALLBACK engine (PR124-R06: ``backends.EXEC_FALLBACK``).
+FALLBACK_ROW = EXEC_FALLBACK
+#: PR124-R06: DuckDB built-ins stay DuckDB whatever engine fhir4ds registered; the blanket
+#: "every function runs in Python" of the first version was false for ``count`` & co.
+FALLBACK_NOTE = ("In a fallback profile DuckDB built-ins still run in DuckDB; the functions fhir4ds "
+                 "provides run their Python implementation. The backend column names what the bundles "
+                 "provide, not what ran; 'what runs' is each function's 'execution' in the artifact.")
 
 
-def what_runs(row: FunctionBackend, fallback: bool) -> str:
-    """The "what runs" column of the backend table for the engine the profile ran on.
-    The ``backend`` class is what the bundles PROVIDE (plan 5.5) and is not changed;
-    under a fallback engine a ``native_or_builtin`` function is run by Python."""
-    label = backend_label(row)
-    if fallback and row.backend == NATIVE_OR_BUILTIN:
-        return FALLBACK_ROW
-    return label
+def what_runs(row: FunctionBackend) -> str:
+    """The "what runs" column of the backend table: ``row.execution`` (PR124-R06), the labelled
+    statement of what runs on the engine the profile ran on, with its status - the same in
+    Markdown and HTML."""
+    return figure(row.execution)
 
 
 def _last_cte_note(profile: Profile) -> list[str]:
@@ -230,6 +236,8 @@ def _stage_rows(profile: Profile) -> list[tuple[str, ...]]:
         ("latency_ms (the engine's own figure)", figure(s.latency_ms)),
         ("noise_band_ms", figure(s.noise_band_ms)),
         ("capture_duration_ms (the whole capture)", figure(profile.capture_duration_ms)),
+        ("catalogs.bare_read_ms (one fresh in-memory connection opened, read and closed for the "
+         "function backends; not a stage of the statement)", figure(profile.catalogs.bare_read_ms)),
     ]
     return rows
 
@@ -341,11 +349,16 @@ def sections(profile: Profile) -> list[Section]:
     fallback = profile.identity.engine.mode == "fallback"
     out.append(Section("Function backends", paragraphs=[FALLBACK_NOTE] if fallback else [], tables=[_table(
         "Which engine runs each function the statement names",
-        ("function", "backend", "what runs", "function_type", "occurrences in statement"),
-        [(b.name, b.backend, what_runs(b, fallback), b.function_type or "", figure(b.occurrences_in_plan))
+        ("function", "backend", "what runs", "function_type",
+         "textual occurrences in the statement (an estimate, not a call count)"),
+        [(b.name, b.backend, what_runs(b), b.function_type or "", figure(b.occurrences_in_plan))
          for b in profile.function_backends],
-        note="Occurrences are textual (``name(``), not calls. A macro defined at registration is "
-        "expanded by the engine: no Python runs at run time for it.",
+    ), _table(
+        "The catalogs compared by name for 'what runs'",
+        ("catalog", "names"),
+        [("bare DuckDB (no fhir4ds registration)", figure(profile.catalogs.bare_names)),
+         ("bundles only", figure(profile.catalogs.bundle_names)),
+         ("the profiled connection", figure(profile.catalogs.profiled_names))],
     )]))
 
     defs = Section("Definitions and attribution", paragraphs=[

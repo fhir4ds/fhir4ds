@@ -128,6 +128,8 @@ def _profile_document(version: str = PROFILE_SCHEMA_VERSION, **overrides: _t.Any
         },
         "operators": section,
         "function_backends": [],
+        "catalogs": {"bare_read_ms": _metric(UNAVAILABLE), "bare_names": _metric(UNAVAILABLE),
+                     "bundle_names": _metric(UNAVAILABLE), "profiled_names": _metric(UNAVAILABLE)},
         "definitions": [],
         "ctes": [],
         "mapping_status": _metric(UNAVAILABLE),

@@ -94,6 +94,7 @@ from .schema import (
     ExecuteStage,
     FailureInfo,
     FunctionBackend,
+    FunctionCatalogs,
     Identity,
     InputIdentity,
     Inputs,
@@ -542,40 +543,110 @@ def _bundle_path(name: str, suffix: str) -> Path:
     return Path(module.__file__).parent / "extensions" / (name + suffix)
 
 
-def _native_catalog(suffix: str | None) -> tuple[set[str], str | None]:
-    """Function names of a connection on which ONLY the two bundled extensions
-    are loaded, cached per process (a ``LOAD`` is permanent, so the set cannot
-    change). ``(set(), reason)`` when no bundles-only connection can be built."""
+def _function_names(connection: duckdb.DuckDBPyConnection) -> set[str]:
+    return {
+        str(row[0])
+        for row in _execute(connection, "SELECT DISTINCT lower(function_name) FROM duckdb_functions()").fetchall()
+    }
+
+
+def _native_catalogs(suffix: str | None) -> tuple[dict[str, set[str]], str | None]:
+    """The function names each bundled extension ADDS (PR124-R06), in load order:
+    ``{"cql": names once the cql bundle is loaded, "fhirpath": what loading the fhirpath
+    bundle adds on top}`` - the second set is the difference, so a name belongs to the
+    bundles whose set holds it and to no other. Cached per process (a ``LOAD`` is permanent,
+    so the sets cannot change); both reads happen in ONE connection, because on a second
+    connection both bundles are already loaded and nothing could be attributed to the first.
+    ``({}, reason)`` when no bundles-only connection can be built."""
     if suffix is None:
-        return set(), f"no bundled extension exists for DuckDB {duckdb.__version__}"
+        return {}, f"no bundled extension exists for DuckDB {duckdb.__version__}"
     cached = _NATIVE_NAMES_CACHE.get(suffix)
     if cached is not None:
         return cached, None
     from fhir4ds.cql.duckdb.tests.extension_staging import staged_extension_path
 
     connection = duckdb.connect(config={"allow_unsigned_extensions": True})
+    names: dict[str, set[str]] = {}
+    seen: set[str] = set()
     try:
         for name in BUNDLE_EXTENSIONS:
             path = _bundle_path(name, suffix)
             if not path.is_file():
-                return set(), f"the bundled {name} extension {path} is missing"
+                return {}, f"the bundled {name} extension {path} is missing"
             # Each bundle is staged ONCE per process (a LOAD of a fresh copy is a leak).
             _execute(
                 connection,
                 "LOAD " + quote_sql_literal(str(staged_extension_path(path))),
             )
-        names = {
-            str(row[0])
-            for row in _execute(
-                connection, "SELECT DISTINCT lower(function_name) FROM duckdb_functions()"
-            ).fetchall()
-        }
+            current = _function_names(connection)
+            names[name] = current - seen  # what this bundle adds; the built-ins were there before
+            seen = current
     except (duckdb.Error, OSError) as exc:
-        return set(), f"the bundles-only connection could not load the bundles ({_error_text(exc)})"
+        return {}, f"the bundles-only connection could not load the bundles ({_error_text(exc)})"
     finally:
         connection.close()
     _NATIVE_NAMES_CACHE[suffix] = names
     return names, None
+
+
+def _native_catalog(suffix: str | None) -> tuple[set[str], str | None]:
+    """Every name of the bundles-only connection (both bundles and the built-ins)."""
+    names, why = _native_catalogs(suffix)
+    return set().union(*names.values()) if names else set(), why
+
+
+def _bare_catalog() -> tuple[dict[str, str], float | None, str | None]:
+    """The BARE DuckDB catalog (PR124-R06): ``duckdb_functions()`` of a fresh in-memory
+    connection on which fhir4ds registered nothing - read once per capture (about 20 ms on
+    DuckDB 1.5.6: connect, read, close), then closed.
+    ``({name: function types}, wall ms of connect + read + close, reason)``; on failure
+    ``({}, None, reason)``: the read has no cost figure then, never 0."""
+    start = time.perf_counter()
+    connection: duckdb.DuckDBPyConnection | None = None
+    try:
+        connection = duckdb.connect()
+        names = _profiled_catalog(connection)
+    except duckdb.Error as exc:
+        return {}, None, f"the bare DuckDB catalog could not be read ({_error_text(exc)})"
+    finally:
+        if connection is not None:
+            connection.close()
+    return names, _ms(start), None
+
+
+def _profiled_catalog(connection: duckdb.DuckDBPyConnection) -> dict[str, str]:
+    """``{lower-case name: function types, '|' joined}`` of the profiled connection."""
+    catalog: dict[str, str] = {}
+    for name, function_type in _execute(
+        connection,
+        "SELECT lower(function_name), function_type FROM duckdb_functions() ORDER BY 2, 1",
+    ).fetchall():
+        key = str(name)
+        catalog[key] = "|".join(sorted({*catalog.get(key, "").split("|"), str(function_type)} - {""}))
+    return catalog
+
+
+def _catalog_facts(
+    bare: dict[str, str], bare_ms: float | None, bare_why: str | None,
+    bundles: dict[str, set[str]], bundles_why: str | None, profiled: dict[str, str],
+) -> FunctionCatalogs:
+    source = "duckdb_functions() of a fresh in-memory connection with no fhir4ds registration (connect, read, close)"
+    bundle_source = "duckdb_functions() of a connection loading only the bundled extensions"
+    return FunctionCatalogs(
+        bare_read_ms=(
+            measured(bare_ms, source, unit="ms") if bare_ms is not None
+            else unavailable(bare_why or "not read", source, unit="ms")
+        ),
+        bare_names=(
+            measured(len(bare), "duckdb_functions() of the bare connection", unit="names") if bare_why is None
+            else unavailable(bare_why, "duckdb_functions() of the bare connection", unit="names")
+        ),
+        bundle_names=(
+            measured(len(set().union(*bundles.values())), bundle_source, unit="names") if bundles_why is None
+            else unavailable(bundles_why, bundle_source, unit="names")
+        ),
+        profiled_names=measured(len(profiled), "duckdb_functions() on the profiled connection", unit="names"),
+    )
 
 
 class DefinitionMetaView(_t.Protocol):
@@ -1097,20 +1168,22 @@ class _Capture:
         return Memory(query, MemorySnapshot(tags, measured(len(tags), "duckdb_memory() read after the run", unit="tags")), _process_hwm_bytes(), "process")
 
     def _function_backends(self) -> list[FunctionBackend]:
-        catalog: dict[str, str] = {}
-        for name, function_type in _execute(
-            self.connection,
-            "SELECT lower(function_name), function_type FROM duckdb_functions() ORDER BY 2, 1",
-        ).fetchall():
-            key = str(name)
-            catalog[key] = "|".join(sorted({*catalog.get(key, "").split("|"), str(function_type)} - {""}))
-        native_names, why = _native_catalog(native_slots.suffix_for(duckdb.__version__ or ""))
+        """PR124-R06: three catalogs by name. The bare one is read here, once per capture
+        (a fresh connection, closed again; its cost is ``catalogs.bare_read_ms``)."""
+        catalog = _profiled_catalog(self.connection)
+        bare, bare_ms, bare_why = _bare_catalog()
+        bundles, why = _native_catalogs(native_slots.suffix_for(duckdb.__version__ or ""))
+        self.catalogs = _catalog_facts(bare, bare_ms, bare_why, bundles, why, catalog)
         return _backends.classify(
             self.sql,
             catalog=catalog,
-            native_names=native_names,
+            bare_catalog=bare if bare_why is None else None,
+            bare_unavailable_reason=bare_why,
+            native_names=set().union(*bundles.values()) if bundles else set(),
+            native_providers=bundles or None,
             preferred=python_preferred_functions(),
             native_unavailable_reason=why,
+            flags=dict(self.native),
         )
 
     # -- the artifact --------------------------------------------------------
@@ -1346,6 +1419,7 @@ class _Capture:
             memory=memory,
             operators=operators,
             function_backends=backends,
+            catalogs=self.catalogs,
             definitions=mapping.definitions,
             ctes=mapping.ctes,
             mapping_status=mapping_status,

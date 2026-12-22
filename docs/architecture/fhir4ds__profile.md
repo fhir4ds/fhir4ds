@@ -21,7 +21,7 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
 | `bindings.py` | The engine-side functions `compare` needs, handed to it: the harness's `classify` and `verify_identity` over one field. With `capture` the only module that imports the engine packages | `classify_results`, `verify_identity_field` |
 | `operators.py` | `EXPLAIN ANALYZE` JSON (1.5 and 2.0 shapes) -> families, top nodes, repeated filters, fanout, plan CTE nodes | `analyze`, `detect_shape`, `read_query_totals`, `plan_ctes`, `total_own_time_ms`, `UnsupportedProfileError` |
 | `ctemap.py` | Statement -> CTE ranges (INV-8), kinds, consumers; definition -> attribution status; the unattributed share | `split_ctes`, `reconstruct`, `map_ctes`, `DefinitionInfo`, `CteMapping` |
-| `backends.py` | Function name -> `python_only` / `python_preferred` / `native_or_builtin` (by presence in a bundles-only connection) | `classify`, `plan_function_names` |
+| `backends.py` | Function name -> `python_only` / `python_preferred` / `native_or_builtin` (bundles-only presence), plus `provided_by` / `execution` from three catalogs compared by name (PR124-R06) | `classify`, `plan_function_names`, `execution_text` |
 | `compare.py` | Two profiles -> refusal, not-comparable, warnings, equivalence class, then cost differences; pure, takes its comparator and identity check as arguments | `compare_profiles`, `not_comparable_reason`, `render_markdown`, `result_to_dict` |
 | `_sqlscan.py` | Paren-, string- and comment-aware scanner of ONE statement | `tokenize`, `cte_entries`, `base_tables`, `mask_literals` |
 | `report.py` | Markdown and one self-contained escaped `index.html` from an artifact | `render_markdown`, `render_html`, `sections`, `md_cell` |
@@ -63,6 +63,14 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    The class answers "could a browser answer this?", not "what ran": on a fallback engine a
    function with both implementations (`fhirpath_text`, `coding_matches`) still reads
    `native_or_builtin`. The engine is `identity.engine.mode` and the report's first line.
+   What RUNS (PR124-R06; supersedes this design's backend-class decisions): each row carries
+   `provided_by` and `execution`, decided from three catalogs compared by name - the bare
+   DuckDB catalog (one fresh connection per capture, about 20 ms, `catalogs.bare_read_ms`),
+   the bundles-only catalog per bundle, and the profiled connection's `duckdb_functions()`.
+   DuckDB built-ins stay DuckDB on a fallback engine; a bundle-only function is C++ or the
+   Python fallback by the engine flags (per the providing bundle when mixed); a registered
+   macro is named as one; a name several providers share is "cannot be established by name".
+   The report's "what runs" column prints it; occurrences are textual, an estimate.
 5. **Report.** `report.sections` builds the content from a `Profile`; the renderers format it.
    The banner is the first line; every figure carries its status; wall time appears in the stage
    table only. A by-size table lists the largest CTEs of the statement text first.

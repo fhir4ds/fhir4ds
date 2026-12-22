@@ -67,6 +67,7 @@ __all__ = [
     "INPUT_IDENTITY_NOT_APPLICABLE",
     "NOT_A_SUITE_FIXTURE",
     "InputIdentity",
+    "FunctionCatalogs",
     "RelationIdentity",
     "TerminologyIdentity",
     "LibraryIdentity",
@@ -168,11 +169,14 @@ LIMITATIONS = (
     "retrieve CTEs: an upper bound of its input cost, not its own cost.",
     "A retrieve CTE's terminology (value set, profile) is not named in this version: the mapping "
     "reads the statement and public definition metadata only.",
-    "On a fallback engine (identity.engine.mode and the report's first line say so) the functions "
-    "the Python registration provides run in Python, but function_backends classifies by presence in a "
-    "bundles-only connection: a function that has both a C++ and a Python implementation (fhirpath_text, "
-    "coding_matches) reads native_or_builtin there: that class names what the bundles PROVIDE, not what "
-    "ran. The report's 'what runs' column says that Python ran for those rows in a fallback profile.",
+    "function_backends.backend is the plan's class by presence in a bundles-only connection: a "
+    "native_or_builtin row is a C++ function OR a DuckDB builtin. What RUNS on the engine the profile "
+    "ran on is each row's 'execution', decided from three catalogs by NAME (provided_by: a bare DuckDB "
+    "connection, the bundles-only connection per bundle, duckdb_functions() on the profiled connection): "
+    "DuckDB built-ins stay DuckDB on a fallback engine, and the functions fhir4ds provides run their "
+    "Python implementation there. A name several providers share is not resolved by name and says so, and the "
+    "comparison is by name: a Python UDF registered under a DuckDB built-in's name AND function type cannot be "
+    "told from the built-in.",
 )
 
 
@@ -718,14 +722,34 @@ class OperatorSection(_Record):
 @dataclass(frozen=True)
 class FunctionBackend(_Record):
     """``backend`` is ``python_only``, ``python_preferred`` or ``native_or_builtin``
-    (plan 5.5); ``occurrences_in_plan`` counts textual occurrences in the statement,
-    not calls."""
+    (plan 5.5), by presence in a bundles-only connection. ``provided_by`` (PR124-R06) is the
+    sorted set among ``duckdb_builtin``, ``native_extension``, ``registered_macro``,
+    ``python_udf`` that provide the NAME (three catalogs compared by name); ``execution`` a
+    ``Metric`` whose value is the labelled statement of what runs on the engine the profile
+    ran on, or ``unavailable`` with the reason when a catalog needed for it could not be
+    read. ``occurrences_in_plan`` counts textual occurrences in the statement: an estimate,
+    not a call count."""
 
     name: str
     backend: str
     source: str
     function_type: str | None
     occurrences_in_plan: Metric
+    provided_by: list[str]
+    execution: Metric
+
+
+@dataclass(frozen=True)
+class FunctionCatalogs(_Record):
+    """The catalogs ``function_backends`` was classified against (PR124-R06). ``bare_read_ms``
+    is the wall time of the bare catalog read: one fresh in-memory ``duckdb.connect()`` per
+    capture, read once and closed (``unavailable`` when it could not be read, with the
+    reason). The name counts say how large each catalog was."""
+
+    bare_read_ms: Metric
+    bare_names: Metric
+    bundle_names: Metric
+    profiled_names: Metric
 
 
 @dataclass(frozen=True)
@@ -807,6 +831,7 @@ class Profile(_Record):
     memory: Memory
     operators: OperatorSection
     function_backends: list[FunctionBackend]
+    catalogs: FunctionCatalogs
     definitions: list[DefinitionRow]
     ctes: list[CteRow]
     mapping_status: Metric

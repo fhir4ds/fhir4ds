@@ -51,14 +51,32 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   node's own `operator_cardinality` is 0 on 1.5.6 AND 2.0.1 whatever the CTE holds,
   and a body root that is a delim join reports 0 too: never read rows off those.
   No scan, or scans that disagree, is `unavailable` with the counts in the reason.
-- `function_backends` classifies by presence in a bundles-only connection, so on
-  a FALLBACK engine a function with both implementations (`fhirpath_text`) still
-  reads `native_or_builtin` (the class names what the bundles PROVIDE; never
-  relabel the artifact). Measured on CMS50 fallback: `python_only` held macros
-  only. The engine is `identity.engine.mode` and the report's first line, and
-  the report's "what runs" column says for those rows that the Python fallback
-  ran (`report.what_runs`, `FALLBACK_NOTE`) - the report must be true for the
-  engine the profile ran on.
+- `function_backends.backend` keeps the plan's class by presence in a bundles-only connection
+  (never relabel the artifact: on a FALLBACK engine `fhirpath_text` still reads
+  `native_or_builtin`). PR124-R06 supersedes the PR's decisions 2 and 3 (backend classes):
+  what RUNS is each row's `execution`, a `Metric` decided from THREE catalogs compared by
+  NAME (`capture._function_backends`, pure logic in `backends.classify`): the bare DuckDB
+  catalog (one fresh in-memory `duckdb.connect()` per capture, read once and closed, about
+  20 ms on 1.5.6, cost in `catalogs.bare_read_ms`), the bundles-only catalog PER BUNDLE
+  (`capture._native_catalogs`, cached per process) and the profiled connection's
+  `duckdb_functions()` with `function_type`. `provided_by` lists the providers:
+  `duckdb_builtin` (in the bare catalog), `native_extension` (in a bundle, not bare),
+  `registered_macro` (`macro` on the profiled connection where the bare catalog has no
+  `macro` for the name: DuckDB's own `ifnull` macro is not "registered"; fhir4ds's `lower`,
+  `concat` macros are), `python_udf` (profiled, absent from the other two, not a macro; or
+  named in `_PYTHON_PREFERRED_CPP_CONFLICTS`, whose shadow list is that evidence).
+  `execution`: only built-in -> "DuckDB built-in" (both engines); only macro -> the macro
+  sentence; only Python UDF -> "Python UDF registered by fhir4ds"; only extension -> C++ when
+  both flags are true, the Python fallback when both are false, per the PROVIDING bundle when
+  mixed, else "cannot be established"; several providers -> "cannot be established by name",
+  except a shadow-list name, whose desktop rule is stated. An unreadable catalog is
+  `unavailable` with the reason. Measured on 1.5.6: `coalesce` is grammar (absent from the
+  bare catalog), so fhir4ds's `coalesce` is a `python_udf`; `lower`/`concat` are built-in AND
+  registered macro; `from_json` is a shadow-list name. The report's "what runs" prints
+  `figure(execution)`; `FALLBACK_NOTE` is true (built-ins stay DuckDB); the occurrences column
+  is "textual occurrences in the statement (an estimate, not a call count)". HTML escapes
+  quotes: tests compare a sentence in HTML through `html.escape`. Limit: a comparison by
+  name cannot see a Python UDF under a built-in's name AND type (said in `LIMITATIONS`).
 - No `# type: ignore` and no `Any` in any signature of `capture.py`,
   `compare.py` or `cli/profile.py` (`tests/test_typing_escapes.py`): a
   Protocol (`TranslatorView`, `DefinitionMetaView`), a plain-data type

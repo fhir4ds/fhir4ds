@@ -178,8 +178,8 @@ def test_a_fallback_profile_says_so_and_compares_with_the_native_one(tmp_path: P
     # classifier asks presence in a bundles-only connection. The artifact says so (limitations).
     python_only = [b for b in after.function_backends if b.backend == "python_only"]
     assert python_only and "coalesce" in {b.name for b in python_only}
-    assert any("names what the bundles PROVIDE, not what ran" in text for text in after.limitations)
-    # the report is true for the engine: those rows say Python ran (deviation 5, decided)
+    assert any("What RUNS on the engine the profile ran on is each row's 'execution'" in text for text in after.limitations)
+    # the report is true for the engine: those rows say the Python fallback ran (PR124-R06)
     from fhir4ds.profile.report import FALLBACK_NOTE, FALLBACK_ROW
 
     both = [b for b in after.function_backends if b.backend == "native_or_builtin" and b.name in {"fhirpath_text", "coding_matches"}]
@@ -187,8 +187,20 @@ def test_a_fallback_profile_says_so_and_compares_with_the_native_one(tmp_path: P
     for text in (render_markdown(after), render_html(after)):
         for row in both:
             assert any(row.name in line and FALLBACK_ROW in line for line in text.splitlines()), row.name
-        assert FALLBACK_NOTE in text and "native C++ or DuckDB builtin" not in text
-    assert "native C++ or DuckDB builtin" in render_markdown(before) and FALLBACK_NOTE not in render_markdown(before)
+        assert "native C++ or DuckDB builtin" not in text
+    assert FALLBACK_NOTE in render_markdown(after) and "In a fallback profile" in render_html(after)  # HTML escapes quotes
+    native_text = render_markdown(before) + render_html(before)
+    assert "In a fallback profile" not in native_text and "native C++ or DuckDB builtin" not in native_text
+    assert all(any(row.name in line and "C++ extension function (measured)" in line for line in native_text.splitlines()) for row in both)
+    # PR124-R06: the DuckDB built-ins of the statement stay DuckDB on the fallback engine
+    builtins = [b for b in after.function_backends if b.execution.value == "DuckDB built-in"]
+    assert builtins, [b.name for b in after.function_backends]
+    assert all(b.execution.value == "DuckDB built-in" for b in builtins)
+    for row in builtins:
+        line = next(line for line in render_markdown(after).splitlines() if f"| {row.name} |" in line)
+        assert "DuckDB built-in (measured)" in line and FALLBACK_ROW not in line, line
+        part = next(part for part in render_html(after).split("<tr>") if part.startswith(f"<td>{row.name}</td>"))
+        assert "<td>DuckDB built-in (measured)</td>" in part and FALLBACK_ROW not in part
     # compare warns about the engine and goes on: same identity
     comparison = compare_profiles(before, after, classify=bindings.classify_results, verify_field=bindings.verify_identity_field)
     assert comparison.refusal is None and comparison.exit_code == EXIT_OK

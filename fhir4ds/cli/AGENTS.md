@@ -120,3 +120,8 @@ python3 conformance/scripts/run_dqm.py
 
 The repository currently has pre-existing Ruff findings outside this package, so
 prefer focused lint checks for files you touched.
+
+- `profile run` / `profile compare` (AMUX-312): rules live in `fhir4ds/profile/AGENTS.md`.
+  A profile's `function_backends.backend` names what the bundles PROVIDE; what runs on the
+  captured engine is each row's `execution` (PR124-R06): DuckDB built-ins stay DuckDB on
+  `--engine fallback`, only fhir4ds-provided functions run the Python implementation.

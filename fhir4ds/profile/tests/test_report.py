@@ -8,7 +8,8 @@ import json
 import re
 
 from fhir4ds.profile import report
-from fhir4ds.profile.backends import PYTHON_ONLY
+from fhir4ds.profile.backends import PYTHON_ONLY, REGISTERED_MACRO
+from fhir4ds.profile.backends import PYTHON_UDF as PROVIDER_PYTHON_UDF
 from fhir4ds.profile.report import (
     PYTHON_MACRO,
     PYTHON_UDF,
@@ -49,8 +50,8 @@ def _profile() -> Profile:
     )
     row = dataclasses.replace(profile.definitions[0], name=HOSTILE, ctes=[HOSTILE], consumers=["<main query>"])
     backends = [
-        FunctionBackend("py_udf_x", PYTHON_ONLY, "s", "scalar", Metric(2, MEASURED, "n")),
-        FunctionBackend("a_macro_x", PYTHON_ONLY, "s", "macro", Metric(5, MEASURED, "n")),
+        FunctionBackend("py_udf_x", PYTHON_ONLY, "s", "scalar", Metric(2, MEASURED, "n"), [PROVIDER_PYTHON_UDF], Metric("Python UDF registered by fhir4ds", MEASURED, "s")),
+        FunctionBackend("a_macro_x", PYTHON_ONLY, "s", "macro", Metric(5, MEASURED, "n"), [REGISTERED_MACRO], Metric("SQL macro defined at registration; expanded by the engine, no Python at run time", MEASURED, "s")),
         *profile.function_backends,
     ]
     profile = dataclasses.replace(profile, ctes=[cte, *profile.ctes], definitions=[row, *profile.definitions[1:]],
@@ -172,6 +173,16 @@ def test_a_measured_share_is_never_printed_as_zero() -> None:
     assert figure(Metric(0.005, MEASURED, "x", unit="share")) == "0.5 % (measured)"
 
 
+def _in(markdown: str, page: str, text: str) -> bool:
+    """A sentence is in both renderers (HTML escapes its quotes)."""
+    return text in markdown and __import__("html").escape(text) in page
+
+
+def _in(markdown: str, page: str, text: str) -> bool:
+    """A sentence is in both renderers (HTML escapes its quotes)."""
+    return text in markdown and __import__("html").escape(text) in page
+
+
 def _as_engine(profile: Profile, mode: str) -> Profile:
     document = profile.to_dict()
     document["identity"]["engine"]["mode"] = mode
@@ -179,8 +190,9 @@ def _as_engine(profile: Profile, mode: str) -> Profile:
 
 
 def test_a_fallback_profile_does_not_say_native_code_runs_a_function() -> None:
-    """Deviation 5 (decided): the artifact's ``backend`` class keeps what the bundles PROVIDE, but
-    the report's "what runs" must be true for the engine the profile ran on."""
+    """PR124-R06 (supersedes deviation 5's blanket sentence, which said every function runs in
+    Python on a fallback engine - false for DuckDB built-ins): the artifact's ``backend`` class
+    keeps what the bundles PROVIDE, the report's "what runs" prints each row's ``execution``."""
     native = _as_engine(_profile(), "native")
     fallback = _as_engine(_profile(), "fallback")
     both = [b for b in native.function_backends if b.backend == "native_or_builtin"]
@@ -189,20 +201,22 @@ def test_a_fallback_profile_does_not_say_native_code_runs_a_function() -> None:
     assert [b.backend for b in fallback.function_backends] == [b.backend for b in native.function_backends]
     # the class is not relabelled: backend_label() alone still names what the bundles provide
     assert [report.backend_label(b) for b in fallback.function_backends if b.backend == "native_or_builtin"] == unchanged
+    # as the capture gives them on the fallback engine: a bundle-only function runs the Python implementation
+    fallback = dataclasses.replace(fallback, function_backends=[
+        dataclasses.replace(b, execution=Metric(report.FALLBACK_ROW, MEASURED, "test")) if b in both else b
+        for b in fallback.function_backends])
     markdown, page = render_markdown(fallback), render_html(fallback)
     for text in (markdown, page):
         for row in both:
             # the function's own row carries the fallback text, in both renderers
-            cells = [line for line in text.splitlines() if row.name in line and report.FALLBACK_ROW in line]
-            assert cells, (row.name, text[:200])
+            assert any(row.name in line and report.FALLBACK_ROW in line for line in text.splitlines()), (row.name, text[:200])
+        assert "In a fallback profile every function runs in Python" not in text
         assert "native C++ or DuckDB builtin" not in text
-        assert ("In a fallback profile every function runs in Python; the backend column names what the "
-                "bundles provide, not what ran.") in text
+    assert _in(markdown, page, report.FALLBACK_NOTE)
     # a native profile reads as before
     for text in (render_markdown(native), render_html(native)):
-        assert "run by the Python fallback in this profile" not in text
-        assert "In a fallback profile every function runs in Python" not in text
-        assert any(report.backend_label(b) == "native C++ or DuckDB builtin" for b in both)
+        assert "run by the Python fallback" not in text and "In a fallback profile" not in text
+        assert all(any(row.name in line and "C++ extension function" in line for line in text.splitlines()) for row in both)
 
 
 def test_the_report_names_the_last_cte_whose_figures_include_the_main_query() -> None:
