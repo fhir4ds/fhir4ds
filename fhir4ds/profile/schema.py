@@ -456,15 +456,16 @@ class RunInfo(_Record):
 
 #: Layout version of the ``identity.input_identity`` block (PR124-R01), independent of the
 #: schema major: it changes when a field's meaning or digest recipe changes.
-INPUT_IDENTITY_VERSION = "1"
+INPUT_IDENTITY_VERSION = "2"  # 2: the relation digest is multiplicity-sensitive (PR124-R2-001)
 
 #: How every digest of ``identity.input_identity`` is built (stored in the artifact with it).
 INPUT_IDENTITY_METHOD = (
     "Taken once per capture, after the engine registered and BEFORE the library was parsed, so "
     "each figure describes the inputs as the statement then read them. source_relation.content_sha256: "
-    "sha256 of the row count, the column names and the order-insensitive "
-    "bit_xor(hash(row)) of the relation the CLI named (DuckDB 1.5.6 and 2.0.1); a 64-bit row hash "
-    "per column is a fingerprint, not a cryptographic content hash. terminology.content_sha256: "
+    "sha256 (fingerprint v2) of the row count, the column names and three order-insensitive "
+    "aggregates of the relation the CLI named - sum(hash(row)::HUGEINT), which keeps every row's "
+    "multiplicity, bit_xor(hash(row)) and count(DISTINCT hash(row)) (DuckDB 1.5.6 and 2.0.1); a "
+    "64-bit row hash per column is a fingerprint, not a cryptographic content hash. terminology.content_sha256: "
     "sha256 over the value-set URLs in sorted order, each with its member count and the "
     "order-insensitive bit_xor(hash(system, code)) of its DISTINCT members as loaded in the "
     "terminology table; a URL loaded with no member is a line of its own; the table stores no "

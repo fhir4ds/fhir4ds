@@ -143,6 +143,9 @@ __all__ = [
     "IDENTITY_VERIFICATION",
     "capture_profile",
     "InputSources",
+    "RELATION_FINGERPRINT_EXPRESSION",
+    "RELATION_FINGERPRINT_RECIPE",
+    "RELATION_FINGERPRINT_VERSION",
     "fingerprint_relation",
     "fingerprint_terminology",
     "python_preferred_functions",
@@ -338,12 +341,34 @@ class InputSources:
     fixture_files: _t.Sequence[Path] | None
 
 
+#: PR124-R2-001: the row aggregates of ``source_relation.content_sha256``, computed in one
+#: scan. ``bit_xor`` alone is multiset-blind (two equal rows annihilate), so two DIFFERENT
+#: tables of one row count had one digest. ``sum`` keeps the multiplicity of every row and is
+#: order-insensitive; ``count(DISTINCT)`` is a third independent shape of the same multiset.
+#: Overflow: ``hash(t)`` is UBIGINT (below 2^64) and the sum is HUGEINT (below 2^127), so it
+#: cannot overflow below 2^63 rows - more rows than any relation has - and DuckDB would raise
+#: an "Out of Range" error (the relation is then ``unavailable``, never a wrong digest), not
+#: wrap. NULL cells give a non-NULL row hash; an empty relation sums to COALESCE 0.
+#: Runs unchanged on DuckDB 1.5.6 and 2.0.1.
+RELATION_FINGERPRINT_EXPRESSION = (
+    "SELECT count(*), COALESCE(sum(hash(t)::HUGEINT), 0), COALESCE(bit_xor(hash(t)), 0), "
+    "count(DISTINCT hash(t)) FROM {relation} AS t"
+)
+#: Bumped with the recipe: an artifact of version 1 carries the xor-only digest.
+RELATION_FINGERPRINT_VERSION = "2"
+RELATION_FINGERPRINT_RECIPE = (
+    "fingerprint v" + RELATION_FINGERPRINT_VERSION
+    + ": row count, column names, order-insensitive sum(hash(row)::HUGEINT), "
+    "bit_xor(hash(row)) and count(DISTINCT hash(row))"
+)
+
+
 def fingerprint_relation(connection: duckdb.DuckDBPyConnection, relation: str) -> tuple[Metric, Metric, Metric]:
     """``(relation, row_count, content_sha256)`` of one physical relation, computed in the
-    engine: rows never reach Python, only the count, the column names and the order-insensitive
-    ``bit_xor(hash(row))`` do. ``relation`` names the relation as resolved (``catalog.schema.
-    name``, table or view). A relation that cannot be read gives three ``unavailable`` metrics
-    with the engine's reason; nothing is raised."""
+    engine: rows never reach Python, only the count, the column names and the aggregates of
+    :data:`RELATION_FINGERPRINT_EXPRESSION` do. ``relation`` names the relation as resolved
+    (``catalog.schema.name``, table or view). A relation that cannot be read gives three
+    ``unavailable`` metrics with the engine's reason; nothing is raised."""
     where = "none: the capture was given no source relation"
     if not relation or not relation.strip():
         why = _ABSENT_SOURCES
@@ -367,9 +392,8 @@ def fingerprint_relation(connection: duckdb.DuckDBPyConnection, relation: str) -
             and (len(parts) < 3 or str(row[1]).lower() == parts[-3].lower())
         ]
         columns = [str(row[0]) for row in _execute(connection, f"DESCRIBE {quoted}").fetchall()]
-        rows, row_hash = _execute(
-            connection,
-            f"SELECT count(*), COALESCE(bit_xor(hash(t)), 0) FROM {quoted} AS t",
+        rows, row_sum, row_xor, distinct_rows = _execute(
+            connection, RELATION_FINGERPRINT_EXPRESSION.format(relation=quoted)
         ).fetchone()
     except duckdb.Error as exc:  # noqa: BLE001 - the reason IS the record (INV-3)
         why = f"fingerprint failed: {_error_text(exc)}"
@@ -379,13 +403,18 @@ def fingerprint_relation(connection: duckdb.DuckDBPyConnection, relation: str) -
         label = f"{found[0][0]} {resolved} (asked for {quoted})"
     else:
         label = f"relation {quoted}"
+    # int() first: the sum is a HUGEINT far beyond 2^63 and the text must not depend on how
+    # the Python layer renders it.
     digest = hashlib.sha256(
-        (f"{int(rows)}\n{','.join(columns)}\n{int(row_hash)}").encode()
+        (
+            f"{RELATION_FINGERPRINT_VERSION}\n{int(rows)}\n{','.join(columns)}\n"
+            f"{int(row_sum)}\n{int(row_xor)}\n{int(distinct_rows)}"
+        ).encode()
     ).hexdigest()
     return (
         measured(label, source),
         measured(int(rows), f"count(*) of {quoted}"),
-        measured(digest, "sha256 of row count, column names and bit_xor(hash(row)) of " + quoted),
+        measured(digest, "sha256 of " + RELATION_FINGERPRINT_RECIPE + " of " + quoted),
     )
 
 

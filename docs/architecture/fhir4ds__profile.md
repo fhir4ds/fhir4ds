@@ -85,7 +85,9 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    `parameters`) -> exit 2 and no cost table (a profile of another schema major version is
    refused by the reader). Then the inputs that ran (PR124-R01): a difference in any
    `identity.input_identity` field - `source_relation` (its content digest: row count, column
-   names, `bit_xor(hash(row))`; the relation's name, table or view, is shown but not compared),
+   names, `sum(hash(row)::HUGEINT)` (multiplicity-sensitive), `bit_xor(hash(row))` and
+   `count(DISTINCT hash(row))` (fingerprint v2, `RELATION_FINGERPRINT_EXPRESSION`; the relation's
+   name, table or view, is shown but not compared),
    `terminology` (the per-URL member digest), `patient_scope`, `libraries` (each text by alias),
    `fixture` - refuses with one line per field naming both sides, whatever the results are
    (`Comparison.input_refusals`; the first is `refusal`). A field nobody took on either side, or

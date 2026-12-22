@@ -16,6 +16,7 @@ import os
 import shutil
 from pathlib import Path
 
+import duckdb
 import pytest
 
 import fhir4ds.cli.main as cli_main
@@ -24,6 +25,7 @@ from fhir4ds.profile.schema import MEASURED, Profile
 from .test_profile_cli_r01 import (
     FIXTURE,
     MAIN_WITH_INCLUDE,
+    PATIENT,
     _library,
     _run,
     _snapshot,
@@ -67,6 +69,32 @@ def test_a_another_source_table_refuses_naming_the_relation(tmp_path: Path, monk
     text = _refusal(capsys, "source_relation")
     assert "resources" in text and "alternate" in text and "2 row" in text, text
     assert _written(tmp_path) == []  # nothing written: no compare.json, no cost table
+
+
+def test_a2_a_colliding_source_table_of_the_same_row_count_refuses_naming_the_relation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    """PR124-R2-001: two tables that differ ONLY in content the fingerprint covers (same row
+    count: one duplicated row replaced by another). ``bit_xor`` gave both the same digest and
+    compare printed a cost table for "identical" inputs; the digest is multiplicity-sensitive."""
+    monkeypatch.chdir(tmp_path)
+    snapshot = _snapshot(tmp_path / "snap.duckdb")
+    patient = json.dumps(PATIENT)
+    observation = json.dumps({"resourceType": "Observation", "id": "o1"})
+    with duckdb.connect(str(snapshot)) as db:
+        db.execute("CREATE TABLE a AS SELECT * FROM resources")
+        db.execute("INSERT INTO a VALUES ('p1', 'Patient', ?, 'p1'), ('o1', 'Observation', ?, 'p1'), ('o1', 'Observation', ?, 'p1')", [patient, observation, observation])
+        db.execute("CREATE TABLE b AS SELECT * FROM resources")
+        db.execute("INSERT INTO b VALUES ('p1', 'Patient', ?, 'p1'), ('p1', 'Patient', ?, 'p1'), ('p1', 'Patient', ?, 'p1')", [patient, patient, patient])
+    library = _library(tmp_path)
+    first, second = (_run(snapshot, library, tmp_path / f"{name}.json", "--source-table", name) for name in ("a", "b"))
+    blocks = [profile.identity.input_identity.source_relation for profile in (first, second)]
+    assert blocks[0].row_count.value == blocks[1].row_count.value == 4  # only the content differs
+    assert first.results == second.results  # the results match
+    assert blocks[0].content_sha256.value != blocks[1].content_sha256.value
+    assert _compare(tmp_path, tmp_path / "a.json", tmp_path / "b.json") == 2
+    _refusal(capsys, "source_relation")
+    assert _written(tmp_path) == []
 
 
 def test_b_a_changed_expansion_under_the_same_url_refuses_naming_terminology(

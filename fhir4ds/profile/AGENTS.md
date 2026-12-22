@@ -105,8 +105,10 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   table (`Comparison.not_comparable`), before `classify` runs; the report keeps the
   structural sections of a translate-only profile.
 - PR124-R01: `identity.input_identity` (block version `INPUT_IDENTITY_VERSION`, schema major
-  unchanged) records what ACTUALLY ran - `source_relation` (row count +
-  `bit_xor(hash(row))` of the relation the CLI named; `hash(COLUMNS(*))` gives one hash PER
+  unchanged; block version 2 since PR124-R2-001) records what ACTUALLY ran - `source_relation` (row count +
+  `RELATION_FINGERPRINT_EXPRESSION` of the relation the CLI named: `sum(hash(row)::HUGEINT)`
+  keeps multiplicity - `bit_xor` alone cancelled duplicated rows and gave two tables of one row
+  count one digest - plus `bit_xor` and `count(DISTINCT)`; `hash(COLUMNS(*))` gives one hash PER
   COLUMN, never use it), `terminology` (per-URL member digest of the `valueset_codes` table
   the loader filled, loaded-empty URLs included), `patient_scope`, `libraries`, `fixture` -
   taken once, after `register` and before the parse stage, from `capture_profile(

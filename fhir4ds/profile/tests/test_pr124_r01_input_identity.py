@@ -87,6 +87,31 @@ def test_the_relation_fingerprint_is_order_insensitive_and_counts_rows(connectio
     assert fingerprint_relation(connection, "ordered_c")[2].value == again[2].value
 
 
+def test_two_tables_of_equal_size_with_a_duplicated_row_swapped_have_another_digest(connection) -> None:
+    """PR124-R2-001: ``bit_xor(hash(row))`` cancels duplicated rows, so two DIFFERENT tables of
+    the same row count compared "inputs identical". The fingerprint is multiplicity-sensitive:
+    a table and its variant where one duplicated row is replaced by another (the first two rows
+    in common) have different digests whatever the order of their rows."""
+    connection.execute("CREATE TABLE fp_a AS SELECT * FROM resources")
+    connection.execute("INSERT INTO fp_a VALUES ('p1', 'Patient', '{}', 'p1')")
+    connection.execute("INSERT INTO fp_a VALUES ('o1', 'Observation', '{}', 'p1')")
+    connection.execute("INSERT INTO fp_a VALUES ('o1', 'Observation', '{}', 'p1')")
+    connection.execute("CREATE TABLE fp_b AS SELECT * FROM fp_a WHERE resourceType = 'Patient'")
+    for _ in range(2):  # twice the same row: a duplicate that xor would cancel
+        connection.execute("INSERT INTO fp_b VALUES ('x1', 'Observation', '{}', 'p1')")
+    a, b = fingerprint_relation(connection, "fp_a"), fingerprint_relation(connection, "fp_b")
+    assert a[1].value == b[1].value == 4  # same size
+    assert a[2].value != b[2].value
+    # a table doubled is not the table (every row an even multiplicity: xor was 0 for both)
+    connection.execute("CREATE TABLE fp_c AS SELECT * FROM resources")
+    connection.execute("INSERT INTO fp_c SELECT * FROM resources")
+    assert fingerprint_relation(connection, "fp_c")[2].value != fingerprint_relation(connection, "resources")[2].value
+    # order still does not matter
+    connection.execute("CREATE TABLE fp_d AS SELECT * FROM fp_a ORDER BY 1 DESC")
+    assert fingerprint_relation(connection, "fp_d")[2].value == a[2].value
+    assert "sum" in a[2].source
+
+
 def test_an_empty_relation_is_fingerprinted_not_refused(connection) -> None:
     connection.execute("CREATE TABLE empty_table AS SELECT * FROM resources WHERE false")
     relation, rows, digest = fingerprint_relation(connection, "empty_table")
