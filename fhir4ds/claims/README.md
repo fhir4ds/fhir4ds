@@ -78,6 +78,9 @@ names without an authoritative name produce a finding and leave the name absent.
 - `lifecycle.py` — version discriminator, cancellation status, active-state
   reduction. Cancelled EOBs are knowingly outside the CARIN `status` constraint
   and are flagged in the coverage report.
+- `registry.py` + `resources/cbb_registry.json` — the CARIN BB profile canonicals,
+  the claim-type codings and the contract column -> code-system table, packaged as data
+  and validated at import; a mapping configuration overrides them.
 - `convert.py` — deterministic conversion; fixed resource order; provenance
   extension (source system, mapping, contract version, delivery, record ids);
   coverage report; findings — never invented facts.
