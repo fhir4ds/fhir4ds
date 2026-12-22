@@ -145,6 +145,7 @@ def _suite_inputs(suite: str, measure_id: str | None, engine: str) -> _Inputs:
     from fhir4ds.dqm.tests.conformance.cli import _discover_measures
     from fhir4ds.dqm.tests.conformance.database import BenchmarkDatabase
     from fhir4ds.dqm.tests.conformance.loader import load_test_suite
+    from fhir4ds.profile.capture import InputSources
     from fhir4ds.workload.identity import WorkloadIdentity
 
     if not measure_id:
@@ -165,6 +166,18 @@ def _suite_inputs(suite: str, measure_id: str | None, engine: str) -> _Inputs:
     suite_data = load_test_suite(config)
     parameters = {"Measurement Period": suite_data.measurement_period} if suite_data.measurement_period else None
     include_paths = list(config.include_paths)
+    # PR124-R01: the fixture files this capture reads, for identity.input_identity.fixture: the
+    # measure's CQL, every CQL under its include directories (a superset of those the loader
+    # resolves), its value-set files and every file of its test directory (the bundles loaded).
+    fixture_files = [config.cql_path]
+    for directory in include_paths:
+        fixture_files.extend(_files_under(directory, ("*.cql",)))
+    for value_set in config.valueset_paths:
+        fixture_files.extend(_files_under(value_set))
+    fixture_files.extend(_files_under(config.test_dir))
+    # Only files that exist: the harness skips a value-set path it cannot read, so nothing
+    # of that path ran (a path that appears later changes the digest).
+    fixture_files = [file for file in fixture_files if file.is_file()]
 
     def loader(alias: str, version: str | None = None) -> str | None:
         for path in include_paths:
@@ -199,6 +212,9 @@ def _suite_inputs(suite: str, measure_id: str | None, engine: str) -> _Inputs:
         "populations": populations,
         "parameters": parameters,
         "patient_ids": [case.patient_id for case in suite_data.test_cases],
+        # The statement reads the fixture's ``resources`` relation of the harness database;
+        # the harness loads the value sets into ``valueset_codes`` (the FHIRDataLoader default).
+        "input_sources": InputSources("resources", "valueset_codes", terminology, fixture_files),
     }
 
 
@@ -255,6 +271,7 @@ def _snapshot_inputs(args: argparse.Namespace) -> _Inputs:
     """The library on a snapshot: the workload's own loaders (include
     directories, populations, parameters), its contract hash in the identity."""
     from fhir4ds.cli.workload import _contract, _library_loader, _parameters, _populations
+    from fhir4ds.profile.capture import InputSources
     from fhir4ds.workload.identity import WorkloadIdentity, file_snapshot_identity
 
     if not args.cql or not args.workload_id:
@@ -300,6 +317,12 @@ def _snapshot_inputs(args: argparse.Namespace) -> _Inputs:
         "populations": single,
         "parameters": parameters,
         "patient_ids": patients,
+        # PR124-R01: the physical table that was selected (not the ``resources`` view the
+        # statement names), the table the value-set loader filled and the URLs it loaded
+        # (empty expansions included). A snapshot is not a suite fixture: no fixture files.
+        "input_sources": InputSources(
+            f"{_SNAPSHOT}.main.{args.source_table}", "valueset_codes", loaded, None
+        ),
     }
 
 

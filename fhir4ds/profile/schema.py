@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import typing as _t
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import date, datetime
 from datetime import time as _time
 from decimal import Decimal
@@ -61,6 +61,14 @@ __all__ = [
     "Stages",
     "ExecuteStage",
     "Inputs",
+    "INPUT_IDENTITY_VERSION",
+    "INPUT_IDENTITY_METHOD",
+    "INPUT_IDENTITY_ABSENT",
+    "InputIdentity",
+    "RelationIdentity",
+    "TerminologyIdentity",
+    "LibraryIdentity",
+    "absent_input_identity",
     "TableSize",
     "PatientScopedSize",
     "Memory",
@@ -428,6 +436,109 @@ class RunInfo(_Record):
             raise ProfileSchemaError(f"run.mode {self.mode!r} is not one of {CAPTURE_MODES}")
 
 
+#: Layout version of the ``identity.input_identity`` block (PR124-R01), independent of the
+#: schema major: it changes when a field's meaning or digest recipe changes.
+INPUT_IDENTITY_VERSION = "1"
+
+#: How every digest of ``identity.input_identity`` is built (stored in the artifact with it).
+INPUT_IDENTITY_METHOD = (
+    "Taken once per capture, after the engine registered and BEFORE the library was parsed, so "
+    "each figure describes the inputs as the statement then read them. source_relation.content_sha256: "
+    "sha256 of the row count, the column names and the order-insensitive "
+    "bit_xor(hash(row)) of the relation the CLI named (DuckDB 1.5.6 and 2.0.1); a 64-bit row hash "
+    "per column is a fingerprint, not a cryptographic content hash. terminology.content_sha256: "
+    "sha256 over the value-set URLs in sorted order, each with its member count and the "
+    "order-insensitive bit_xor(hash(system, code)) of its DISTINCT members as loaded in the "
+    "terminology table; a URL loaded with no member is a line of its own; the table stores no "
+    "code version. patient_scope: sha256 of the sorted patient ids, newline-separated. libraries: "
+    "the main text at capture entry (its alias and version are the parsed library's own) and each "
+    "text the library loader returned during translation "
+    "(the first text per alias is the one that ran). fixture: sha256 over name and sha256 of every "
+    "fixture file the CLI handed the capture, sorted."
+)
+
+#: Reason of every field of an ``input_identity`` block an artifact does not carry: the
+#: artifact was written before the block existed, so its inputs are UNVERIFIED (never equal).
+INPUT_IDENTITY_ABSENT = (
+    "not recorded: the artifact was written before identity.input_identity existed, so its "
+    "inputs are unverified"
+)
+
+
+@dataclass(frozen=True)
+class RelationIdentity(_Record):
+    """The physical relation the statement read (PR124-R01). ``relation`` is its resolved
+    ``catalog.schema.name`` and whether it is a table or a view; ``row_count`` its rows;
+    ``content_sha256`` the digest of :data:`INPUT_IDENTITY_METHOD`. All three are ``unavailable``
+    with the reason when none was given or the fingerprint could not be computed."""
+
+    relation: Metric
+    row_count: Metric
+    content_sha256: Metric
+
+
+@dataclass(frozen=True)
+class TerminologyIdentity(_Record):
+    """The terminology CONTENT loaded for the capture (PR124-R01): ``table`` the relation the
+    loader filled, ``value_set_count`` the URLs in the digest (loaded-empty ones included),
+    ``member_count`` the DISTINCT (URL, system, code) rows, ``content_sha256`` the digest."""
+
+    table: Metric
+    value_set_count: Metric
+    member_count: Metric
+    content_sha256: Metric
+
+
+@dataclass(frozen=True)
+class LibraryIdentity(_Record):
+    """One library text: ``alias`` and ``version`` as the loader was asked for them (the main
+    library: its own identifier and version), ``sha256`` of the text that was used."""
+
+    alias: str
+    version: str | None
+    sha256: Metric
+
+
+@dataclass(frozen=True)
+class InputIdentity(_Record):
+    """What ACTUALLY ran, beyond the caller-attested ``workload`` envelope (PR124-R01): the
+    physical source relation, the loaded terminology content, the patient scope, the library
+    texts and the fixture files. ``version`` is :data:`INPUT_IDENTITY_VERSION`; ``method`` the
+    digest recipe. Every value is a ``Metric``."""
+
+    version: str
+    method: str
+    source_relation: RelationIdentity
+    terminology: TerminologyIdentity
+    patient_scope: Metric
+    libraries: list[LibraryIdentity]
+    fixture: Metric
+
+
+def absent_input_identity() -> InputIdentity:
+    """The block of an artifact written before the block existed: every value ``unavailable``
+    with :data:`INPUT_IDENTITY_ABSENT`."""
+    why = INPUT_IDENTITY_ABSENT
+    return InputIdentity(
+        version=INPUT_IDENTITY_VERSION,
+        method=INPUT_IDENTITY_METHOD,
+        source_relation=RelationIdentity(
+            unavailable(why, "none: the artifact predates the block"),
+            unavailable(why, "none: the artifact predates the block"),
+            unavailable(why, "none: the artifact predates the block"),
+        ),
+        terminology=TerminologyIdentity(
+            unavailable(why, "none: the artifact predates the block"),
+            unavailable(why, "none: the artifact predates the block"),
+            unavailable(why, "none: the artifact predates the block"),
+            unavailable(why, "none: the artifact predates the block"),
+        ),
+        patient_scope=unavailable(why, "none: the artifact predates the block"),
+        libraries=[],
+        fixture=unavailable(why, "none: the artifact predates the block"),
+    )
+
+
 @dataclass(frozen=True)
 class Identity(_Record):
     workload: JsonObject
@@ -435,6 +546,15 @@ class Identity(_Record):
     settings: Settings
     sql: SqlIdentity
     run: RunInfo
+    #: What actually ran (PR124-R01, :class:`InputIdentity`). Absent in an artifact written
+    #: before the block existed: :func:`from_dict` then fills :func:`absent_input_identity`.
+    input_identity: InputIdentity = field(default_factory=absent_input_identity)
+
+    @classmethod
+    def from_dict(cls, data: object, where: str | None = None) -> _t.Self:
+        if isinstance(data, dict) and "input_identity" not in data:
+            data = {**data, "input_identity": absent_input_identity().to_dict()}
+        return super().from_dict(data, where)
 
 
 @dataclass(frozen=True)

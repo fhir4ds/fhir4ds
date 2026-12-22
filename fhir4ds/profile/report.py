@@ -268,6 +268,32 @@ def sections(profile: Profile) -> list[Section]:
         "thread sums and are not comparable to them.",
     )]))
 
+    # PR124-R01: what actually ran, each figure with its status; compare binds to these (PART 2).
+    ident = profile.identity.input_identity
+    relation, terminology = ident.source_relation, ident.terminology
+    out.append(Section("Input identity (what actually ran, PR124-R01)", paragraphs=[
+        "Beyond the caller-attested workload envelope: the physical relation the statement read, the "
+        "terminology content loaded, the patient scope, the library texts and the fixture files. "
+        f"Block version {ident.version}; {ident.method}",
+        "An 'unavailable' figure here means that input is UNVERIFIED for this profile.",
+    ], tables=[_table(
+        "Input identity (every figure with its status)",
+        ("input", "figure"),
+        [*(("source relation: " + label, figure(metric)) for label, metric in (
+            ("relation", relation.relation), ("rows", relation.row_count),
+            ("content sha256", relation.content_sha256))),
+         *(("terminology: " + label, figure(metric)) for label, metric in (
+            ("table", terminology.table), ("value sets", terminology.value_set_count),
+            ("members", terminology.member_count), ("content sha256", terminology.content_sha256))),
+         ("patient scope: sha256 of the sorted patient ids", figure(ident.patient_scope)),
+         *(("library: " + lib.alias + (f" {lib.version}" if lib.version else ""), figure(lib.sha256))
+           for lib in ident.libraries),
+         ("fixture: " + ("sha256 of the fixture files" if ident.fixture.status != UNAVAILABLE else "digest"),
+          figure(ident.fixture))],
+        note="identity.input_identity; the digest recipe is in its 'method' and the reasons of "
+             "unavailable figures are in the artifact.",
+    )]))
+
     inputs = profile.inputs
     inp = Section("Input sizes", paragraphs=[
         "Three numbers, never merged: the base tables the statement reads, the rows of the "

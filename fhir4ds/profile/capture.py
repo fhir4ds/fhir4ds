@@ -48,6 +48,7 @@ come from the statement text, so the translate-only artifact carries them;
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import platform
@@ -56,6 +57,7 @@ import statistics
 import tempfile
 import time
 import typing as _t
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from datetime import time as _time
 from decimal import Decimal
@@ -75,6 +77,8 @@ from . import operators as _operators
 from .schema import (
     COMPLETE,
     INCOMPLETE,
+    INPUT_IDENTITY_METHOD,
+    INPUT_IDENTITY_VERSION,
     LIMITATIONS,
     MEASURED,
     MODE_EXECUTE,
@@ -90,7 +94,9 @@ from .schema import (
     FailureInfo,
     FunctionBackend,
     Identity,
+    InputIdentity,
     Inputs,
+    LibraryIdentity,
     Memory,
     MemorySnapshot,
     MemoryTag,
@@ -100,6 +106,7 @@ from .schema import (
     PatientScopedSize,
     Profile,
     QueryMemory,
+    RelationIdentity,
     Results,
     RunInfo,
     SettingChange,
@@ -107,6 +114,7 @@ from .schema import (
     SqlIdentity,
     Stages,
     TableSize,
+    TerminologyIdentity,
     Tool,
     measured,
     unavailable,
@@ -131,6 +139,9 @@ __all__ = [
     "verify_identity_arguments",
     "IDENTITY_VERIFICATION",
     "capture_profile",
+    "InputSources",
+    "fingerprint_relation",
+    "fingerprint_terminology",
     "python_preferred_functions",
     "DefinitionMetaView",
     "TranslatorView",
@@ -291,6 +302,139 @@ IDENTITY_VERIFICATION = (
     "at capture entry (one definition per label, equal parameter sets); snapshot, terminology and "
     "contract_hash are attested by the caller and were not verified by the capture"
 )
+
+
+#: Source of ``patient_scope`` and of the main library's digest: taken from the capture's
+#: arguments before anything runs.
+_ENTRY_SOURCE = "the capture's arguments at entry"
+_ABSENT_SOURCES = "no input sources were given to the capture (capture_profile(input_sources=None))"
+_NOT_A_FIXTURE = (
+    "not a suite fixture: the capture was given no fixture file (a --snapshot capture reads a "
+    "database file, whose content is source_relation)"
+)
+_NO_PATIENTS = "no patient_ids were given"
+
+
+@dataclass(frozen=True)
+class InputSources:
+    """What only the caller (the CLI) knows about the inputs (PR124-R01); the capture never
+    re-derives any of it. ``source_relation`` is the physical relation the statement reads,
+    as a dotted name (``catalog.schema.table``; a part is quoted one by one). ``terminology_table``
+    is the relation the value-set loader filled; ``loaded_value_set_urls`` the URLs the loader
+    reported loaded, empty expansions included (``None``: the URLs are the table's).
+    ``fixture_files`` are the fixture files the capture read (a suite measure)."""
+
+    source_relation: str | None
+    terminology_table: str | None
+    loaded_value_set_urls: _t.Sequence[str] | None
+    fixture_files: _t.Sequence[Path] | None
+
+
+def fingerprint_relation(connection: duckdb.DuckDBPyConnection, relation: str) -> tuple[Metric, Metric, Metric]:
+    """``(relation, row_count, content_sha256)`` of one physical relation, computed in the
+    engine: rows never reach Python, only the count, the column names and the order-insensitive
+    ``bit_xor(hash(row))`` do. ``relation`` names the relation as resolved (``catalog.schema.
+    name``, table or view). A relation that cannot be read gives three ``unavailable`` metrics
+    with the engine's reason; nothing is raised."""
+    where = "none: the capture was given no source relation"
+    if not relation or not relation.strip():
+        why = _ABSENT_SOURCES
+        return (unavailable(why, where),) * 3
+    parts = _split_relation(relation)
+    quoted = ".".join(quote_identifier(part) for part in parts)
+    source = f"duckdb_tables() / duckdb_views() for {quoted}"
+    try:
+        # The catalog is matched by its alias as duckdb_tables() reports it (``memory`` is the
+        # in-memory database), so a same-named view in another catalog never answers for the table.
+        found = [
+            row
+            for row in _execute(
+                connection,
+                "SELECT 'table', database_name, schema_name, table_name FROM duckdb_tables() WHERE "
+                "lower(table_name) = lower(?) UNION ALL SELECT 'view', database_name, schema_name, "
+                "view_name FROM duckdb_views() WHERE lower(view_name) = lower(?)",
+                [parts[-1], parts[-1]],
+            ).fetchall()
+            if (len(parts) < 2 or str(row[2]).lower() == parts[-2].lower())
+            and (len(parts) < 3 or str(row[1]).lower() == parts[-3].lower())
+        ]
+        columns = [str(row[0]) for row in _execute(connection, f"DESCRIBE {quoted}").fetchall()]
+        rows, row_hash = _execute(
+            connection,
+            f"SELECT count(*), COALESCE(bit_xor(hash(t)), 0) FROM {quoted} AS t",
+        ).fetchone()
+    except duckdb.Error as exc:  # noqa: BLE001 - the reason IS the record (INV-3)
+        why = f"fingerprint failed: {_error_text(exc)}"
+        return (unavailable(why, source),) * 3
+    if len(found) == 1 and str(found[0][1]) and str(found[0][2]):
+        resolved = ".".join(quote_identifier(str(part)) for part in found[0][1:])
+        label = f"{found[0][0]} {resolved} (asked for {quoted})"
+    else:
+        label = f"relation {quoted}"
+    digest = hashlib.sha256(
+        (f"{int(rows)}\n{','.join(columns)}\n{int(row_hash)}").encode()
+    ).hexdigest()
+    return (
+        measured(label, source),
+        measured(int(rows), f"count(*) of {quoted}"),
+        measured(digest, "sha256 of row count, column names and bit_xor(hash(row)) of " + quoted),
+    )
+
+
+def fingerprint_terminology(
+    connection: duckdb.DuckDBPyConnection, table: str | None, loaded_urls: _t.Sequence[str] | None
+) -> tuple[Metric, Metric, Metric, Metric]:
+    """``(table, value_set_count, member_count, content_sha256)`` of the terminology loaded in
+    ``table``, computed in the engine: per value-set URL its DISTINCT members' count and their
+    order-insensitive ``bit_xor(hash(system, code))``; Python hashes one line per URL, in sorted
+    URL order. A URL in ``loaded_urls`` that has no member is a line of its own (a loaded-empty
+    set). Uncomputable: four ``unavailable`` metrics with the reason; nothing is raised."""
+    where = "none: the capture was given no terminology table"
+    if table is None:
+        return (unavailable(_ABSENT_SOURCES, where),) * 4
+    quoted = ".".join(quote_identifier(part) for part in _split_relation(table))
+    source = (
+        "SELECT valueset_url, count(*), bit_xor(hash(system, code)) over DISTINCT (valueset_url, "
+        f"system, code) of {quoted}, one line per URL, URLs sorted"
+    )
+    try:
+        grouped = _execute(
+            connection,
+            "SELECT valueset_url, count(*), COALESCE(bit_xor(hash(COALESCE(system, ''), "
+            "COALESCE(code, ''))), 0) FROM (SELECT DISTINCT valueset_url, system, code FROM "
+            f"{quoted} WHERE valueset_url IS NOT NULL AND NOT (system IS NULL AND code IS NULL)) "
+            "GROUP BY 1 ORDER BY 1",
+        ).fetchall()
+    except duckdb.Error as exc:  # noqa: BLE001 - the reason IS the record (INV-3)
+        return (unavailable(f"fingerprint failed: {_error_text(exc)}", source),) * 4
+    lines = {
+        str(url): (int(count), int(row_hash))
+        for url, count, row_hash in grouped
+        if isinstance(url, str) and url
+    }
+    for url in sorted(set(loaded_urls or ())):
+        lines.setdefault(str(url), (0, 0))
+    members = sum(count for count, _ in lines.values())
+    text = "".join(f"{url}\t{count}\t{row_hash}\n" for url, (count, row_hash) in sorted(lines.items()))
+    return (
+        measured(quoted, "the capture's input sources (the relation the value-set loader filled)"),
+        measured(len(lines), "value-set URLs in the digest (one line each)"),
+        measured(members, f"sum of the per-URL counts of {quoted}"),
+        measured(hashlib.sha256(text.encode("utf-8")).hexdigest(), source),
+    )
+
+
+def _fingerprint_fixture(files: _t.Sequence[Path] | None) -> Metric:
+    if not files:
+        return unavailable(_NOT_A_FIXTURE, "none: the capture was given no fixture file")
+    try:
+        lines = sorted(f"{Path(file).name}\t{_sha256_file(Path(file))}" for file in files)
+    except OSError as exc:
+        return unavailable(f"fingerprint failed: {_error_text(exc)}", "sha256 of the fixture files")
+    return measured(
+        hashlib.sha256("".join(line + "\n" for line in lines).encode("utf-8")).hexdigest(),
+        f"sha256 over name and sha256 of {len(lines)} fixture file(s), sorted",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -501,9 +645,13 @@ class _Capture:
         repeats: int,
         plan: bool = True,
         engine: str,
+        input_sources: InputSources | None = None,
     ) -> None:
         self.connection = connection
         self.identity = identity
+        self.input_sources = input_sources
+        #: ``(alias, version) -> sha256 of the FIRST text the loader returned``: the text that ran.
+        self.included_texts: dict[tuple[str, str | None], Metric] = {}
         self.cql_text = cql_text
         self.library_loader = library_loader
         self.populations = {str(label): str(name) for label, name in populations.items()}
@@ -574,6 +722,10 @@ class _Capture:
     # -- stages --------------------------------------------------------------
     def run(self) -> Profile:
         self._register()
+        # PR124-R01: the inputs as the statement is about to read them - after the engine
+        # registered (the loader has filled the terminology table before the capture is called),
+        # before the library is parsed. The included-library texts join during translation.
+        self.input_identity = self._fingerprint_inputs()
         self.in_memory = _database_is_in_memory(self.connection)
         self.temp_dir: str | None = None
         before = _read_settings(self.connection, RECORDED_SETTINGS + (PROFILING_SETTING,))
@@ -640,7 +792,7 @@ class _Capture:
             return
         translator = CQLToSQLTranslator(
             connection=self.connection,
-            library_loader=parse_libraries(self.library_loader),
+            library_loader=parse_libraries(self._recording_loader()),
             audit_mode=False,
             strict_profiles=True,
         )
@@ -662,6 +814,61 @@ class _Capture:
             )
 
         self.stage_ms["generate"] = self._timed("generate", generate)
+
+    def _recording_loader(self) -> LibraryLoader | None:
+        """The caller's text loader behind a recorder (PR124-R01): every text it returns is
+        hashed as it is handed to translation; the FIRST text of an (alias, version) is the one
+        that ran (``parse_libraries`` parses once per alias). A loader that answers ``None``
+        records nothing: nothing of that alias ran."""
+        loader = self.library_loader
+        if loader is None:
+            return None
+
+        def recording(alias: str, version: str | None = None) -> str | None:
+            text = loader(alias, version)
+            if text is not None:
+                self.included_texts.setdefault(
+                    (alias, version),
+                    measured(_sha256_text(text), "the text the library loader returned during translation"),
+                )
+            return text
+
+        return recording
+
+    def _fingerprint_inputs(self) -> InputIdentity:
+        """``identity.input_identity`` (PR124-R01), one figure per input; a figure nobody could
+        take is ``unavailable`` with the reason, never raised."""
+        sources = self.input_sources
+        why = _ABSENT_SOURCES
+        absent = unavailable(why, "none: no input sources were given")
+        relation = (
+            fingerprint_relation(self.connection, sources.source_relation)
+            if sources is not None
+            else (absent, absent, absent)
+        )
+        terminology = (
+            fingerprint_terminology(self.connection, sources.terminology_table, sources.loaded_value_set_urls)
+            if sources is not None
+            else (absent,) * 4
+        )
+        if self.patient_ids:
+            scope: Metric = measured(
+                hashlib.sha256(
+                    "".join(f"{patient}\n" for patient in sorted(self.patient_ids)).encode("utf-8")
+                ).hexdigest(),
+                "sha256 of the sorted patient ids, newline-separated, " + _ENTRY_SOURCE,
+            )
+        else:
+            scope = unavailable(_NO_PATIENTS, "sha256 of the sorted patient ids")
+        return InputIdentity(
+            version=INPUT_IDENTITY_VERSION,
+            method=INPUT_IDENTITY_METHOD,
+            source_relation=RelationIdentity(*relation),
+            terminology=TerminologyIdentity(*terminology),
+            patient_scope=scope,
+            libraries=[],  # the library texts join when the artifact is built (_build)
+            fixture=_fingerprint_fixture(sources.fixture_files if sources is not None else None),
+        )
 
     def _allocate_plan_name(self) -> str:
         """A name no prepared statement of the connection holds (PR124-R05): ``PLAN_NAME`` when
@@ -945,8 +1152,25 @@ class _Capture:
             return unavailable(self.reason(stage if stage != "prepare" else "translate"), _STAGE_SOURCE, unit="ms")
         return Metric(value, MEASURED, _STAGE_SOURCE, unit="ms")
 
+    def _libraries(self) -> list[LibraryIdentity]:
+        """The main text (hashed at entry; its alias and version are the parsed library's own)
+        and every included text the loader handed to translation, by (alias, version)."""
+        main = getattr(self, "library", None)  # absent when the parse stage failed
+        version = str(main.version) if main is not None and main.version is not None else None
+        return [
+            LibraryIdentity(
+                str(main.identifier) if main is not None else "<unparsed library>", version,
+                measured(_sha256_text(self.cql_text), "sha256 of cql_text, " + _ENTRY_SOURCE),
+            ),
+            *(
+                LibraryIdentity(alias, wanted, digest)
+                for (alias, wanted), digest in sorted(self.included_texts.items())
+            ),
+        ]
+
     def _build(self, inputs: Inputs, memory: Memory, backends: list[FunctionBackend]) -> Profile:
         src = _STAGE_SOURCE
+        self.input_identity = dataclasses.replace(self.input_identity, libraries=self._libraries())
 
         def stage(stage: str) -> Metric:
             return self._stage_metric(stage)
@@ -1092,6 +1316,7 @@ class _Capture:
                 engine=self._engine(),
                 settings=settings,
                 sql=sql_identity,
+                input_identity=self.input_identity,
                 run=RunInfo(
                     repeats=self.repeats,
                     warmup=1 if self.repeats else 0,
@@ -1199,6 +1424,7 @@ def capture_profile(
     repeats: int = 5,
     engine: str = ENGINE_AS_IS,
     plan: bool = True,
+    input_sources: InputSources | None = None,
 ) -> Profile:
     """Capture one profile of ``cql_text`` evaluated on ``connection`` (plan 5.2).
 
@@ -1215,6 +1441,12 @@ def capture_profile(
     ``repeats=0`` stops after the plan stage; ``plan=False`` (with ``repeats=0``)
     stops after translation (both documented modes, module docstring).
     ``engine="fallback"`` must meet a connection that has not registered yet.
+
+    ``input_sources`` (:class:`InputSources`, PR124-R01) names what only the caller knows: the
+    physical relation the statement reads, the terminology table the loader filled, the
+    value-set URLs it loaded and the fixture files. The capture computes ``identity.
+    input_identity`` from them (``INPUT_IDENTITY_METHOD``); every figure it cannot take is
+    ``unavailable`` with the reason. ``None`` leaves them all ``unavailable``.
     """
     if not isinstance(identity, WorkloadIdentity):
         raise CaptureInputError("identity must be a WorkloadIdentity (fhir4ds.workload.identity)")
@@ -1256,4 +1488,5 @@ def capture_profile(
         repeats=repeats,
         plan=plan,
         engine=engine,
+        input_sources=input_sources,
     ).run()
