@@ -83,8 +83,13 @@ def db_state(con) -> dict[str, Any]:
     if not con.execute(
         "SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('resources', 'claims_active_state')"
     ).fetchone()[0] == 2:
-        return {"resource_count": 0, "resource_digest": reconcile.normalized_digest([]),
-                "active_state_count": 0, "active_state_digest": reconcile.state_digest([])}
+        return {
+            "resource_count": 0,
+            "resource_digest": reconcile.normalized_digest([]),
+            "content_digest": reconcile.content_digest([]),
+            "active_state_count": 0,
+            "active_state_digest": reconcile.state_digest([]),
+        }
     rows = con.execute(
         "SELECT id, resourceType, resource FROM resources "
         f"WHERE resourceType IN {CLAIM_TYPES!r} ORDER BY id"
@@ -94,13 +99,21 @@ def db_state(con) -> dict[str, Any]:
     return {
         "resource_count": len(resources),
         "resource_digest": reconcile.normalized_digest(resources),
+        "content_digest": reconcile.content_digest(resources),
         "active_state_count": len(state),
         "active_state_digest": reconcile.state_digest(state),
     }
 
 
-def _combined_digest(state: dict[str, Any]) -> str:
+def _full(state: dict[str, Any]) -> str:
+    """Everything stored: content, provenance and active state."""
     payload = json.dumps([state["resource_digest"], state["active_state_digest"]])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _content(state: dict[str, Any]) -> str:
+    """The claims themselves, without provenance, plus the active state."""
+    payload = json.dumps([state["content_digest"], state["active_state_digest"]])
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -164,9 +177,14 @@ def run_scenario(scenario, db_source: Path, work: Path) -> dict[str, Any]:
             "expected_accepted": delivery.accepted,
             "overlays": len(delivery.overlays),
             "output_digest": reconcile.normalized_digest(resources),
-            "db_before": _combined_digest(previous),
-            "db_after": _combined_digest(after),
-            "state_unchanged": _combined_digest(previous) == _combined_digest(after),
+            "content_digest": reconcile.content_digest(resources),
+            "provenance_deliveries": sorted(
+                {tuple(v) for v in reconcile.provenance_deliveries(resources).values()}
+            ),
+            "db_before": _full(previous),
+            "db_after": _full(after),
+            "state_unchanged": _full(previous) == _full(after),
+            "content_unchanged": _content(previous) == _content(after),
             "findings": sorted(
                 f"{f.get('severity')} {f.get('rule')}" for f in (report or {}).get("findings", [])
             ),
@@ -206,6 +224,8 @@ def scenario_problems(result: dict[str, Any]) -> list[str]:
             problems.append(f"{tag}: {len(d['version_isolation_violations'])} resource(s) carry another claim version's rows")
         if not d["expected_accepted"] and not d["state_unchanged"]:
             problems.append(f"{tag}: a refused delivery changed the stored state")
+        if d["accepted"] and d["overlays"] == 0 and d["delivery_id"] != "delivery-1" and not d["content_unchanged"]:
+            problems.append(f"{tag}: a repeat of unchanged data changed the claims content or the active state")
         if d["refusal_reason_seen"] is False:
             problems.append(f"{tag}: refused, but not for the declared reason ({d['refusal_reason_expected']!r})")
     return problems

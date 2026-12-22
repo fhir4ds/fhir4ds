@@ -24,11 +24,16 @@ _SOURCE_RECORD = re.compile(r"^(?P<table>[a-z_]+):(?P<rest>.*)$", re.DOTALL)
 
 
 def provenance(resource: dict[str, Any]) -> list[dict[str, Any]]:
-    """The provenance extension's inner entries (empty when the resource has none)."""
+    """Every provenance entry, across all provenance extensions.
+
+    A re-delivery prepends a second provenance block to a resource, so there can
+    be more than one; the newest comes first.
+    """
+    entries: list[dict[str, Any]] = []
     for ext in resource.get("extension", []):
         if ext.get("url") == PROVENANCE_URL:
-            return list(ext.get("extension", []))
-    return []
+            entries.extend(ext.get("extension", []))
+    return entries
 
 
 def _provenance_value(resource: dict[str, Any], name: str) -> str | None:
@@ -258,6 +263,37 @@ def normalized_digest(resources: Iterable[dict[str, Any]]) -> str:
     """Content digest over resources, independent of file order and byte layout."""
     payload = "\n".join(sorted(canonical_json(r) for r in resources))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def content_digest(resources: Iterable[dict[str, Any]]) -> str:
+    """Digest over the clinical and financial content of the resources.
+
+    Provenance extensions are removed first. A later delivery of unchanged data
+    appends its own provenance block to every resource, so full bytes legitimately
+    differ while the content must not. Which deliveries produced a resource is
+    reported separately by ``provenance_deliveries``.
+    """
+    stripped = []
+    for resource in resources:
+        copy_ = json.loads(canonical_json(resource))
+        copy_["extension"] = [e for e in copy_.get("extension", []) if e.get("url") != PROVENANCE_URL]
+        if not copy_["extension"]:
+            del copy_["extension"]
+        stripped.append(copy_)
+    return normalized_digest(stripped)
+
+
+def provenance_deliveries(resources: Iterable[dict[str, Any]]) -> dict[str, list[str]]:
+    """``resource id -> the delivery ids its provenance records`` (empty when none)."""
+    out: dict[str, list[str]] = {}
+    for resource in resources:
+        ids = sorted(
+            ext.get("valueString")
+            for ext in provenance(resource)
+            if ext.get("url") == "delivery-id"
+        )
+        out[resource["id"]] = [i for i in ids if i]
+    return out
 
 
 def state_digest(active_state_rows: Iterable[Any]) -> str:

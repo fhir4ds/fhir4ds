@@ -69,7 +69,6 @@ def derive(dataset_root: Path) -> dict[str, Any]:
 
     return {
         "derivation": "rt_b.derive_expected over the source CSV files only",
-        "dataset_root": str(dataset_root),
         "beneficiaries": {"value": len(patients), "derivation": "rows in patients.csv"},
         "claims": {"value": len(claims), "derivation": "rows in claims.csv (one per claim id)"},
         "claim_types": {

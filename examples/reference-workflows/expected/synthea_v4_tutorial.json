@@ -1,6 +1,5 @@
 {
   "derivation": "rt_b.derive_expected over the source CSV files only",
-  "dataset_root": "fixtures/synthea_v4_tutorial",
   "beneficiaries": {
     "value": 3,
     "derivation": "rows in patients.csv"
