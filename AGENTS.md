@@ -86,6 +86,9 @@ Each rule is the short form; the linked page is authoritative.
 - **A CI job that passes explicit paths can hide a red directory:** the `testpaths-sweep` job runs
   pytest with no path so `testpaths` is collected in full; a new explicit list must be justified
   against it. ([S122](docs/procedures/S122-every-ci-job-that-passes-explicit-paths-can-hide-a-red-direc.md))
+- **The full sweep is ten sharded jobs plus `Sweep summary (every test once)`**, the status to require. Shards
+  come from a run-time collection dealt by `scripts/shard_testpaths.py`; never add a path list to them, and
+  never give the shard id artifacts a shared name. ([S123](docs/procedures/S123-the-testpaths-sweep-is-sharded-from-the-collected-set-never-from-a-list-wp-70.md))
 - **Never `git stash`:** the stash stack is shared by every worktree of this clone. ([S109](docs/procedures/S109-an-abort-inside-load-of-the-bundled-extension-has-two-causes.md))
 
 ### Browser (WASM) parity
