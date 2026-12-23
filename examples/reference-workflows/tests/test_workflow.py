@@ -60,7 +60,7 @@ def test_every_source_row_is_accounted_for_and_nothing_is_duplicated(report):
         assert row["unaccounted"] == 0, row
 
 
-def test_repeated_deliveries_are_byte_identical_and_leave_the_state_alone(report):
+def test_a_repeated_delivery_has_identical_content_and_leaves_the_active_state_alone(report):
     by_name = {s["scenario"]: s["deliveries"] for s in report[0]["scenarios"]}
     repeat = by_name["repeat_delivery"]
     # A repeat delivery appends its own provenance block to every resource, so
@@ -155,13 +155,54 @@ def test_the_derivation_is_reproducible_from_the_source_files():
     assert {k: again[k] for k in again} == stored
 
 
-def test_a_wrong_expected_fact_fails_the_count_check(report):
-    """The count check is not vacuous: one claim fewer in the expected facts must fail it."""
-    contract = report[0]["prepared"]["contract"]
-    wrong = copy.deepcopy(EXPECTED)
-    wrong["claims"]["value"] -= 1
-    with pytest.raises(AssertionError):
-        assert contract["medical_header"] == wrong["claims"]["value"]
+def test_a_feed_that_lost_a_claim_row_is_detected_against_the_expected_facts(tmp_path):
+    """The count check is not vacuous: remove one claim row from the source and the
+    independently derived figure (which still counts it) must no longer match."""
+    import shutil
+
+    from rt_b import run as runner
+
+    broken_root = tmp_path / "feed"
+    shutil.copytree(FIXTURE, broken_root)
+    csv_dir = broken_root / "csv"
+    lines = {}
+    for name in ("claims.csv", "claims_transactions.csv"):
+        rows = (csv_dir / name).read_text().splitlines()
+        header, body = rows[0], rows[1:]
+        claim_col = header.split(",").index("Id" if name == "claims.csv" else "CLAIMID")
+        dropped = body[0].split(",")[claim_col]
+        kept = [r for r in body if r.split(",")[claim_col] != dropped]
+        lines[name] = [header, *kept]
+    for name, rows in lines.items():
+        (csv_dir / name).write_text("\n".join(rows) + "\n")
+    prepared = runner.prepare_database(csv_dir, tmp_path / "prepared.duckdb")
+    assert prepared["contract"]["medical_header"] == EXPECTED["claims"]["value"] - 1
+    assert prepared["contract"]["medical_line"] < EXPECTED["lines"]["value"]
+
+
+def test_the_per_version_amounts_on_each_resource_come_from_the_delivered_rows(report):
+    """The revision overlay raises the paid amount by 100; that figure must be on the
+    version-1 resource, and the cancellation must be the status of version 2."""
+    by_name = {s["scenario"]: s["deliveries"] for s in report[0]["scenarios"]}
+    assert all(d["version_disagreements"] == [] for d in by_name["cancellation"])
+    by_name = {s["scenario"]: s["deliveries"] for s in report[0]["scenarios"]}
+    assert all(d["version_disagreements"] == [] for d in by_name["revision"] + by_name["cancellation"])
+
+    def versions_of(scenario, delivery):
+        return reconcile.observed_versions(_eobs(report[1] / "work" / scenario / delivery / "out"))
+
+    # (submitted, paid, patient paid, cancelled) per version, read from the resources
+    revised = versions_of("revision", "delivery-2")
+    claim_id = next(key[0] for key in revised if key[1] == "1")
+    assert abs(revised[(claim_id, "1")][1] - revised[(claim_id, "0")][1] - 100.0) < 0.005
+    cancelled = versions_of("cancellation", "delivery-3")
+    claim_id = next(key[0] for key in cancelled if key[1] == "2")
+    assert cancelled[(claim_id, "2")][3] is True and cancelled[(claim_id, "1")][3] is False
+    # and the comparison itself reports a changed amount and a missing version
+    v0 = cancelled[(claim_id, "0")]
+    wrong_amount = {(claim_id, "1"): (v0[0], v0[1] + 1.0, v0[2], False)}
+    assert len(reconcile.compare_versions(wrong_amount, {k: v for k, v in cancelled.items() if k[1] == "1"})) == 1
+    assert len(reconcile.compare_versions(wrong_amount, {})) == 1
 
 
 def test_a_corrupted_resource_fails_the_isolation_check(report):

@@ -169,7 +169,10 @@ jobs:
       - name: Lint the reference workflows
         run: python -m ruff check examples/reference-workflows
 
-      - name: "Pytest: the reference workflows must run in full (any skip fails this job)"
+      - name: "Pytest: the reference workflows must run in full (any skip or error fails this job)"
+        # `shell: bash` runs with -eo pipefail. Without pipefail `pytest | tee` returns
+        # tee's exit status and a FAILING test leaves the job green (review CR-001).
+        shell: bash
         env:
           TZ: UTC
         run: |

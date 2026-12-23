@@ -114,8 +114,9 @@ def sandbox(out: Path) -> dict[str, Any]:
     report.update({"ran": True, "command": args, "exit_code": code, "stderr_tail": stderr.strip().splitlines()[-5:]})
     saved = out / "sync_report.json"
     report["sync_report"] = extract_json(stdout, require="job") or (json.loads(saved.read_text()) if saved.is_file() else None)
-    list_code, list_out, list_err = run_cli(["bcda", "jobs", "--limit", "5"])
-    report["jobs"] = {"exit_code": list_code, "report": extract_json(list_out), "stderr_tail": list_err.strip().splitlines()[-3:]}
+    list_args = ["bcda", "jobs", "--environment", SANDBOX, "--limit", "5"]
+    list_code, list_out, list_err = run_cli(list_args)
+    report["jobs"] = {"command": list_args, "exit_code": list_code, "report": extract_json(list_out), "stderr_tail": list_err.strip().splitlines()[-3:]}
     return report
 
 
@@ -144,9 +145,12 @@ def main(argv: list[str] | None = None) -> int:
         f"static: {static['by_type']} patients={static['patients']} "
         f"digest_equal={static['digest_equal']} without_patient={len(static['resources_without_patient'])}"
     )
+    ok = static_ok(static)
     if "sandbox" in report:
-        print(f"sandbox: ran={report['sandbox']['ran']} {report['sandbox'].get('blocker', '')}")
-    return 0 if static_ok(static) else 1
+        sandbox_report = report["sandbox"]
+        print(f"sandbox: ran={sandbox_report['ran']} {sandbox_report.get('blocker', '')}")
+        ok = ok and sandbox_report["exit_code"] == 0 if sandbox_report["ran"] else ok
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

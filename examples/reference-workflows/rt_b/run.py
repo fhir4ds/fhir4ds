@@ -83,8 +83,8 @@ def write_mapping(source: Path, delivery_id: str, dest: Path) -> Path:
 
 def header_rows(con) -> list[dict[str, Any]]:
     cur = con.execute(
-        "SELECT claim_id, claim_version, cancel_flag, beneficiary_id "
-        "FROM synthea_contract_medical_header"
+        "SELECT claim_id, claim_version, cancel_flag, beneficiary_id, "
+        "total_submitted, total_paid, patient_paid FROM synthea_contract_medical_header"
     )
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
@@ -218,6 +218,9 @@ def run_scenario(scenario, db_source: Path, work: Path) -> dict[str, Any]:
         result["disagreements"] = reconcile.compare_active_state(
             reconcile.expected_active_state(headers), reconcile.state_from_resources(all_resources)
         )
+        result["version_disagreements"] = reconcile.compare_versions(
+            reconcile.expected_versions(headers), reconcile.observed_versions(all_resources)
+        )
         result["patient_isolation_violations"] = reconcile.patient_isolation_violations(all_resources, claim_beneficiary)
         result["version_isolation_violations"] = reconcile.version_isolation_violations(all_resources)
         if not accepted:
@@ -241,6 +244,8 @@ def scenario_problems(result: dict[str, Any]) -> list[str]:
             problems.append(f"{tag}: {unaccounted} source row(s) unaccounted: " + ", ".join(f"{r['table']}={r['unaccounted']}" for r in d["reconciliation"] if r["unaccounted"]))
         if d["accepted"] and d["disagreements"]:
             problems.append(f"{tag}: current claim state differs from expected on {len(d['disagreements'])} claim(s); first {d['disagreements'][0]}")
+        if d["accepted"] and d["version_disagreements"]:
+            problems.append(f"{tag}: {len(d['version_disagreements'])} claim version(s) differ from the delivered amounts or status; first {d['version_disagreements'][0]}")
         if d["accepted"] and d["patient_isolation_violations"]:
             problems.append(f"{tag}: {len(d['patient_isolation_violations'])} resource(s) carry another patient's evidence")
         if d["accepted"] and d["version_isolation_violations"]:

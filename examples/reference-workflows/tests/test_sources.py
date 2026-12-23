@@ -20,7 +20,9 @@ def test_desynpuf_slice_agrees_with_the_independent_derivation(tmp_path):
     assert result["unaccounted"] == 0
     assert all(c["agrees"] for c in result["independent_derivation_agrees"]), result["independent_derivation_agrees"]
     assert result["disagreements"] == [] and result["patient_isolation_violations"] == [] and result["version_isolation_violations"] == []
-    assert result["loaded_resources"] == sum(result["resources_by_type"].values())
+    # the count the loader reports against the lines actually on disk (review CR-006)
+    assert result["loaded_resources"] == result["resources_on_disk"]
+    assert all(result["reports_read"].values()) and result["preflight_exit_code"] == 0
 
 
 def test_desynpuf_keeps_the_older_code_systems_and_dates(tmp_path):
@@ -43,10 +45,14 @@ def test_desynpuf_records_the_profile_coverage_gaps_rather_than_claiming_them(tm
     assert any(item["element"] == "profile-validation" and "was not performed" in item["note"] for item in result["profile_coverage"])
 
 
-def test_desynpuf_expected_figures_are_derived_from_the_files_and_reproducible():
+def test_desynpuf_expected_figures_match_a_second_count_made_with_the_csv_module():
+    """A second, different count over the same files (review CR-011)."""
     expected = desynpuf.derive_expected(DESYNPUF)
-    assert expected == desynpuf.derive_expected(DESYNPUF)
-    assert expected["claims"]["value"] == 2 and expected["claims_with_several_segments"]["value"] == 1
+    import csv
+
+    with (DESYNPUF / desynpuf.INPATIENT).open(newline="") as handle:
+        segment_one = [r for r in csv.DictReader(handle) if r["SEGMENT"] == "1"]
+    assert expected["claims"]["value"] == len(segment_one) == 2 and expected["claims_with_several_segments"]["value"] == 1
     assert expected["claimants_missing_from_beneficiary_file"]["value"] == 0
     assert expected["claimants"]["value"] == expected["beneficiaries"]["value"] == 2
 
@@ -93,5 +99,7 @@ def test_the_sandbox_step_never_addresses_production_and_names_its_blocker(tmp_p
     report = bcda.sandbox(tmp_path)
     assert report["ran"] and report["exit_code"] == 2
     assert seen[0][:4] == ["bcda", "sync", "--environment", "sandbox"]
+    assert seen[1][:5] == ["bcda", "jobs", "--environment", "sandbox", "--limit"]
+    assert all("--environment" in args and args[args.index("--environment") + 1] == "sandbox" for args in seen)
     assert not any("production" in " ".join(args) for args in seen)
     assert "not-a-real-secret" not in json.dumps(report)

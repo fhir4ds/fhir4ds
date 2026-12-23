@@ -156,14 +156,14 @@ def run_desynpuf(dataset_root: Path, out: Path) -> dict[str, Any]:
     db = out / "desynpuf.duckdb"
     counts = prepare(dataset_root, db)
     mapping = write_mapping(MAPPING, "desynpuf-1", out / "mapping.json")
-    _, preflight_text, _ = run_cli(["claims", "preflight", str(mapping), "--db", str(db)])
-    preflight = extract_json(preflight_text, require="ok") or {}
+    preflight_code, preflight_text, _ = run_cli(["claims", "preflight", str(mapping), "--db", str(db)])
+    preflight = extract_json(preflight_text, require="ok")
     ndjson = out / "ndjson"
     code, convert_text, stderr = run_cli(
         ["claims", "convert", str(mapping), "--out", str(ndjson), "--load", "--db", str(db)]
     )
-    report = extract_json(convert_text, require="mapping_id") or {}
-    loaded = extract_json(convert_text, require="loaded_resources") or {}
+    report = extract_json(convert_text, require="mapping_id")
+    loaded = extract_json(convert_text, require="loaded_resources")
     resources = load_ndjson_dir(ndjson) if ndjson.is_dir() else []
     accepted = code == 0
     counts["payer"] = 0
@@ -180,16 +180,19 @@ def run_desynpuf(dataset_root: Path, out: Path) -> dict[str, Any]:
         "dataset_root": str(dataset_root),
         "accepted": accepted,
         "exit_code": code,
-        "preflight_ok": preflight.get("ok"),
+        "preflight_exit_code": preflight_code,
+        "preflight_ok": (preflight or {}).get("ok"),
+        "reports_read": {"preflight": preflight is not None, "convert": report is not None, "loaded": loaded is not None},
         "preflight_findings": dict(sorted(Counter(
-            f"{f.get('severity')} {f.get('rule')}" for f in preflight.get("findings", [])
+            f"{f.get('severity')} {f.get('rule')}" for f in (preflight or {}).get("findings", [])
         ).items())),
         "convert_findings": dict(sorted(Counter(
-            f"{f.get('severity')} {f.get('rule')}" for f in report.get("findings", [])
+            f"{f.get('severity')} {f.get('rule')}" for f in (report or {}).get("findings", [])
         ).items())),
-        "resources_by_type": report.get("resources_by_type"),
-        "loaded_resources": loaded.get("loaded_resources"),
-        "profile_coverage": report.get("coverage"),
+        "resources_by_type": (report or {}).get("resources_by_type"),
+        "loaded_resources": (loaded or {}).get("loaded_resources"),
+        "resources_on_disk": sum(1 for path in sorted(ndjson.glob("*.ndjson")) for line in path.read_text().splitlines() if line.strip()) if ndjson.is_dir() else 0,
+        "profile_coverage": (report or {}).get("coverage"),
         "contract_counts": counts,
         "expected": expected,
         "independent_derivation_agrees": comparisons,
@@ -220,7 +223,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     result = run_desynpuf(Path(args.dataset_root), Path(args.out))
     (Path(args.out) / "desynpuf_report.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
-    ok = result["accepted"] and result["unaccounted"] == 0 and all(c["agrees"] for c in result["independent_derivation_agrees"])
+    # A report that could not be read is a failure, not an empty findings list (review CR-002).
+    ok = result["accepted"] and all(result["reports_read"].values()) and result["preflight_exit_code"] == 0
+    ok = ok and result["unaccounted"] == 0 and all(c["agrees"] for c in result["independent_derivation_agrees"])
+    ok = ok and result["loaded_resources"] == result["resources_on_disk"]
     ok = ok and not result["disagreements"] and not result["patient_isolation_violations"] and not result["version_isolation_violations"]
     print(
         f"ok={ok} accepted={result['accepted']} claims={result['contract_counts']['medical_header']} "

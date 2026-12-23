@@ -96,9 +96,13 @@ def run_linkage(dataset_root: Path, claims_ndjson: Path, out: Path) -> dict[str,
     # leaves the other's result intact. Nothing is swallowed.
     dedup: dict[str, Any] = {"failed": True}
     try:
-        dedup_metrics = dedup_evaluation.evaluate_dedup_golden(
-            identity.dedup_corpus(records, seeded_records, record_seeds), conn=duckdb.connect()
-        )
+        dedup_conn = duckdb.connect()
+        try:
+            dedup_metrics = dedup_evaluation.evaluate_dedup_golden(
+                identity.dedup_corpus(records, seeded_records, record_seeds), conn=dedup_conn
+            )
+        finally:
+            dedup_conn.close()
         dedup = _metrics(dedup_metrics)
     except Exception as error:  # noqa: BLE001 -- reported by name in the report
         dedup = {"failed": True, "error": f"{type(error).__name__}: {error}"}
@@ -165,7 +169,13 @@ def main(argv: list[str] | None = None) -> int:
         f"(duplicates={report['matching']['duplicate_pairs']}, non-duplicates={report['matching']['non_duplicate_pairs']}) | "
         + dedup_line(report["dedup"])
     )
-    return 0
+    ok = (
+        not report["dedup"].get("failed")
+        and report["matching"]["precision"] == 1.0
+        and not report["crosswalk"]["claims_patients_unmatched"]
+        and not report["crosswalk"]["field_disagreements"]
+    )
+    return 0 if ok else 1
 
 
 def dedup_line(dedup: dict[str, Any]) -> str:

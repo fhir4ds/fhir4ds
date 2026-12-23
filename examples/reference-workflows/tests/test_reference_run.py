@@ -56,8 +56,16 @@ def test_every_miss_is_explained_by_its_seed_kind(runs):
     clinical = [r for r in synthea.read_fhir_directory(FIXTURE / "fhir") if r.get("resourceType") == "Patient"]
     _, seeds = identity.seed_duplicates(clinical)
     report = json.loads((runs[0][1] / "linkage" / "linkage_report.json").read_text())
-    assert {m["kind"] for m in report["matching"]["misses"]} <= {s["kind"] for s in seeds}
-    assert report["dedup"]["misses"] == [] or all("kind" in m for m in report["dedup"]["misses"])
+    # Every miss names two ids, and one of them is a seeded duplicate of the stated kind.
+    seeded_by_id = {s["duplicate"]: s for s in seeds}
+    for miss in report["matching"]["misses"]:
+        hit = [seeded_by_id[i] for i in miss["pair"] if i in seeded_by_id]
+        assert len(hit) == 1 and hit[0]["kind"] == miss["kind"] and hit[0]["original"] in miss["pair"]
+    assert {m["kind"] for m in report["matching"]["misses"]} < {s["kind"] for s in seeds}
+    record_seeds = json.loads((runs[0][1] / "linkage" / "linkage" / "seeds.json").read_text())["records"]
+    record_ids = {s["duplicate"] for s in record_seeds}
+    for miss in report["dedup"]["misses"]:
+        assert any(i in record_ids for i in miss["pair"])
 
 
 def test_two_independent_runs_produce_the_same_snapshot_digests(runs):

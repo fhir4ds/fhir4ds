@@ -296,6 +296,71 @@ def provenance_deliveries(resources: Iterable[dict[str, Any]]) -> dict[str, list
     return out
 
 
+def expected_versions(
+    header_rows: Iterable[dict[str, Any]],
+) -> dict[tuple[str, str], tuple[float, float, float, bool]]:
+    """Amounts and cancellation per delivered claim version, from the header rows alone."""
+    out: dict[tuple[str, str], tuple[float, float, float, bool]] = {}
+    for row in header_rows:
+        flag = str(row.get("cancel_flag") or "").strip().lower()
+        out[(str(row["claim_id"]), str(row.get("claim_version") or "0"))] = (
+            float(row.get("total_submitted") or 0.0),
+            float(row.get("total_paid") or 0.0),
+            float(row.get("patient_paid") or 0.0),
+            flag in CANCEL_TRUE,
+        )
+    return out
+
+
+def observed_versions(
+    resources: Iterable[dict[str, Any]],
+) -> dict[tuple[str, str], tuple[float, float, float, bool]]:
+    """The same per claim version, read from the ExplanationOfBenefit content.
+
+    On the resource the submitted charge is the ``submitted`` total, the payment
+    is ``payment.amount``, and the patient's share is the ``memberliability``
+    total. Provenance is used only to name the version, never for the values.
+    """
+    out: dict[tuple[str, str], tuple[float, float, float, bool]] = {}
+    for resource in resources:
+        if resource.get("resourceType") != "ExplanationOfBenefit":
+            continue
+        identity = claim_identity(resource)
+        if identity is None:
+            continue
+        totals = {
+            t["category"]["coding"][0]["code"]: float(t["amount"]["value"])
+            for t in resource.get("total", [])
+            if t.get("category", {}).get("coding")
+        }
+        out[identity] = (
+            totals.get("submitted", 0.0),
+            float((resource.get("payment") or {}).get("amount", {}).get("value", 0.0)),
+            totals.get("memberliability", 0.0),
+            resource.get("status") == "cancelled",
+        )
+    return out
+
+
+def compare_versions(
+    expected: dict[tuple[str, str], tuple[float, float, float, bool]],
+    observed: dict[tuple[str, str], tuple[float, float, float, bool]],
+) -> list[dict[str, Any]]:
+    """One row per claim version whose content differs, or that is missing or extra."""
+    rows: list[dict[str, Any]] = []
+    for key in sorted(set(expected) | set(observed)):
+        want, have = expected.get(key), observed.get(key)
+        same = (
+            want is not None
+            and have is not None
+            and all(abs(a - b) < 0.005 for a, b in zip(want[:3], have[:3], strict=True))
+            and want[3] == have[3]
+        )
+        if not same:
+            rows.append({"claim_id": key[0], "version": key[1], "expected": want, "actual": have})
+    return rows
+
+
 def state_digest(active_state_rows: Iterable[Any]) -> str:
     """Digest over ``claims_active_state`` rows, order independent."""
     payload = "\n".join(sorted(canonical_json([str(v) for v in row]) for row in active_state_rows))

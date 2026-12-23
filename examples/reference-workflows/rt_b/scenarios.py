@@ -17,7 +17,7 @@ _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 
 def _check_id(value: str) -> str:
-    if not _UUID.match(value):
+    if not _UUID.fullmatch(value):
         raise ValueError(f"claim id is not a UUID: {value!r}")
     return value
 
@@ -71,12 +71,6 @@ class Scenario:
     name: str
     description: str
     deliveries: tuple[Delivery, ...]
-    checks: tuple[str, ...] = (
-        "reconciliation_zero",
-        "state_matches_expected",
-        "patient_isolation",
-        "version_isolation",
-    )
 
 
 def scenarios(con) -> dict[str, Scenario]:
@@ -91,7 +85,7 @@ def scenarios(con) -> dict[str, Scenario]:
         ),
         "repeat_delivery": Scenario(
             "repeat_delivery",
-            "The same feed delivered twice: byte-identical resources, state unchanged.",
+            "The same feed delivered twice: identical content, active state unchanged.",
             (base, Delivery("delivery-2", True, "identical feed delivered again")),
         ),
         "revision": Scenario(

@@ -5,7 +5,7 @@
 --   claims_transactions.csv a money ledger: one row per CHARGE / PAYMENT / TRANSFERIN /
 --                           TRANSFEROUT movement, carrying the line code and units
 -- Every rule below is written next to the column it derives. Measured on the
--- 42-patient cohort (Synthea v4.0.0, seed 20261222); see expected/synthea_v4_rules.md.
+-- 42-patient cohort (Synthea v4.0.0, seed 20261222); see README.md and expected/synthea_v4_tutorial.json.
 --
 -- Inputs (all VARCHAR, registered by rt_b.synthea.load_synthea_csv):
 --   synthea_patients, synthea_claims, synthea_claims_transactions,
@@ -200,7 +200,8 @@ FROM (
 )
 WHERE code IS NOT NULL AND code <> '';
 
--- Not produced from Synthea v4 CSV, by design (see expected/unsupported_fields.json):
+-- Not produced from Synthea v4 CSV, by design (see README.md, "Unsupported fields"):
+--   place_of_service  PLACEOFSERVICE is an internal identifier, not a place-of-service code
 --   procedure        claims.csv PROCEDURE1..6 is empty on every row of the cohort
 --   pharmacy_claim   no NDC exists in the CSV export (medications.csv carries RxNorm)
 --   provider         providers.csv has no NPI
