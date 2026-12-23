@@ -130,17 +130,10 @@ def _request_offset(mode: str) -> int:
     return {"stamp:" + STAMP: 330, "stamp:" + STAMP_UTC: 0}[mode]
 
 
-# The SQL macros Now()/Today()/TimeOfDay() of the no-Python runtime come from
-# the shipped browser macro bundle, which still embeds the live UTC clock
-# (stage 2b re-captures it, with the browser catalog and Step 0).  The native
-# UDFs and FHIRPath already answer from the request, so the no-Python surface
-# is compared WITHOUT the macro slots (3, 4, 5: the Now family; 7: ToString) for a
-# fixed instant.
-UDF_DIRECT = (0, 1, 2, 6, 8, 9, 10, 11, 12)
-
-
-def _udf_direct(answer: dict) -> list:
-    return [answer["direct"][i] for i in UDF_DIRECT]
+# Stage 2b: the SQL macros Now()/Today()/TimeOfDay()/ToString read the engine's
+# request on every surface, the no-Python one included (its macro bundle comes
+# from the shipped browser bundle, which stage 2b re-captured).  So the whole
+# ``direct`` row is compared on all three surfaces; nothing is exempt any more.
 
 
 def _boolean_answers(answer: dict) -> list:
@@ -167,8 +160,7 @@ def test_1_default_evaluation_is_utc_in_every_host_zone(surface, zone):
     assert battery["includedIn_Z_offsetless"] == "False" and battery["onOrBefore_offsetless"] == "False"
     now, _today, _tod, macro_now, _macro_today, _macro_tod, offset, to_string, *_ = answer["direct"]
     assert now.endswith("+00:00") and macro_now.endswith("+00:00") and offset == "0.0"
-    if surface != "nopy":  # ToString is a macro (see UDF_DIRECT)
-        assert to_string == "2024-01-01T10:00+00:00"
+    assert to_string == "2024-01-01T10:00+00:00", (surface, zone, to_string)
 
 
 def test_1_three_surfaces_agree_in_all_three_zones_under_the_default_request():
@@ -195,11 +187,15 @@ def test_2_supplied_timestamp_is_the_instant_of_now_today_timeofday(surface, zon
     assert got[6] == "5.5" and got[8:13] == [  # cqlTimezoneOffset; FHIRPath now/today/timeOfDay, now() = now()
         "2026-12-31T23:30:00+05:30", "2026-12-31", "23:30:00.000", "true", "36",
     ], (surface, zone, got)  # AgeInYears('1990-01-01') at 2026-12-31
-    if surface != "nopy":
-        assert got[3:6] == ["2026-12-31T23:30:00.000+05:30", "2026-12-31", "T23:30:00"], (surface, zone, got)  # macros
-        assert got[7] == "2024-01-01T10:00+05:30"  # ToString
-    else:
-        assert got[3].endswith("+00:00"), got[3:6]
+    # The macros (3-5) and ToString (7) take the WRITTEN offset from the request
+    # on all three surfaces.  CQL 1.5.3 8.5 DateTime: "If timezoneOffset is not
+    # specified, it is defaulted to the timezone offset of the evaluation
+    # request", and 8.9 Now returns "the start timestamp associated with the
+    # evaluation request" "with the same timezone offset information as the
+    # data delivered with the evaluation request": a supplied
+    # 2026-12-31T23:30+05:30 is honoured, not rewritten to UTC.
+    assert got[3:6] == ["2026-12-31T23:30:00.000+05:30", "2026-12-31", "T23:30:00"], (surface, zone, got)
+    assert got[7] == "2024-01-01T10:00+05:30", (surface, zone, got)
     # The translator renders the fixed instant as literals; the comparisons
     # answer as under a +05:30 request.
     assert "SELECT _pt.patient_id, '2026-12-31T23:30:00.000+05:30' AS value FROM _patients AS _pt" in (
@@ -215,15 +211,14 @@ def test_2_supplied_timestamp_is_the_instant_of_now_today_timeofday(surface, zon
 @pytest.mark.parametrize("surface", SURFACES)
 def test_2_fixed_instant_written_in_utc(surface, zone):
     got = answers(surface, zone)[f"stamp:{STAMP_UTC}"]["direct"]
-    assert _udf_direct({"direct": got}) == [
+    assert got == [
         "2027-01-01T00:00:00.000+00:00", "2027-01-01", "T00:00:00",  # UDFs
+        "2027-01-01T00:00:00.000+00:00", "2027-01-01", "T00:00:00",  # macros
         "0.0",  # cqlTimezoneOffset
+        "2024-01-01T10:00+00:00",  # ToString
         "2027-01-01T00:00:00+00:00", "2027-01-01", "00:00:00.000", "true",  # FHIRPath
         "37",  # AgeInYears('1990-01-01') at 2027-01-01
     ], (surface, zone, got)
-    if surface != "nopy":
-        assert got[3:6] == ["2027-01-01T00:00:00.000+00:00", "2027-01-01", "T00:00:00"], (surface, zone, got)
-        assert got[7] == "2024-01-01T10:00+00:00"
 
 
 @pytest.mark.parametrize("zone", ZONES)
@@ -232,7 +227,7 @@ def test_2_fixed_timestamp_three_surfaces_agree_and_zones_agree(zone):
     for surface in SURFACES[1:]:
         other = answers(surface, zone)[f"stamp:{STAMP}"]
         assert _boolean_answers(other) == _boolean_answers(reference), (surface, zone)
-        assert _udf_direct(other) == _udf_direct(reference), (surface, zone)
+        assert other["direct"] == reference["direct"], (surface, zone)
 
 
 # ---------------------------------------------------------------- test 3: two offsets
@@ -258,9 +253,8 @@ def test_3_two_supplied_offsets_give_the_spec_correct_answers(surface, zone):
         assert answer["rows"][0][2:9] == ["False", "False", "True", "True", "False", "False", "False"]
     assert utc["direct"][0].endswith("+00:00") and chicago["direct"][0].endswith("-06:00")
     assert utc["direct"][6] == "0.0" and chicago["direct"][6] == "-6.0"
-    if surface != "nopy":  # ToString is a macro (see UDF_DIRECT)
-        assert utc["direct"][7] == "2024-01-01T10:00+00:00"
-        assert chicago["direct"][7] == "2024-01-01T10:00-06:00"
+    assert utc["direct"][7] == "2024-01-01T10:00+00:00", (surface, zone)
+    assert chicago["direct"][7] == "2024-01-01T10:00-06:00", (surface, zone)
 
 
 @pytest.mark.parametrize("zone", ZONES)
@@ -295,8 +289,7 @@ def test_4_fractional_hour_offsets_through_the_setter(surface):
             timezone(timedelta(minutes=minutes))
         )
         assert now.endswith(suffix) and direct[6] == str(minutes / 60), (surface, minutes, direct)
-        if surface != "nopy":  # ToString is a macro (see UDF_DIRECT)
-            assert direct[7] == f"2024-01-01T10:00{suffix}"
+        assert direct[7] == f"2024-01-01T10:00{suffix}", (surface, minutes, direct)
         # The child answered a little before this assertion runs.
         assert abs((datetime.fromisoformat(now) - expected).total_seconds()) < 600, (surface, now, expected)
         assert today == expected.date().isoformat()
@@ -449,7 +442,7 @@ def test_6_shared_state_is_default_visible_so_two_extensions_bind_to_one_object(
 
 
 def test_6_python_setter_sets_the_python_state_in_step():
-    from fhir4ds.cql.duckdb.evaluation import EvaluationRequest, current_evaluation_request, set_evaluation_request
+    from fhir4ds.evaluation import EvaluationRequest, current_evaluation_request, set_evaluation_request
 
     previous = current_evaluation_request()
     con = _fresh_native_connection()
