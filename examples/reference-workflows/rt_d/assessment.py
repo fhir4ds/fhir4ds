@@ -236,10 +236,8 @@ def main(argv: list[str] | None = None) -> int:
                                                  valuesets, populations)
         result = {"cohort_snapshot": str(args.snapshot), "period": list(PERIOD), "minimum_assessed_with_matches": MIN_AVAILABLE,
                   "representative_measure": selected, "measures": table,
-                  "reading": "Counts describe what the cohort's input contains. A zero population is missing input evidence, not care performance. "
-                             "Population flags come from workload baseline, which answers false for an official passing case with value sets "
-                             "supplied (FHIR4-181): read every in_population count as a lower bound until that card is resolved; the "
-                             "requirement counts do not depend on it."}
+                  "reading": "Counts describe what the cohort's input contains. A zero population is missing input evidence, "
+                             "not care performance. Population flags come from workload baseline; the requirement counts do not depend on them."}
     except (common.StageProblem, ValueError) as error:
         print(f"PROBLEM: {error}")
         return 1

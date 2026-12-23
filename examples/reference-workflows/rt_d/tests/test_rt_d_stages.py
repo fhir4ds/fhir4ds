@@ -524,3 +524,71 @@ def test_a_stage_is_handed_absolute_paths_only(tmp_path, monkeypatch):
     # a relative output directory is resolved against the caller's directory once, before the stage is started
     assert command[command.index("--out") + 1] == str((REPO / "examples/reference-workflows/out").resolve() / "dqm")
     assert not command[command.index("--out") + 1].startswith(".")
+
+
+def test_a_case_is_assigned_to_its_patient_and_every_rewrite_is_listed(tmp_path):
+    case = tmp_path / "case"
+    case.mkdir()
+
+    def write(name, document):
+        (case / name).write_text(json.dumps(document), encoding="utf-8")
+    write("Patient-p1.json", {"resourceType": "Patient", "id": "p1"})
+    write("Encounter-e.json", {"resourceType": "Encounter", "id": "e", "subject": {"reference": "Patient/other"}})
+    write("Task-t.json", {"resourceType": "Task", "id": "t", "for": {"reference": "Patient/other"},
+                          "basedOn": [{"reference": "ServiceRequest/s"}]})
+    write("ServiceRequest-s.json", {"resourceType": "ServiceRequest", "id": "s", "subject": {"reference": "Patient/p1"}})
+    write("Organization-o.json", {"resourceType": "Organization", "id": "o", "subject": {"reference": "Patient/other"}})
+    result = testgen_stage.assign_to_case_patient(case)
+    assert result["evaluated_patient_id"] == "p1"
+    assert {(r["resource"], r["field"], r["was"]) for r in result["rewritten_references"]} == {
+        ("Encounter/e", "subject", "Patient/other"), ("Task/t", "for", "Patient/other")}
+    assert common.read_json(case / "Task-t.json")["for"]["reference"] == "Patient/p1"
+    assert common.read_json(case / "Task-t.json")["basedOn"] == [{"reference": "ServiceRequest/s"}]  # untouched
+    assert common.read_json(case / "Organization-o.json")["subject"]["reference"] == "Patient/other"  # not clinical
+    assert testgen_stage.assign_to_case_patient(case)["rewritten_references"] == []  # a second pass rewrites nothing
+    (case / "Patient-p2.json").write_text(json.dumps({"resourceType": "Patient", "id": "p2"}), encoding="utf-8")
+    with pytest.raises(common.StageProblem, match="exactly one Patient"):
+        testgen_stage.assign_to_case_patient(case)
+
+
+def test_a_signed_case_that_disagrees_is_a_problem(tmp_path, monkeypatch):
+    signed = {"id": "g", "measure": "CMS50", "author": "wasm-parity",
+              "signoff": {"reviewer": "conductor", "date": "2026-12-23", "verdict": "agreed"}, "expected": {"Numerator": True}}
+
+    def agreeing(root, case, out_dir, **kwargs):
+        return {"expected": case["expected"], "actual": {"Numerator": True}, "disagreements": {}}
+    monkeypatch.setattr(testgen_stage, "_run_signed_case", agreeing)
+    assert testgen_stage.run_gold(REPO, [signed], tmp_path)["cases"]["g"]["disagreements"] == {}
+
+    def disagreeing(root, case, out_dir, **kwargs):
+        return {"expected": case["expected"], "actual": {"Numerator": False},
+                "disagreements": {"Numerator": {"expected": True, "actual": False}}, "card": "FHIR4-000"}
+    monkeypatch.setattr(testgen_stage, "_run_signed_case", disagreeing)
+    with pytest.raises(common.StageProblem, match="card the defect"):
+        testgen_stage.run_gold(REPO, [signed], tmp_path)
+
+
+def test_the_shipped_gold_cases_are_signed_by_the_conductor_and_state_their_patient():
+    cases = testgen_stage.load_gold(Path(testgen_stage.__file__).with_name("gold_cases.json"))
+    assert len(cases) == 4
+    assert testgen_stage.gold_states(cases) == {"signed": [c["id"] for c in cases], "pending_review": []}
+    for case in cases:
+        assert case["signoff"] == {"reviewer": "conductor (independent)", "date": "2026-12-23", "verdict": "agreed",
+                                   "basis": case["signoff"]["basis"]}
+        assert case["reviewer"] != case["author"]
+        assert case["evaluated_patient_id"] == "2feec6c6-7250-4391-a4ee-0d5006cc70bc" and case["measure"] == "CMS50"
+
+
+def test_an_intermittent_product_error_is_never_covered_but_its_card_is_named(tmp_path, monkeypatch):
+    signature = "local variable '_bound_aliases' referenced before assignment"
+    monkeypatch.setattr(testgen_stage, "_registry", lambda: [])
+    (tmp_path / "CMS125").mkdir()
+
+    def coverage_failed(root, measure_id, out_dir, **kwargs):
+        (out_dir / measure_id / "coverage.log").write_text(f"Traceback: {signature}\n", encoding="utf-8")
+        raise testgen_stage.StepFailure("coverage", 1, "1 of 66 patients failed to evaluate")
+    monkeypatch.setattr(testgen_stage, "run_measure", coverage_failed)
+    with pytest.raises(common.StageProblem, match=r"PROBLEM|failed to evaluate.*FHIR4-183") as stopped:
+        testgen_stage.run_measure_reported(REPO, "CMS125", tmp_path)
+    assert "FHIR4-183" in str(stopped.value) and not isinstance(stopped.value, testgen_stage.StepFailure)
+    assert testgen_stage.cards_named_by("something else") == []

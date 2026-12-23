@@ -58,7 +58,9 @@ PROBLEM, not a pass. The official fixture layout (`input/cql`,
 ## Known product defects found while building it
 
 FHIR4-173, FHIR4-174, FHIR4-179, FHIR4-180, FHIR4-181, FHIR4-182 (see the README). None is worked
-around in the product. `known_defects.json` holds one entry, FHIR4-182, which blocks the testgen step
+around in the product. One accommodation is made in the harness and recorded on every run: a gold
+case's clinical resources are assigned to the case's Patient (`assign_to_case_patient`), as the
+conformance harness does, because the official seed's subject references name another id. `known_defects.json` holds one entry, FHIR4-182, which blocks the testgen step
 on DuckDB 2.x reproducibly; an entry names the testgen step it covers and covers only a failed process of
 that step, carries a `review_by` date, and fails the stage once the defect no longer reproduces.
 

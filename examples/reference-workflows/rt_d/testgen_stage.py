@@ -83,9 +83,23 @@ def coverage_counts(report: dict) -> dict:
                                    "matched_leaves", "patients_observed")}
 
 
+def _document() -> dict:
+    """``known_defects.json`` next to this module."""
+    return common.read_json(Path(__file__).with_name("known_defects.json"))
+
+
 def _registry() -> list[dict]:
-    """The registered defects (``known_defects.json`` next to this module)."""
-    return common.read_json(Path(__file__).with_name("known_defects.json"))["defects"]
+    """The registered defects: the ones that may cover a failed process."""
+    return _document()["defects"]
+
+
+def cards_named_by(text: str) -> list[str]:
+    """Cards of INTERMITTENT product errors whose signature appears in a failure's text.
+
+    These never cover a failure: the stage stays a PROBLEM. The card is named so the
+    failure is attributable on sight.
+    """
+    return sorted({entry["card"] for entry in _document().get("unregistered", []) if entry["signature"] in text})
 
 
 def _duckdb_major() -> int:
@@ -125,12 +139,16 @@ def run_measure_reported(repo_root: Path, measure_id: str, out_dir: Path, **kwar
     try:
         summary = run_measure(repo_root, measure_id, out_dir, **kwargs)
     except StepFailure as failure:
+        log_path = out_dir / measure_id / f"{failure.step}.log"
+        log = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
+        cards = cards_named_by(log + str(failure))
+        if cards:
+            # an intermittent product error never covers a failure; it is a PROBLEM that names its card
+            raise common.StageProblem(f"{failure} (an intermittent product error tracked as {cards})") from failure
         # Only a failed process can be a registered defect, and only for the step the entry names:
         # a labelled candidate or a replay mismatch is an invariant violation and is never covered.
         if failure.step not in ("coverage", "generate", "replay"):
             raise
-        log_path = out_dir / measure_id / f"{failure.step}.log"
-        log = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
         defect = registered_defect(measure_id, log + str(failure), failure.step)
         if defect is None:
             raise
@@ -140,6 +158,11 @@ def run_measure_reported(repo_root: Path, measure_id: str, out_dir: Path, **kwar
                 f"reproduces for {measure_id}: renew the entry with a reason or fix the defect") from failure
         return None, {"measure": measure_id, "card": defect["card"], "step": failure.step,
                       "what": defect.get("what", ""), "detail": str(failure)[:300]}
+    except common.StageProblem as error:
+        cards = cards_named_by(str(error))
+        if cards:
+            raise common.StageProblem(f"{error} (an intermittent product error tracked as {cards})") from error
+        raise
     stale = [d["card"] for d in _registry() if any(applies(d, measure_id, _duckdb_major(), step)
                                                   for step in ("coverage", "generate", "replay"))]
     if stale:
@@ -262,6 +285,43 @@ def _vocabulary(repo_root: Path) -> Path:
     return repo_root / "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset"
 
 
+PATIENT_REFERENCE_FIELDS = ("subject", "patient", "beneficiary", "for")  # the loader reads Task.for too
+
+
+def assign_to_case_patient(target: Path) -> dict:
+    """Point every clinical resource's Patient reference at the case's one Patient; return what changed.
+
+    Some official cases name one Patient resource but write a different id in their subjects (the
+    CMS50 seed here uses ``Patient/8f9f3df4-...`` in its Encounter, ServiceRequests and Coverage
+    while its Patient resource is ``2feec6c6-...``). The conformance harness assigns each case's
+    resources to that case's Patient when it loads them; the public loader keeps the reference as
+    written, so a public evaluation would look for the evidence under a patient that does not
+    exist. The same assignment is made here, and every rewrite is returned so it can be recorded.
+    """
+
+    files = sorted(target.glob("*.json"))
+    patients = [p for p in files if (common.read_json(p) or {}).get("resourceType") == "Patient"]
+    if len(patients) != 1:
+        raise common.StageProblem(f"{target}: a gold case needs exactly one Patient, found {len(patients)}")
+    patient_id = common.read_json(patients[0])["id"]
+    rewritten = []
+    for path in files:
+        document = common.read_json(path)
+        if document.get("resourceType") in ("Patient", "Organization", "Practitioner", "PractitionerRole"):
+            continue
+        changed = False
+        for field in PATIENT_REFERENCE_FIELDS:
+            reference = (document.get(field) or {}).get("reference")
+            if reference is not None and reference != f"Patient/{patient_id}":
+                rewritten.append({"resource": f"{document['resourceType']}/{document.get('id')}", "field": field,
+                                  "was": reference})
+                document[field]["reference"] = f"Patient/{patient_id}"
+                changed = True
+        if changed:
+            common.write_json(path, document)
+    return {"evaluated_patient_id": patient_id, "rewritten_references": rewritten}
+
+
 def build_case_fixture(repo_root: Path, case: dict, target: Path) -> Path:
     """Materialise a gold case: the seed's clinical resources with the case's edits applied.
 
@@ -270,6 +330,7 @@ def build_case_fixture(repo_root: Path, case: dict, target: Path) -> Path:
     resource, named ``Type/id``; a resource that is not in the seed is an error.
     """
     import shutil
+
 
     seed = Path(case["seed_case"])
     if not seed.is_absolute():
@@ -326,6 +387,7 @@ def _run_signed_case(repo_root: Path, case: dict, out_dir: Path, *, assert_expec
 
     out_dir.mkdir(parents=True, exist_ok=True)
     fixture_dir = build_case_fixture(repo_root, case, out_dir / "fixture")
+    assignment = assign_to_case_patient(fixture_dir)
     snapshot = out_dir / "snapshot.duckdb"
     build_snapshot(fixture_dir, snapshot)
     args = [a for label in sorted(case["expected"]) for a in ("--population", f"{label}={label}")]
@@ -343,7 +405,7 @@ def _run_signed_case(repo_root: Path, case: dict, out_dir: Path, *, assert_expec
     actual = next(iter(flags.values()))
     disagreements = gold_disagreements(case, actual)
     return {"expected": case["expected"], "actual": actual, "disagreements": disagreements,
-            "card": case.get("card")}
+            "card": case.get("card"), **assignment}
 
 def main(argv: list[str] | None = None) -> int:
     import argparse

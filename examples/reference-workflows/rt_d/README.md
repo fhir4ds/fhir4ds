@@ -22,14 +22,9 @@ this tree, or a registered defect in `known_defects.json`) · **1** PROBLEM.
 
 ## What it does not claim
 
-- **Zero populations are about the input - and, for now, about the path.** On the 42-patient
-  linked Synthea cohort both measures have a zero denominator. The assessment says why in counts
-  (resource types with no matching records, requirements that are `unavailable` and their
-  reasons). None of it is care performance. In addition, the population flags come from
-  `workload baseline`, which on this tree answers false for an official case the conformance
-  runner passes, although the value sets are supplied (FHIR4-181): **treat every population
-  count from the assessment stage as a lower bound until that card is resolved.** The
-  requirement counts do not depend on it.
+- **Zero populations are about the input.** On the 42-patient linked Synthea cohort both measures
+  have a zero denominator. The assessment says why in counts (resource types with no matching
+  records, requirements that are `unavailable` and their reasons). None of it is care performance.
 - **Expected values are never the engine's.** `rt_d/expected.py` reads the official
   `MeasureReport-*.json` files with its own name table. The conformance CSV's `match` column is
   ignored: on this tree it is true for every row (FHIR4-173).
@@ -38,17 +33,18 @@ this tree, or a registered defect in `known_defects.json`) · **1** PROBLEM.
   stage. `gold_cases.json` holds hand-authored cases; a case asserts nothing until an independent
   reviewer signs it (`signoff`), and a signed case that disagrees is reported with its bug-fix
   card, never fixed by editing the expectation. `--observe-gold` runs every case and reports
-  observed against authored without asserting anything. **The four cases in the registry are
-  unsigned. In the recorded run (`--observe-gold`, Python 3.10 / DuckDB 1.5.6) every population of
-  every case came back false, the baseline case included; the same `workload baseline` path answers
-  false for an official passing case with value sets supplied (FHIR4-181). The cases wait for that
-  card and for the reviewer.**
+  observed against authored without asserting anything. The four CMS50 cases were authored from
+  the CQL text, independently reviewed by the conductor on 2026-12-23 (agreed, no change), and are
+  asserted by the stage: a disagreement is a PROBLEM. The seed's clinical resources name a patient
+  id that differs from its Patient resource; the runner assigns them to the case's Patient and
+  lists every rewritten reference (see the registry's note).
 - **Audit-mode agreement on signed gold cases is not measured here**: the public evaluation path
   this stage uses for one case (`workload baseline`) has no audit flag. It is measured on the cohort
   by the benchmark (`fhir4ds dqm run --audit-mode full` versus none), not on gold cases.
-- **Profiler evidence** requires PR #124. Without it the stage is BLOCKED (exit 3). The evidence
-  delivered with this card was produced against `.worktrees/amux-312` and is in the card's loop
-  directory; the profile summary records the tree commit.
+- **Profiler evidence needs the profiler on the tree** (PR #124, merged to dev on 2026-12-23). On a
+  tree without it the stage is BLOCKED (exit 3). The first evidence was produced against the
+  profiler branch; the stage was then run again on dev itself (both in the card's loop directory),
+  and the profile summary records the tree commit it was produced on.
 - **No cross-check against `benchmarks/scaling`**: that harness needs `/mnt/d/scaling-data`, which
   this machine does not have, and it has no entry for CMS136/CMS156.
 - **The conformance CLI and its `results/`, `stats/`, `content_digests.json` files are the
@@ -60,8 +56,9 @@ this tree, or a registered defect in `known_defects.json`) · **1** PROBLEM.
 FHIR4-173 (conformance CSV `match` is vacuous), FHIR4-174 (`testgen coverage` ignores the period
 flags), FHIR4-179 (`testgen generate` crashes intermittently on CMS125 seeds), FHIR4-180
 (`fhir4ds dqm run` calls a value set present twice with the same version ambiguous), FHIR4-181
-(`workload baseline` / `assess` answer false for an official passing case with the value sets
-supplied), FHIR4-182 (`testgen` fixture loading fails on DuckDB 2.x with a transaction error).
+(an official CMS50 case's clinical resources name a patient id that differs from its Patient
+resource; the conformance harness reassigns them when loading, the public paths do not - first
+reported by this lane as a value-set problem, corrected on the card), FHIR4-182 (`testgen` fixture loading fails on DuckDB 2.x with a transaction error).
 
 ## The representative measure
 
