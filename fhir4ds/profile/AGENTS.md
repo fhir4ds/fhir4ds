@@ -121,8 +121,8 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   refused as failed). A contradictory artifact is refused by name
   (`execute_ms.completion`, `execute_prepared_ms.completion`); a label claiming LESS is not
   second-guessed.
-- PR124-R01: `identity.input_identity` (block version `INPUT_IDENTITY_VERSION`, schema major
-  unchanged; block version 2 since PR124-R2-001) records what ACTUALLY ran - `source_relation` (row count +
+- PR124-R01: `identity.input_identity` (block version `INPUT_IDENTITY_VERSION`; block version 2 since
+  PR124-R2-001; schema major 2 since R02/R03) records what ACTUALLY ran - `source_relation` (row count +
   `RELATION_FINGERPRINT_EXPRESSION` of the relation the CLI named: `sum(hash(row)::HUGEINT)`
   keeps multiplicity - `bit_xor` alone cancelled duplicated rows and gave two tables of one row
   count one digest - plus `bit_xor` and `count(DISTINCT)`; `hash(COLUMNS(*))` gives one hash PER
@@ -131,7 +131,9 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   taken once, after `register` and before the parse stage, from `capture_profile(
   input_sources=InputSources(...))`: what only the CLI knows is PASSED in, never re-derived in
   `capture.py`. Every value is a `Metric`; what cannot be taken is `unavailable` with the
-  reason, never raised. An artifact without the block loads as `absent_input_identity()`
+  reason, never raised. Overhead (PR124-R2-007, measured 2026-12-23, DuckDB 1.5.6, one worker
+  box): 200k rows of about 900 bytes -> 39 ms median for the relation, 200k terminology rows ->
+  17 ms; one scan each, taken once per capture, inside `capture_duration_ms` (not isolated). An artifact without the block loads as `absent_input_identity()`
   (unverified). `compare` binds to it (PART 2): a DIFFERENCE in any field refuses (exit 2, nothing written,
   one line per field naming both sides; `Comparison.input_refusals`) BEFORE the not-comparable
   and equivalence steps - independent of whether the results match. What is compared is the
