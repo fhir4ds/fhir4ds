@@ -277,6 +277,13 @@ def test_3_every_offset_answers_the_same_in_every_zone(surface, zone):
 # ---------------------------------------------------------------- test 4: fractional hours
 
 
+def _engine_precision(moment: datetime) -> datetime:
+    """The clock at the engine's precision: a CQL DateTime is truncated to the millisecond,
+    so the engine's Now() can be up to 999 microseconds EARLIER than a Python clock taken
+    just before the call."""
+    return moment.replace(microsecond=(moment.microsecond // 1000) * 1000)
+
+
 @pytest.mark.parametrize("surface", SURFACES)
 def test_4_fractional_hour_offsets_through_the_setter(surface):
     """+05:30 (330) and +09:45 (585): the offset reaches cqlTimezoneOffset, a
@@ -287,9 +294,9 @@ def test_4_fractional_hour_offsets_through_the_setter(surface):
         now, today, timeofday = direct[0], direct[1], direct[2]
         zone = timezone(timedelta(minutes=minutes))
         # The live clock: the child took two Python clocks immediately around the engine
-        # call; the engine's Now() lies between them (1 s of slack for millisecond
-        # rendering), rendered in the request's offset.
-        before = datetime.fromisoformat(answer["clock_before"]).astimezone(zone)
+        # call; the engine's Now() lies between them (the lower clock floored to the engine's
+        # millisecond precision, 1 s of slack above for rendering), in the request's offset.
+        before = _engine_precision(datetime.fromisoformat(answer["clock_before"]).astimezone(zone))
         after = datetime.fromisoformat(answer["clock_after"]).astimezone(zone)
         engine_now = datetime.fromisoformat(now)
         assert before <= engine_now <= after + timedelta(seconds=1), (surface, minutes, now, before, after)
@@ -389,9 +396,12 @@ def test_5_clearing_the_fixed_instant_returns_to_the_live_clock():
         now = datetime.fromisoformat(live[0])
         assert now.utcoffset() == timezone.utc.utcoffset(None), (surface, live[0])
         # Live clock: the engine's Now() lies between the two Python clocks the child took
-        # immediately around the call (1 s of slack for millisecond rendering), not within a
+        # immediately around the call (the lower clock floored to the engine's millisecond precision; 1 s of slack
+        # above for rendering), not within a
         # tolerance of a clock read later, at assertion time.
-        before = datetime.fromisoformat(answers(surface, "UTC")["after_clear"]["clock_before"])
+        before = _engine_precision(
+            datetime.fromisoformat(answers(surface, "UTC")["after_clear"]["clock_before"])
+        )
         after = datetime.fromisoformat(answers(surface, "UTC")["after_clear"]["clock_after"])
         assert before <= now <= after + timedelta(seconds=1), (surface, live[0], before, after)
         assert live[6] == "0.0" and live[8].endswith("+00:00"), (surface, live)
