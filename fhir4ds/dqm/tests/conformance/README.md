@@ -28,6 +28,14 @@ python3 -m fhir4ds.dqm.tests.conformance --measure CMS165 --output ./my-results
 | `--audit` | | Run with three-tier audit: full → population-only → non-audit |
 | `--skip-errors` | | Continue past an error so the rest of the suite is measured. Never makes an error acceptable: a run in which a measure errored (or fell below 100% without a `KNOWN_FAILURES` entry) prints `BASELINE NOT OK` / `BASELINE REGRESSION` and exits 1 |
 | `--allow-errors` | | Exploratory only, NOT a gate verdict: with an errored measure the verdict is `BASELINE OK WITH ERRORS (allowed by --allow-errors)` and the exit code is 0. A regression still exits 1. Implies `--skip-errors` |
+
+The verdict line, the SUMMARY block and `all_measures_summary.json` use one vocabulary:
+`passed` (100 % or a `KNOWN_FAILURES` result), `failed` (ran, below 100 %, not declared),
+`errored` (raised). In the JSON they are `passed`, `failed` / `failed_ids`, `errored` /
+`errored_ids` (`regressions` / `regression_ids` are the older spelling of `failed`). Before
+FHIR4-169 the JSON key `failed` counted ERRORS; that meaning is kept for one release as
+`legacy_failed_errors`, then removed. `errors_allowed: true` means `--allow-errors` was given
+and the file is not a gate result.
 | `--cell-digests` | | Also write the text rows a cell comparison uses (`results/<ID>.cells.json`) |
 
 ## Example: Running CMS165

@@ -45,8 +45,11 @@ also exited 0. The contract now:
   REGRESSION`; both name the measures and exit 1. The verdict is printed for a one-measure run
   too, and the process always exits explicitly.
 - Every verdict line carries the three counts with ids: `passed P (p perfect + k known), failed N
-  [ids], errored N [ids]`. `all_measures_summary.json` carries the same values (`passed`,
-  `regression_ids`, `errored`, `errored_ids`, `verdict`).
+  [ids], errored N [ids]`. `passed` is a 100 % measure or a `KNOWN_FAILURES` result, `failed`
+  is a measure that ran below 100 % undeclared, `errored` one that raised; the SUMMARY block and
+  `all_measures_summary.json` use the same words (`passed`, `failed` / `failed_ids`, `errored` /
+  `errored_ids`, `legacy_failed_errors` = the pre-FHIR4-169 meaning of `failed`, which counted
+  errors; `regressions` / `regression_ids` is the older spelling of `failed`).
 - `--allow-errors` is the one explicit opt-out, for a first exploratory run: an errored run
   prints `BASELINE OK WITH ERRORS (allowed by --allow-errors)` and exits 0. A regression still
   exits 1. It is not a gate verdict and the help text says so.

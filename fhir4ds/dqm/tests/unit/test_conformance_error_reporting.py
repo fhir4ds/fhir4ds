@@ -354,7 +354,7 @@ def test_cli_preserves_original_exception_and_survives_unscope_failure(
     assert sys.getrecursionlimit() == saved_limit
 
     summary = json.loads((tmp_path / "all_measures_summary.json").read_text())
-    assert summary["failed"] == 2
+    assert summary["failed"] == 0
     # R169-001: CMS145 is in KNOWN_FAILURES and its error is still an error.
     assert summary["errored"] == 2
     assert summary["errored_ids"] == ["CMS145", "CMS165"]

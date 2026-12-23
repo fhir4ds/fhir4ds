@@ -320,3 +320,32 @@ def test_an_error_in_a_known_failure_measure_is_ok_with_errors_only_when_allowed
     assert "errored 1 [CMS145]" in verdicts[0]
     assert summary["errored_ids"] == ["CMS145"]
     assert summary["verdict"] == "OK WITH ERRORS"
+
+
+# --- R169-002: one vocabulary on the verdict line, in the summary JSON and in the block ----
+
+
+def test_failed_and_errored_mean_the_same_thing_on_the_line_and_in_the_json(
+    tmp_path, monkeypatch, capfd
+) -> None:
+    """`failed` = ran, below 100%, not declared. `errored` = raised. The JSON used to count
+    errors under `failed`, the opposite of the line."""
+    _install(
+        monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored={"CMS506"},
+        imperfect={"CMS124": 0.0},
+    )
+    _code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    out = capfd.readouterr().out
+    verdicts = _verdict_lines(out)
+
+    assert "failed 1 [CMS124], errored 1 [CMS506]" in verdicts[0]
+    assert summary["failed"] == 1
+    assert summary["failed_ids"] == ["CMS124"]
+    assert summary["errored"] == 1
+    assert summary["errored_ids"] == ["CMS506"]
+    assert summary["passed"] == 0
+    assert summary["known_failures"] == 0
+    assert summary["perfect"] == 0
+    assert "Failed: 1" in out and "Errored: 1" in out
+    # The pre-FHIR4-169 meaning of ``failed`` (it counted errors) stays readable for one release.
+    assert summary["legacy_failed_errors"] == 1

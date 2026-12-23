@@ -104,10 +104,11 @@ def _run_main():
         help=(
             "Continue past an error so the rest of the suite is measured instead of "
             "stopping at the first one. This NEVER makes an error acceptable: the "
-            "verdict is OK only if every measure passed or is a declared difference "
-            "(KNOWN_FAILURES / SKIP_ON_FAILURE); a run in which any other measure "
-            "errored or fell below 100%% prints BASELINE NOT OK (or BASELINE "
-            "REGRESSION), names those measures, and exits 1."
+            "verdict is OK only if every measure passed or is a declared result "
+            "difference (KNOWN_FAILURES at a sub-100%% score); a run in which any "
+            "measure errored (whatever its id) or fell below 100%% undeclared prints "
+            "BASELINE NOT OK (or BASELINE REGRESSION), names those measures, and "
+            "exits 1. Counts: passed, failed (ran, below 100%%, not declared), errored."
         ),
     )
     parser.add_argument(
@@ -252,8 +253,8 @@ def _run_main():
     # Track results for summary
     results_summary = []
     content_by_measure = {}
-    successful = 0
-    failed = 0
+    successful = 0  # ran to a result (perfect, known failure or regression)
+    errored_count = 0
     skipped = 0
     library_cache = {}
     # --skip-errors only decides whether the loop stops at the first error; --allow-errors
@@ -375,12 +376,12 @@ def _run_main():
             if config.id in SKIP_ON_FAILURE or skip_errors:
                 print(f"  WARNING: {config.id} failed, skipping: {err_info['error']}")
                 print(err_info["traceback"], file=sys.stderr, end="")
-                failed += 1
+                errored_count += 1
                 continue
             else:
                 print(f"  ERROR: {config.id} failed: {err_info['error']}")
                 print(err_info["traceback"], file=sys.stderr, end="")
-                failed += 1
+                errored_count += 1
                 if not skip_errors:
                     print("\nStopping due to error. Use --skip-errors to continue.")
                     sys.exit(1)
@@ -448,8 +449,10 @@ def _run_main():
         print("SUMMARY")
         print(f"{'='*60}")
         print(f"Total measures: {len(configs)}")
-        print(f"  Successful: {successful}")
-        print(f"  Failed: {failed}")
+        # One vocabulary (the verdict line's): ran, failed (below 100%, not declared), errored.
+        print(f"  Ran: {successful}")
+        print(f"  Failed: {len(regressions)}")
+        print(f"  Errored: {len(errors)}")
         print(f"  Skipped: {skipped}")
 
         # Calculate overall accuracy
@@ -523,7 +526,12 @@ def _run_main():
         json.dump({
             "total_measures": len(configs),
             "successful": successful,
-            "failed": failed,
+            # One vocabulary: passed = 100 % or a declared (KNOWN_FAILURES) result; failed = ran,
+            # below 100 %, not declared; errored = raised. ``regressions`` / ``regression_ids``
+            # are the older spelling of ``failed`` / ``failed_ids``.
+            "failed": len(failed_ids),
+            "failed_ids": failed_ids,
+            "legacy_failed_errors": errored_count,
             "skipped": skipped,
             "perfect": len(perfect),
             "passed": passed,
