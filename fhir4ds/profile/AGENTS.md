@@ -20,7 +20,9 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   (INV-1). The capture reads `context.definition_meta` and nothing else.
 - Passive capture (INV-2): the statement is executed as the translator wrote it;
   only `PREPARE <name> AS ` and `EXPLAIN ANALYZE ` go in front of it (and, PR124-R08,
-  `EXECUTE`/`DEALLOCATE` of the capture's own statement name, which carry no SQL) (PR124-R05: the name
+  `EXECUTE`/`DEALLOCATE` of the capture's own statement name, which carry no SQL) (PR124-R05: the name is
+  allocated by a check-then-PREPARE with NO lock - captures on one connection are serialised by
+  the CALLER (a stated limitation); a connection per thread is DuckDB's recommendation; the name
   is `_fhir4ds_profile` when free, else `_fhir4ds_profile_<n>`, allocated from
   `duckdb_prepared_statements()` right before PREPARE and quoted with `quote_identifier`;
   "free" compares FOLDED case - DuckDB resolves prepared names case-insensitively while

@@ -198,6 +198,9 @@ LIMITATIONS = (
     "preserve_insertion_order, default_order, default_null_order, disabled_optimizers) and "
     "expression depth are not recorded; only TimeZone is, among the settings that change what a "
     "statement computes rather than how it is executed.",
+    "Captures must run one at a time on a connection: two interleaved captures would read each "
+    "other's session settings and could allocate the same prepared-statement name. The caller "
+    "serialises them; nothing in the capture does.",
 )
 
 

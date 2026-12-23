@@ -1644,6 +1644,13 @@ def capture_profile(
     value-set URLs it loaded and the fixture files. The capture computes ``identity.
     input_identity`` from them (``INPUT_IDENTITY_METHOD``); every figure it cannot take is
     ``unavailable`` with the reason. ``None`` leaves them all ``unavailable``.
+
+    One capture at a time per connection (PR124-R05): the capture changes session
+    settings, turns profiling on and off and allocates its prepared-statement name
+    by a check, then ``PREPARE`` - none of it under a lock. Two captures interleaved on
+    ONE connection would see each other's settings and could pick the same name. The
+    caller serialises captures on a connection (``threading.Lock``); a connection per
+    thread is the DuckDB recommendation anyway.
     """
     if not isinstance(identity, WorkloadIdentity):
         raise CaptureInputError("identity must be a WorkloadIdentity (fhir4ds.workload.identity)")
