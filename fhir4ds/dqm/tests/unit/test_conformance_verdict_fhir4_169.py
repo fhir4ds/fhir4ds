@@ -1,0 +1,257 @@
+"""FHIR4-169: the DQM conformance CLI verdict must not call an errored run OK.
+
+``--skip-errors`` means "continue past an error so the rest of the suite is measured". It
+never means "an error is acceptable". The verdict is ``OK`` only when every measure either
+passed or is a declared difference (``KNOWN_FAILURES`` / ``SKIP_ON_FAILURE``); otherwise the
+verdict names the failed and errored measures and the exit code is non-zero.
+
+Every test runs the CLI in-process against a fake database and a fake per-measure runner, so
+no fixture database is loaded. The injection is the one the card used to reproduce the defect:
+one measure id raises inside ``runner.run_measure``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from .test_conformance_error_reporting import _fake_config, _FakeConn
+
+SUITE_ARGS = ["--suite", "qi-core-2025"]
+
+
+class _FakeDB:
+    is_cpp = True
+    conn = _FakeConn()
+
+    def load_all_test_data(self, _configs):
+        return {"total_patients": 1, "total_resources": 1, "load_time_s": 0.01}
+
+    def load_all_valuesets(self, _paths):
+        return {"total_valuesets": 0, "total_codes": 0, "load_time_s": 0.01}
+
+    def scope_to_measure(self, _mid):
+        return None
+
+    def unscope_resources(self):
+        return None
+
+
+def _ok_result(measure_id: str, accuracy_pct: float = 100.0):
+    """The shape the CLI reads from a successful ``run_measure``."""
+    comparison = SimpleNamespace(
+        accuracy_pct=accuracy_pct,
+        matching_patients=1 if accuracy_pct == 100.0 else 0,
+        total_patients=1,
+        mismatched_patients=[] if accuracy_pct == 100.0 else [{"patient_id": "p1", "mismatches": {}}],
+    )
+    return SimpleNamespace(
+        measure_id=measure_id,
+        results=[{"patient_id": "p1", "Initial Population": True}],
+        patient_count=1,
+        timings={"total_ms": 1.0},
+        comparison=comparison,
+    )
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    measures: list[str],
+    errored: set[str],
+    imperfect: dict[str, float] | None = None,
+) -> None:
+    from fhir4ds.dqm.tests.conformance import cli, database, loader, result_writer, runner
+
+    monkeypatch.setattr(cli, "_discover_measures", lambda suite=None: [_fake_config(m) for m in measures])
+    monkeypatch.setattr(database, "BenchmarkDatabase", _FakeDB)
+    monkeypatch.setattr(loader, "load_test_suite", lambda _cfg: SimpleNamespace(total_patients=1))
+    monkeypatch.setattr(result_writer, "write_results", lambda result, *_a, **_kw: {"results": Path(result.measure_id)})
+    monkeypatch.setattr(result_writer, "write_cell_rows", lambda *_a, **_kw: None)
+    imperfect = imperfect or {}
+
+    def _run_measure(_conn, config, *_args, **_kwargs):
+        if config.id in errored:
+            raise RuntimeError(f"INJECTED failure for {config.id}")
+        return _ok_result(config.id, imperfect.get(config.id, 100.0))
+
+    monkeypatch.setattr(runner, "run_measure", _run_measure)
+
+
+def _run(monkeypatch, tmp_path, argv) -> tuple[int, dict]:
+    """Run the CLI in-process. Returns its exit code and the written summary JSON.
+
+    ``pytest.raises(SystemExit)`` is deliberate: the CLI must ALWAYS exit through ``SystemExit``
+    with an explicit code once a verdict exists (a run that merely returns leaves the caller's
+    exit code at 0, which is the defect this file pins).
+    """
+    monkeypatch.setattr(sys, "argv", ["cli.py", *argv, "--output", str(tmp_path)])
+    from fhir4ds.dqm.tests.conformance import cli
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+    summary = json.loads((tmp_path / "all_measures_summary.json").read_text())
+    return excinfo.value.code, summary
+
+
+def _verdict_lines(stdout: str) -> list[str]:
+    return [line.strip() for line in stdout.splitlines() if "BASELINE" in line]
+
+
+def test_skip_errors_with_an_errored_measure_is_not_ok_and_exits_non_zero(
+    tmp_path, monkeypatch, capfd
+) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored={"CMS506"})
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    out = capfd.readouterr().out
+
+    assert code == 1
+    verdicts = _verdict_lines(out)
+    assert len(verdicts) == 1
+    assert verdicts[0].startswith("BASELINE NOT OK")
+    assert not any(v.startswith("BASELINE OK") for v in verdicts)
+    assert "CMS506" in verdicts[0]
+    assert "errored 1 [CMS506]" in verdicts[0]
+    assert "failed 0 []" in verdicts[0]
+    assert "passed 1" in verdicts[0]
+    assert summary["errored"] == 1
+    assert summary["verdict"] == "NOT OK"
+
+
+def test_single_measure_run_with_an_error_also_gets_a_verdict(tmp_path, monkeypatch, capfd) -> None:
+    """Before FHIR4-169 a one-measure run printed no summary block at all and exited 0."""
+    _install(monkeypatch, tmp_path, measures=["CMS506"], errored={"CMS506"})
+    code, _summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 1
+    assert verdicts == [
+        "BASELINE NOT OK: 1 measure(s) errored and are NOT in KNOWN_FAILURES (CMS506); "
+        "an error is never an OK verdict — passed 0 (0 perfect + 0 known), failed 0 [], "
+        "errored 1 [CMS506]"
+    ]
+
+
+def test_allow_errors_says_so_and_exits_zero(tmp_path, monkeypatch, capfd) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored={"CMS506"})
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors", "--allow-errors"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 0
+    assert verdicts[0].startswith("BASELINE OK WITH ERRORS (allowed by --allow-errors): 1/2 perfect")
+    assert "errored 1 [CMS506]" in verdicts[0]
+    assert summary["verdict"] == "OK WITH ERRORS"
+
+
+def test_allow_errors_does_not_hide_a_regression(tmp_path, monkeypatch, capfd) -> None:
+    _install(
+        monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored={"CMS506"},
+        imperfect={"CMS124": 50.0},
+    )
+    code, _summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors", "--allow-errors"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 1
+    assert len(verdicts) == 1
+    assert verdicts[0].startswith("BASELINE REGRESSION: 1 measure(s) below 100%")
+    assert "failed 1 [CMS124]" in verdicts[0]
+    assert "errored 1 [CMS506]" in verdicts[0]
+
+
+def test_clean_run_is_ok(tmp_path, monkeypatch, capfd) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored=set())
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 0
+    assert verdicts == [
+        "BASELINE OK: 2/2 perfect, 0 known failures (all upstream) — "
+        "passed 2 (2 perfect + 0 known), failed 0 [], errored 0 []"
+    ]
+    assert summary["verdict"] == "OK"
+
+
+def test_known_failure_only_is_ok(tmp_path, monkeypatch, capfd) -> None:
+    """CMS145 is in KNOWN_FAILURES: an imperfect CMS145 is a declared difference."""
+    from fhir4ds.dqm.tests.conformance.config import KNOWN_FAILURES
+
+    assert "CMS145" in KNOWN_FAILURES
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS145"], errored=set(), imperfect={"CMS145": 96.1})
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 0
+    assert verdicts[0].startswith("BASELINE OK: 1/2 perfect, 1 known failures (all upstream) — ")
+    assert "passed 2 (1 perfect + 1 known)" in verdicts[0]
+    assert "failed 0 []" in verdicts[0]
+    assert "errored 0 []" in verdicts[0]
+    assert summary["verdict"] == "OK"
+
+
+def test_unexpected_failure_is_a_regression_and_exits_non_zero(tmp_path, monkeypatch, capfd) -> None:
+    _install(
+        monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored=set(), imperfect={"CMS124": 50.0},
+    )
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 1
+    assert verdicts[0].startswith("BASELINE REGRESSION: 1 measure(s) below 100% that are NOT in KNOWN_FAILURES")
+    assert "CMS124" in verdicts[0]
+    assert "failed 1 [CMS124]" in verdicts[0]
+    assert "errored 0 []" in verdicts[0]
+    assert summary["verdict"] == "REGRESSION"
+
+
+def test_summary_line_states_the_three_counts_with_ids(tmp_path, monkeypatch, capfd) -> None:
+    _install(
+        monkeypatch, tmp_path,
+        measures=["CMS506", "CMS124", "CMS117", "CMS145"],
+        errored={"CMS506", "CMS117"}, imperfect={"CMS145": 96.1},
+    )
+    _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert len(verdicts) == 1
+    line = verdicts[0]
+    assert line.startswith("BASELINE NOT OK: 2 measure(s) errored and are NOT in KNOWN_FAILURES "
+                          "(CMS506, CMS117); an error is never an OK verdict — ")
+    counts = line.split(" — ", 1)[1]
+    assert re.fullmatch(
+        r"passed 2 \(1 perfect \+ 1 known\), failed 0 \[\], errored 2 \[CMS506, CMS117\]",
+        counts,
+    )
+
+
+def _option_help(help_text: str, option: str) -> str:
+    match = re.search(rf"(?m)^  {re.escape(option)} .*?(?=^  --|\Z)", help_text, re.S)
+    assert match is not None, f"{option} is not documented in --help"
+    return " ".join(match.group(0).split())  # argparse wraps; compare the words
+
+
+def test_help_text_states_the_contract(capsys) -> None:
+    from fhir4ds.dqm.tests.conformance import cli
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(sys, "argv", ["cli.py", "--help"])
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        assert excinfo.value.code == 0
+    finally:
+        monkeypatch.undo()
+    out = capsys.readouterr().out
+
+    # One option's help block in the options section: from its own line to the next option.
+    skip_help = _option_help(out, "--skip-errors")
+    assert "continue past an error so the rest of the suite is measured" in skip_help
+    assert "never" in skip_help.lower() and "acceptable" in skip_help
+    allow_help = _option_help(out, "--allow-errors")
+    assert "not a gate verdict" in allow_help
+    assert "OK WITH ERRORS" in allow_help

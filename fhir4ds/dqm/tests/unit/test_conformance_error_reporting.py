@@ -346,12 +346,18 @@ def test_cli_preserves_original_exception_and_survives_unscope_failure(
         ["cli.py", "--suite", "qi-core-2025", "--skip-errors", "--output", str(tmp_path)],
     )
 
-    cli.main()
+    # FHIR4-169: an errored measure is never an OK verdict, with or without --skip-errors.
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
 
+    assert excinfo.value.code == 1
     assert sys.getrecursionlimit() == saved_limit
 
     summary = json.loads((tmp_path / "all_measures_summary.json").read_text())
     assert summary["failed"] == 2
+    assert summary["errored"] == 1
+    assert summary["errored_ids"] == ["CMS165"]
+    assert summary["verdict"] == "NOT OK"
     entry = summary["measures"][0]
     assert entry["id"] == "CMS145"
     assert entry["status"] == "error"
