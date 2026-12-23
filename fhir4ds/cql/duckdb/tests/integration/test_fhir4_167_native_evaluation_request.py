@@ -285,14 +285,15 @@ def test_4_fractional_hour_offsets_through_the_setter(surface):
         answer = answers(surface, "UTC")[f"off:{minutes}"]
         direct = answer["direct"]
         now, today, timeofday = direct[0], direct[1], direct[2]
-        expected = datetime.now(timezone.utc).astimezone(
-            timezone(timedelta(minutes=minutes))
-        )
-        assert now.endswith(suffix) and direct[6] == str(minutes / 60), (surface, minutes, direct)
-        assert direct[7] == f"2024-01-01T10:00{suffix}", (surface, minutes, direct)
-        # The child answered a little before this assertion runs.
-        assert abs((datetime.fromisoformat(now) - expected).total_seconds()) < 600, (surface, now, expected)
-        assert today == expected.date().isoformat()
+        zone = timezone(timedelta(minutes=minutes))
+        # The live clock: the child took two Python clocks immediately around the engine
+        # call; the engine's Now() lies between them (1 s of slack for millisecond
+        # rendering), rendered in the request's offset.
+        before = datetime.fromisoformat(answer["clock_before"]).astimezone(zone)
+        after = datetime.fromisoformat(answer["clock_after"]).astimezone(zone)
+        engine_now = datetime.fromisoformat(now)
+        assert before <= engine_now <= after + timedelta(seconds=1), (surface, minutes, now, before, after)
+        assert today in {before.date().isoformat(), after.date().isoformat()}, (surface, minutes, today)
         # The live clock: the values are read a few seconds apart, so compare instants.
         clock = datetime.fromisoformat(now).replace(tzinfo=None)
         hour, minute, second = (int(part) for part in timeofday[1:].split(":"))
@@ -387,7 +388,12 @@ def test_5_clearing_the_fixed_instant_returns_to_the_live_clock():
         live = answers(surface, "UTC")["after_clear"]["direct"]
         now = datetime.fromisoformat(live[0])
         assert now.utcoffset() == timezone.utc.utcoffset(None), (surface, live[0])
-        assert abs((datetime.now(timezone.utc) - now).total_seconds()) < 60, (surface, live[0])
+        # Live clock: the engine's Now() lies between the two Python clocks the child took
+        # immediately around the call (1 s of slack for millisecond rendering), not within a
+        # tolerance of a clock read later, at assertion time.
+        before = datetime.fromisoformat(answers(surface, "UTC")["after_clear"]["clock_before"])
+        after = datetime.fromisoformat(answers(surface, "UTC")["after_clear"]["clock_after"])
+        assert before <= now <= after + timedelta(seconds=1), (surface, live[0], before, after)
         assert live[6] == "0.0" and live[8].endswith("+00:00"), (surface, live)
 
 

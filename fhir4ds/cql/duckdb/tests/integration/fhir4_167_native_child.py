@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 
 import duckdb
 
@@ -142,6 +142,18 @@ def _answer(con, cql_path):
     }
 
 
+def _bracketed(con, cql_path):
+    """The answer with two Python UTC clocks taken immediately around the engine call.
+
+    The parent test checks the engine's live Now() lies between them; a clock read in
+    the parent, at assertion time, would measure the child's remaining work instead.
+    """
+    clock_before = datetime.now(timezone.utc)
+    answer = _answer(con, cql_path)
+    clock_after = datetime.now(timezone.utc)
+    return {**answer, "clock_before": clock_before.isoformat(), "clock_after": clock_after.isoformat()}
+
+
 def main() -> int:
     surface, cql_path = sys.argv[1], sys.argv[2]
     answers = {}
@@ -186,10 +198,10 @@ def main() -> int:
                 fhir4ds.set_evaluation_request(con, timestamp, offset_minutes=offset_minutes)
 
         # The default request first: nothing has called a setter in this process.
-        answers["default"] = _answer(con, cql_path)
+        answers["default"] = _bracketed(con, cql_path)
         for minutes in (0, -360, 330, 585, 840, -840):
             request(offset_minutes=minutes)
-            answers[f"off:{minutes}"] = _answer(con, cql_path)
+            answers[f"off:{minutes}"] = _bracketed(con, cql_path)
         stamp = datetime.fromisoformat("2026-12-31T23:30:00+05:30")
         request(timestamp=stamp)
         answers["stamp:2026-12-31T23:30:00+05:30"] = _answer(con, cql_path)
@@ -198,8 +210,17 @@ def main() -> int:
         answers["stamp:2027-01-01T00:00:00+00:00"] = _answer(con, cql_path)
         # Clearing the fixed instant returns to the live clock.
         request()
+        # The engine's Now() is bracketed by two Python clocks taken immediately around
+        # the call: the parent test checks the value lies between them. Comparing it with
+        # a clock read at ASSERTION time measured the child's remaining work and the
+        # parent's scheduling delay instead (more than a minute on a loaded host).
+        clock_before = datetime.now(timezone.utc)
+        direct = [str(v) for v in con.execute(DIRECT_SQL, [PATIENT] * 4 + [BORN]).fetchone()]
+        clock_after = datetime.now(timezone.utc)
         answers["after_clear"] = {
-            "direct": [str(v) for v in con.execute(DIRECT_SQL, [PATIENT] * 4 + [BORN]).fetchone()],
+            "direct": direct,
+            "clock_before": clock_before.isoformat(),
+            "clock_after": clock_after.isoformat(),
         }
     print(json.dumps(answers))
     return 0
