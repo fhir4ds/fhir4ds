@@ -213,24 +213,29 @@ class ExpressionTranslator(
 
         # === SQL keywords that must not have parentheses ===
         from ...translator.types import SQLRaw
-        registry.register("today", lambda args, ctx: SQLRaw(raw_sql="CAST(CURRENT_DATE AS VARCHAR)"), arity=0)
+        # Now/Today/TimeOfDay come from the evaluation request (explicit;
+        # default UTC) - never from the session TimeZone or host clock
+        # (FHIR4-167). See translator/evaluation_sql.py.
+        from ...translator.evaluation_sql import (
+            evaluation_request as _evaluation_request,
+            now_sql,
+            timeofday_sql,
+            today_sql,
+        )
+
+        registry.register(
+            "today",
+            lambda args, ctx: SQLRaw(raw_sql=today_sql(_evaluation_request(ctx))),
+            arity=0,
+        )
         registry.register(
             "now",
-            lambda args, ctx: SQLRaw(
-                raw_sql=(
-                    # CQL 1.5 §8.9 + DateTime model: millisecond max precision,
-                    # so truncate CURRENT_TIMESTAMP's microseconds to 3 digits.
-                    "regexp_replace("
-                    "regexp_replace(REPLACE(CAST(CURRENT_TIMESTAMP AS VARCHAR), ' ', 'T'), "
-                    "'\\.([0-9]{3})[0-9]+', '.\\1'), "
-                    "'([+-][0-9]{2})$', '\\1:00')"
-                )
-            ),
+            lambda args, ctx: SQLRaw(raw_sql=now_sql(_evaluation_request(ctx))),
             arity=0,
         )
         registry.register(
             "timeofday",
-            lambda args, ctx: SQLRaw(raw_sql="'T' || SUBSTR(CAST(CURRENT_TIME AS VARCHAR), 1, 8)"),
+            lambda args, ctx: SQLRaw(raw_sql=timeofday_sql(_evaluation_request(ctx))),
             arity=0,
         )
 

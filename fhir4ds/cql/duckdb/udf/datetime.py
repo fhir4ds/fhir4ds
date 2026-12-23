@@ -13,6 +13,8 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING
 
+from fhir4ds.evaluation import current_evaluation_request
+
 import orjson
 
 if TYPE_CHECKING:
@@ -1095,21 +1097,24 @@ def cqlUncertainListSum(values) -> str | None:
 # ========================================
 
 def dateTimeNow() -> str:
-    """CQL Now() - current datetime."""
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """CQL Now() - the evaluation request timestamp, ``YYYY-MM-DDTHH:MM:SS.fff+HH:MM``.
+
+    CQL 1.5.3 (2019May STU4) Appendix B, Now: "Now returns the date and time
+    in the evaluation request timestamp".  The request is
+    ``fhir4ds.evaluation.current_evaluation_request()`` (default
+    UTC, live clock) - never the host's zone (FHIR4-167).
+    """
+    return current_evaluation_request().now_text()
 
 
 def dateTimeToday() -> str:
-    """CQL Today() - current date."""
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).date().isoformat()
+    """CQL Today() - the date of the evaluation request timestamp in its offset."""
+    return current_evaluation_request().today_text()
 
 
 def dateTimeTimeOfDay() -> str:
-    """CQL TimeOfDay() - current time."""
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).strftime("T%H:%M:%S")
+    """CQL TimeOfDay() - the time of the evaluation request timestamp in its offset."""
+    return current_evaluation_request().timeofday_text()
 
 
 # ========================================
@@ -1803,18 +1808,16 @@ def _is_time_only_text(value: str) -> bool:
 def _evaluation_request_offset_minutes() -> int:
     """CQL #datetime-2: the timezone offset of the evaluation request timestamp.
 
-    The engine's evaluation-request timestamp is Now() — DuckDB
-    CURRENT_TIMESTAMP, whose session TimeZone defaults to the system local
-    timezone. Derive the assumed offset from the same source (system-local
-    UTC offset at evaluation time) so an offset-less DateTime assumes the
-    same offset Now() carries.
+    CQL 1.5.3 (2019May STU4) Appendix B, ToDateTime (and every conversion
+    taking a DateTime string): "If no timezone offset is supplied, the
+    timezone offset of the evaluation request timestamp is assumed."  The
+    request is the explicit ``EvaluationRequest`` (default UTC); its offset
+    is read from the request, never from the host clock, so an offset-less
+    DateTime assumes the same offset Now() carries on every host (FHIR4-167).
     """
-    from datetime import datetime
+    from fhir4ds.evaluation import current_evaluation_request
 
-    utcoffset = datetime.now().astimezone().utcoffset()
-    if utcoffset is None:  # pragma: no cover - astimezone() is always aware
-        return 0
-    return int(utcoffset.total_seconds() // 60)
+    return current_evaluation_request().offset_minutes
 
 
 def _should_normalize_timezone_for_compare(a_str: str, b_str: str, precision_idx: int) -> bool:

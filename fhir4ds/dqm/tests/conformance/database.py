@@ -139,6 +139,14 @@ class BenchmarkDatabase:
 
         self.is_cpp = loaded_cpp
 
+        # FHIR4-167: the conformance harness states its evaluation request
+        # explicitly - the fhir4ds default policy, UTC on the live clock - so
+        # the gate answers the same on a host in any timezone (it was 47/47
+        # under TZ=UTC and 44/47 under America/Chicago when the offset came
+        # from the host clock). The clock is NOT fixed: the fixture
+        # expectations were captured against a live clock in UTC.
+        fhir4ds.set_evaluation_request(self.conn)
+
         # Audit macros must always be registered regardless of whether the C++ extension
         # or Python UDFs provide fhirpath. The C++ CQL extension doesn't include them.
         try:

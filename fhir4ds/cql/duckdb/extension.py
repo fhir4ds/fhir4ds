@@ -316,24 +316,28 @@ def _register_python_supplements(
         """Proxy that wraps create_function to handle C++ conflicts."""
         def __init__(self, real_con):
             object.__setattr__(self, '_real', real_con)
+            object.__setattr__(self, '_known_names', None)
+
+        def _catalog_names(self) -> set:
+            """Lower-cased names of every function on the connection, read ONCE.
+
+            Registration asks whether each of ~950 names exists. One query over
+            ``duckdb_functions()`` costs about 10 ms, so asking per name cost about
+            10 s per registration. The set is taken at first use and kept current by
+            ``create_function`` and ``remove_function`` below, which are the only ways
+            the catalog changes during a registration.
+            """
+            names = object.__getattribute__(self, "_known_names")
+            if names is None:
+                rows = self._real.execute(
+                    "SELECT lower(function_name) FROM duckdb_functions()"
+                ).fetchall()
+                names = {row[0] for row in rows}
+                object.__setattr__(self, "_known_names", names)
+            return names
 
         def _function_exists(self, name: str) -> bool:
-            try:
-                row = self._real.execute(
-                    """
-                    SELECT 1
-                    FROM duckdb_functions()
-                    WHERE lower(function_name) = lower(?)
-                    LIMIT 1
-                    """,
-                    [name],
-                ).fetchall()
-                # DuckDB 2.0: parameterized results stay open after
-                # fetchone(), blocking create_function (ResourceInUse).
-                # Fully DRAINING the result closes it (1.5-equivalent).
-                return bool(row)
-            except duckdb.Error:
-                return False
+            return name.lower() in self._catalog_names()
 
         def _parameter_count(self, fn, args, kwargs) -> int | None:
             parameters = kwargs.get("parameters")
@@ -390,17 +394,29 @@ def _register_python_supplements(
                 _logger.debug("Skipping Python UDF %s (C++ function already registered)", name)
                 return None
             try:
-                return self._real.create_function(name, *args, **kwargs)
+                result = self._real.create_function(name, *args, **kwargs)
             except (
                 duckdb.CatalogException,
                 duckdb.InvalidInputException,
                 duckdb.NotImplementedException,
             ):
                 _logger.debug("Skipping Python UDF %s (C++ conflict)", name)
+                return None
+            self._catalog_names().add(name.lower())
+            return result
+
+        def remove_function(self, name, *args, **kwargs):
+            result = self._real.remove_function(name, *args, **kwargs)
+            names = object.__getattribute__(self, "_known_names")
+            if names is not None:
+                names.discard(name.lower())
+            return result
         def __getattr__(self, name):
             return getattr(self._real, name)
 
-    reg_con = _SafeConnection(con) if cpp_loaded else con
+    # Always through the safe wrapper: it skips a name that is already
+    # registered (the dateTimeNow family is created before the macros below).
+    reg_con = _SafeConnection(con)
 
     # Regex-backed string macros depend on these helper UDFs. Register them
     # before macro creation for Python fallback connections; native C++ builds
@@ -410,6 +426,21 @@ def _register_python_supplements(
         registerRegexStringUdfs(reg_con)
     except Exception as e:
         _logger.warning("Regex string UDF registration failed: %s", e)
+
+    # The Now/Today/TimeOfDay/ToString SQL macros call the dateTimeNow family,
+    # which reads the evaluation request from the engine (FHIR4-167 stage 2b).
+    # DuckDB resolves a macro body's functions at CREATE MACRO, so on a
+    # Python-only connection that family is registered before the macros (the
+    # C++ extension registers it itself).
+    if not cpp_loaded:
+        from .udf.datetime import dateTimeNow, dateTimeTimeOfDay, dateTimeToday
+
+        for name, function in (
+            ("dateTimeNow", dateTimeNow),
+            ("dateTimeToday", dateTimeToday),
+            ("dateTimeTimeOfDay", dateTimeTimeOfDay),
+        ):
+            reg_con.create_function(name, function, null_handling="special")
 
     # SQL macros always register — they supplement both C++ and Python UDFs.
     from .macros import register_all_macros

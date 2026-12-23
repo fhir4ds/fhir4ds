@@ -357,6 +357,8 @@ def evaluate_measure(
     closure_loaded: bool = False,
     strict_profiles: bool = True,
     cql_version: str = "2.0",
+    evaluation_timestamp: Optional[datetime] = None,
+    evaluation_offset_minutes: Optional[int] = None,
     *,
     membership_columns: Optional[Collection[str]] = None,
 ) -> Any:
@@ -375,6 +377,16 @@ def evaluate_measure(
                        If None, includes all definitions.
                        If empty dict {}, returns patient_id only.
         membership_columns: Output aliases representing population membership.
+        evaluation_timestamp: The CQL evaluation request timestamp (CQL 1.5.3
+            Appendix B: Now/Today/TimeOfDay denote "the evaluation request
+            timestamp"). A timezone-aware ``datetime`` renders them as
+            literals of that instant and sets the request offset; a naive one
+            is a ValueError (the offset comes from the request timestamp).
+        evaluation_offset_minutes: The request offset in minutes from UTC
+            (330 = +05:30) when only the offset is configured. None = UTC.
+            The request given here is also applied to ``conn`` (as
+            ``fhir4ds.set_evaluation_request``), so the translator's literals
+            and the engine's Now/Today/TimeOfDay agree.
                        None treats all Boolean outputs as membership. Other Boolean
                        outputs preserve CQL null values.
         parameters: Runtime parameter values as {"param_name": python_value}.
@@ -526,6 +538,18 @@ def evaluate_measure(
     if parameters:
         _validate_parameters(library, parameters)
 
+    # ONE RULE (FHIR4-167): a request given here configures the engines of this
+    # connection as well as the translator, through the same path as
+    # `fhir4ds.set_evaluation_request` - the Now/Today/TimeOfDay literals and
+    # the CQL UDFs then answer from one timestamp.  A duck-typed connection
+    # (not a DuckDBPyConnection) is left alone.
+    if (evaluation_timestamp is not None or evaluation_offset_minutes is not None) and isinstance(
+        conn, duckdb.DuckDBPyConnection
+    ):
+        from fhir4ds.core import set_evaluation_request as _set_request
+
+        _set_request(conn, evaluation_timestamp, offset_minutes=evaluation_offset_minutes)
+
     # Create translator — translate_library_to_population_sql() handles the full
     # three-phase optimization pipeline internally.  Do NOT call translate_library()
     # first: it pollutes mutable translator state (column registries, component-code
@@ -539,6 +563,8 @@ def evaluate_measure(
         terminology_endpoint=terminology_endpoint,
         strict_profiles=strict_profiles,
         cql_version=cql_version,
+        evaluation_timestamp=evaluation_timestamp,
+        evaluation_offset_minutes=evaluation_offset_minutes,
     )
 
     # Set up library loader if include_paths provided

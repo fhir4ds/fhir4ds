@@ -24,7 +24,8 @@ Subpackages::
 __version__ = "0.0.31"
 
 # Core convenience functions
-from .core import register, register_fhirpath, register_cql
+from .core import register, register_fhirpath, register_cql, set_evaluation_request
+from .evaluation import EvaluationRequest as EvaluationRequest
 from .measure import evaluate_measure
 from .connection import create_connection
 from .cql.loader import FHIRDataLoader
@@ -161,6 +162,9 @@ __all__ = [
     "register",
     "register_fhirpath",
     "register_cql",
+    # Evaluation request (CQL evaluation timestamp; default UTC)
+    "EvaluationRequest",
+    "set_evaluation_request",
     # CQL measure evaluation
     "evaluate_measure",
     # FHIR $cql facade

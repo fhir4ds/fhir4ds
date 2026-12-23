@@ -12,6 +12,8 @@
 #define CQL_FN_IDENTIFIER(name) (name)
 #endif
 #include "duckdb_compat.hpp"
+#include "evaluation_request.hpp"
+#include "evaluation_request_setters.hpp"
 #include "cql/age.hpp"
 #include "cql/aggregate.hpp"
 #include "cql/boundary.hpp"
@@ -469,27 +471,14 @@ static void CqlRegexSplitOnMatchesFunc(DataChunk &args, ExpressionState &state, 
 // Helper: get current date for age calculations
 // =====================================================================
 static cql::DateTimeValue GetToday() {
-	auto now = std::chrono::system_clock::now();
-	auto epoch = now.time_since_epoch();
-	auto total_seconds = std::chrono::duration_cast<std::chrono::seconds>(epoch).count();
-	// Convert epoch seconds to date components
-	int64_t days_since_epoch = total_seconds / 86400;
-	// Civil from days algorithm (Howard Hinnant)
-	days_since_epoch += 719468;
-	int64_t era = (days_since_epoch >= 0 ? days_since_epoch : days_since_epoch - 146096) / 146097;
-	int64_t doe = days_since_epoch - era * 146097;
-	int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-	int64_t y = yoe + era * 400;
-	int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-	int64_t mp = (5 * doy + 2) / 153;
-	int64_t d = doy - (153 * mp + 2) / 5 + 1;
-	int64_t m = mp + (mp < 10 ? 3 : -9);
-	y += (m <= 2 ? 1 : 0);
-
+	// The date of the evaluation request timestamp AT THE REQUEST OFFSET
+	// (FHIR4-167): the fixed timestamp when one is set, else the live clock.
+	// Never a local-time conversion.
+	const auto c = fhir4ds::evaluation_now_components();
 	cql::DateTimeValue today;
-	today.year = static_cast<int32_t>(y);
-	today.month = static_cast<int32_t>(m);
-	today.day = static_cast<int32_t>(d);
+	today.year = c.year;
+	today.month = static_cast<int32_t>(c.month);
+	today.day = static_cast<int32_t>(c.day);
 	return today;
 }
 
@@ -2949,21 +2938,10 @@ static void ExpandFunc(DataChunk &args, ExpressionState &state, Vector &result) 
 	ExpandListInternal(args, result, true);
 }
 
-// dateTimeNow() → VARCHAR
+// dateTimeNow() → VARCHAR: CQL Now(), `YYYY-MM-DDTHH:MM:SS.fff+HH:MM` in the
+// evaluation request's offset (FHIR4-167; the same text as the Python engine).
 static void DateTimeNowFunc(DataChunk &args, ExpressionState &state, Vector &result) {
-	idx_t count = args.size();
-	auto now = std::chrono::system_clock::now();
-	auto time_t_now = std::chrono::system_clock::to_time_t(now);
-	std::tm tm_buf;
-#ifdef _WIN32
-	gmtime_s(&tm_buf, &time_t_now);
-#else
-	gmtime_r(&time_t_now, &tm_buf);
-#endif
-	char buf[32];
-	snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ", tm_buf.tm_year + 1900, tm_buf.tm_mon + 1,
-	         tm_buf.tm_mday, tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
-	std::string now_str(buf);
+	std::string now_str = fhir4ds::evaluation_now_text();
 
 	result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	ConstantVector::GetData<string_t>(result)[0] = StringVector::AddString(result, now_str);
@@ -3221,7 +3199,8 @@ static constexpr int SECOND_RANK = 5;
 static constexpr int MILLISECOND_RANK = 6;
 
 // CQL #datetime-2 (cql-tests #88): an offset-less DateTime assumes the timezone
-// offset of the evaluation request timestamp (Now() — system-local UTC offset),
+// offset of the evaluation request timestamp (the process-wide request state;
+// FHIR4-167),
 // so it normalizes with that offset rather than keeping its local components.
 // Callers only reach here for hour-or-finer comparisons with at least one
 // explicit offset operand; day-and-coarser comparisons stay on local
@@ -4072,18 +4051,12 @@ static std::string AgeTodayText() {
 }
 
 static std::string AgeNowText() {
-	auto now = std::chrono::system_clock::now();
-	auto secs = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
-	auto today = GetToday();
-	// Time-of-day in UTC
-	int64_t day_secs = secs % 86400;
-	if (day_secs < 0) {
-		day_secs += 86400;
-	}
+	// The evaluation request timestamp at the request offset, second precision
+	// (the Python engine's `_age_current_reference`; FHIR4-167).
+	const auto c = fhir4ds::evaluation_now_components();
 	char buf[32];
-	std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d", today.year, today.month, today.day,
-	              static_cast<int>(day_secs / 3600), static_cast<int>((day_secs % 3600) / 60),
-	              static_cast<int>(day_secs % 60));
+	std::snprintf(buf, sizeof(buf), "%04d-%02u-%02uT%02u:%02u:%02u", c.year, c.month, c.day, c.hour, c.minute,
+	              c.second);
 	return std::string(buf);
 }
 
@@ -6101,18 +6074,12 @@ static void DateComponentFunc(DataChunk &args, ExpressionState &state, Vector &r
 	}
 }
 
-// dateTimeTimeOfDay() → VARCHAR
+// dateTimeTimeOfDay() → VARCHAR: the time of day of the evaluation request
+// timestamp at the request offset, `THH:MM:SS` (FHIR4-167).
 static void DateTimeTimeOfDayFunc(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto now = std::chrono::system_clock::now();
-	auto time_t_now = std::chrono::system_clock::to_time_t(now);
-	std::tm tm_buf;
-#ifdef _WIN32
-	gmtime_s(&tm_buf, &time_t_now);
-#else
-	gmtime_r(&time_t_now, &tm_buf);
-#endif
+	const auto c = fhir4ds::evaluation_now_components();
 	char buf[16];
-	snprintf(buf, sizeof(buf), "T%02d:%02d:%02d", tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+	snprintf(buf, sizeof(buf), "T%02u:%02u:%02u", c.hour, c.minute, c.second);
 	std::string time_str(buf);
 
 	result.SetVectorType(VectorType::CONSTANT_VECTOR);
@@ -10173,6 +10140,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(ScalarFunction("dateTimeNow", {}, LogicalType::VARCHAR, DateTimeNowFunc));
 	loader.RegisterFunction(ScalarFunction("dateTimeToday", {}, LogicalType::VARCHAR, DateTimeTodayFunc));
 	loader.RegisterFunction(ScalarFunction("dateTimeTimeOfDay", {}, LogicalType::VARCHAR, DateTimeTimeOfDayFunc));
+	// The evaluation request setters (FHIR4-167).  Registered by BOTH bundled
+	// extensions over ONE shared state, so `fhir4ds.set_evaluation_request`
+	// reaches whichever is loaded and two loaded extensions agree.
+	fhir4ds::RegisterEvaluationRequestSetters(loader);
 	RegisterSpecialScalar(loader, "dateTimeSameAs",
 	                      {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR}, LogicalType::BOOLEAN,
 	                      CqlSameAsPFunc);

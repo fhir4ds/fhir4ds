@@ -1,4 +1,5 @@
 #include "cql/boundary.hpp"
+#include "evaluation_request.hpp"
 #include "cql/datetime.hpp"
 #include "cql/quantity.hpp"
 #include <cstdlib>
@@ -912,14 +913,11 @@ Optional<int64_t> cql_precision(const std::string &value) {
 // =====================================================================
 int evaluation_request_offset_minutes() {
 	// CQL #datetime-2: the timezone offset of the evaluation request
-	// timestamp is assumed for offset-less DateTimes. The engine's
-	// evaluation-request timestamp is Now() (DuckDB CURRENT_TIMESTAMP,
-	// session TimeZone defaults to the system-local timezone), so derive
-	// the assumed offset from the system-local UTC offset.
-	const time_t now = time(nullptr);
-	struct tm local {};
-	localtime_r(&now, &local);
-	return static_cast<int>(local.tm_gmtoff / 60);
+	// timestamp is assumed for offset-less DateTimes.  The request is the
+	// process-wide state in extensions/common/evaluation_request.hpp
+	// (FHIR4-167): set by `cql_set_evaluation_offset`, default UTC.  It is
+	// NEVER the host's local offset - that made answers depend on TZ.
+	return fhir4ds::evaluation_request_offset_minutes();
 }
 
 Optional<double> cql_timezone_offset(const std::string &value) {

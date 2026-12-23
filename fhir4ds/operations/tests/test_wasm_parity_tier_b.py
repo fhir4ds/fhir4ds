@@ -19,6 +19,7 @@ import pytest
 
 from fhir4ds.operations.tests.wasm_parity import ledger, macro_bundle, report, tier_b
 from fhir4ds.operations.tests.wasm_parity.evaluators import SuiteResult, judge
+from fhir4ds.operations.tests.wasm_parity.real_engine import plain as _plain_value
 
 FAMILIES = (
     "conversion",
@@ -181,3 +182,49 @@ def test_b7_browser_catalog_describes_the_real_engine(wasm_real):
         "`python -m fhir4ds.operations.tests.wasm_parity.macro_bundle --capture-browser` "
         "(needs node_modules and chromium), then regenerate with `--write`"
     )
+
+
+def _plain_row(result: dict) -> dict:
+    """``{column: plain value}`` of the first row of one harness result."""
+    return {key: _plain_value(value) for key, value in result["rows"][0].items()}
+
+
+def test_b8_evaluation_request_reaches_the_now_family_on_the_real_engine(wasm_real):
+    """FHIR4-167: the Now family and ToString answer from the evaluation request, in a browser.
+
+    CQL 1.5.3 8.9 / 8.17 / 8.18: Now, TimeOfDay and Today return the start timestamp of the
+    evaluation request. The browser has no Python, so the request reaches it only through
+    ``cql_set_evaluation_offset`` / ``cql_set_evaluation_timestamp`` on the WASM bundle; the
+    ``Now()`` / ``Today()`` / ``TimeOfDay()`` / ``ToString`` macros (the generated reference
+    bundle) must read it from the engine rather than embed the clock, exactly as the native
+    ``DateTimeNowFunc`` does. Each label runs in ONE browser, in order.
+    """
+    results = {
+        result["label"]: result
+        for result in wasm_real.run(
+            [
+                ("default", "SELECT Now() AS now, TimeOfDay() AS tod"),
+                # 1893558840000 ms = 2030-01-02T04:34:00Z; the request offset is +05:30.
+                ("set", "SELECT cql_set_evaluation_timestamp(1893558840000) AS t, cql_set_evaluation_offset(330) AS o"),
+                ("fixed", "SELECT Now() AS now, CAST(Today() AS VARCHAR) AS today, TimeOfDay() AS tod, "
+                          "ToString('2024-01-01T10:00') AS text, typeof(Today()) AS today_type, "
+                          "dateTimeNow() AS udf_now"),
+                ("offset_only", "SELECT cql_set_evaluation_timestamp(0) AS t, cql_set_evaluation_offset(-210) AS o"),
+                ("live", "SELECT Now() AS now, TimeOfDay() AS tod"),
+            ]
+        )
+    }
+    assert all(result["ok"] for result in results.values()), results
+    plain = _plain_row
+    assert plain(results["default"])["now"].endswith("+00:00"), "the default evaluation is UTC"
+    fixed = plain(results["fixed"])
+    assert fixed == {
+        "now": "2030-01-02T10:04:00.000+05:30",
+        "today": "2030-01-02",
+        "tod": "T10:04:00",
+        "text": "2024-01-01T10:00+05:30",
+        "today_type": "DATE",
+        "udf_now": "2030-01-02T10:04:00.000+05:30",
+    }
+    live = plain(results["live"])
+    assert live["now"].endswith("-03:30") and live["tod"] == "T" + live["now"][11:19]

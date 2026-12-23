@@ -452,17 +452,27 @@ def precision(ctx, coll):
     return []
 
 
+def _evaluation_now():
+    """The FHIRPath §5.9.2 "current" instant: the evaluation request timestamp.
+
+    One process-wide ``EvaluationRequest`` (default UTC, live clock) is shared
+    by the translator, the CQL engine, the Python FHIRPath engine and the native
+    extensions (FHIR4-167), so ``now()``/``today()``/``timeOfDay()`` answer the
+    same thing on every engine and never follow the host's timezone.
+    """
+    from fhir4ds.evaluation import current_evaluation_request
+
+    return current_evaluation_request().now()
+
+
 def now(ctx, data):
     c = ctx["_constants"]
     if not c.now:
-        _now = c.systemtime.now()
-        # SystemTime already returns a UTC-aware datetime; no astimezone() needed.
-        # Render at second precision (no fractional) to match the bundled native
-        # C++ extension's `fn_now` shape (`gmtime_r` + snprintf with no
-        # fractional component). Per FHIRPath §5.9.2 the timestamp is an
-        # implementation decision; the native↔fallback parity contract requires
-        # both backends to produce the same string shape.
-        isoStr = _now.replace(microsecond=0).isoformat()
+        # Second precision (no fractional) to match the bundled native C++
+        # extension's `now` shape; per FHIRPath §5.9.2 the timestamp is an
+        # implementation decision, but the native<->fallback parity contract
+        # requires both backends to produce the same string.
+        isoStr = _evaluation_now().replace(microsecond=0).isoformat()
         c.now = [FP_DateTime(isoStr)]
     return c.now
 
@@ -470,8 +480,7 @@ def now(ctx, data):
 def today(ctx, data):
     c = ctx["_constants"]
     if not c.today:
-        _now = c.systemtime.now()
-        isoStr = _now.date().isoformat()
+        isoStr = _evaluation_now().date().isoformat()
         c.today = [FP_Date(isoStr)]
     return c.today
 
@@ -479,14 +488,10 @@ def today(ctx, data):
 def timeOfDay(ctx, data):
     c = ctx["_constants"]
     if not c.timeOfDay:
-        _now = c.systemtime.now()
         # Render at millisecond precision (3 fractional digits) to match the
         # bundled native C++ extension's `fn_timeOfDay` shape (`.000`-padded).
         # Per FHIRPath §5.5.8 canonical Time format `hh:mm:ss.fff`, 3-digit
         # millisecond precision is the spec-aligned shape; native aligns.
-        # `datetime.time().isoformat()` would render microseconds (6 digits)
-        # when present, breaking native↔fallback parity.
-        t = _now.time().replace(microsecond=0)
-        isoStr = t.strftime("%H:%M:%S.000")
+        isoStr = _evaluation_now().strftime("%H:%M:%S") + ".000"
         c.timeOfDay = [FP_Time(isoStr)]
     return c.timeOfDay

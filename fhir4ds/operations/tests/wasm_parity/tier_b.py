@@ -115,6 +115,10 @@ ENGINE_MACRO_DIFFS: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {
             "stddevpop",
             "tailn",
             "take",
+            # FHIR4-167 stage 2b: `CAST(dateTimeToday() AS DATE)` (Today()). The two
+            # engines print the cast target differently: 1.5.6 `"DATE"`, 2.0.1 `DATE`.
+            # Measured 2026-12-22; the macro is the same.
+            "today",
             "toboolean",
             "variance",
             "varpop",

@@ -2,6 +2,8 @@
 
 #include "fhirpath_extension.hpp"
 #include "duckdb_compat.hpp"
+#include "evaluation_request.hpp"
+#include "evaluation_request_setters.hpp"
 #include "fhirpath/ast.hpp"
 #include "fhirpath/arena_allocator.hpp"
 #include "fhirpath/evaluator.hpp"
@@ -2490,6 +2492,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                  LogicalType::LIST(LogicalType::VARCHAR), FhirpathRepeatFunction, FHIR4DS_BIND_FN(FhirpathBind));
 	repeat_func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	loader.RegisterFunction(repeat_func);
+
+	// The evaluation request setters (FHIR4-167): the SAME two names the CQL
+	// extension registers, over ONE shared state
+	// (extensions/common/evaluation_request.hpp), so the instant read by
+	// `now()`/`today()`/`timeOfDay()` and by the CQL UDFs agrees.
+	fhir4ds::RegisterEvaluationRequestSetters(loader);
 }
 
 void FhirpathExtension::Load(ExtensionLoader &loader) {

@@ -28,6 +28,7 @@
   only `std::bad_alloc` propagates from `EvaluateFhirpath`. Spec errors
   throw `FHIRPathSpecError` (a distinct type — do not collapse it into
   `runtime_error`; the UDF layer branches on it).
+- `now()`/`today()`/`timeOfDay()` and the offset-less-DateTime offset come from the evaluation request (`extensions/common/evaluation_request.hpp`, FHIR4-167): the fixed instant when one is set, else the live clock, rendered at the request offset (default UTC). Read the state only through that header; never add a host local-time reader. This extension registers `cql_set_evaluation_offset` / `cql_set_evaluation_timestamp` over the same object the CQL extension uses.
 - Fast paths must decline (return false) to the full evaluator on any
   uncertainty; never return a fast-path "absent" as an authoritative answer.
 - Shared instance/thread-safety: `fhirpath::Parser` is not thread-safe — use
