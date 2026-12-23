@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from fhir4ds.duckdb_version import running_version
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -341,10 +343,9 @@ def _apply_engine_2x_planner_tuning(con: "duckdb.DuckDBPyConnection") -> None:
     continue rather than failing registration.
     """
     import duckdb as _duckdb_mod
-    import re as _re
 
-    m = _re.match(r"^(\d+)\.", _duckdb_mod.__version__ or "")
-    if not m or int(m.group(1)) < 2:
+    version = running_version()
+    if version is None or version.major < 2:
         return
     # delim_join_as_cte: planning blowup (see docstring above).
     try:

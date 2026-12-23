@@ -20,6 +20,8 @@ import json
 
 import duckdb
 
+from fhir4ds.bulk_insert import insert_rows
+
 __all__ = [
     "DEDUP_AUDIT_DDL",
     "create_dedup_audit_table",
@@ -77,16 +79,13 @@ def record_dedup_audit(
     params = audit_params(run_id, dedup_id, category, member_count,
                           survivor_rid, rule, rule_data, cluster_evidence)
     create_dedup_audit_table(conn)
-    conn.execute(_AUDIT_INSERT, params)
+    insert_rows(conn, "dedup_audit", [params], columns=_AUDIT_COLUMNS)
 
 
-#: One INSERT for every audit row; ``record_dedup_audit`` and
-#: ``record_dedup_audit_many`` share it so the column order can never drift.
-_AUDIT_INSERT = (
-    "INSERT INTO dedup_audit (run_id, dedup_id, category, "
-    "member_count, survivor_rid, rule, rule_json, cluster_evidence) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-)
+#: The column order of every audit row; ``record_dedup_audit`` and
+#: ``record_dedup_audit_many`` share it so it can never drift.
+_AUDIT_COLUMNS = ("run_id", "dedup_id", "category", "member_count",
+                  "survivor_rid", "rule", "rule_json", "cluster_evidence")
 
 
 def audit_params(run_id: str, dedup_id: Optional[str], category: str,
@@ -95,7 +94,7 @@ def audit_params(run_id: str, dedup_id: Optional[str], category: str,
     """The bound-parameter list for one audit row (FHIR4-55).
 
     Split out so a caller that writes MANY rows can collect the parameters and
-    issue one ``executemany`` instead of one round trip per cluster — fhir4px
+    issue one batch instead of one round trip per cluster — fhir4px
     measured 900-6,280 small statements per run, and the audit INSERT was one
     of them.
     """
@@ -124,7 +123,7 @@ def record_dedup_audit_many(conn: duckdb.DuckDBPyConnection,
     if not rows:
         return
     create_dedup_audit_table(conn)
-    conn.executemany(_AUDIT_INSERT, rows)
+    insert_rows(conn, "dedup_audit", rows, columns=_AUDIT_COLUMNS)
 
 
 def load_dedup_audit(conn: duckdb.DuckDBPyConnection,
