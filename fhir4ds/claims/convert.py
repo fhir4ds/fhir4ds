@@ -31,6 +31,11 @@ from .lifecycle import (
     version_discriminator,
 )
 from .mapping import MappingConfig
+from .registry import (
+    CBB_PROFILES,
+    DEFAULT_CLAIM_TYPE_CODINGS,
+    DEFAULT_CODE_SYSTEMS,
+)
 from .report import ConversionReport, CoverageItem, Finding
 
 RESOURCE_ORDER = (
@@ -46,49 +51,8 @@ TARGET_PROFILE_EXTENSION_URL = "https://fhir4ds.org/StructureDefinition/claims-t
 SOURCE_VALUE_EXTENSION_URL = "https://fhir4ds.org/StructureDefinition/claims-source-value"
 ABSENT_REASON_URL = "http://hl7.org/fhir/StructureDefinition/data-absent-reason"
 
-CBB_BASE = "http://hl7.org/fhir/us/carin-bb/StructureDefinition"
-CBB_PROFILES = {
-    "professional": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Professional-NonClinician",
-    "institutional": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Inpatient-Institutional",
-    "inpatient-institutional": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Inpatient-Institutional",
-    "outpatient-institutional": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Outpatient-Institutional",
-    "pharmacy": f"{CBB_BASE}/C4BB-ExplanationOfBenefit-Pharmacy",
-}
-
-DEFAULT_CLAIM_TYPE_CODINGS = {
-    "professional": {
-        "system": "http://terminology.hl7.org/CodeSystem/claim-type",
-        "code": "professional",
-        "display": "Professional",
-    },
-    "institutional": {
-        "system": "http://terminology.hl7.org/CodeSystem/claim-type",
-        "code": "institutional",
-        "display": "Institutional",
-    },
-    "pharmacy": {
-        "system": "http://terminology.hl7.org/CodeSystem/claim-type",
-        "code": "pharmacy",
-        "display": "Pharmacy",
-    },
-}
-
-DEFAULT_CODE_SYSTEMS = {
-    "ndc": {
-        "system": "http://hl7.org/fhir/sid/ndc",
-    },
-    "cpt": {"system": "http://www.ama-assn.org/go/cpt"},
-    "hcpcs": {"system": "http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets"},
-    "hcpcs-level-ii": {"system": "http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets"},
-    "icd-10-cm": {"system": "http://hl7.org/fhir/sid/icd-10-cm"},
-    "icd-10-pcs": {"system": "http://hl7.org/fhir/sid/icd-10-pcs"},
-    "icd-10": {"system": "http://hl7.org/fhir/sid/icd-10-cm"},
-    "npi": {"system": "http://hl7.org/fhir/sid/us-npi"},
-    "revenue-code": {"system": "https://www.nubc.org/CodeSystem/RevenueCodes"},
-    "place-of-service": {
-        "system": "https://www.cms.gov/Medicare/Coding/place-of-service-codes/Place_of_Service_Code_Set"
-    },
-}
+# Profile and code-system knowledge lives in the packaged registry (WP-66); a mapping
+# configuration always wins over these defaults.
 
 ADJUDICATION_SYSTEM = "http://terminology.hl7.org/CodeSystem/adjudication"
 CARETEAM_ROLE_SYSTEM = "http://terminology.hl7.org/CodeSystem/claimcareteamrole"

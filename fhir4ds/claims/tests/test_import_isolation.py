@@ -10,6 +10,7 @@ PURE_MODULES = [
     "mapping.py",
     "identity.py",
     "lifecycle.py",
+    "registry.py",
     "convert.py",
     "report.py",
 ]

@@ -20,6 +20,7 @@ allows different data sources to share the same conversion and diagnostics.
 | `sources.py` | CSV, Parquet, DuckDB and Postgres implementations of `TableProvider` |
 | `preflight.py` | Source and normalized-row diagnostics for required values, keys, parents and claim types |
 | `identity.py`, `lifecycle.py` | Deterministic resource identity, effective version and cancellation rules |
+| `registry.py`, `resources/cbb_registry.json` | Packaged CARIN BB profile, claim-type and code-system registry, validated and frozen at import |
 | `convert.py` | Pure FHIR construction, provenance, conversion findings and target-profile coverage |
 | `report.py` | Machine-readable findings and report data structures |
 | `cli.py` | Connection management, validation, private NDJSON output, resource loading and active-state persistence |

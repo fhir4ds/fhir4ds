@@ -6,10 +6,16 @@ Working rules for editing the `fhir4ds/claims` package. Overview:
 
 ## Rules to keep
 
-- `contract.py`, `mapping.py`, `identity.py`, `lifecycle.py`, `convert.py`,
-  `report.py` are pure except for `mapping.load_mapping_file`: no DuckDB or
-  network — pinned by
-  `tests/test_import_isolation.py`. `sources.py`/`preflight.py` receive a
+- `contract.py`, `mapping.py`, `identity.py`, `lifecycle.py`, `registry.py`,
+  `convert.py`, `report.py` are pure except for `mapping.load_mapping_file`: no DuckDB or
+  network — pinned by `tests/test_import_isolation.py`.
+- Implementation-guide knowledge is data, not code: the CARIN BB profile canonicals, the
+  claim-type codings and the contract column -> code-system table live in
+  `resources/cbb_registry.json` and are read through `registry.py` (WP-66). Never add such
+  a literal to `convert.py` again; a mapping configuration always wins over the registry.
+  The file is hand-maintained, not generated — `tests/test_registry.py` holds independently
+  authored copies of its values as the drift guard; if generation is ever introduced, add a
+  staleness check there first. `sources.py`/`preflight.py` receive a
   connection; only `cli.py` constructs one (lazily inside `run()`).
 - Resource ids come from the identity tuple only (mapping, source system, kind,
   business key, version discriminator). Separate medical and pharmacy claim
