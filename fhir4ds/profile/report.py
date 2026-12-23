@@ -439,7 +439,8 @@ def render_markdown(profile: Profile) -> str:
         f"platform {profile.identity.engine.platform}",
         f"- {_bundles(profile)}",
         f"- settings: threads {figure(profile.identity.settings.threads)}, memory limit {figure(profile.identity.settings.memory_limit)}, temp directory {figure(profile.identity.settings.temp_directory)}, "
-        f"scalar_subquery_error_on_multiple_rows {figure(profile.identity.settings.scalar_subquery_error_on_multiple_rows)}",
+        f"scalar_subquery_error_on_multiple_rows {figure(profile.identity.settings.scalar_subquery_error_on_multiple_rows)}, "
+        f"TimeZone {figure(profile.identity.settings.TimeZone)}",
     ]
     lines.append("")
     for sec in sections(profile):
@@ -487,7 +488,8 @@ def render_html(profile: Profile) -> str:
              f"{profile.identity.engine.platform}. {_bundles(profile)}."),
         para(f"Settings: threads {figure(profile.identity.settings.threads)}, memory limit "
              f"{figure(profile.identity.settings.memory_limit)}, temp directory {figure(profile.identity.settings.temp_directory)}, scalar_subquery_error_on_multiple_rows "
-             f"{figure(profile.identity.settings.scalar_subquery_error_on_multiple_rows)}."),
+             f"{figure(profile.identity.settings.scalar_subquery_error_on_multiple_rows)}, TimeZone "
+             f"{figure(profile.identity.settings.TimeZone)}."),
     ]
     for sec in sections(profile):
         parts.append(f"<h2>{e(sec.title)}</h2>")
