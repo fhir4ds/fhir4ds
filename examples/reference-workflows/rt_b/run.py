@@ -28,11 +28,48 @@ CLAIM_TYPES = ("ExplanationOfBenefit", "Patient", "Coverage", "Organization")
 
 
 def fhir4ds_command() -> list[str]:
-    """The installed ``fhir4ds`` console script, or its entry point as a fallback."""
+    """The installed ``fhir4ds`` console script, or its entry point as a fallback.
+
+    ``fhir4ds.cli.main.main`` RETURNS its exit code; a console script passes it to
+    ``sys.exit``, so the fallback must do the same. Calling ``main()`` bare turns
+    every failure into exit 0 (found by the conductor on a stack without the
+    console script: a refused delivery was read as accepted).
+    """
     script = Path(sys.executable).parent / "fhir4ds"
     if script.is_file():
         return [str(script)]
-    return [sys.executable, "-c", "from fhir4ds.cli.main import main; main()"]
+    return [sys.executable, "-c", "import sys; from fhir4ds.cli.main import main; sys.exit(main())"]
+
+
+def _cli_product() -> tuple[str, str]:
+    """The ``fhir4ds`` the spawned command imports: ``(version, path)``."""
+    proc = subprocess.run(
+        [sys.executable, "-c", "import fhir4ds; print(fhir4ds.__version__, fhir4ds.__file__)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    version, path = proc.stdout.strip().split(" ", 1)
+    return version, str(Path(path).resolve().parent)
+
+
+def assert_same_product() -> dict[str, str]:
+    """Fail unless the spawned CLI runs the same ``fhir4ds`` this process imported.
+
+    With several checkouts installed on a machine the interpreter can resolve one
+    copy in the test process and another in a subprocess; every result would then
+    describe a product that was never under test.
+    """
+    import fhir4ds
+
+    here = str(Path(fhir4ds.__file__).resolve().parent)
+    version, there = _cli_product()
+    if Path(there) != Path(here):
+        raise RuntimeError(
+            "the fhir4ds command runs a different copy of the package than this process: "
+            f"this process imports {fhir4ds.__version__} from {here}, the command imports {version} from {there}"
+        )
+    return {"version": version, "path": there}
 
 
 def run_cli(args: list[str]) -> tuple[int, str, str]:
@@ -274,6 +311,7 @@ def prepare_database(csv_dir: Path, db_path: Path) -> dict[str, int]:
 
 
 def run_all(dataset_root: Path, out: Path, only: list[str] | None = None) -> dict[str, Any]:
+    product = assert_same_product()
     out.mkdir(parents=True, exist_ok=True)
     work = out / "work"
     if work.exists():
@@ -291,7 +329,7 @@ def run_all(dataset_root: Path, out: Path, only: list[str] | None = None) -> dic
     unknown = [n for n in names if n not in available]
     if unknown:
         raise SystemExit(f"unknown scenario(s): {unknown}; known: {list(available)}")
-    report: dict[str, Any] = {"dataset": str(dataset_root), "prepared": prepared, "scenarios": []}
+    report: dict[str, Any] = {"dataset": str(dataset_root), "prepared": prepared, "product": product, "scenarios": []}
     for name in names:
         result = run_scenario(available[name], source, work)
         result["problems"] = scenario_problems(result)

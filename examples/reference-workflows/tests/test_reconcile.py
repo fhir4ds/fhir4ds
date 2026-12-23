@@ -5,6 +5,7 @@ rule to report it; a rule that cannot fail is not a check.
 """
 
 import copy
+from pathlib import Path
 
 import pytest
 from rt_b import reconcile
@@ -149,3 +150,33 @@ def test_the_cli_report_is_parsed_and_selected_by_its_key():
     assert extract_json(convert, require="loaded_resources") == {"loaded_resources": 4}
     assert extract_json(convert) == {"loaded_resources": 4}
     assert extract_json(convert, require="absent") is None
+
+
+def test_the_command_line_fallback_preserves_the_exit_code(tmp_path):
+    """Without a console script the entry point must be wrapped in sys.exit (conductor's
+    finding on a stack with no `fhir4ds` script: a refusal exited 0)."""
+    import sys
+
+    from rt_b import run as runner
+
+    fallback = [sys.executable, "-c", "import sys; from fhir4ds.cli.main import main; sys.exit(main())"]
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(runner, "fhir4ds_command", lambda: fallback)
+    try:
+        code, _, _ = runner.run_cli(["claims", "status", "--db", str(tmp_path / "absent.duckdb")])
+    finally:
+        monkey.undo()
+    assert code != 0
+
+
+def test_a_different_package_copy_in_the_command_is_named_and_refused(monkeypatch):
+    """Two checkouts on one machine must not pass silently (review of the conductor's run)."""
+    from rt_b import run as runner
+
+    import fhir4ds
+
+    seen = runner.assert_same_product()
+    assert seen["version"] == fhir4ds.__version__ and Path(seen["path"]) == Path(fhir4ds.__file__).resolve().parent
+    monkeypatch.setattr(runner, "_cli_product", lambda: ("0.0.30", "/elsewhere/fhir4ds/fhir4ds"))
+    with pytest.raises(RuntimeError, match=r"this process imports .* the command imports 0.0.30 from /elsewhere/fhir4ds/fhir4ds"):
+        runner.assert_same_product()

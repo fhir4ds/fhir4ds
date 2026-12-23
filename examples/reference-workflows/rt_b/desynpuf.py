@@ -20,7 +20,7 @@ from typing import Any
 import duckdb
 
 from . import reconcile, synthea
-from .run import extract_json, load_ndjson_dir, run_cli, write_mapping
+from .run import assert_same_product, extract_json, load_ndjson_dir, run_cli, write_mapping
 
 MAPPING = synthea.ROOT / "mappings" / "desynpuf_inpatient.json"
 INPATIENT = "DE1_0_2008_to_2010_Inpatient_Claims_Sample_1.csv"
@@ -151,6 +151,7 @@ def _write_csv(path: Path, rows: list[dict[str, str]], columns: list[str]) -> No
 
 
 def run_desynpuf(dataset_root: Path, out: Path) -> dict[str, Any]:
+    product = assert_same_product()
     out.mkdir(parents=True, exist_ok=True)
     expected = derive_expected(dataset_root)
     db = out / "desynpuf.duckdb"
@@ -178,6 +179,7 @@ def run_desynpuf(dataset_root: Path, out: Path) -> dict[str, Any]:
     comparisons = _comparisons(counts, expected)
     return {
         "dataset_root": str(dataset_root),
+        "product": product,
         "accepted": accepted,
         "exit_code": code,
         "preflight_exit_code": preflight_code,

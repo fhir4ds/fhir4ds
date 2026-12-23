@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import reconcile
-from .run import extract_json, run_cli
+from .run import assert_same_product, extract_json, run_cli
 
 SANDBOX = "sandbox"
 CLIENT_ID = "BCDA_CLIENT_ID"
@@ -63,6 +63,7 @@ def import_static(sample_dir: Path, db_path: Path) -> dict[str, Any]:
     """Load the sample through the public loader and reconcile it against the files."""
     import fhir4ds
 
+    product = assert_same_product()
     if db_path.exists():
         db_path.unlink()
     con = fhir4ds.create_connection(str(db_path))
@@ -81,6 +82,7 @@ def import_static(sample_dir: Path, db_path: Path) -> dict[str, Any]:
     ]
     flattened = [r for name in STATIC_FILES for r in on_disk[name]]
     return {
+        "product": product,
         "files": {name: {"on_disk": len(on_disk[name]), "loaded": loaded[name]} for name in STATIC_FILES},
         "by_type": dict(sorted(by_type.items())),
         "patients": len(patients),

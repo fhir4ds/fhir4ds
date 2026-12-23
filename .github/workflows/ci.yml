@@ -147,9 +147,20 @@ jobs:
   # public loader, matching and dedup APIs on committed synthetic fixtures, with
   # no network and no optional dependency; a skip is a failure here.
   reference-workflows:
-    name: Reference workflows (offline integration smoke)
+    name: Reference workflows (offline integration smoke, py${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both supported stacks. The 3.10 leg only passed review because a refusal
+        # exited 0 there (the entry point was called without sys.exit when no
+        # console script exists), which the 3.11 leg could not see.
+        include:
+          - python: "3.10"
+            duckdb-pin: "duckdb==1.5.6"
+          - python: "3.11"
+            duckdb-pin: ""
 
     steps:
       - name: Checkout
@@ -158,12 +169,18 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
           cache: pip
+
+      - name: Report the stack (the product copy under test is printed by the tests)
+        run: |
+          python --version
+          python -c "import duckdb; print('duckdb', duckdb.__version__)"
 
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
+          test -z "${{ matrix.duckdb-pin }}" || python -m pip install "${{ matrix.duckdb-pin }}"
           python -m pip install -e ".[dev,measures]"
 
       - name: Lint the reference workflows
