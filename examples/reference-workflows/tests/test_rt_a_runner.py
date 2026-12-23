@@ -134,26 +134,41 @@ def test_a_valid_retry_whose_report_cannot_be_read_fails(runner, tmp_path, monke
 
 
 def test_a_measure_with_unknown_gold_is_never_reported_as_checked(runner, tmp_path):
-    """Review F-09: compared n of m is said; no measure compared is unavailable."""
-    one = tmp_path / "one.json"
-    wrong = json.loads(GOLD.read_text())
-    wrong["populations"]["CMS50"]["counts"]["initial_population"] = None
-    wrong["populations"]["CMS50"]["unknown"] = [{"population": "initial_population", "patients": ["x"]}]
-    one.write_text(json.dumps(wrong))
-    out = tmp_path / "out-one"
-    assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(one)]) == 0
-    stage = next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
-    assert stage["status"] == "ran" and stage["reason"] == "compared 1 of 2 measures; not compared (gold unknown): ['CMS50']"
-    assert stage["counts"]["CMS50_measured"]["initial_population"] == 0 and stage["counts"]["CMS50_compared"]["status"] == "not compared"
-    both = tmp_path / "both.json"
-    for measure in ("CMS125", "CMS50"):
-        wrong["populations"][measure]["counts"]["initial_population"] = None
-        wrong["populations"][measure]["unknown"] = [{"population": "initial_population", "patients": ["x"]}]
-    both.write_text(json.dumps(wrong))
-    out = tmp_path / "out-both"
-    assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(both)]) == 0
-    stage = next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
-    assert stage["status"] == "unavailable" and "no measure was compared" in stage["reason"] and stage["reason"] != "every check passed"
+    """Review F-09: a population whose gold is unknown is not compared and is named; a measure with
+    no known population makes the reason say 'compared n of m'; none at all is unavailable."""
+    def unknown(measure, populations):
+        wrong = json.loads(GOLD.read_text())
+        for name in populations:
+            wrong["populations"][measure]["counts"][name] = None
+        wrong["populations"][measure]["unknown"] = [{"population": name, "patients": ["x"]} for name in populations]
+        return wrong
+
+    def run_with(document, name):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(document))
+        out = tmp_path / f"out-{name}"
+        assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(path)]) == 0
+        return out, next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
+
+    # one population unknown: the other two are still compared, so the measure counts as compared
+    out, stage = run_with(unknown("CMS50", ["initial_population"]), "one")
+    assert stage["status"] == "ran" and stage["reason"] == "every check passed"
+    assert stage["counts"]["CMS50_not_compared"]["populations"] == ["initial_population"]
+    check = next(c for c in stage["checks"] if c["name"] == "CMS50: measured populations equal the gold populations")
+    assert check["detail"]["compared"] == ["denominator", "numerator"] and check["ok"]
+    assert stage["counts"]["CMS50_measured"]["initial_population"] == 0  # recorded, not judged
+    # every population of one measure unknown: compared 1 of 2, said in the reason
+    all_three = ["initial_population", "denominator", "numerator"]
+    out, stage = run_with(unknown("CMS50", all_three), "measure")
+    assert stage["status"] == "ran" and stage["reason"].startswith("compared 1 of 2 measures; not compared (gold unknown): ['CMS50']")
+    assert not [c for c in stage["checks"] if c["name"].startswith("CMS50:")]
+    # nothing can be compared: unavailable, never 'every check passed'
+    both = unknown("CMS50", all_three)
+    for name in all_three:
+        both["populations"]["CMS125"]["counts"][name] = None
+    both["populations"]["CMS125"]["unknown"] = [{"population": name, "patients": ["x"]} for name in all_three]
+    out, stage = run_with(both, "both")
+    assert stage["status"] == "unavailable" and "no measure was compared" in stage["reason"] and not stage["checks"]
 
 
 def test_a_stage_that_fails_under_another_product_copy_names_that_copy(runner, tmp_path, monkeypatch):

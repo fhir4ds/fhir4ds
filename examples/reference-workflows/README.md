@@ -156,7 +156,7 @@ That proves the variant machinery is reversible; it does not show that a tool de
 
 | Measure | Initial population | Denominator | Numerator | Why |
 |---|---|---|---|---|
-| CMS125 Breast Cancer Screening | 0 | 0 | 0 | age 42–74 **and** female: all three patients are male (aged 30, 11, 13 at 2026-12-31) |
+| CMS125 Breast Cancer Screening | 0 | 0 | 0 | age 42–74 **and** `Patient.sex = '248152002'`: all three patients are male (aged 30, 11, 13 at 2026-12-31). `Patient.sex` is the QI-Core `us-core-sex` extension, which Synthea does not write (it writes `us-core-birthsex`) |
 | CMS50 Receipt of Specialist Report | 0 | 0 | 0 | needs a referral: a Synthea v4 export has no **top-level** `ServiceRequest` (it has 23 *contained* ones, without `code` or `authoredOn`, which cannot match) |
 
 Both denominators are zero, as [RT-D found at 42 patients](#what-is-not-claimed). The engine agrees
@@ -165,6 +165,23 @@ patients with a 2026 encounter; `mammography_in_window` stays `null` (no Mammogr
 Denominator exclusions are `null`: CMS125's need the Hospice,
 Palliative Care and Advanced Illness libraries and are not derived. The official CMS125 / CMS50 test cases stay
 the correctness referee; synthetic tiers only show that a pipeline runs and answers what the sources say.
+
+### Larger tiers (under the data root; not committed)
+
+| Tier | Patients in the tier | CMS125 IP / DENOM / NUM | CMS50 IP / DENOM / NUM | Why |
+|---|---|---|---|---|
+| `smoke100` (104 generated, first 100 by sorted id) | 100 | 0 / 0 / 0 | 0 / 0 / 0 | CMS125: 48 patients are `gender = female` and 42 are 42–74, but none carries `us-core-sex`, so the measure's sex leg is false. CMS50: no top-level `ServiceRequest` (2,656 contained ones, none with `code` or `authoredOn`) |
+| `scale1000` (1,155 generated, first 1,000) | 1,000 | 0 / 0 / 0 | 0 / 0 / 0 | same two reasons (511 female, 395 aged 42–74; 41,327 contained referrals) |
+
+CMS125's numerator and both measures' denominator exclusions cannot be derived in this checkout (no Mammography
+expansion; exclusion libraries not derived) and are `null`. **The synthetic tiers give no non-zero measure
+coverage**: the measures read elements Synthea does not produce. The cohort was not tuned to change that; the
+official test cases remain the referee. At this size Synthea also writes pharmacy claims whose period ends before
+it starts (12 of 41,327 on `scale1000`), which the public claims conversion refuses (`claims.reversed-period`).
+
+The three tiers are **disjoint populations**: the same seed at `-p 100` shares 0 of 42 patients (id, birth date,
+gender) with the `-p 40` run behind the tutorial slice, so the tutorial tier keeps its own pin and no tier can be
+derived from another.
 
 ### Enrichment variants
 

@@ -112,11 +112,14 @@ def test_a_missing_value_set_makes_a_count_null_with_its_reason_not_zero(tier):
 
 def test_a_count_that_depends_on_an_unknown_is_null(tier):
     _, _, scope = tier
-    patient = {"resourceType": "Patient", "id": scope[0], "gender": "female", "birthDate": "1960-05-01"}
+    patient = {"resourceType": "Patient", "id": scope[0], "gender": "female", "birthDate": "1960-05-01", "extension": [{"url": gold.US_CORE_SEX, "valueCode": gold.FEMALE}]}
     encounter = {"resourceType": "Encounter", "id": "e", "status": "finished", "subject": {"reference": f"Patient/{scope[0]}"}, "period": {"start": "2026-03-01T10:00:00Z", "end": "2026-03-01T11:00:00Z"}, "type": [{"coding": [{"system": "http://snomed.info/sct", "code": "185349003"}]}]}
     out = gold.populations([patient, encounter], scope[:1], gold.load_valuesets(None))
     row = out["CMS125"]["per_patient"][0]
-    assert (row["age_at_period_end"], row["female"], row["qualifying_encounter"]) == (66, True, None)
+    assert (row["age_at_period_end"], row["qicore_sex_is_female"], row["qualifying_encounter"]) == (66, True, None)
+    # without the us-core-sex extension the QI-Core Patient.sex leg is false whatever gender says
+    plain = gold.populations([{**patient, "extension": []}, encounter], scope[:1], gold.load_valuesets(None))
+    assert plain["CMS125"]["counts"]["initial_population"] == 0 and plain["CMS125"]["per_patient"][0]["gender_female"] is True
     assert out["CMS125"]["counts"]["initial_population"] is None
 
 

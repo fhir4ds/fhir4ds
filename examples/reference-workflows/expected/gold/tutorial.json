@@ -219,6 +219,7 @@
     "distinct_resource_ids": 777,
     "encounters_period_in_order": 18,
     "encounters_with_period_start": 18,
+    "gender_female": 0,
     "genders_csv": {
       "1c9e9871-0e53-ad22-c565-427d0a3cacf8": "M",
       "2153b6b7-d56d-5525-e894-8b6ba1b41720": "M",
@@ -228,6 +229,8 @@
     "observations_with_status": 91,
     "patient_owned_resources": 260,
     "patients": 3,
+    "patients_with_us_core_birthsex_extension": 3,
+    "patients_with_us_core_sex_extension": 0,
     "quantities_with_unit": 78,
     "resources": 777,
     "resources_by_type": {
@@ -276,11 +279,12 @@
           "denominator": false,
           "denominator_exclusions": null,
           "encounters_in_period": 0,
-          "female": false,
+          "gender_female": false,
           "initial_population": false,
           "mammography_in_window": false,
           "numerator": false,
           "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "qicore_sex_is_female": false,
           "qualifying_encounter": false
         },
         {
@@ -289,11 +293,12 @@
           "denominator": false,
           "denominator_exclusions": null,
           "encounters_in_period": 1,
-          "female": false,
+          "gender_female": false,
           "initial_population": false,
           "mammography_in_window": null,
           "numerator": false,
           "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "qicore_sex_is_female": false,
           "qualifying_encounter": false
         },
         {
@@ -302,15 +307,16 @@
           "denominator": false,
           "denominator_exclusions": null,
           "encounters_in_period": 1,
-          "female": false,
+          "gender_female": false,
           "initial_population": false,
           "mammography_in_window": null,
           "numerator": false,
           "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+          "qicore_sex_is_female": false,
           "qualifying_encounter": false
         }
       ],
-      "rule": "IP = AgeInYearsAt(2026-12-31) in [42,74] and Patient.gender = 'female' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
+      "rule": "IP = AgeInYearsAt(2026-12-31) in [42,74] and QI-Core Patient.sex (the us-core-sex extension) = '248152002' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
       "unknown": [
         {
           "patients": [

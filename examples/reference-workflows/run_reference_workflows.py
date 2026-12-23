@@ -368,19 +368,22 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
         measured = {name: sum(1 for row in rows if row.get(name) is True) for name in POPULATION_COLUMNS}
         expected = derived_gold["populations"][measure]["counts"]
         stage.counts[f"{measure}_measured"] = measured
+        known = [name for name in POPULATION_COLUMNS if expected.get(name) is not None]
         unknown = [name for name in POPULATION_COLUMNS if expected.get(name) is None]
         if unknown:
-            stage.counts[f"{measure}_compared"] = {"status": "not compared", "reason": f"gold is unknown for {unknown} (the value-set expansion is not in this checkout); the measured counts are recorded, not judged"}
+            stage.counts[f"{measure}_not_compared"] = {"populations": unknown, "reason": f"gold is unknown for {unknown} (the value-set expansion is not in this checkout); the measured counts are recorded, not judged"}
+        if not known:
             not_compared.append(measure)
             continue
-        stage.check(f"{measure}: measured populations equal the gold populations", all(measured[name] == expected[name] for name in POPULATION_COLUMNS), {"measured": measured, "gold": {n: expected[n] for n in POPULATION_COLUMNS}})
-        compared.append(measure)
+        # every population whose gold is known is compared; an unknown one never hides a known one (review F-09)
+        stage.check(f"{measure}: measured populations equal the gold populations", all(measured[name] == expected[name] for name in known), {"compared": known, "measured": {n: measured[n] for n in known}, "gold": {n: expected[n] for n in known}})
+        compared.append(f"{measure} ({len(known)} of {len(POPULATION_COLUMNS)} populations)")
     con.close()
     # a measure skipped for unknown gold was NOT checked; the stage must not claim otherwise (review F-09)
     if not compared:
         stage.unavailable(f"no measure was compared: gold is unknown for {not_compared} in this checkout")
     elif not_compared:
-        stage.ran_with(f"compared {len(compared)} of {len(compared) + len(not_compared)} measures; not compared (gold unknown): {not_compared}")
+        stage.ran_with(f"compared {len(compared)} of {len(compared) + len(not_compared)} measures; not compared (gold unknown): {not_compared}; partially compared populations are listed under <measure>_not_compared")
     _write_json(out / "measures" / "counts.json", stage.counts)
     stage.output(out / "measures" / "counts.json", out)
     return database

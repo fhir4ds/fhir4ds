@@ -8,8 +8,12 @@ The population rules are restatements of the measures' own definitions, written 
 data Synthea produces:
 
 * **CMS125** ``CMS125FHIRBreastCancerScreening`` — Initial Population: age in years at the
-  end of the measurement period in [42, 74], sex female (QI-Core ``Patient.sex =
-  '248152002'``, which the FHIR ``gender = 'female'`` maps to), and a qualifying
+  end of the measurement period in [42, 74], ``Patient.sex = '248152002'`` and a qualifying.
+  ``Patient.sex`` is a QI-Core element that reads the ``us-core-sex`` EXTENSION, not the FHIR
+  ``gender`` element; Synthea writes ``us-core-birthsex`` and no ``us-core-sex``, so on a Synthea
+  tier this leg is false for everyone and the initial population is 0 however many women there
+  are (measured on smoke100: 48 of 100 patients have ``gender = female``; ``facts`` records both
+  counts). Reading ``gender`` here instead would derive 11 members that the measure does not have.
   encounter (``AdultOutpatientEncounters."Qualifying Encounters"``).
 * **CMS50** ``CMS50FHIRCRLReceiptofSpecialistReport`` — Initial Population: (an encounter
   from the named value sets during the period, or a performed intervention procedure), and
@@ -44,6 +48,17 @@ _PERIOD = (dt.date(2026, 1, 1), dt.date(2026, 12, 31))
 _REFERRAL_LAST_DAY = dt.date(2026, 10, 31)
 _MAMMOGRAPHY_FIRST_DAY = dt.date(2024, 10, 1)
 _SNOMED = "http://snomed.info/sct"
+US_CORE_SEX = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-sex"
+US_CORE_BIRTHSEX = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-birthsex"
+FEMALE = "248152002"
+
+
+def qicore_sex(patient: dict[str, Any]) -> str | None:
+    """``Patient.sex`` as the QI-Core model defines it: the ``valueCode`` of the ``us-core-sex`` extension."""
+    for extension in patient.get("extension") or []:
+        if isinstance(extension, dict) and extension.get("url") == US_CORE_SEX:
+            return extension.get("valueCode")
+    return None
 _CPT = "http://www.ama-assn.org/go/cpt"
 # CPT codes the CMS50 library names as literals (not through a value set).
 _CMS50_LITERAL_CPT = ("96112", "96156", "96136", "96138", "90839")
@@ -216,7 +231,7 @@ def cms125(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Mem
     qualifying = False if not in_period else membership.any(_codings(in_period, "type"), "CMS125", "qualifying_encounter")
     birth = _day(patient.get("birthDate"))
     age = age_in_years(birth, _PERIOD[1]) if birth else None
-    sex_ok = patient.get("gender") == "female"
+    sex_ok = qicore_sex(patient) == FEMALE
     ip = and3(None if age is None else 42 <= age <= 74, sex_ok, qualifying)
     mammograms = []
     for observation in owned:
@@ -229,7 +244,8 @@ def cms125(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Mem
     return {
         "age_at_period_end": age,
         "age_in_42_74": None if age is None else 42 <= age <= 74,
-        "female": sex_ok,
+        "qicore_sex_is_female": sex_ok,
+        "gender_female": patient.get("gender") == "female",
         "encounters_in_period": len(in_period),
         "qualifying_encounter": qualifying,
         "mammography_in_window": mammography,
@@ -308,7 +324,7 @@ def populations(resources: list[dict[str, Any]], scope: list[str], expansions: d
         out[measure] = {
             "library": {"CMS125": "CMS125FHIRBreastCancerScreening", "CMS50": "CMS50FHIRCRLReceiptofSpecialistReport"}[measure],
             "rule": {
-                "CMS125": "IP = AgeInYearsAt(2026-12-31) in [42,74] and Patient.gender = 'female' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
+                "CMS125": "IP = AgeInYearsAt(2026-12-31) in [42,74] and QI-Core Patient.sex (the us-core-sex extension) = '248152002' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
                 "CMS50": "IP = (finished Encounter in the period with a type in the six office/ophthalmology/preventive value sets, or a performed Procedure in the period with a Behavioral/Neuropsych Assessment, Psych Visit Diagnostic Evaluation or literal CPT code) and a ServiceRequest in Referral, active/completed, intent order, authoredOn in [2026-01-01, 2026-10-31]; Denominator = IP; Numerator = IP and a completed Task in Consultant Report closing that referral",
             }[measure],
             "not_derived": [
@@ -349,6 +365,9 @@ def facts(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]],
     contained = [c for r in resources for c in _contained_service_requests(r)]
     return {
         "patients": len(scope),
+        "patients_with_us_core_sex_extension": sum(1 for r in resources if r.get("resourceType") == "Patient" and qicore_sex(r) is not None),
+        "patients_with_us_core_birthsex_extension": sum(1 for r in resources if r.get("resourceType") == "Patient" and any(isinstance(e, dict) and e.get("url") == US_CORE_BIRTHSEX for e in r.get("extension") or [])),
+        "gender_female": sum(1 for r in resources if r.get("resourceType") == "Patient" and r.get("gender") == "female"),
         "top_level_service_requests": sum(1 for r in resources if r.get("resourceType") == "ServiceRequest"),
         "contained_service_requests": len(contained),
         "contained_service_requests_with_code_and_authored_on": sum(1 for c in contained if c.get("code") and c.get("authoredOn")),
