@@ -175,11 +175,12 @@ def materialise_deliveries(source: Path, variants_dir: Path) -> dict[str, Any]:
     _copy_csv(csv_dir, variants_dir / "delivery_retry" / "retry" / "csv")
 
     def blank_first_charge(header: list[str], body: list[list[str]]) -> list[list[str]]:
-        if not header or header[0] != "CLAIMID":  # claims_transactions.csv starts with CLAIMID
+        """claims_transactions.csv: the required line code is PROCEDURECODE (one CHARGE row loses it)."""
+        if "PROCEDURECODE" not in header:
             return body
-        code = header.index("CODE")
+        code, kind = header.index("PROCEDURECODE"), header.index("TYPE")
         for row in body:
-            if row[header.index("TYPE")] == "CHARGE" and row[code]:
+            if row[kind] == "CHARGE" and row[code]:
                 row[code] = ""
                 break
         return body

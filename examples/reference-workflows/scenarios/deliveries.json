@@ -18,7 +18,7 @@
       "of_tier": "tutorial",
       "rt_b_scenario": "invalid_required_null",
       "contents": {
-        "invalid": "delivery_1 with the CODE cell of the first CHARGE row of claims_transactions.csv emptied",
+        "invalid": "delivery_1 with the PROCEDURECODE cell of the first CHARGE row of claims_transactions.csv emptied (the line code the contract requires)",
         "retry": "delivery_1, byte for byte"
       },
       "refusal_reason": "claims.required-field-nulls",

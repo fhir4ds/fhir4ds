@@ -365,15 +365,17 @@ def derive(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]]
 
 
 def differences(expected: Any, actual: Any, path: str = "") -> list[str]:
-    """Dotted paths at which two gold documents disagree (a planted error must show)."""
+    """Dotted paths at which two gold documents disagree (a planted error must show by name)."""
+    here = path or "<root>"
     if isinstance(expected, dict) and isinstance(actual, dict):
         found: list[str] = []
         for key in sorted(set(expected) | set(actual)):
+            child = f"{path}.{key}" if path else key
             if key not in expected or key not in actual:
-                found.append(f"{path}.{key}" if path else key)
+                found.append(child)
             else:
-                found.extend(differences(expected[key], actual[key], f"{path}.{key}" if path else key))
+                found.extend(differences(expected[key], actual[key], child))
         return found
-    if reconcile.canonical_json(expected) != reconcile.canonical_json(actual):
-        return [path or "<root>"]
-    return []
+    if isinstance(expected, list) and isinstance(actual, list) and len(expected) == len(actual):
+        return [d for index, (a, b) in enumerate(zip(expected, actual, strict=True)) for d in differences(a, b, f"{path}[{index}]")]
+    return [] if reconcile.canonical_json(expected) == reconcile.canonical_json(actual) else [here]

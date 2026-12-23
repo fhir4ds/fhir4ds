@@ -352,7 +352,7 @@
     "delivery_retry": {
       "definition": {
         "contents": {
-          "invalid": "delivery_1 with the CODE cell of the first CHARGE row of claims_transactions.csv emptied",
+          "invalid": "delivery_1 with the PROCEDURECODE cell of the first CHARGE row of claims_transactions.csv emptied (the line code the contract requires)",
           "retry": "delivery_1, byte for byte"
         },
         "expected": "invalid is refused for the declared reason and leaves the state intact; retry is accepted",
@@ -360,7 +360,7 @@
         "rt_b_scenario_reason": null,
         "source": "CSV"
       },
-      "digest": "90a582d21b4bcc173f6666f258e6847a76655be55f66a1201c991fbab00384d0",
+      "digest": "548e9d0316dbce8126abf494b0181c6cce10c066c47ebe27c33fb2984de7359d",
       "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
       "of_tier": "tutorial"
     },

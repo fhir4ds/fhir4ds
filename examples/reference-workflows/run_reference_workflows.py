@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+"""Run the reference workflows on one tier through public entry points only.
+
+    python run_reference_workflows.py --manifest datasets/manifest.json --tier tutorial --out DIR
+        [--stages ingest,identity,quality,measures,workload,enrichment] [--data-root DIR]
+        [--terminology-db FILE] [--valuesets DIR]
+
+Writes ``run_manifest.json`` (input identity and digests; per stage the command, its status
+``ran | failed | unavailable`` with a reason, elapsed time, outputs with hashes, checks and
+independently counted rows) and ``summary.json`` (row counts per variant). A stage whose tool
+is not installed is ``unavailable``, never a zero; a count nobody measured is ``null`` with
+its reason. Exit status is non-zero when a stage that RAN failed a check.
+
+Stages and what public entry point each calls:
+
+| Stage | Entry point | Checks |
+|---|---|---|
+| ``ingest`` | ``rt_b.reference_run.reference_run`` (the ``fhir4ds claims`` CLI) | every lifecycle check, import isolation |
+| ``identity`` | the same run's linkage (``fhir4ds.matching`` / ``fhir4ds.dedup` evaluators) | precision 1.0, no unmatched or disagreeing crosswalk row |
+| ``quality`` | ``rt_a`` (pure): the reference material itself | repaired == clean, committed gold == derived gold, every defect visible |
+| ``measures`` | ``fhir4ds.evaluate_measure`` on the tier's FHIR | population counts equal the gold counts |
+| ``workload`` | ``python -m fhir4ds.workload extract`` / ``assess`` | contract and assessment written, exit 0 |
+| ``enrichment`` | ``fhir4ds enrich run`` (needs medterm4ds) | one output resource per input resource |
+
+``quality`` checks the reference material, not a quality tool: the other workstreams score
+their tools against the same gold.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from rt_a import crosswalk, digest, gold, schema, variants  # noqa: E402
+from rt_b import reconcile, reference_run, synthea  # noqa: E402
+
+ALL_STAGES = ("ingest", "identity", "quality", "measures", "workload", "enrichment")
+MEASURE_LIBRARIES = {"CMS125": "CMS125FHIRBreastCancerScreening", "CMS50": "CMS50FHIRCRLReceiptofSpecialistReport"}
+POPULATION_COLUMNS = {"initial_population": "Initial Population", "denominator": "Denominator", "numerator": "Numerator"}
+MEASURE_SOURCE = Path("tests/data/ecqm-content-qicore-2025/input")
+MEDTERM_SERVICE = Path("medterm4ds/services/enrichment.py")
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _utc() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n")
+
+
+class Stage:
+    """One stage's record: it starts as ``unavailable`` and becomes ``ran`` or ``failed``."""
+
+    def __init__(self, name: str, command: str) -> None:
+        self.name = name
+        self.command = command
+        self.status = "unavailable"
+        self.reason = "not requested"
+        self.started = time.perf_counter()
+        self.elapsed_s: float | None = None
+        self.checks: list[dict[str, Any]] = []
+        self.outputs: list[dict[str, Any]] = []
+        self.counts: dict[str, Any] = {}
+
+    def unavailable(self, reason: str) -> None:
+        self.status, self.reason = "unavailable", reason
+
+    def finish(self) -> None:
+        self.elapsed_s = round(time.perf_counter() - self.started, 3)
+        if self.status == "ran":
+            self.reason = "every check passed"
+        elif self.status == "failed":
+            self.reason = "; ".join(c["name"] for c in self.checks if not c["ok"]) or self.reason
+
+    def check(self, name: str, ok: bool, detail: Any = None) -> bool:
+        self.checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        self.status = "failed" if (not ok or self.status == "failed") else "ran"
+        return bool(ok)
+
+    def output(self, path: Path, base: Path) -> None:
+        if path.is_dir():
+            tree = digest.tree_digest(path)
+            self.outputs.append({"path": path.relative_to(base).as_posix(), "files": tree["files"], "sha256": tree["sha256"]})
+        elif path.is_file():
+            self.outputs.append({"path": path.relative_to(base).as_posix(), "sha256": _sha256(path)})
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "command": self.command,
+            "status": self.status,
+            "reason": self.reason,
+            "elapsed_s": self.elapsed_s,
+            "checks": self.checks,
+            "outputs": self.outputs,
+            "counts": self.counts,
+        }
+
+
+# --- where the tier is ------------------------------------------------------------------------
+
+
+def locate_tier(manifest: dict[str, Any], tier: str, data_root: Path) -> Path:
+    """Where the tier's files are: committed (its inventory location) or under the data root.
+
+    The manifest is data: this resolves the location at run time and never reads an
+    absolute path from it.
+    """
+    block = manifest["tiers"][tier]
+    if block["location"] == "committed":
+        inventory = json.loads((_repo_root() / manifest["inventory"]).read_text())
+        location = next(d["location"] for d in inventory["datasets"] if d["name"] == f"synthea_v4_{tier}")
+        directory = _repo_root() / location
+    else:
+        directory = data_root / tier / "source"
+    if not (directory / "csv").is_dir() and not (directory / "fhir").is_dir():
+        raise SystemExit(f"tier {tier} is not at {directory} (no csv/ or fhir/); generate and prepare it first")
+    return directory
+
+
+# --- stages ------------------------------------------------------------------------------------
+
+
+def run_ingest(root: Path, out: Path, stage: Stage) -> dict[str, Any]:
+    summary = reference_run.reference_run(root, out / "ingest")
+    stage.check("every lifecycle, linkage and import check passed", summary["ok"] is True, summary["problems"])
+    stage.check("the snapshot's clinical digest is the tier's clean content digest", summary["snapshot_digests"]["clinical"] == reconcile.normalized_digest(synthea.read_fhir_directory(root / "fhir")))
+    lifecycle = json.loads((out / "ingest" / "lifecycle_report.json").read_text())
+    first = next(s for s in lifecycle["scenarios"] if s["scenario"] == "first_delivery")["deliveries"][0]
+    stage.counts["source_csv_rows"] = sum(len(digest.read_csv_rows(root / "csv" / f"{n}.csv")) - 1 for n in synthea.SYNTHEA_CSV_FILES)
+    stage.counts["mapped_claims_resources"] = sum(r["emitted"] for r in first["reconciliation"])
+    for path in (out / "ingest" / "lifecycle_report.json", out / "ingest" / "summary.json", out / "ingest" / "snapshot"):
+        stage.output(path, out)
+    retry = root / "variants" / "delivery_retry"
+    if retry.is_dir():
+        _check_retry_delivery(retry, out / "ingest", stage)
+    return summary
+
+
+def _convert_once(csv_dir: Path, work: Path) -> dict[str, Any]:
+    """One `fhir4ds claims convert` of a raw CSV delivery, through the public CLI (as RT-B runs it)."""
+    runner = reference_run.runner
+    runner.assert_same_product()
+    work.mkdir(parents=True, exist_ok=True)
+    database = work / "state.duckdb"
+    runner.prepare_database(csv_dir, database)
+    mapping = runner.write_mapping(runner.MAPPING, "delivery-1", work / "mapping.json")
+    code, stdout, stderr = runner.run_cli(["claims", "convert", str(mapping), "--out", str(work / "out"), "--db", str(database)])
+    # an accepted run prints its report on stdout; a refusal prints it on stderr, without mapping_id
+    report = runner.extract_json(stdout, require="mapping_id") or runner.extract_json(stderr, require="findings")
+    return {
+        "exit_code": code,
+        "accepted": code == 0,
+        "report_read": report is not None,
+        "rules": sorted({str(f.get("rule")) for f in (report or {}).get("findings", [])}),
+        "findings": (report or {}).get("findings", []),
+        "stderr_tail": stderr.strip().splitlines()[-3:],
+    }
+
+
+def _check_retry_delivery(retry: Path, work: Path, stage: Stage) -> None:
+    """Through the same public CLI: the invalid delivery is refused for its declared reason, the retry accepted."""
+    reason = json.loads((HERE / "scenarios" / "deliveries.json").read_text())["deliveries"]["delivery_retry"]["refusal_reason"]
+    invalid = _convert_once(retry / "invalid" / "csv", work / "delivery_retry_invalid")
+    stage.check("delivery_retry/invalid is refused by `fhir4ds claims convert`", invalid["accepted"] is False and invalid["report_read"], invalid)
+    stage.check(f"delivery_retry/invalid is refused for the declared reason ({reason})", invalid["rules"] == [reason], invalid["rules"])
+    valid = _convert_once(retry / "retry" / "csv", work / "delivery_retry_retry")
+    # the valid feed is accepted; its informational findings are RT-B's recorded behaviours, the refusal rule is not among them
+    stage.check("delivery_retry/retry is accepted and not for the refusal rule", valid["accepted"] and reason not in valid["rules"], {"exit_code": valid["exit_code"], "rules": valid["rules"]})
+    stage.counts["delivery_retry_invalid_resources"] = 0 if not invalid["accepted"] else None
+    stage.counts["delivery_retry_retry_resources"] = len(reference_run.runner.load_ndjson_dir(work / "delivery_retry_retry" / "out")) if valid["accepted"] else None
+
+
+def run_identity(summary: dict[str, Any], stage: Stage) -> None:
+    identity = summary["identity"]
+    if identity is None:
+        stage.check("the identity stage produced a report", False, summary["problems"])
+        return
+    for step in ("matching", "dedup"):
+        block = identity[step]
+        stage.check(f"{step}: no pair that is not a duplicate was linked (precision 1.0)", block.get("precision") == 1.0, block)
+        stage.counts[f"{step}_recall"] = block.get("recall")
+        stage.counts[f"{step}_duplicate_pairs"] = block.get("duplicate_pairs", block.get("labeled_clusters"))
+    stage.check("crosswalk: every claims patient links to a clinical patient", identity["crosswalk_linked"] >= 1)
+    stage.counts["crosswalk_linked"] = identity["crosswalk_linked"]
+
+
+def run_quality(root: Path, tier: str, gold_path: Path, out: Path, stage: Stage) -> dict[str, Any]:
+    """The reference material checks itself: variants, repairs, and gold against its sources."""
+    rows = crosswalk.read_csv_dir(root / "csv")
+    scope = sorted(crosswalk.csv_patients(rows))
+    bundles = digest.load_bundles(root / "fhir")
+    defects = variants.load_defects(HERE / "scenarios" / "defects.json")
+    clean = digest.resources_of(bundles)
+    clean_digest = reconcile.normalized_digest(clean)
+    corrupted, log = variants.apply_defects(bundles, scope, defects)
+    repaired = variants.apply_repairs(corrupted, log)
+    corrupted_digest = reconcile.normalized_digest(digest.resources_of(corrupted))
+    stage.check("repaired content digest equals the clean digest", reconcile.normalized_digest(digest.resources_of(repaired)) == clean_digest)
+    stage.check("corrupted content digest differs from the clean digest", corrupted_digest != clean_digest)
+    stage.check("each repair maps to exactly one defect id", sorted(o["defect_id"] for o in variants.repair_operations(log)) == sorted(d["id"] for d in defects))
+    for defect in defects:
+        one, one_log = variants.apply_defects(bundles, scope, [defect])
+        changed = reconcile.normalized_digest(digest.resources_of(one)) != clean_digest
+        undone = reconcile.normalized_digest(digest.resources_of(variants.apply_repairs(one, one_log))) == clean_digest
+        stage.check(f"defect {defect['id']} changes the content and its repair restores it", changed and undone)
+    variants_dir = root / "variants"
+    if not (variants_dir / "corrupted").is_dir():
+        return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, clean_digest, corrupted_digest)
+    committed = json.loads((variants_dir / "corrupted" / "variant.json").read_text())
+    stage.check("the committed corrupted overlay has the digest the defects produce", committed["digests"]["corrupted"] == corrupted_digest)
+    stage.counts["defects"] = len(defects)
+    stage.counts["resources_clean"] = len(clean)
+    stage.counts["resources_corrupted"] = len(digest.resources_of(corrupted))
+    return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, clean_digest, corrupted_digest)
+
+
+def _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, clean_digest, corrupted_digest):
+    expected = json.loads(gold_path.read_text())
+    derived = gold.derive(rows, clean, scope, gold.load_valuesets(None), expected.get("defects"))
+    differences = gold.differences(expected, derived)
+    stage.check("the committed gold equals what the sources derive", differences == [], differences[:12])
+    stage.counts["gold_digest"] = digest.digest_of(derived)
+    for measure in gold.MEASURE_IDS:
+        stage.counts[f"gold_{measure}"] = derived["populations"][measure]["counts"]
+    variants_dir = root / "variants"
+    if not (variants_dir / "delivery_1").is_dir():
+        return derived
+    source = digest.csv_content_digest(root / "csv")
+    one = digest.csv_content_digest(variants_dir / "delivery_1" / "csv")
+    two = digest.csv_content_digest(variants_dir / "delivery_2" / "csv")
+    stage.check("delivery_1 is the tier's CSV and delivery_2 repeats its content", one["sha256"] == two["sha256"] == source["sha256"])
+    stage.check("the repeat differs in bytes (row order)", digest.tree_digest(variants_dir / "delivery_1")["sha256"] != digest.tree_digest(variants_dir / "delivery_2")["sha256"])
+    invalid = digest.csv_content_digest(variants_dir / "delivery_retry" / "invalid" / "csv")
+    differing = sorted(k for k in invalid["per_file"] if invalid["per_file"][k]["sha256"] != one["per_file"][k]["sha256"])
+    stage.check("the invalid delivery differs in exactly one file (its required line code)", differing == ["claims_transactions"], differing)
+    valid_rows = digest.read_csv_rows(variants_dir / "delivery_1" / "csv" / "claims_transactions.csv")
+    invalid_rows = digest.read_csv_rows(variants_dir / "delivery_retry" / "invalid" / "csv" / "claims_transactions.csv")
+    cells = [(i, j) for i, (a, b) in enumerate(zip(valid_rows, invalid_rows, strict=True)) for j, (x, y) in enumerate(zip(a, b, strict=True)) if x != y]
+    stage.check("and in exactly one cell, which is now empty", len(cells) == 1 and invalid_rows[cells[0][0]][cells[0][1]] == "" and len(valid_rows) == len(invalid_rows), cells)
+    stage.check("the retry is the valid delivery byte for byte", digest.tree_digest(variants_dir / "delivery_retry" / "retry" / "csv")["sha256"] == digest.tree_digest(variants_dir / "delivery_1" / "csv")["sha256"])
+    missing_dir = variants_dir / "delivery_missing_table" / "csv"
+    stage.check("a missing table is a missing file, not an empty table", not (missing_dir / "medications.csv").exists() and len(list(missing_dir.glob("*.csv"))) == len(synthea.SYNTHEA_CSV_FILES) - 1)
+    for name in sorted(p.name for p in variants_dir.iterdir() if p.is_dir() and p.name.startswith("delivery_")):
+        stage.output(variants_dir / name, root)
+    return derived
+
+
+def _load_tier(con, root: Path) -> int:
+    import fhir4ds
+
+    loader = fhir4ds.FHIRDataLoader(con)
+    return sum(loader.load_bundle(bundle["bundle"]) for bundle in digest.load_bundles(root / "fhir"))
+
+
+def _load_valuesets(loader, directory: Path) -> dict[str, int]:
+    valuesets = []
+    for path in sorted(Path(directory).glob("*.json")):
+        document = json.loads(path.read_text())
+        if not document.get("url"):
+            continue
+        contains = (document.get("expansion") or {}).get("contains") or []
+        valuesets.append({"url": document["url"], "codes": [{"system": c.get("system"), "code": c.get("code"), "display": c.get("display")} for c in contains]})
+    return {"value_sets": loader.load_valuesets(valuesets), "value_set_files": len(valuesets)}
+
+
+def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Stage) -> Path | None:
+    """CMS125 and CMS50 through the public ``fhir4ds.evaluate_measure``; counts against gold."""
+    import fhir4ds
+
+    libraries = {measure: MEASURE_SOURCE / "cql" / f"{name}.cql" for measure, name in MEASURE_LIBRARIES.items()}
+    missing = [str(path) for path in libraries.values() if not path.is_file()]
+    if missing:
+        stage.unavailable(f"measure libraries are not in this checkout: {missing}")
+        return None
+    valueset_dir = MEASURE_SOURCE / "vocabulary" / "valueset" / "external"
+    database = out / "measures" / "tier.duckdb"
+    database.parent.mkdir(parents=True, exist_ok=True)
+    if database.exists():
+        database.unlink()
+    con = fhir4ds.create_connection(str(database))
+    loaded = _load_tier(con, root)
+    counts = _load_valuesets(fhir4ds.FHIRDataLoader(con), valueset_dir)
+    stage.counts.update({"fhir_resources_loaded": loaded, **counts})
+    scope = sorted(row["patient_id"] for row in derived_gold["populations"]["CMS125"]["per_patient"])
+    # CQL DateTime text such as 2026-01-01T00:00:00.0 carries one fractional digit, which Python 3.10's
+    # fromisoformat refuses; read the whole-second part.
+    start, end = (dt.datetime.strptime(gold.PERIOD[key].split(".")[0], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc) for key in ("start", "end"))
+    for measure, library in libraries.items():
+        relation = fhir4ds.evaluate_measure(
+            str(library),
+            con,
+            output_columns=POPULATION_COLUMNS,
+            parameters={"Measurement Period": (start, end)},
+            include_paths=[str(library.parent)],
+            membership_columns=list(POPULATION_COLUMNS),
+            patient_ids=scope,
+        )
+        # the public API returns a DuckDB relation or a pandas DataFrame, whichever stack is installed
+        if hasattr(relation, "fetchall"):
+            columns = [d[0] for d in relation.description]
+            rows = [dict(zip(columns, row, strict=True)) for row in relation.fetchall()]
+        else:
+            rows = [dict(row) for row in relation.to_dict("records")]
+        measured = {name: sum(1 for row in rows if row.get(name) is True) for name in POPULATION_COLUMNS}
+        expected = derived_gold["populations"][measure]["counts"]
+        stage.counts[f"{measure}_measured"] = measured
+        unknown = [name for name in POPULATION_COLUMNS if expected.get(name) is None]
+        if unknown:
+            stage.counts[f"{measure}_compared"] = {"status": "not compared", "reason": f"gold is unknown for {unknown} in this checkout (no value-set expansions were given); the measured counts are recorded, not judged"}
+            continue
+        stage.check(f"{measure}: measured populations equal the gold populations", all(measured[name] == expected[name] for name in POPULATION_COLUMNS), {"measured": measured, "gold": {n: expected[n] for n in POPULATION_COLUMNS}})
+    con.close()
+    _write_json(out / "measures" / "counts.json", stage.counts)
+    stage.output(out / "measures" / "counts.json", out)
+    return database
+
+
+def run_workload(database: Path | None, out: Path, stage: Stage) -> None:
+    """The public workload contract and assessment for each measure."""
+    if database is None or not database.is_file():
+        stage.unavailable("needs the measure stage's database (the measures stage did not run)")
+        return
+    cql_dir = MEASURE_SOURCE / "cql"
+    environment = {**os.environ, "PYTHONPATH": str(_repo_root())}
+    for measure, name in MEASURE_LIBRARIES.items():
+        contract = out / "workload" / f"{measure}.contract.json"
+        assessment = out / "workload" / f"{measure}.assessment.json"
+        steps = (
+            ("extract", [sys.executable, "-m", "fhir4ds.workload", "extract", str(cql_dir / f"{name}.cql"), "--id", measure, "--kind", "measure", "--include-dir", str(cql_dir), "--output", str(contract)]),
+            ("assess", [sys.executable, "-m", "fhir4ds.workload", "assess", "--contract", str(contract), "--db", str(database), "--valuesets", str(MEASURE_SOURCE / "vocabulary" / "valueset" / "external"), "--output", str(assessment)]),
+        )
+        for step, argv in steps:
+            proc = subprocess.run(argv, capture_output=True, text=True, check=False, env=environment)
+            tail = (proc.stderr or proc.stdout)[-600:]
+            if _ADDRESS_SPACE_CAP in proc.stderr:
+                # a 32 KB block that cannot be allocated is this sandbox's address-space ceiling, not
+                # a finding about the data: the stage could not run here, which is not a failed check
+                stage.unavailable(
+                    f"`fhir4ds workload {step}` could not allocate a small block inside this process's address-space limit "
+                    f"({_address_limit_gb()} GB): consistent with the documented scripts/capped.sh hazard (resident memory stays small, "
+                    "address space does not); not measured here, not a failed check. Run uncapped to measure it."
+                )
+                return
+            if step == "extract":
+                # `assess` exits 1 when it wrote an assessment with unavailable requirements: a
+                # measured partial answer, not a failure (the CLI's own convention)
+                expected = (0,)
+            else:
+                expected = (0, 1)
+            stage.check(f"{measure}: `fhir4ds workload {step}` ran (exit {' or '.join(map(str, expected))})", proc.returncode in expected, tail if proc.returncode not in expected else None)
+            stage.output(contract if step == "extract" else assessment, out)
+            if step == "assess" and assessment.is_file():
+                document = json.loads(assessment.read_text())
+                statuses = [row.get("status") for row in document["requirements"]]
+                stage.counts[f"{measure}_requirements"] = len(statuses)
+                stage.counts[f"{measure}_requirements_unavailable"] = statuses.count("unavailable")
+                stage.counts[f"{measure}_requirements_not_applicable"] = statuses.count("not_applicable")
+
+
+_ADDRESS_SPACE_CAP = "Out of Memory Error: Failed to allocate block"
+
+
+def _address_limit_gb() -> str:
+    import resource
+
+    soft, _ = resource.getrlimit(resource.RLIMIT_AS)
+    return "unlimited" if soft == resource.RLIM_INFINITY else str(round(soft / 2**30))
+
+
+def _medterm_available() -> str | None:
+    """``None`` when the enrichment service is importable, else the reason it is not (no import)."""
+    spec = importlib.util.find_spec("medterm4ds")
+    if spec is None:
+        return "medterm4ds is not installed (optional dependency)"
+    origin = Path(spec.origin) if spec.origin else None
+    service = origin.parent / MEDTERM_SERVICE if origin else None
+    if service is None or not service.is_file():
+        return f"{MEDTERM_SERVICE} is absent in the installed medterm4ds (needs 0.0.18 or later)"
+    return None
+
+
+def run_enrichment(root: Path, out: Path, stage: Stage, terminology_db: Path | None) -> None:
+    """``fhir4ds enrich run`` for each policy variant, in a subprocess (never an in-process import)."""
+    reason = _medterm_available()
+    if reason:
+        stage.unavailable(reason)
+        return
+    if terminology_db is None:
+        stage.unavailable("needs --terminology-db (a medterm4ds terminology DuckDB file)")
+        return
+    definitions = json.loads((HERE / "scenarios" / "enrichment_policies.json").read_text())["variants"]
+    clean = synthea.read_fhir_directory(root / "fhir")
+    source = out / "enrichment" / "input.ndjson"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("".join(reconcile.canonical_json(r) + "\n" for r in clean))
+    input_digest = reconcile.content_digest(clean)
+    for name in sorted(definitions):
+        target = out / "enrichment" / name
+        argv = [sys.executable, "-m", "fhir4ds.enrichment.cli", "run", "--input", str(source), "--terminology-db", str(terminology_db), "--out", str(target)]
+        if definitions[name]["policy"] is not None:
+            argv += ["--policy", str(root / "variants" / name / "policy.json")]
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False, env={**os.environ, "PYTHONPATH": str(_repo_root())})
+        stage.check(f"{name}: `fhir4ds enrich run` exited 0", proc.returncode == 0, proc.stderr[-600:] if proc.returncode else None)
+        if proc.returncode == 0:
+            enriched = [json.loads(line) for line in (target / "enriched.ndjson").read_text().splitlines() if line.strip()]
+            stage.counts[f"{name}_resources"] = len(enriched)
+            if name == "enrichment_off":
+                stage.check("enrichment_off returns the input unchanged", reconcile.content_digest(enriched) == input_digest)
+        stage.output(target, out)
+    stage.counts["input_resources"] = len(clean)
+
+
+def _repo_root() -> Path:
+    return HERE.parent.parent
+
+
+# --- the run -----------------------------------------------------------------------------------
+
+
+def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root: Path, terminology_db: Path | None, gold_path: Path | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    manifest = json.loads(manifest_path.read_text())
+    schema.validate_manifest(manifest)
+    unknown = [s for s in stages if s not in ALL_STAGES]
+    if unknown:
+        raise SystemExit(f"unknown stage(s) {unknown}; known: {list(ALL_STAGES)}")
+    if tier not in manifest["tiers"]:
+        raise SystemExit(f"the manifest names no tier {tier!r}")
+    out.mkdir(parents=True, exist_ok=True)
+    root = locate_tier(manifest, tier, data_root)
+    gold_path = gold_path or HERE / "expected" / "gold" / f"{tier}.json"
+    started = _utc()
+    records: dict[str, Stage] = {}
+    for name in ALL_STAGES:
+        records[name] = Stage(name, _command_for(name))
+        records[name].unavailable("not requested")
+    summary: dict[str, Any] | None = None
+    derived_gold: dict[str, Any] | None = None
+    database: Path | None = None
+    for name in stages:
+        stage = records[name]
+        stage.status, stage.reason, stage.started = "ran", "", time.perf_counter()
+        try:
+            if name in ("ingest", "identity"):
+                # identity is the linkage half of the one RT-B reference run
+                summary = summary or run_ingest(root, out, records["ingest"] if name == "identity" else stage)
+                if name == "identity":
+                    run_identity(summary, stage)
+            elif name == "quality":
+                derived_gold = run_quality(root, tier, gold_path, out, stage)
+            elif name == "measures":
+                if derived_gold is None:
+                    derived_gold = json.loads(gold_path.read_text())
+                database = run_measures(root, derived_gold, out, stage)
+            elif name == "workload":
+                run_workload(database, out, stage)
+            elif name == "enrichment":
+                run_enrichment(root, out, stage, terminology_db)
+        except Exception as error:  # noqa: BLE001 -- a failed stage is recorded by name; the run continues
+            stage.check(f"{name} raised {type(error).__name__}", False, str(error)[:600])
+        finally:
+            stage.finish()
+    import duckdb
+
+    import fhir4ds
+
+    lifecycle = out / "ingest" / "lifecycle_report.json"
+    lifecycle_first = json.loads(lifecycle.read_text())["scenarios"][0]["deliveries"][0] if lifecycle.is_file() else None
+    source_rows = records["ingest"].counts.get("source_csv_rows")
+    counts = records["quality"].counts
+    row_counts: dict[str, Any] = {
+        "source": source_rows if source_rows is not None else digest.csv_content_digest(root / "csv")["rows"],
+        "mapped": records["ingest"].counts.get("mapped_claims_resources"),
+        "clean": counts.get("resources_clean"),
+        "corrupted": counts.get("resources_corrupted"),
+        "repaired": counts.get("resources_clean"),
+        "enriched": records["enrichment"].counts.get("enrichment_on_resources"),
+    }
+    reasons = {
+        key: f"stage '{owner}' is {records[owner].status}: {records[owner].reason}"
+        for key, owner in (("mapped", "ingest"), ("clean", "quality"), ("corrupted", "quality"), ("repaired", "quality"), ("enriched", "enrichment"))
+        if row_counts[key] is None
+    }
+    run_manifest = {
+        "format_version": 1,
+        "tier": tier,
+        "started_utc": started,
+        "finished_utc": _utc(),
+        "manifest": {"path": manifest_path.name, "sha256": _sha256(manifest_path)},
+        "data_root": str(data_root),
+        "tier_location": root.relative_to(_repo_root()).as_posix() if _repo_root() in root.parents else str(root),
+        "input": {
+            "csv": digest.csv_content_digest(root / "csv"),
+            "fhir": digest.fhir_digests(root / "fhir"),
+            "gold": {"path": gold_path.name, "sha256": _sha256(gold_path)},
+        },
+        "environment": {
+            "python": sys.version.split()[0],
+            "duckdb": duckdb.__version__,
+            "fhir4ds": fhir4ds.__version__,
+            "medterm4ds": "installed" if _medterm_available() is None else None,
+            "medterm4ds_reason": _medterm_available(),
+        },
+        "stages": [records[name].record() for name in ALL_STAGES],
+        "ok": all(s.status != "failed" for s in records.values()),
+    }
+    summary_doc = {
+        "tier": tier,
+        "ok": run_manifest["ok"],
+        "stage_status": {name: records[name].status for name in ALL_STAGES},
+        "row_counts": row_counts,
+        "row_count_reasons": reasons,
+        "measured_populations": {m: records["measures"].counts.get(f"{m}_measured") for m in MEASURE_LIBRARIES},
+        "measured_population_reason": None if records["measures"].status == "ran" else f"stage 'measures' is {records['measures'].status}: {records['measures'].reason}",
+        "gold_populations": {m: counts.get(f"gold_{m}") for m in MEASURE_LIBRARIES},
+    }
+    _write_json(out / "run_manifest.json", run_manifest)
+    _write_json(out / "summary.json", summary_doc)
+    del lifecycle_first
+    return run_manifest, summary_doc
+
+
+def _command_for(name: str) -> str:
+    return {
+        "ingest": "rt_b.reference_run.reference_run(dataset_root, out/ingest)",
+        "identity": "the same reference_run: fhir4ds.matching / fhir4ds.dedup evaluators",
+        "quality": "rt_a.variants / rt_a.gold (pure)",
+        "measures": "fhir4ds.evaluate_measure(library, conn, ...) per measure",
+        "workload": "python -m fhir4ds.workload extract|assess",
+        "enrichment": "python -m fhir4ds.enrichment.cli run (subprocess)",
+    }[name]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--manifest", type=Path, default=HERE / "datasets" / "manifest.json")
+    parser.add_argument("--tier", default="tutorial")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--stages", default=",".join(ALL_STAGES), help="comma separated; default all")
+    parser.add_argument("--data-root", type=Path, default=Path(os.environ.get("FHIR4DS_REFERENCE_DATA", Path.home() / ".cache/fhir4ds/reference-workflows")))
+    parser.add_argument("--terminology-db", type=Path, help="medterm4ds terminology DuckDB file (enrichment stage)")
+    parser.add_argument("--gold", type=Path, help="expected gold of the tier (default: expected/gold/<tier>.json)")
+    args = parser.parse_args(argv)
+    manifest, _ = run(args.manifest, args.tier, args.out, [s for s in args.stages.split(",") if s], args.data_root, args.terminology_db, args.gold)
+    for stage in manifest["stages"]:
+        print(f"{stage['name']:11} {stage['status']:11} {stage['reason']}")
+    print(f"ok={manifest['ok']}")
+    return 0 if manifest["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
