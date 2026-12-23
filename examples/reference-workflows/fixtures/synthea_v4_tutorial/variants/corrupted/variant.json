@@ -1,0 +1,18 @@
+{
+  "changed_files": [
+    "Andrew29_Goldner995_e979ca69-2e85-004f-158d-668967396093.json",
+    "Arthur650_Schaden604_2153b6b7-d56d-5525-e894-8b6ba1b41720.json",
+    "Teodoro374_Harber290_1c9e9871-0e53-ad22-c565-427d0a3cacf8.json"
+  ],
+  "digests": {
+    "clean": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
+    "corrupted": "dde18a089488299421d93d7b505fc18e23a98fee11296c7493752b1063618f78",
+    "repaired": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459"
+  },
+  "materialise": "rt_a.prepare.materialise_variant(clean_fhir_dir, this_dir, dest)",
+  "of_tier": "tutorial",
+  "unchanged_files": [
+    "hospitalInformation1797969541089.json",
+    "practitionerInformation1797969541089.json"
+  ]
+}

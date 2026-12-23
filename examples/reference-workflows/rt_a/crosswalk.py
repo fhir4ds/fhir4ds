@@ -61,19 +61,33 @@ def csv_patients(csv_dir_rows: dict[str, list[list[str]]]) -> dict[str, dict[str
     return out
 
 
+def _owner(reference: Any) -> str | None:
+    if not isinstance(reference, str):
+        return None
+    for prefix in ("Patient/", "urn:uuid:"):
+        if reference.startswith(prefix):
+            return reference[len(prefix) :]
+    return None
+
+
 def patient_id_of(resource: dict[str, Any]) -> str | None:
     """The patient a resource is about, or ``None`` when no patient owns it.
 
     Synthea writes ``urn:uuid:<id>``; a loader may resolve it to ``Patient/<id>``.
-    Both name the same patient under a patient key.
+    Both name the same patient under a patient key. A Provenance has no patient key:
+    Synthea lists the Patient first in ``target``, so it is owned by that patient.
     """
     for key in PATIENT_KEYS:
         value = resource.get(key)
-        reference = value.get("reference") if isinstance(value, dict) else None
-        if isinstance(reference, str):
-            for prefix in ("Patient/", "urn:uuid:"):
-                if reference.startswith(prefix):
-                    return reference[len(prefix) :]
+        owner = _owner(value.get("reference") if isinstance(value, dict) else None)
+        if owner is not None:
+            return owner
+    if resource.get("resourceType") == "Provenance":
+        targets = resource.get("target")
+        if isinstance(targets, list) and targets:
+            owner = _owner(targets[0].get("reference") if isinstance(targets[0], dict) else None)
+            if owner is not None:
+                return owner
     return None
 
 

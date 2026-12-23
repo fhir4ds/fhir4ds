@@ -1,0 +1,430 @@
+{
+  "defects": {
+    "expected_detections": [
+      {
+        "defect_id": "observation_status_missing",
+        "expected": "detected",
+        "patients": [
+          "1c9e9871-0e53-ad22-c565-427d0a3cacf8"
+        ],
+        "resource_ids": [
+          "1c9e9871-0e53-ad22-0311-215ce4aee934"
+        ],
+        "rule": "observation-status-missing"
+      },
+      {
+        "defect_id": "encounter_period_invalid",
+        "expected": "detected",
+        "patients": [
+          "2153b6b7-d56d-5525-e894-8b6ba1b41720"
+        ],
+        "resource_ids": [
+          "2153b6b7-d56d-5525-10bc-0d9a3f724de9"
+        ],
+        "rule": "encounter-period-invalid"
+      },
+      {
+        "defect_id": "quantity_unit_absent",
+        "expected": "detected",
+        "patients": [
+          "e979ca69-2e85-004f-158d-668967396093"
+        ],
+        "resource_ids": [
+          "e979ca69-2e85-004f-065a-abf8f72a9b39"
+        ],
+        "rule": "quantity-unit-absent"
+      },
+      {
+        "defect_id": "duplicate_event",
+        "expected": "detected",
+        "patients": [
+          "1c9e9871-0e53-ad22-c565-427d0a3cacf8"
+        ],
+        "resource_ids": [
+          "1c9e9871-0e53-ad22-0434-1444efa8a763"
+        ],
+        "rule": "duplicate-event"
+      },
+      {
+        "defect_id": "referral_unresolved",
+        "expected": "detected",
+        "patients": [
+          "1c9e9871-0e53-ad22-c565-427d0a3cacf8"
+        ],
+        "resource_ids": [
+          "rt-a-referral-unresolved-1c9e9871-0e53-ad22-c565-427d0a3cacf8"
+        ],
+        "rule": "referral-unresolved"
+      },
+      {
+        "defect_id": "coding_missing",
+        "expected": "detected",
+        "patients": [
+          "2153b6b7-d56d-5525-e894-8b6ba1b41720"
+        ],
+        "resource_ids": [
+          "2153b6b7-d56d-5525-64ab-a59259b8e1db"
+        ],
+        "rule": "codeable-concept-without-coding"
+      },
+      {
+        "defect_id": "system_mismatch",
+        "expected": "detected",
+        "patients": [
+          "e979ca69-2e85-004f-158d-668967396093"
+        ],
+        "resource_ids": [
+          "e979ca69-2e85-004f-586d-ea15c777ee3c"
+        ],
+        "rule": "code-system-mismatch"
+      },
+      {
+        "defect_id": "version_mismatch",
+        "expected": "detected",
+        "patients": [
+          "1c9e9871-0e53-ad22-c565-427d0a3cacf8"
+        ],
+        "resource_ids": [
+          "1c9e9871-0e53-ad22-0f5c-3848b42017c5"
+        ],
+        "rule": "code-version-unknown"
+      },
+      {
+        "defect_id": "resource_type_missing",
+        "expected": "detected",
+        "patients": [
+          "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "e979ca69-2e85-004f-158d-668967396093"
+        ],
+        "resource_ids": [
+          "1c9e9871-0e53-ad22-1323-f6376631d68e",
+          "1c9e9871-0e53-ad22-1c77-aaf74893d114",
+          "1c9e9871-0e53-ad22-284c-5f3c8f104185",
+          "1c9e9871-0e53-ad22-4734-a1ef635e9d21",
+          "1c9e9871-0e53-ad22-54b0-4e6e899123c8",
+          "1c9e9871-0e53-ad22-950c-d19beeea2044",
+          "1c9e9871-0e53-ad22-b9c0-3a3ae547854a",
+          "2153b6b7-d56d-5525-10bc-0d9a3f724de9",
+          "2153b6b7-d56d-5525-20d7-dee84e1ac9cc",
+          "2153b6b7-d56d-5525-425b-ce5c55ca437f",
+          "2153b6b7-d56d-5525-8304-cda42dd1a26e",
+          "2153b6b7-d56d-5525-b549-1d5c247b7b15",
+          "2153b6b7-d56d-5525-ce50-caad8d65050f",
+          "2153b6b7-d56d-5525-e5b1-f0294228de97",
+          "2153b6b7-d56d-5525-f7ce-518032c0f262",
+          "e979ca69-2e85-004f-5683-79b6dde9797f",
+          "e979ca69-2e85-004f-b33a-20f6cc6ae07a",
+          "e979ca69-2e85-004f-fd00-d77013ac332d"
+        ],
+        "rule": "resource-type-missing"
+      }
+    ],
+    "negative_controls": [
+      {
+        "expected": "not detected",
+        "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+        "rule": "code-system-mismatch"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "rule": "code-system-mismatch"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "rule": "code-version-unknown"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "rule": "code-version-unknown"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+        "rule": "codeable-concept-without-coding"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "rule": "codeable-concept-without-coding"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "rule": "duplicate-event"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "rule": "duplicate-event"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+        "rule": "encounter-period-invalid"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "rule": "encounter-period-invalid"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "rule": "observation-status-missing"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "rule": "observation-status-missing"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+        "rule": "quantity-unit-absent"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "rule": "quantity-unit-absent"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "rule": "referral-unresolved"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "rule": "referral-unresolved"
+      }
+    ]
+  },
+  "derivation": "rt_a.gold over the SOURCE files only (raw CSV and the generator's FHIR); never DQM or converter output",
+  "facts": {
+    "birth_dates": {
+      "1c9e9871-0e53-ad22-c565-427d0a3cacf8": "1996-01-03",
+      "2153b6b7-d56d-5525-e894-8b6ba1b41720": "2015-03-02",
+      "e979ca69-2e85-004f-158d-668967396093": "2013-12-09"
+    },
+    "csv_rows_per_file": {
+      "claims": 23,
+      "claims_transactions": 172,
+      "encounters": 18,
+      "immunizations": 13,
+      "medications": 5,
+      "patients": 3,
+      "payer_transitions": 57,
+      "payers": 10
+    },
+    "distinct_resource_ids": 777,
+    "encounters_period_in_order": 18,
+    "encounters_with_period_start": 18,
+    "genders_csv": {
+      "1c9e9871-0e53-ad22-c565-427d0a3cacf8": "M",
+      "2153b6b7-d56d-5525-e894-8b6ba1b41720": "M",
+      "e979ca69-2e85-004f-158d-668967396093": "M"
+    },
+    "observations_with_quantity": 78,
+    "observations_with_status": 91,
+    "patient_owned_resources": 260,
+    "patients": 3,
+    "quantities_with_unit": 78,
+    "resources": 777,
+    "resources_by_type": {
+      "AllergyIntolerance": 8,
+      "CarePlan": 2,
+      "CareTeam": 2,
+      "Claim": 23,
+      "Condition": 13,
+      "DiagnosticReport": 25,
+      "DocumentReference": 18,
+      "Encounter": 18,
+      "ExplanationOfBenefit": 23,
+      "Immunization": 13,
+      "Location": 130,
+      "MedicationRequest": 5,
+      "Observation": 91,
+      "Organization": 129,
+      "Patient": 3,
+      "Practitioner": 129,
+      "PractitionerRole": 129,
+      "Procedure": 13,
+      "Provenance": 3
+    }
+  },
+  "format_version": 1,
+  "populations": {
+    "CMS125": {
+      "counts": {
+        "denominator": 0,
+        "denominator_exclusions": null,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "library": "CMS125FHIRBreastCancerScreening",
+      "not_derived": [
+        {
+          "population": "denominator_exclusions",
+          "reason": "CMS125 exclusions need the Hospice, PalliativeCare and AdvancedIllnessandFrailty libraries and their value sets; CMS50 declares none. Not derived here: null, not zero."
+        }
+      ],
+      "per_patient": [
+        {
+          "age_at_period_end": 30,
+          "age_in_42_74": false,
+          "denominator": false,
+          "denominator_exclusions": null,
+          "encounters_in_period": 0,
+          "female": false,
+          "initial_population": false,
+          "mammography_in_window": false,
+          "numerator": false,
+          "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "qualifying_encounter": false
+        },
+        {
+          "age_at_period_end": 11,
+          "age_in_42_74": false,
+          "denominator": false,
+          "denominator_exclusions": null,
+          "encounters_in_period": 1,
+          "female": false,
+          "initial_population": false,
+          "mammography_in_window": null,
+          "numerator": false,
+          "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "qualifying_encounter": null
+        },
+        {
+          "age_at_period_end": 13,
+          "age_in_42_74": false,
+          "denominator": false,
+          "denominator_exclusions": null,
+          "encounters_in_period": 1,
+          "female": false,
+          "initial_population": false,
+          "mammography_in_window": null,
+          "numerator": false,
+          "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+          "qualifying_encounter": null
+        }
+      ],
+      "rule": "IP = AgeInYearsAt(2026-12-31) in [42,74] and Patient.gender = 'female' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
+      "unknown": [
+        {
+          "patients": [
+            "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+            "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+            "e979ca69-2e85-004f-158d-668967396093"
+          ],
+          "population": "denominator_exclusions"
+        }
+      ]
+    },
+    "CMS50": {
+      "counts": {
+        "denominator": 0,
+        "denominator_exclusions": null,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "library": "CMS50FHIRCRLReceiptofSpecialistReport",
+      "not_derived": [
+        {
+          "population": "denominator_exclusions",
+          "reason": "CMS125 exclusions need the Hospice, PalliativeCare and AdvancedIllnessandFrailty libraries and their value sets; CMS50 declares none. Not derived here: null, not zero."
+        }
+      ],
+      "per_patient": [
+        {
+          "denominator": false,
+          "denominator_exclusions": null,
+          "first_referral_in_first_10_months": false,
+          "has_encounter_in_period": false,
+          "has_intervention_in_period": false,
+          "initial_population": false,
+          "numerator": false,
+          "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "report_closing_referral": false
+        },
+        {
+          "denominator": false,
+          "denominator_exclusions": null,
+          "first_referral_in_first_10_months": false,
+          "has_encounter_in_period": null,
+          "has_intervention_in_period": false,
+          "initial_population": false,
+          "numerator": false,
+          "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "report_closing_referral": false
+        },
+        {
+          "denominator": false,
+          "denominator_exclusions": null,
+          "first_referral_in_first_10_months": false,
+          "has_encounter_in_period": null,
+          "has_intervention_in_period": false,
+          "initial_population": false,
+          "numerator": false,
+          "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+          "report_closing_referral": false
+        }
+      ],
+      "rule": "IP = (finished Encounter in the period with a type in the six office/ophthalmology/preventive value sets, or a performed Procedure in the period with a Behavioral/Neuropsych or literal CPT code) and a ServiceRequest in Referral, active/completed, intent order, authoredOn in [2026-01-01, 2026-10-31]; Denominator = IP; Numerator = IP and a completed Task in Consultant Report closing that referral",
+      "unknown": [
+        {
+          "patients": [
+            "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+            "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+            "e979ca69-2e85-004f-158d-668967396093"
+          ],
+          "population": "denominator_exclusions"
+        }
+      ]
+    },
+    "measurement_period": {
+      "end": "2026-12-31T00:00:00.0",
+      "rule": "Measurement Period parameter given to every run of this tier",
+      "start": "2026-01-01T00:00:00.0"
+    },
+    "value_sets": {
+      "CMS125": {
+        "mammography": [
+          "2.16.840.1.113883.3.464.1003.108.12.1018"
+        ],
+        "qualifying_encounter": [
+          "2.16.840.1.113883.3.464.1003.101.12.1001",
+          "2.16.840.1.113883.3.526.3.1240",
+          "2.16.840.1.113883.3.464.1003.101.12.1025",
+          "2.16.840.1.113883.3.464.1003.101.12.1023",
+          "2.16.840.1.113883.3.464.1003.101.12.1016",
+          "2.16.840.1.113883.3.464.1003.101.12.1089",
+          "2.16.840.1.113883.3.464.1003.101.12.1080"
+        ]
+      },
+      "CMS50": {
+        "consultant_report": [
+          "2.16.840.1.113883.3.464.1003.121.12.1006"
+        ],
+        "encounter": [
+          "2.16.840.1.113883.3.464.1003.101.12.1001",
+          "2.16.840.1.113883.3.526.3.1285",
+          "2.16.840.1.113883.3.464.1003.101.12.1025",
+          "2.16.840.1.113883.3.464.1003.101.12.1022",
+          "2.16.840.1.113883.3.464.1003.101.12.1023",
+          "2.16.840.1.113883.3.464.1003.101.12.1024"
+        ],
+        "intervention": [
+          "2.16.840.1.113883.3.526.3.1023"
+        ],
+        "referral": [
+          "2.16.840.1.113883.3.464.1003.101.12.1046"
+        ]
+      }
+    }
+  }
+}

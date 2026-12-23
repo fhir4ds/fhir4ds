@@ -326,6 +326,10 @@ def facts(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]],
 def detections(defects: list[dict[str, Any]], log: list[dict[str, Any]], resources: list[dict[str, Any]], scope: list[str]) -> dict[str, Any]:
     """Which rule must fire where, and where no rule may fire (negative controls)."""
     owner_of = {str(r.get("id")): patient_id_of(r) for r in resources}
+    for record in log:  # an added resource has no owner in the clean set
+        for change in record["changes"]:
+            if change["after"] is not None:
+                owner_of.setdefault(str(change["after"]["resource"]["id"]), patient_id_of(change["after"]["resource"]))
     expected = []
     targeted: dict[str, set[str]] = {}
     for record in log:

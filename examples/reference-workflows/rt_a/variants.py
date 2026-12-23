@@ -202,12 +202,17 @@ def apply_repairs(corrupted: list[dict[str, Any]], log: list[dict[str, Any]]) ->
     for record in reversed(log):
         for change in reversed(record["changes"]):
             entries = repaired[bundle_index(repaired, change["file"])]["bundle"]["entry"]
-            if change["before"] is None:
-                if entries[change["index"]] != change["after"]:
+            position = change["index"]
+            if change["before"] is None:  # an insertion: remove what was added
+                if entries[position] != change["after"]:
                     raise ValueError(f"repair of {record['defect_id']!r}: the resource it would remove has changed")
-                entries.pop(change["index"])
-            else:
-                entries[change["index"]] = copy.deepcopy(change["before"])
+                entries.pop(position)
+            elif change["after"] is None:  # a removal: put the original back
+                entries.insert(position, copy.deepcopy(change["before"]))
+            else:  # a modification
+                if entries[position] != change["after"]:
+                    raise ValueError(f"repair of {record['defect_id']!r}: the resource it would restore has changed")
+                entries[position] = copy.deepcopy(change["before"])
     return repaired
 
 
