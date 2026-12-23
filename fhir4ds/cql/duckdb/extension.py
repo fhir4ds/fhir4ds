@@ -316,72 +316,28 @@ def _register_python_supplements(
         """Proxy that wraps create_function to handle C++ conflicts."""
         def __init__(self, real_con):
             object.__setattr__(self, '_real', real_con)
+            object.__setattr__(self, '_known_names', None)
+
+        def _catalog_names(self) -> set:
+            """Lower-cased names of every function on the connection, read ONCE.
+
+            Registration asks whether each of ~950 names exists. One query over
+            ``duckdb_functions()`` costs about 10 ms, so asking per name cost about
+            10 s per registration. The set is taken at first use and kept current by
+            ``create_function`` and ``remove_function`` below, which are the only ways
+            the catalog changes during a registration.
+            """
+            names = object.__getattribute__(self, "_known_names")
+            if names is None:
+                rows = self._real.execute(
+                    "SELECT lower(function_name) FROM duckdb_functions()"
+                ).fetchall()
+                names = {row[0] for row in rows}
+                object.__setattr__(self, "_known_names", names)
+            return names
 
         def _function_exists(self, name: str) -> bool:
-            try:
-                row = self._real.execute(
-                    """
-                    SELECT 1
-                    FROM duckdb_functions()
-                    WHERE lower(function_name) = lower(?)
-                    LIMIT 1
-                    """,
-                    [name],
-                ).fetchall()
-                # DuckDB 2.0: parameterized results stay open after
-                # fetchone(), blocking create_function (ResourceInUse).
-                # Fully DRAINING the result closes it (1.5-equivalent).
-                return bool(row)
-            except duckdb.Error:
-                return False
-
-        def _parameter_count(self, fn, args, kwargs) -> int | None:
-            parameters = kwargs.get("parameters")
-            if parameters is None and len(args) >= 2:
-                parameters = args[1]
-            if isinstance(parameters, (list, tuple)):
-                return len(parameters)
-            try:
-                signature = inspect.signature(fn)
-            except (TypeError, ValueError):
-                return None
-            count = 0
-            for param in signature.parameters.values():
-                if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
-                    count += 1
-                elif param.kind is param.VAR_POSITIONAL:
-                    return None
-            return count
-
-        def _register_python_shadow(self, name, *args, **kwargs):
-            if not args or not callable(args[0]):
-                return None
-            private_name = f"__fhir4ds_py_{name}"
-            try:
-                self._real.create_function(private_name, *args, **kwargs)
-            except (
-                duckdb.CatalogException,
-                duckdb.InvalidInputException,
-                duckdb.NotImplementedException,
-            ):
-                _logger.debug("Skipping private Python UDF %s (already registered)", private_name)
-            arity = self._parameter_count(args[0], args, kwargs)
-            if arity is None:
-                _logger.debug("Cannot shadow %s with Python macro: unknown arity", name)
-                return None
-            params = ", ".join(f"arg{i}" for i in range(arity))
-            call_args = ", ".join(f"arg{i}" for i in range(arity))
-            quoted_name = name.replace('"', '""')
-            quoted_private = private_name.replace('"', '""')
-            try:
-                self._real.execute(
-                    f'CREATE OR REPLACE TEMP MACRO "{quoted_name}"({params}) '
-                    f'AS "{quoted_private}"({call_args})'
-                )
-                _logger.debug("Shadowing C++ UDF %s with Python fallback macro", name)
-            except duckdb.Error as exc:
-                _logger.warning("Failed to shadow C++ UDF %s with Python fallback: %s", name, exc)
-            return None
+            return name.lower() in self._catalog_names()
 
         def create_function(self, name, *args, **kwargs):
             if self._function_exists(name):
@@ -390,13 +346,23 @@ def _register_python_supplements(
                 _logger.debug("Skipping Python UDF %s (C++ function already registered)", name)
                 return None
             try:
-                return self._real.create_function(name, *args, **kwargs)
+                result = self._real.create_function(name, *args, **kwargs)
             except (
                 duckdb.CatalogException,
                 duckdb.InvalidInputException,
                 duckdb.NotImplementedException,
             ):
                 _logger.debug("Skipping Python UDF %s (C++ conflict)", name)
+                return None
+            self._catalog_names().add(name.lower())
+            return result
+
+        def remove_function(self, name, *args, **kwargs):
+            result = self._real.remove_function(name, *args, **kwargs)
+            names = object.__getattribute__(self, "_known_names")
+            if names is not None:
+                names.discard(name.lower())
+            return result
         def __getattr__(self, name):
             return getattr(self._real, name)
 
