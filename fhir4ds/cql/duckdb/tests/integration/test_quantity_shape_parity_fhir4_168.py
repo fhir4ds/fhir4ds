@@ -220,3 +220,62 @@ def test_every_table_unit_is_comparable_by_value_on_both_engines() -> None:
     finally:
         fallback.close()
         native.close()
+
+
+# ---------------------------------------------------------------------------
+# Step 4 search: an unhashable FHIR array element put into a set
+# ---------------------------------------------------------------------------
+#
+# `claim_principal_diagnosis` / `claim_principal_procedure` collect a Claim
+# item's `diagnosisSequence` / `procedureSequence` into a set. FHIR types
+# them as positiveInt, but malformed data can carry an object there; the
+# fallback raised `TypeError: unhashable type: 'dict'`, native answers NULL.
+
+PRINCIPAL_DIAGNOSIS_TYPE = "http://terminology.hl7.org/CodeSystem/ex-diagnosistype"
+PRINCIPAL_PROCEDURE_TYPE = "http://terminology.hl7.org/CodeSystem/ex-procedure-type"
+
+
+def _claim(item_sequences: object, diagnosis_sequence: object = 1) -> dict:
+    return {
+        "resourceType": "Claim",
+        "id": "claim-1",
+        "item": [{"encounter": [{"reference": "Encounter/e1"}], "diagnosisSequence": item_sequences,
+                  "procedureSequence": item_sequences}],
+        "diagnosis": [{"sequence": diagnosis_sequence,
+                       "type": [{"coding": [{"system": PRINCIPAL_DIAGNOSIS_TYPE, "code": "principal"}]}],
+                       "diagnosisReference": [{"reference": "Condition/d1"}]}],
+        "procedure": [{"sequence": diagnosis_sequence,
+                       "type": [{"coding": [{"system": PRINCIPAL_PROCEDURE_TYPE, "code": "primary"}]}],
+                       "procedureReference": [{"reference": "Procedure/p1"}]}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("item_sequences", "diagnosis_sequence"),
+    [
+        ([{"value": 1}], 1),  # object where a positiveInt belongs
+        ([1], {"value": 1}),
+        ([[1]], 1),
+        (1, 1),  # not an array at all
+        ([1], 1),  # well-formed control: the principal entry is returned
+    ],
+)
+def test_claim_principal_lookups_agree_with_native_on_malformed_sequences(
+    item_sequences: object, diagnosis_sequence: object
+) -> None:
+    text = json.dumps(_claim(item_sequences, diagnosis_sequence))
+    fallback = _fallback_connection()
+    native = _native_connection()
+    try:
+        results = []
+        for connection in (fallback, native):
+            row = connection.execute(
+                "SELECT claim_principal_diagnosis(CAST(? AS VARCHAR), CAST(? AS VARCHAR)), "
+                "claim_principal_procedure(CAST(? AS VARCHAR), CAST(? AS VARCHAR))",
+                [text, "e1", text, "e1"],
+            ).fetchone()
+            results.append(row)
+        assert results[0] == results[1]
+    finally:
+        fallback.close()
+        native.close()

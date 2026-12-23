@@ -209,6 +209,22 @@ def earliest_arrow(
 _PRINCIPAL_DIAG_SYSTEM = "http://terminology.hl7.org/CodeSystem/ex-diagnosistype"
 
 
+def _is_positive_int(value: Any) -> bool:
+    """A FHIR positiveInt array member. Malformed data can carry an object or
+    an array where the integer belongs; those are not sequences, so they can
+    never match a `sequence` and must not reach a set (unhashable -> the
+    fallback raised where native answers NULL; FHIR4-168)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _item_sequences(item: dict, key: str, encounter_id: str) -> list[int]:
+    """The integer `key` sequences of a Claim item linked to *encounter_id*."""
+    raw = item.get(key)
+    if not isinstance(raw, list):
+        return []
+    return [seq for seq in raw if _is_positive_int(seq)]
+
+
 def _claim_principal_diagnosis_scalar(
     claim_resource: str | None,
     encounter_id: str | None,
@@ -243,8 +259,7 @@ def _claim_principal_diagnosis_scalar(
         for enc_ref in item.get("encounter", []):
             ref_str = enc_ref.get("reference", "")
             if ref_str.endswith(encounter_id):
-                for seq in item.get("diagnosisSequence", []):
-                    diag_seqs.add(seq)
+                diag_seqs.update(_item_sequences(item, "diagnosisSequence", encounter_id))
 
     if not diag_seqs:
         return None
@@ -252,7 +267,7 @@ def _claim_principal_diagnosis_scalar(
     # Step 3: find principal diagnosis with matching sequence
     for diag in claim.get("diagnosis", []):
         seq = diag.get("sequence")
-        if seq not in diag_seqs:
+        if not _is_positive_int(seq) or seq not in diag_seqs:
             continue
         # Check for principal type
         for type_cc in diag.get("type", []):
@@ -317,15 +332,14 @@ def _claim_principal_procedure_scalar(
         for enc_ref in item.get("encounter", []):
             ref_str = enc_ref.get("reference", "")
             if ref_str.endswith(encounter_id):
-                for seq in item.get("procedureSequence", []):
-                    proc_seqs.add(seq)
+                proc_seqs.update(_item_sequences(item, "procedureSequence", encounter_id))
 
     if not proc_seqs:
         return None
 
     for proc in claim.get("procedure", []):
         seq = proc.get("sequence")
-        if seq not in proc_seqs:
+        if not _is_positive_int(seq) or seq not in proc_seqs:
             continue
         for type_cc in proc.get("type", []):
             for coding in type_cc.get("coding", []):
