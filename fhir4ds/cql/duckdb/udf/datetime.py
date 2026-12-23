@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING
 
-from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
+from fhir4ds.evaluation import current_evaluation_request
 
 import orjson
 
@@ -1101,7 +1101,7 @@ def dateTimeNow() -> str:
 
     CQL 1.5.3 (2019May STU4) Appendix B, Now: "Now returns the date and time
     in the evaluation request timestamp".  The request is
-    ``fhir4ds.cql.duckdb.evaluation.current_evaluation_request()`` (default
+    ``fhir4ds.evaluation.current_evaluation_request()`` (default
     UTC, live clock) - never the host's zone (FHIR4-167).
     """
     return current_evaluation_request().now_text()
@@ -1815,7 +1815,7 @@ def _evaluation_request_offset_minutes() -> int:
     is read from the request, never from the host clock, so an offset-less
     DateTime assumes the same offset Now() carries on every host (FHIR4-167).
     """
-    from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
+    from fhir4ds.evaluation import current_evaluation_request
 
     return current_evaluation_request().offset_minutes
 

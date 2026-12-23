@@ -381,7 +381,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 arguments contradict each other.
         """
         from .model_config import ModelConfig, DEFAULT_MODEL_CONFIG
-        from ..duckdb.evaluation import current_evaluation_request, evaluation_request_from
+        from fhir4ds.evaluation import current_evaluation_request, evaluation_request_from
         self._model_config = model_config or DEFAULT_MODEL_CONFIG
 
         errors = self._model_config.validate()
@@ -4580,7 +4580,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         self._context.cql_version = getattr(self, "_cql_version", DEFAULT_CQL_VERSION)
         # The evaluation request is translation-wide: an included library's
         # Now/Today/TimeOfDay denote the same instant as the includer's.
-        from ..duckdb.evaluation import current_evaluation_request
+        from fhir4ds.evaluation import current_evaluation_request
 
         self._context.evaluation_request = getattr(
             self, "_evaluation_request", None

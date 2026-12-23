@@ -167,7 +167,7 @@ def main() -> int:
                 # No Python UDFs here, but the TRANSLATOR is Python and reads
                 # the process-wide Python request: keep it in step with the
                 # native state (what an evaluation harness does for a surface).
-                from fhir4ds.cql.duckdb import evaluation as evaluation_module
+                from fhir4ds import evaluation as evaluation_module
 
                 evaluation_module.set_evaluation_request(
                     None if (offset_minutes is None and timestamp is None)

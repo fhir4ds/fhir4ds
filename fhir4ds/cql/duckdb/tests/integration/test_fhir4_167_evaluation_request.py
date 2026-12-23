@@ -46,8 +46,8 @@ import duckdb
 import pytest
 
 import fhir4ds
-from fhir4ds.cql.duckdb import evaluation as evaluation_module
-from fhir4ds.cql.duckdb.evaluation import (
+from fhir4ds import evaluation as evaluation_module
+from fhir4ds.evaluation import (
     EvaluationRequest,
     current_evaluation_request,
     evaluation_request_from,
@@ -420,7 +420,10 @@ def test_6_no_host_clock_reader_is_left_in_the_cql_python():
         text = path.read_text()
         for banned_sql in ("CAST(CURRENT_TIMESTAMP AS VARCHAR)", "CURRENT_DATE", "CURRENT_TIME"):
             assert banned_sql not in text, f"{path.name} still uses {banned_sql}"
-    assert (REPO_ROOT / "fhir4ds" / "cql" / "duckdb" / "evaluation.py").is_file()
+    # The one request state lives in the NEUTRAL top-level module both engines
+    # import (the FHIRPath core must not import CQL).
+    assert (REPO_ROOT / "fhir4ds" / "evaluation.py").is_file()
+    assert not (REPO_ROOT / "fhir4ds" / "cql" / "duckdb" / "evaluation.py").exists()
 
 
 def test_6_captured_once_per_evaluation_request():

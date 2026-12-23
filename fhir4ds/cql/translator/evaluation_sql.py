@@ -23,7 +23,7 @@ literals of that instant, which makes the evaluation repeatable.
 
 from __future__ import annotations
 
-from fhir4ds.cql.duckdb.evaluation import EvaluationRequest
+from fhir4ds.evaluation import EvaluationRequest
 
 __all__ = ["evaluation_request", "now_sql", "timeofday_sql", "today_date_sql", "today_sql"]
 
@@ -69,7 +69,7 @@ def timeofday_sql(request: EvaluationRequest) -> str:
 
 def evaluation_request(context: object) -> EvaluationRequest:
     """The request of the translation ``context`` (default: the one in force)."""
-    from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
+    from fhir4ds.evaluation import current_evaluation_request
 
     request = getattr(context, "evaluation_request", None)
     return request if request is not None else current_evaluation_request()

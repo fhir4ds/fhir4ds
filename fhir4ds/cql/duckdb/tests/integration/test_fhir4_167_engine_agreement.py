@@ -28,7 +28,7 @@ import duckdb
 import pytest
 
 import fhir4ds
-from fhir4ds.cql.duckdb import evaluation as evaluation_module
+from fhir4ds import evaluation as evaluation_module
 from fhir4ds.cql.parser import parse_cql
 from fhir4ds.cql.translator import CQLToSQLTranslator
 

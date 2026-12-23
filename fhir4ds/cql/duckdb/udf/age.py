@@ -64,10 +64,10 @@ def _age_unit_key(unit: str) -> str:
 def _age_current_reference(unit_key: str) -> str:
     """CQL §Age: AgeInYears/AgeInMonths use Today(); finer precisions use Now().
 
-    Both come from the evaluation request (``fhir4ds.cql.duckdb.evaluation``),
+    Both come from the evaluation request (``fhir4ds.evaluation``),
     never from the host's zone (FHIR4-167).
     """
-    from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
+    from fhir4ds.evaluation import current_evaluation_request
 
     request = current_evaluation_request()
     if unit_key in ("hour", "minute", "second", "millisecond"):

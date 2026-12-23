@@ -460,7 +460,7 @@ def _evaluation_now():
     extensions (FHIR4-167), so ``now()``/``today()``/``timeOfDay()`` answer the
     same thing on every engine and never follow the host's timezone.
     """
-    from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
+    from fhir4ds.evaluation import current_evaluation_request
 
     return current_evaluation_request().now()
 

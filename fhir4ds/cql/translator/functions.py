@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, List, Optional
 
-from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
+from fhir4ds.evaluation import current_evaluation_request
 from ..translator.evaluation_sql import now_sql, timeofday_sql, today_date_sql
 from ..translator.types import (
     PRECEDENCE,

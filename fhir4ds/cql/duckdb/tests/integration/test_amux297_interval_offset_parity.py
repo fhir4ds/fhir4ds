@@ -16,7 +16,7 @@ offset".
 
 The evaluation-request offset is an explicit ``EvaluationRequest`` on the
 Python engine and in the translator - the default is UTC on every host
-(FHIR4-167; ``fhir4ds.cql.duckdb.evaluation``) - and, since stage 2a
+(FHIR4-167; ``fhir4ds.evaluation``) - and, since stage 2a
 (``extensions/common/evaluation_request.hpp``), the same explicit request
 in the C++ extension.  ``utc_evaluation`` therefore pins nothing that the
 engines do not already default to; it stays as belt and braces (a test that

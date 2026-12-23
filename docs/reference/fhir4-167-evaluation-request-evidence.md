@@ -43,7 +43,7 @@ silently follows the host.
 
 ## What stage 1 (this run: Python fallback + translator) implements
 
-- `fhir4ds/cql/duckdb/evaluation.py`: immutable `EvaluationRequest`
+- `fhir4ds/evaluation.py`: immutable `EvaluationRequest`
   (`offset_minutes`, optional fixed aware `timestamp`);
   `current_evaluation_request()` defaults to `EvaluationRequest()` = UTC, live clock.
 - Zone-independent Now/Today/TimeOfDay SQL (`fhir4ds/cql/translator/evaluation_sql.py`):

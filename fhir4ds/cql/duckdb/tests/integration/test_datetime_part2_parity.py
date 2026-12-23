@@ -131,7 +131,7 @@ def test_cql_datetime_part2_duckdb_surface_matches_cpp_registration() -> None:
         # character would pin the host-clock behaviour this card removes.
         import re
 
-        from fhir4ds.cql.duckdb.evaluation import current_evaluation_request
+        from fhir4ds.evaluation import current_evaluation_request
 
         assert re.fullmatch(
             r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+00:00",

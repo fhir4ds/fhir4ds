@@ -25,7 +25,7 @@ __version__ = "0.0.31"
 
 # Core convenience functions
 from .core import register, register_fhirpath, register_cql, set_evaluation_request
-from .cql.duckdb.evaluation import EvaluationRequest as EvaluationRequest
+from .evaluation import EvaluationRequest as EvaluationRequest
 from .measure import evaluate_measure
 from .connection import create_connection
 from .cql.loader import FHIRDataLoader

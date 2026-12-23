@@ -3,7 +3,12 @@
 CQL 1.5.3 (2019May STU4), Appendix B, defines every "current" date and time
 through the *evaluation request timestamp*, and an evaluation must answer the
 same thing wherever it runs.  This module holds that one value for the Python
-engine and the translator:
+engine, the FHIRPath engine and the translator:
+
+The module is deliberately NEUTRAL: it imports nothing from ``fhir4ds.cql``,
+``fhir4ds.fhirpath``, DuckDB or the translator, so both engines (and the
+translator) can import it without the FHIRPath core importing CQL
+(``operations/tests/test_api_surface_contract.py`` keeps that graph one-way).
 
 * ``EvaluationRequest`` is immutable: an offset in MINUTES from UTC (the
   CQL ``hh:mm`` offset is always whole minutes, so ``+05:30`` and ``+09:45``
@@ -16,8 +21,8 @@ engine and the translator:
   host's ``TZ`` - that was FHIR4-167: the DQM gate was 47/47 in UTC and
   44/47 in America/Chicago.)
 
-``fhir4ds.set_evaluation_request(connection, ...)`` is the public way to set
-it; ``fhir4ds.cql.duckdb.evaluation.set_evaluation_request`` is the
+``fhir4ds.set_evaluation_request(connection, ...)`` (``fhir4ds/core.py``) is the public way to set
+it; ``fhir4ds.evaluation.set_evaluation_request`` is the
 process-wide setter the public function uses.
 """
 

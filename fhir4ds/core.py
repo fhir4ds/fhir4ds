@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
     import duckdb
 
-    from fhir4ds.cql.duckdb.evaluation import EvaluationRequest as EvaluationRequest  # noqa: F401 - re-exported for the annotation
+    from fhir4ds.evaluation import EvaluationRequest as EvaluationRequest  # noqa: F401 - re-exported for the annotation
 
 
 def _register_in_valueset_cache(con: "duckdb.DuckDBPyConnection", valueset_cache: dict) -> None:
@@ -438,7 +438,7 @@ def set_evaluation_request(
 
     import duckdb as _duckdb_mod
 
-    from fhir4ds.cql.duckdb.evaluation import (
+    from fhir4ds.evaluation import (
         EvaluationRequest,
         evaluation_request_from,
         set_evaluation_request as _set_process_request,
