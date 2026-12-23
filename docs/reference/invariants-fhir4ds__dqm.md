@@ -25,6 +25,51 @@ this file was one measure short. The entry is gone (the gate is 74/74), and
 (`fhir4ds/dqm/tests/unit/test_conformance_discovery.py`) fails when an entry names a measure its
 suite contains. A measure that fails belongs in `KNOWN_FAILURES` with a reason.
 
+<a id="S169"></a>
+
+## `--skip-errors` continues past an error; an error is never an OK verdict (FHIR4-169, 2026-12-23)
+
+The DQM conformance CLI (`fhir4ds/dqm.tests.conformance.cli`) used to leave a measure that raised
+out of the regression count, so `--skip-errors` printed `BASELINE OK` and exited 0 for a run in
+which a measure errored; a one-measure run printed no verdict at all, and `BASELINE REGRESSION`
+also exited 0. The contract now:
+
+- `--skip-errors` means "continue past an error so the rest of the suite is measured". It never
+  means "an error is acceptable".
+- `BASELINE OK` (exit 0) requires every measure to have passed or to be a declared difference
+  (`KNOWN_FAILURES`, or `SKIP_ON_FAILURE`, which is never run).
+- An error is `errored` whatever the measure's id: a `KNOWN_FAILURES` entry declares a difference
+  in RESULTS (a sub-100 % score), never permission to crash. Classification order: errored, then
+  known failure, then regression.
+- An error is `BASELINE NOT OK`, an unexpected sub-100% measure is `BASELINE
+  REGRESSION`; both name the measures and exit 1. A run that stopped on an error (no
+  `--skip-errors`) says on either line which measure it stopped at and which were not run. The verdict is printed for a one-measure run
+  too, and the process always exits explicitly.
+- Every verdict line carries the three counts with ids: `passed P (p perfect + k known), failed N
+  [ids], errored N [ids]`. `passed` is a 100 % measure or a `KNOWN_FAILURES` result, `failed`
+  is a measure that ran below 100 % undeclared, `errored` one that raised; the SUMMARY block and
+  `all_measures_summary.json` use the same words (`passed`, `failed` / `failed_ids`, `errored` /
+  `errored_ids`, `legacy_failed_errors` = the pre-FHIR4-169 meaning of `failed`, which counted
+  errors, kept for one release after 0.0.31 and removed in the next minor release; `regressions` / `regression_ids` is the older spelling of `failed`).
+- "BASELINE" is a claim about the suite: a run of some of it (`--measure`, `--limit`) prints
+  `(subset: N of M measures in <suite>)` in the verdict and `subset` in the JSON; a `--measure`
+  id that matches nothing exits 2 instead of printing `OK` for a smaller run.
+- `--allow-errors` is the one explicit opt-out, for a first exploratory run: an errored run
+  prints `BASELINE OK WITH ERRORS (allowed by --allow-errors)` and exits 0. A regression still
+  exits 1. It is not a gate verdict and the help text says so; `all_measures_summary.json`
+  records `errors_allowed: true` for such a run.
+- A measure that errored is named in `content_digests.json` under `errored` (`{id: {error,
+  error_type}}`); its digest is otherwise absent, so without that key an errored run read like a
+  run never asked for the measure. `repeat_compare` refuses (exit 2) a pair in which either run
+  errored a measure unless `--allow-errors` is given; with it, a measure errored in both runs is
+  `same` and one errored in a single run is `missing`.
+
+`conformance/scripts/run_all.py` and `run_dqm.py` have their own loop and do not call this CLI;
+the in-repo callers of the CLI's `main` are `repeat_compare.py` (the only one that passes
+`--skip-errors`; it prints the not-OK exit beside its digest comparison), the legacy shim
+`benchmarks/runner/__main__.py` (inherits the exit code) and `conformance/scripts/run_dqm_bind.py`
+(`--bind-check` only, which returns before the verdict path). Pinned by `fhir4ds/dqm/tests/unit/test_conformance_verdict_fhir4_169.py`.
+
 <a id="S115"></a>
 
 ## A DQM run records what it answered (FHIR4-110, 2026-11-28)

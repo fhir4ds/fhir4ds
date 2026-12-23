@@ -101,7 +101,26 @@ def _run_main():
     parser.add_argument(
         "--skip-errors",
         action="store_true",
-        help="Continue on errors instead of stopping",
+        help=(
+            "Continue past an error so the rest of the suite is measured instead of "
+            "stopping at the first one. This NEVER makes an error acceptable: the "
+            "verdict is OK only if every measure passed or is a declared result "
+            "difference (KNOWN_FAILURES at a sub-100%% score); a run in which any "
+            "measure errored (whatever its id) or fell below 100%% undeclared prints "
+            "BASELINE NOT OK (or BASELINE REGRESSION), names those measures, and "
+            "exits 1. Counts: passed, failed (ran, below 100%%, not declared), errored."
+        ),
+    )
+    parser.add_argument(
+        "--allow-errors",
+        action="store_true",
+        help=(
+            "Exploratory use only, and NOT a gate verdict: with --skip-errors, a run "
+            "in which measures errored prints BASELINE OK WITH ERRORS (allowed by "
+            "--allow-errors), names them, and exits 0. A measure below 100%% that is "
+            "not in KNOWN_FAILURES is still a regression and still exits 1. Implies "
+            "--skip-errors."
+        ),
     )
     parser.add_argument(
         "--suite",
@@ -156,7 +175,9 @@ def _run_main():
     output_dir = args.output or OUTPUT_CQL_PY_DIR
 
     # Auto-discover measures from selected suite
-    configs = _discover_measures(suite=args.suite)
+    discovered = _discover_measures(suite=args.suite)
+    configs = discovered
+    in_suite = len(discovered)
 
     # Filter by measure ID if specified (before applying limit)
     if args.measure:
@@ -164,8 +185,10 @@ def _run_main():
         configs = [c for c in configs if c.id.upper() in measure_ids]
         missing = [mid for mid in measure_ids if mid not in [c.id.upper() for c in configs]]
         if missing:
-            print(f"WARNING: Measures not found: {missing}")
-            print(f"  Available: {[c.id for c in _discover_measures(suite=args.suite)][:10]}...")
+            # FHIR4-169: a typo'd id is an error, not a smaller run that prints OK.
+            print(f"ERROR: Measures not found: {missing}")
+            print(f"  Available: {[c.id for c in discovered][:10]}...")
+            sys.exit(2)
     else:
         # Pre-filter measures known to hang/not-exist so they never block the run.
         # These are skipped unconditionally even without --skip-errors.
@@ -177,6 +200,13 @@ def _run_main():
 
     if args.limit:
         configs = configs[:args.limit]
+
+    # FHIR4-169: "BASELINE" is a claim about the suite. A run of some of it says which.
+    subset = (
+        {"run": len(configs), "in_suite": in_suite, "suite": args.suite}
+        if len(configs) < in_suite
+        else None
+    )
 
     if not configs:
         print("ERROR: No valid measures found.")
@@ -234,10 +264,15 @@ def _run_main():
     # Track results for summary
     results_summary = []
     content_by_measure = {}
-    successful = 0
-    failed = 0
+    errored_by_measure: dict[str, dict[str, str]] = {}
+    successful = 0  # ran to a result (perfect, known failure or regression)
+    errored_count = 0
     skipped = 0
     library_cache = {}
+    # --skip-errors only decides whether the loop stops at the first error; --allow-errors
+    # (which implies it) additionally decides whether an error keeps the verdict from being OK.
+    skip_errors = args.skip_errors or args.allow_errors
+    stopped_at: str | None = None
 
     for config in configs:
         print(f"\n{'='*60}")
@@ -350,19 +385,28 @@ def _run_main():
             if err_info["error_chain"]:
                 summary_entry["error_chain"] = err_info["error_chain"]
             results_summary.append(summary_entry)
+            # FHIR4-169: the digest file names the measure too, so an errored run never reads
+            # like a run that was never asked for it.
+            errored_by_measure[config.id] = {
+                "error": err_info["error"],
+                "error_type": err_info["error_type"],
+            }
 
-            if config.id in SKIP_ON_FAILURE or args.skip_errors:
+            if config.id in SKIP_ON_FAILURE or skip_errors:
                 print(f"  WARNING: {config.id} failed, skipping: {err_info['error']}")
                 print(err_info["traceback"], file=sys.stderr, end="")
-                failed += 1
+                errored_count += 1
                 continue
             else:
                 print(f"  ERROR: {config.id} failed: {err_info['error']}")
                 print(err_info["traceback"], file=sys.stderr, end="")
-                failed += 1
-                if not args.skip_errors:
+                errored_count += 1
+                if not skip_errors:
+                    # Stop the loop, not the process (FHIR4-169): the artifacts and the verdict
+                    # are still written, so a previous run's "OK" cannot stay on disk.
                     print("\nStopping due to error. Use --skip-errors to continue.")
-                    sys.exit(1)
+                    stopped_at = config.id
+                    break
         finally:
             if len(configs) > 1:
                 cleanup_warning = safe_unscope_resources(db)
@@ -378,7 +422,7 @@ def _run_main():
     # FHIR4-110: the run's content digest. Two runs of one tree share ``digest_normalised``.
     suite_digest = suite_content(content_by_measure)
     digest_path = output_dir / "content_digests.json"
-    write_digest_file(digest_path, content_by_measure, suite=args.suite)
+    write_digest_file(digest_path, content_by_measure, suite=args.suite, errored=errored_by_measure)
     print(f"\n{'='*60}")
     print("CONTENT DIGEST (FHIR4-110)")
     print(f"  Measures: {suite_digest['measures']} | patients: {suite_digest['patients']} | "
@@ -386,6 +430,44 @@ def _run_main():
     print(f"  normalised: {suite_digest['digest_normalised']}")
     print(f"  exact:      {suite_digest['digest_exact']}")
     print(f"  per measure: {digest_path}")
+    if errored_by_measure:
+        print(f"  errored (recorded in the digest file): {', '.join(sorted(errored_by_measure))}")
+
+    # Classify every measure. For a one-measure run too: the verdict is the contract of the
+    # command, and a run that only printed "failed, skipping" used to exit 0 (FHIR4-169).
+    answered = {r["id"] for r in results_summary}
+    not_run_ids = [c.id for c in configs if c.id not in answered]
+    perfect = []
+    known = []
+    regressions = []
+    errors = []
+
+    for r in results_summary:
+        mid = r["id"]
+        # Order is the contract: an error is errored whatever its id. A KNOWN_FAILURES entry
+        # declares a difference in RESULTS (a sub-100% score), never permission to crash.
+        if r["status"] == "error":
+            errors.append(r)
+        elif r.get("accuracy_pct", 0) == 100:
+            perfect.append(r)
+        elif mid in KNOWN_FAILURES:
+            known.append(r)
+        else:
+            regressions.append(r)
+
+    errored_ids = [r["id"] for r in errors]
+    failed_ids = [r["id"] for r in regressions]
+    # Passed = measured and not an unexpected difference: the perfect measures plus the
+    # declared (known) ones.
+    passed = len(perfect) + len(known)
+    # One form for the three counts, on every verdict line: a reader or a script never has
+    # to infer them from the blocks above.
+    counts = (
+        f"passed {passed} ({len(perfect)} perfect + {len(known)} known), "
+        f"failed {len(failed_ids)} [{', '.join(failed_ids)}], "
+        f"errored {len(errored_ids)} [{', '.join(errored_ids)}]"
+    )
+    head = f"{len(perfect)}/{len(configs)} perfect, {len(known)} known failures (all upstream)"
 
     # Print summary if running multiple measures
     if len(configs) > 1:
@@ -393,8 +475,10 @@ def _run_main():
         print("SUMMARY")
         print(f"{'='*60}")
         print(f"Total measures: {len(configs)}")
-        print(f"  Successful: {successful}")
-        print(f"  Failed: {failed}")
+        # One vocabulary (the verdict line's): ran, failed (below 100%, not declared), errored.
+        print(f"  Ran: {successful}")
+        print(f"  Failed: {len(regressions)}")
+        print(f"  Errored: {len(errors)}")
         print(f"  Skipped: {skipped}")
 
         # Calculate overall accuracy
@@ -407,26 +491,6 @@ def _run_main():
             print(f"  Total time: {total_time/1000:.1f}s")
             if total_time > 0:
                 print(f"  Avg patients/sec: {total_patients / (total_time / 1000):.0f}")
-
-        # Separate known failures from real regressions
-        perfect = []
-        known = []
-        regressions = []
-        errors = []
-
-        for r in results_summary:
-            mid = r["id"]
-            if r["status"] == "error":
-                if mid in KNOWN_FAILURES:
-                    known.append(r)
-                else:
-                    errors.append(r)
-            elif r.get("accuracy_pct", 0) == 100:
-                perfect.append(r)
-            elif mid in KNOWN_FAILURES:
-                known.append(r)
-            else:
-                regressions.append(r)
 
         print(f"\n  PERFECT: {len(perfect)}/{len(configs)}")
 
@@ -461,30 +525,70 @@ def _run_main():
             if audit_fb:
                 print(f"    Non-audit fallback: {', '.join(r['id'] for r in audit_fb)}")
 
-        # Assert baseline: all non-known measures should be 100%
-        if regressions:
-            print(f"\n  BASELINE REGRESSION: {len(regressions)} measure(s) below 100% "
-                  f"that are NOT in KNOWN_FAILURES!")
-        else:
-            print(f"\n  BASELINE OK: {len(perfect)}/{len(configs)} perfect, "
-                  f"{len(known)} known failures (all upstream)")
+    # The verdict (FHIR4-169). OK requires every measure to have passed or to be a declared
+    # difference. An unexpected sub-100% measure is a REGRESSION; an unexpected error is NOT
+    # OK unless the caller asked for --allow-errors, and then the verdict line says so.
+    print()
+    scope = f" (subset: {subset['run']} of {subset['in_suite']} measures in {subset['suite']})" if subset else ""
+    # A run that stopped on an error says so on either verdict line: the measures it did not
+    # reach were not judged, whatever the verdict word is.
+    stopped = (
+        f"; the run stopped at {stopped_at} and {len(not_run_ids)} measure(s) were not run "
+        f"({', '.join(not_run_ids)})" if not_run_ids else ""
+    )
+    if failed_ids:
+        verdict = "REGRESSION"
+        # One line, and the counts on it name the errored measures as well.
+        print(f"  BASELINE REGRESSION{scope}: {len(failed_ids)} measure(s) below 100% "
+              f"that are NOT in KNOWN_FAILURES ({', '.join(failed_ids)})! — {counts}{stopped}")
+    elif errored_ids and not args.allow_errors:
+        verdict = "NOT OK"
+        print(f"  BASELINE NOT OK{scope}: {len(errored_ids)} measure(s) errored "
+              f"({', '.join(errored_ids)}); an error is never an OK verdict, whatever "
+              f"KNOWN_FAILURES declares{stopped} — {counts}")
+    elif errored_ids:
+        verdict = "OK WITH ERRORS"
+        print(f"  BASELINE OK WITH ERRORS (allowed by --allow-errors){scope}: {head} — {counts}")
+    else:
+        verdict = "OK"
+        print(f"  BASELINE OK{scope}: {head} — {counts}")
 
-        # Write summary JSON
-        summary_path = output_dir / "all_measures_summary.json"
-        with open(summary_path, 'w') as f:
-            json.dump({
-                "total_measures": len(configs),
-                "successful": successful,
-                "failed": failed,
-                "skipped": skipped,
-                "perfect": len(perfect),
-                "known_failures": len(known),
-                "regressions": len(regressions),
-                "library_cache_entries": len(library_cache),
-                "content_digest": suite_digest,
-                "measures": results_summary
-            }, f, indent=2)
-        print(f"\nSummary written to: {summary_path}")
+    # Write summary JSON
+    summary_path = output_dir / "all_measures_summary.json"
+    with open(summary_path, 'w') as f:
+        json.dump({
+            "total_measures": len(configs),
+            "successful": successful,
+            # One vocabulary: passed = 100 % or a declared (KNOWN_FAILURES) result; failed = ran,
+            # below 100 %, not declared; errored = raised. ``regressions`` / ``regression_ids``
+            # are the older spelling of ``failed`` / ``failed_ids``.
+            "failed": len(failed_ids),
+            "failed_ids": failed_ids,
+            "legacy_failed_errors": errored_count,
+            "skipped": skipped,
+            "perfect": len(perfect),
+            "passed": passed,
+            "known_failures": len(known),
+            "regressions": len(regressions),
+            "regression_ids": failed_ids,
+            "errored": len(errored_ids),
+            "errored_ids": errored_ids,
+            "verdict": verdict,
+            # FHIR4-169: a reader of this file alone must see that errors were allowed (the
+            # verdict is then not a gate result) and, when the run stopped, what was not run.
+            "errors_allowed": bool(args.allow_errors),
+            "subset": subset,
+            "stopped_at": stopped_at,
+            "not_run_ids": not_run_ids,
+            "library_cache_entries": len(library_cache),
+            "content_digest": suite_digest,
+            "measures": results_summary
+        }, f, indent=2)
+    print(f"\nSummary written to: {summary_path}")
+
+    # Always an explicit exit: a run that merely returns would leave the caller's exit code
+    # at whatever it was, which is how an errored run used to exit 0.
+    sys.exit(0 if verdict in ("OK", "OK WITH ERRORS") else 1)
 
 
 def _run_bind_check(
