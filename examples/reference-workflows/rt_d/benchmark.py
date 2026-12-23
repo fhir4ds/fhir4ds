@@ -275,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     except common.StageProblem as error:
         print(f"PROBLEM: {error}")
         return 2
+    args.out = args.out.resolve()  # product commands run with other working directories: never a relative output path
     if args.worker:
         try:
             worker(args.repo_root, args.dataset_root, args.measure, args.out)

@@ -22,10 +22,11 @@ from . import common
 STAGES = ("dqm", "testgen", "assessment", "profile")
 
 
-def stage_command(stage: str, repo_root: Path, out: Path, extra: list[str]) -> list[str]:
+def stage_command(stage: str, out: Path, extra: list[str]) -> list[str]:
+    """The command of one stage. ``out`` is resolved here: the stage runs from this directory, not the caller's."""
     module = {"dqm": "rt_d.dqm_stage", "testgen": "rt_d.testgen_stage", "assessment": "rt_d.assessment",
               "profile": "rt_d.profile_stage"}[stage]
-    return [sys.executable, "-m", module, "--out", str(out / stage), *extra]
+    return [sys.executable, "-m", module, "--out", str(Path(out).resolve() / stage), *extra]
 
 
 def classify(exit_codes: dict[str, int]) -> tuple[str, int]:
@@ -59,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [s for s in stages if s not in STAGES]
     if unknown:
         parser.error(f"unknown stage(s): {unknown}")
+    args.out = args.out.resolve()  # stages run from another directory: hand them absolute paths only
     args.out.mkdir(parents=True, exist_ok=True)
     manifest: dict = {"stages": {}}
     exit_codes: dict = {}
@@ -68,10 +70,10 @@ def main(argv: list[str] | None = None) -> int:
         if stage == "assessment":
             if args.snapshot is None:
                 parser.error("--snapshot is required for the assessment stage")
-            extra += ["--snapshot", str(args.snapshot)]
+            extra += ["--snapshot", str(args.snapshot.resolve())]
         if stage == "profile" and args.profile_tree is not None:
             extra = ["--repo-root", str(args.profile_tree)]
-        command = stage_command(stage, args.repo_root, args.out, extra)
+        command = stage_command(stage, args.out, extra)
         started = time.perf_counter()
         proc = subprocess.run(command, cwd=stage_cwd,
                               env={**os.environ, "TZ": "UTC", "PYTHONHASHSEED": "0"}, capture_output=True, text=True,

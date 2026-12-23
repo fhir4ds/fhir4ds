@@ -204,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     except common.StageProblem as error:
         print(f"PROBLEM: {error}")
         return 2
+    args.out = args.out.resolve()  # product commands run with other working directories: never a relative output path
     valuesets = args.repo_root / FIXTURE_DATA / "input/vocabulary/valueset"
     try:
         table = {}

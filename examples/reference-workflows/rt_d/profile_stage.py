@@ -251,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     except common.StageProblem as error:
         print(f"PROBLEM: {error}")
         return 2
+    args.out = args.out.resolve()  # product commands run with other working directories: never a relative output path
     summary, code = run_stage(args.repo_root, args.out)
     shown = {k: summary[k] for k in summary if k not in ("runs", "compare_engines", "compare_mismatched_inputs")}
     print(json.dumps(shown, indent=2, sort_keys=True, default=str)[:2500])

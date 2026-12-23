@@ -514,3 +514,13 @@ def test_run_refuses_a_wrong_root_with_exit_2(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as stopped:
         run.main(["--repo-root", ".", "--out", str(tmp_path / "o")])
     assert stopped.value.code == 2  # a usage error, not a stage problem
+
+
+def test_a_stage_is_handed_absolute_paths_only(tmp_path, monkeypatch):
+    # a stage runs from another directory than the caller: nothing it is given may depend on either cwd
+    monkeypatch.chdir(REPO / "examples/reference-workflows")
+    (tmp_path / "out").mkdir()
+    command = run.stage_command("dqm", Path("out"), ["--repo-root", str(REPO)])
+    # a relative output directory is resolved against the caller's directory once, before the stage is started
+    assert command[command.index("--out") + 1] == str((REPO / "examples/reference-workflows/out").resolve() / "dqm")
+    assert not command[command.index("--out") + 1].startswith(".")
