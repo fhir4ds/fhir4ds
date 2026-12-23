@@ -28,16 +28,16 @@ python3 -m fhir4ds.dqm.tests.conformance --measure CMS165 --output ./my-results
 | `--audit` | | Run with three-tier audit: full → population-only → non-audit |
 | `--skip-errors` | | Continue past an error so the rest of the suite is measured. Never makes an error acceptable: a run in which a measure errored (or fell below 100% without a `KNOWN_FAILURES` entry) prints `BASELINE NOT OK` / `BASELINE REGRESSION` and exits 1 |
 | `--allow-errors` | | Exploratory only, NOT a gate verdict: with an errored measure the verdict is `BASELINE OK WITH ERRORS (allowed by --allow-errors)` and the exit code is 0. A regression still exits 1. Implies `--skip-errors` |
+| `--cell-digests` | | Also write the text rows a cell comparison uses (`results/<ID>.cells.json`) |
 
 The verdict line, the SUMMARY block and `all_measures_summary.json` use one vocabulary:
 `passed` (100 % or a `KNOWN_FAILURES` result), `failed` (ran, below 100 %, not declared),
 `errored` (raised). In the JSON they are `passed`, `failed` / `failed_ids`, `errored` /
 `errored_ids` (`regressions` / `regression_ids` are the older spelling of `failed`). Before
-FHIR4-169 the JSON key `failed` counted ERRORS; that meaning is kept for one release as
-`legacy_failed_errors`, then removed. `errors_allowed: true` means `--allow-errors` was given
-and the file is not a gate result. Without `--allow-errors` the run stops at the first error but still writes its artifacts: `verdict: "NOT OK"`, `stopped_at` and `not_run_ids` replace whatever the previous run left.
+FHIR4-169 the JSON key `failed` counted ERRORS; that meaning is kept for one release after
+0.0.31 as `legacy_failed_errors`, then removed in the next minor release. `errors_allowed: true` means `--allow-errors` was given
+and the file is not a gate result. Without `--allow-errors` the run stops at the first error but still writes its artifacts: `verdict: "NOT OK"` or `"REGRESSION"`, `stopped_at` and `not_run_ids` replace whatever the previous run left.
 A run of part of the suite (`--measure`, `--limit`) prints `(subset: N of M measures in <suite>)` in its verdict and records `subset` in the JSON; a `--measure` id that matches nothing exits 2. A measure that errored is recorded in `content_digests.json` under `errored`; `repeat_compare` refuses such a pair (exit 2) unless `--allow-errors` is given.
-| `--cell-digests` | | Also write the text rows a cell comparison uses (`results/<ID>.cells.json`) |
 
 ## Example: Running CMS165
 

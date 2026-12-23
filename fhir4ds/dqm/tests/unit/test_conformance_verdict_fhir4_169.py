@@ -2,8 +2,10 @@
 
 ``--skip-errors`` means "continue past an error so the rest of the suite is measured". It
 never means "an error is acceptable". The verdict is ``OK`` only when every measure either
-passed or is a declared difference (``KNOWN_FAILURES`` / ``SKIP_ON_FAILURE``); otherwise the
-verdict names the failed and errored measures and the exit code is non-zero.
+passed or is a declared RESULT difference (``KNOWN_FAILURES`` / ``SKIP_ON_FAILURE``); otherwise the
+verdict names the failed and errored measures and the exit code is non-zero. A measure that
+errored is never OK, whatever its id: a ``KNOWN_FAILURES`` entry qualifies a below-100 % result
+only, never an error.
 
 Every test runs the CLI in-process against a fake database and a fake per-measure runner, so
 no fixture database is loaded. The injection is the one the card used to reproduce the defect:
@@ -518,3 +520,24 @@ def test_the_summary_records_whether_errors_were_allowed(tmp_path, monkeypatch) 
     assert allowed["errors_allowed"] is True
     _, strict = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
     assert strict["errors_allowed"] is False
+
+
+# --- R2-169-003: a stopped run says so on the REGRESSION line too --------------------------
+
+
+def test_a_regression_in_a_stopped_run_names_the_measures_not_run(tmp_path, monkeypatch, capfd) -> None:
+    """CMS124 falls below 100% undeclared; CMS145 then raises and the run stops (no flag)."""
+    _install(
+        monkeypatch, tmp_path, measures=["CMS506", "CMS124", "CMS145", "CMS2"],
+        errored={"CMS145"}, imperfect={"CMS124": 50.0},
+    )
+
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS])  # no flag: stops at CMS145
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 1
+    assert summary["verdict"] == "REGRESSION"
+    assert summary["stopped_at"] == "CMS145" and summary["not_run_ids"] == ["CMS2"]
+    assert len(verdicts) == 1
+    assert verdicts[0].startswith("BASELINE REGRESSION")
+    assert "; the run stopped at CMS145 and 1 measure(s) were not run (CMS2)" in verdicts[0]

@@ -42,14 +42,15 @@ also exited 0. The contract now:
   in RESULTS (a sub-100 % score), never permission to crash. Classification order: errored, then
   known failure, then regression.
 - An error is `BASELINE NOT OK`, an unexpected sub-100% measure is `BASELINE
-  REGRESSION`; both name the measures and exit 1. The verdict is printed for a one-measure run
+  REGRESSION`; both name the measures and exit 1. A run that stopped on an error (no
+  `--skip-errors`) says on either line which measure it stopped at and which were not run. The verdict is printed for a one-measure run
   too, and the process always exits explicitly.
 - Every verdict line carries the three counts with ids: `passed P (p perfect + k known), failed N
   [ids], errored N [ids]`. `passed` is a 100 % measure or a `KNOWN_FAILURES` result, `failed`
   is a measure that ran below 100 % undeclared, `errored` one that raised; the SUMMARY block and
   `all_measures_summary.json` use the same words (`passed`, `failed` / `failed_ids`, `errored` /
   `errored_ids`, `legacy_failed_errors` = the pre-FHIR4-169 meaning of `failed`, which counted
-  errors; `regressions` / `regression_ids` is the older spelling of `failed`).
+  errors, kept for one release after 0.0.31 and removed in the next minor release; `regressions` / `regression_ids` is the older spelling of `failed`).
 - "BASELINE" is a claim about the suite: a run of some of it (`--measure`, `--limit`) prints
   `(subset: N of M measures in <suite>)` in the verdict and `subset` in the JSON; a `--measure`
   id that matches nothing exits 2 instead of printing `OK` for a smaller run.
