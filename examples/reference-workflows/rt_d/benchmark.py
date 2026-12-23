@@ -270,6 +270,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cap", default="", help="the scripts/capped.sh values, e.g. '100 6' (recorded)")
     parser.add_argument("--worker", action="store_true", help="internal: run once in this process")
     args = parser.parse_args(argv)
+    try:
+        args.repo_root = common.require_repo_root(args.repo_root)
+    except common.StageProblem as error:
+        print(f"PROBLEM: {error}")
+        return 2
     if args.worker:
         try:
             worker(args.repo_root, args.dataset_root, args.measure, args.out)

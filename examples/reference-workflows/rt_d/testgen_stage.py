@@ -359,6 +359,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-generate", action="store_true", help="coverage only (for quick smoke)")
     args = parser.parse_args(argv)
     try:
+        args.repo_root = common.require_repo_root(args.repo_root)
+    except common.StageProblem as error:
+        print(f"PROBLEM: {error}")
+        return 2
+    try:
         summary = {"measures": {}, "gold": None}
         for measure_id in args.measures.split(","):
             measure_summary, blocker = run_measure_reported(args.repo_root, measure_id, args.out / measure_id,

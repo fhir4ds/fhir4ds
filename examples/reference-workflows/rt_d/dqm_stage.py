@@ -28,7 +28,10 @@ def measure_dir(repo_root: Path, measure_id: str) -> Path:
     base = repo_root / FIXTURE_DATA / "input/tests/measure"
     found = sorted(p for p in base.glob(f"{measure_id}FHIR*") if p.is_dir())
     if len(found) != 1:
-        raise common.StageProblem(f"{measure_id}: expected one case directory under {base}, found {len(found)}")
+        raise common.StageProblem(
+            f"{measure_id}: expected one case directory named {measure_id}FHIR* under {base.resolve()}, found "
+            f"{len(found)}" + ("" if base.is_dir() else " (that directory does not exist: run 'git submodule update "
+                                                               "--init tests/data/ecqm-content-qicore-2025')"))
     return found[0]
 
 
@@ -137,6 +140,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--measures", default="CMS125,CMS50")
     args = parser.parse_args(argv)
+    try:
+        args.repo_root = common.require_repo_root(args.repo_root)
+    except common.StageProblem as error:
+        print(f"PROBLEM: {error}")
+        return 2
     try:
         summary = run_measures(args.repo_root, args.out, args.measures.split(","))
     except (common.StageProblem, ValueError) as error:

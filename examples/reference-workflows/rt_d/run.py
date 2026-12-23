@@ -49,6 +49,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile-tree", type=Path, help="a tree that has `fhir4ds profile` (PR #124)")
     parser.add_argument("--skip-stages", action="store_true", help="internal: run the stages only")
     args = parser.parse_args(argv)
+    try:
+        args.repo_root = common.require_repo_root(args.repo_root)
+    except common.StageProblem as error:
+        parser.exit(2, f"PROBLEM: {error}\n")
+    if args.profile_tree is not None:
+        args.profile_tree = args.profile_tree.resolve()
     stages = [s for s in args.stages.split(",") if s]
     unknown = [s for s in stages if s not in STAGES]
     if unknown:
@@ -56,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     manifest: dict = {"stages": {}}
     exit_codes: dict = {}
+    stage_cwd = Path(__file__).resolve().parents[1]
     for stage in stages:
         extra = ["--repo-root", str(args.repo_root)]
         if stage == "assessment":
@@ -66,13 +73,14 @@ def main(argv: list[str] | None = None) -> int:
             extra = ["--repo-root", str(args.profile_tree)]
         command = stage_command(stage, args.repo_root, args.out, extra)
         started = time.perf_counter()
-        proc = subprocess.run(command, cwd=Path(__file__).parents[1],
+        proc = subprocess.run(command, cwd=stage_cwd,
                               env={**os.environ, "TZ": "UTC", "PYTHONHASHSEED": "0"}, capture_output=True, text=True,
                               check=False)
         (args.out / f"{stage}.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
         code = proc.returncode
         exit_codes[stage] = code
-        manifest["stages"][stage] = {"command": command, "exit": code, "elapsed_s": round(time.perf_counter() - started, 1),
+        manifest["stages"][stage] = {"command": command, "cwd": str(stage_cwd), "repo_root": str(args.repo_root),
+                                     "exit": code, "elapsed_s": round(time.perf_counter() - started, 1),
                                      "status": {0: "ok", 3: "BLOCKED"}.get(code, "PROBLEM")}
     status, code = classify(exit_codes)
     manifest["status"] = status

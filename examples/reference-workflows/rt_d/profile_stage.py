@@ -246,6 +246,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=Path.cwd(), help="the tree whose fhir4ds profile CLI is run")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    try:
+        args.repo_root = common.require_repo_root(args.repo_root)
+    except common.StageProblem as error:
+        print(f"PROBLEM: {error}")
+        return 2
     summary, code = run_stage(args.repo_root, args.out)
     shown = {k: summary[k] for k in summary if k not in ("runs", "compare_engines", "compare_mismatched_inputs")}
     print(json.dumps(shown, indent=2, sort_keys=True, default=str)[:2500])

@@ -21,6 +21,29 @@ class StageProblem(Exception):
     """A stage found something it must not pass over."""
 
 
+FIXTURE_SUBMODULE = "tests/data/ecqm-content-qicore-2025"
+
+
+def require_repo_root(path: Path) -> Path:
+    """Resolve ``--repo-root`` once and refuse a directory that is not the repository.
+
+    The path is resolved against THIS process's working directory, whatever directory that is,
+    so every later path is absolute. A directory without ``pyproject.toml`` is not the repository
+    root (``--repo-root .`` from ``examples/reference-workflows`` is the usual mistake); a root
+    whose official fixtures are not checked out names the command that fetches them.
+    """
+    root = Path(path).resolve()
+    if not (root / "pyproject.toml").is_file():
+        raise StageProblem(
+            f"--repo-root {path} resolved to {root}, which is not the fhir4ds repository root (no pyproject.toml there); "
+            "pass the repository root, for example --repo-root ../.. from examples/reference-workflows")
+    if not (root / FIXTURE_SUBMODULE).is_dir():
+        raise StageProblem(
+            f"the official eCQM fixtures are not checked out under {root / FIXTURE_SUBMODULE}: run "
+            f"'git submodule update --init {FIXTURE_SUBMODULE}' in {root}")
+    return root
+
+
 def run_command(args: list[str], *, cwd: Path | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     """Run a command; return the completed process (its exit code is real)."""
     full_env = {**os.environ, "TZ": "UTC", **(env or {})}

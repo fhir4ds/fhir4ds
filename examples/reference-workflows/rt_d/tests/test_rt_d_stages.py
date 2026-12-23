@@ -479,3 +479,38 @@ def test_a_gate_record_without_the_measure_is_a_problem(tmp_path, monkeypatch):
     monkeypatch.setattr(common, "run_command", run)
     with pytest.raises(common.StageProblem, match="does not hold this measure"):
         dqm_stage.run_measures(repo, tmp_path / "out", ["CMS50"])
+
+
+# -- the repository root is resolved and validated once (conductor review 2026-12-23) ------------------
+
+
+def test_the_repository_root_is_resolved_and_refused_when_wrong(tmp_path, monkeypatch):
+    assert common.require_repo_root(REPO) == REPO.resolve()
+    # a relative root is resolved against the working directory, whatever it is
+    monkeypatch.chdir(REPO / "examples/reference-workflows")
+    assert common.require_repo_root(Path("../..")) == REPO.resolve()
+    # `--repo-root .` from the examples directory is not the repository root
+    with pytest.raises(common.StageProblem, match="not the fhir4ds repository root"):
+        common.require_repo_root(Path("."))
+    # a repository root without its official fixtures names the command that fetches them
+    fake = tmp_path / "repo"
+    fake.mkdir()
+    (fake / "pyproject.toml").write_text("", encoding="utf-8")
+    with pytest.raises(common.StageProblem, match=r"git submodule update --init tests/data/ecqm-content-qicore-2025"):
+        common.require_repo_root(fake)
+
+
+def test_a_missing_case_directory_names_the_real_cause(tmp_path):
+    fake = tmp_path / "repo"
+    (fake / "tests/data/ecqm-content-qicore-2025/input/tests/measure").mkdir(parents=True)
+    with pytest.raises(common.StageProblem, match="found 0"):
+        dqm_stage.measure_dir(fake, "CMS125")
+    with pytest.raises(common.StageProblem, match="git submodule update --init"):
+        dqm_stage.measure_dir(tmp_path / "elsewhere", "CMS125")
+
+
+def test_run_refuses_a_wrong_root_with_exit_2(tmp_path, monkeypatch):
+    monkeypatch.chdir(REPO / "examples/reference-workflows")
+    with pytest.raises(SystemExit) as stopped:
+        run.main(["--repo-root", ".", "--out", str(tmp_path / "o")])
+    assert stopped.value.code == 2  # a usage error, not a stage problem

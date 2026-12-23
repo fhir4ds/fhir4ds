@@ -199,6 +199,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--measures", default="CMS125,CMS50", help="always assessed, with population flags")
     parser.add_argument("--all", action="store_true", help="also assess every measure of the suite (selection table)")
     args = parser.parse_args(argv)
+    try:
+        args.repo_root = common.require_repo_root(args.repo_root)
+    except common.StageProblem as error:
+        print(f"PROBLEM: {error}")
+        return 2
     valuesets = args.repo_root / FIXTURE_DATA / "input/vocabulary/valueset"
     try:
         table = {}
