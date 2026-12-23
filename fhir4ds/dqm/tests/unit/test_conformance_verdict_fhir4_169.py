@@ -433,3 +433,41 @@ def test_repeat_compare_run_path_refuses_an_errored_measure(tmp_path, monkeypatc
     out = capsys.readouterr().out
     assert status == 2
     assert "repeat-compare: a run errored a measure" in out and "CMSx" in out
+
+
+# --- R169-004: a subset run says so; a --measure id that matches nothing is an error --------
+
+
+def test_a_subset_run_states_its_scope_in_the_verdict(tmp_path, monkeypatch, capfd) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124", "CMS145"], errored=set())
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--measure", "CMS506"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 0
+    assert verdicts == [
+        "BASELINE OK (subset: 1 of 3 measures in qi-core-2025): 1/1 perfect, 0 known failures "
+        "(all upstream) — passed 1 (1 perfect + 0 known), failed 0 [], errored 0 []"
+    ]
+    assert summary["subset"] == {"run": 1, "in_suite": 3, "suite": "qi-core-2025"}
+
+
+def test_a_whole_suite_verdict_carries_no_subset_mark(tmp_path, monkeypatch, capfd) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored=set())
+    _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--limit", "2"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+    assert verdicts[0].startswith("BASELINE OK: 2/2 perfect")
+
+
+def test_a_measure_id_that_matches_nothing_is_an_error(tmp_path, monkeypatch, capfd) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored=set())
+    monkeypatch.setattr(sys, "argv", ["cli.py", *SUITE_ARGS, "--measure", "CMS506,CMS999",
+                                      "--output", str(tmp_path)])
+    from fhir4ds.dqm.tests.conformance import cli
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+    out = capfd.readouterr().out
+    assert excinfo.value.code == 2
+    assert "ERROR: Measures not found: ['CMS999']" in out
+    assert "BASELINE" not in out
+    assert not (tmp_path / "all_measures_summary.json").exists()

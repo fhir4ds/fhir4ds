@@ -175,7 +175,9 @@ def _run_main():
     output_dir = args.output or OUTPUT_CQL_PY_DIR
 
     # Auto-discover measures from selected suite
-    configs = _discover_measures(suite=args.suite)
+    discovered = _discover_measures(suite=args.suite)
+    configs = discovered
+    in_suite = len(discovered)
 
     # Filter by measure ID if specified (before applying limit)
     if args.measure:
@@ -183,8 +185,10 @@ def _run_main():
         configs = [c for c in configs if c.id.upper() in measure_ids]
         missing = [mid for mid in measure_ids if mid not in [c.id.upper() for c in configs]]
         if missing:
-            print(f"WARNING: Measures not found: {missing}")
-            print(f"  Available: {[c.id for c in _discover_measures(suite=args.suite)][:10]}...")
+            # FHIR4-169: a typo'd id is an error, not a smaller run that prints OK.
+            print(f"ERROR: Measures not found: {missing}")
+            print(f"  Available: {[c.id for c in discovered][:10]}...")
+            sys.exit(2)
     else:
         # Pre-filter measures known to hang/not-exist so they never block the run.
         # These are skipped unconditionally even without --skip-errors.
@@ -196,6 +200,13 @@ def _run_main():
 
     if args.limit:
         configs = configs[:args.limit]
+
+    # FHIR4-169: "BASELINE" is a claim about the suite. A run of some of it says which.
+    subset = (
+        {"run": len(configs), "in_suite": in_suite, "suite": args.suite}
+        if len(configs) < in_suite
+        else None
+    )
 
     if not configs:
         print("ERROR: No valid measures found.")
@@ -512,22 +523,23 @@ def _run_main():
     # difference. An unexpected sub-100% measure is a REGRESSION; an unexpected error is NOT
     # OK unless the caller asked for --allow-errors, and then the verdict line says so.
     print()
+    scope = f" (subset: {subset['run']} of {subset['in_suite']} measures in {subset['suite']})" if subset else ""
     if failed_ids:
         verdict = "REGRESSION"
         # One line, and the counts on it name the errored measures as well.
-        print(f"  BASELINE REGRESSION: {len(failed_ids)} measure(s) below 100% "
+        print(f"  BASELINE REGRESSION{scope}: {len(failed_ids)} measure(s) below 100% "
               f"that are NOT in KNOWN_FAILURES ({', '.join(failed_ids)})! — {counts}")
     elif errored_ids and not args.allow_errors:
         verdict = "NOT OK"
-        print(f"  BASELINE NOT OK: {len(errored_ids)} measure(s) errored "
+        print(f"  BASELINE NOT OK{scope}: {len(errored_ids)} measure(s) errored "
               f"({', '.join(errored_ids)}); an error is never an OK verdict, whatever "
               f"KNOWN_FAILURES declares — {counts}")
     elif errored_ids:
         verdict = "OK WITH ERRORS"
-        print(f"  BASELINE OK WITH ERRORS (allowed by --allow-errors): {head} — {counts}")
+        print(f"  BASELINE OK WITH ERRORS (allowed by --allow-errors){scope}: {head} — {counts}")
     else:
         verdict = "OK"
-        print(f"  BASELINE OK: {head} — {counts}")
+        print(f"  BASELINE OK{scope}: {head} — {counts}")
 
     # Write summary JSON
     summary_path = output_dir / "all_measures_summary.json"
@@ -550,6 +562,7 @@ def _run_main():
             "errored": len(errored_ids),
             "errored_ids": errored_ids,
             "verdict": verdict,
+            "subset": subset,
             "library_cache_entries": len(library_cache),
             "content_digest": suite_digest,
             "measures": results_summary

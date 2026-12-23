@@ -50,6 +50,9 @@ also exited 0. The contract now:
   `all_measures_summary.json` use the same words (`passed`, `failed` / `failed_ids`, `errored` /
   `errored_ids`, `legacy_failed_errors` = the pre-FHIR4-169 meaning of `failed`, which counted
   errors; `regressions` / `regression_ids` is the older spelling of `failed`).
+- "BASELINE" is a claim about the suite: a run of some of it (`--measure`, `--limit`) prints
+  `(subset: N of M measures in <suite>)` in the verdict and `subset` in the JSON; a `--measure`
+  id that matches nothing exits 2 instead of printing `OK` for a smaller run.
 - `--allow-errors` is the one explicit opt-out, for a first exploratory run: an errored run
   prints `BASELINE OK WITH ERRORS (allowed by --allow-errors)` and exits 0. A regression still
   exits 1. It is not a gate verdict and the help text says so; `all_measures_summary.json`
