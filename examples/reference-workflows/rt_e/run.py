@@ -21,11 +21,15 @@ PARITY_HEADER = ["cohort", "relation", "direct_rows", "dbt_rows", "columns_equal
 
 
 def vocabulary_gaps(warehouse: Path, schema: str = "omop") -> dict:
-    """For each clinical relation: rows with a non-null *_concept_id against rows with a non-null *_source_value."""
+    """Per relation and per column: how many rows carry a ``*_concept_id``, and for every
+    ``X_concept_id`` / ``X_source_value`` pair, how many rows carry a source value but no mapped
+    concept. ``*_type_concept_id`` columns are constants the composition fills in and are listed
+    separately, so they cannot make a relation look mapped.
+    """
     from .routes import read_warehouse
 
     out = {"relations": {}, "statement": "no OMOP vocabulary tables (concept, vocabulary, domain) are loaded by the "
-                                          "composition; *_concept_id values come only from the ConceptMaps in the input"}
+                                          "composition; *_concept_id values come only from ConceptMaps in the input"}
     for table in ("person", "visit_occurrence", "condition_occurrence", "procedure_occurrence", "drug_exposure",
                   "device_exposure", "measurement", "observation", "death"):
         try:
@@ -33,18 +37,37 @@ def vocabulary_gaps(warehouse: Path, schema: str = "omop") -> dict:
         except Exception as error:  # a relation the composition did not build: recorded, not hidden
             out["relations"][table] = {"absent": str(error)[:120]}
             continue
-        concept = [c for c in columns if c.endswith("_concept_id")]
-        source = [c for c in columns if c.endswith("_source_value")]
-        if not concept and not source:
-            out["relations"][table] = {"concept_id_columns": [], "source_value_columns": []}
-            continue
-        expr = " AND ".join(f"{c} IS NOT NULL" for c in concept) if concept else "FALSE"
-        src = " OR ".join(f"{c} IS NOT NULL" for c in source) if source else "FALSE"
-        rows, with_concept, with_source = read_warehouse(
-            warehouse, f"SELECT count(*), count(*) FILTER (WHERE {expr}), count(*) FILTER (WHERE {src}) FROM {schema}.{table}")[0]
-        out["relations"][table] = {"rows": rows, "rows_with_any_concept_id": with_concept,
-                                   "rows_with_any_source_value": with_source,
-                                   "concept_id_columns": concept, "source_value_columns": source}
+        mapped = [c for c in columns if c.endswith("_concept_id") and not c.endswith("_type_concept_id")
+                  and not c.startswith("visit_")] + [c for c in columns if c == "visit_concept_id"]
+        mapped = sorted(set(mapped))
+        constants = sorted(c for c in columns if c.endswith("_type_concept_id"))
+        # OMOP uses concept id 0 for "no matching concept": a non-null 0 is UNMAPPED.
+        selects = ["count(*)"]
+        for c in mapped:
+            selects.append(f"count(*) FILTER (WHERE {c} IS NOT NULL AND {c} <> 0)")
+        for c in mapped:
+            selects.append(f"count(*) FILTER (WHERE {c} = 0)")
+        for c in mapped:
+            source = c[: -len("_concept_id")] + "_source_value"
+            if source in columns:
+                selects.append(f"count(*) FILTER (WHERE {source} IS NOT NULL AND {c} IS NULL)")
+        row = read_warehouse(warehouse, f"SELECT {', '.join(selects)} FROM {schema}.{table}")[0]
+        entry = {"rows": row[0], "rows_with_mapped_concept_id": {}, "rows_with_concept_id_zero": {},
+                 "type_concept_id_constants": constants}
+        for index, c in enumerate(mapped, start=1):
+            entry["rows_with_mapped_concept_id"][c] = row[index]
+        for index, c in enumerate(mapped, start=1 + len(mapped)):
+            entry["rows_with_concept_id_zero"][c] = row[index]
+        unmapped = {}
+        cursor = 1 + 2 * len(mapped)
+        for c in mapped:
+            source = c[: -len("_concept_id")] + "_source_value"
+            if source in columns:
+                unmapped[f"{source} with NULL {c}"] = row[cursor]
+                cursor += 1
+        if unmapped:
+            entry["source_value_with_null_concept_id"] = unmapped
+        out["relations"][table] = entry
     return out
 
 
@@ -89,7 +112,7 @@ def demo_expectation(direct: dict) -> dict:
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    from . import data_tests, dependencies, examples_queries, parity, routes, scenarios, stage_input
+    from . import data_tests, dependencies, examples_queries, routes, scenarios, stage_input
 
     parser = argparse.ArgumentParser(description="RT-E: direct OMOP composition versus the generated dbt project")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
@@ -144,6 +167,12 @@ def main(argv: list[str] | None = None) -> int:
         return 3 if isinstance(error, common.Blocked) else 1
 
     dbt_python = args.dbt_python
+    if dbt_python is None:
+        # every dbt step is absent: the run cannot be "ok", it is BLOCKED and says how to unblock it
+        manifest["steps"]["dbt_environment"] = {"status": "BLOCKED", "reason": (
+            "no --dbt-python given: the dbt route was not run. Create the isolated environment with the README's "
+            "install step (python -m venv .venv-dbt && .venv-dbt/bin/pip install -e '.[dbt]' "
+            "'duckdb==<the slot under test>') and pass --dbt-python .venv-dbt/bin/python")}
     if dbt_python is not None:
         try:
             common.require_dbt(dbt_python)

@@ -1,5 +1,5 @@
 {
-  "resourceType": "ViewDefinition",
+  "resourceType": "https://sql-on-fhir.org/ig/StructureDefinition/ViewDefinition",
   "url": "https://fhir4ds.example/ViewDefinition/rt-e-explanation-of-benefit-extract",
   "name": "rt_e_eob_extract",
   "title": "RT-E example: a small ExplanationOfBenefit extract",
@@ -7,19 +7,71 @@
   "select": [
     {
       "column": [
-        { "name": "eob_id", "path": "id", "type": "id" },
-        { "name": "patient_ref", "path": "patient.reference", "type": "string" },
-        { "name": "insurer_ref", "path": "insurer.reference", "type": "string" },
-        { "name": "status", "path": "status", "type": "string" },
-        { "name": "outcome", "path": "outcome.coding.code", "type": "string" },
-        { "name": "claim_type", "path": "type.coding.code", "type": "string" },
-        { "name": "claim_use", "path": "use", "type": "string" },
-        { "name": "created", "path": "created", "type": "dateTime" },
-        { "name": "period_start", "path": "period.start", "type": "dateTime" },
-        { "name": "period_end", "path": "period.end", "type": "dateTime" },
-        { "name": "total_submitted", "path": "total.where(category.coding.code = 'submitted').amount.value", "type": "decimal" },
-        { "name": "total_paid", "path": "total.where(category.coding.code = 'paid').amount.value", "type": "decimal" },
-        { "name": "currency", "path": "total.amount.currency", "type": "string" }
+        {
+          "name": "eob_id",
+          "path": "id",
+          "type": "id"
+        },
+        {
+          "name": "patient_ref",
+          "path": "patient.reference",
+          "type": "string"
+        },
+        {
+          "name": "insurer_ref",
+          "path": "insurer.reference",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "string"
+        },
+        {
+          "name": "outcome",
+          "path": "outcome.coding.code",
+          "type": "string"
+        },
+        {
+          "name": "claim_type",
+          "path": "type.coding.code",
+          "type": "string"
+        },
+        {
+          "name": "claim_use",
+          "path": "use",
+          "type": "string"
+        },
+        {
+          "name": "created",
+          "path": "created",
+          "type": "dateTime"
+        },
+        {
+          "name": "period_start",
+          "path": "period.start",
+          "type": "dateTime"
+        },
+        {
+          "name": "period_end",
+          "path": "period.end",
+          "type": "dateTime"
+        },
+        {
+          "name": "total_submitted",
+          "path": "total.where(category.coding.code = 'submitted').amount.value",
+          "type": "decimal"
+        },
+        {
+          "name": "total_paid",
+          "path": "total.where(category.coding.code = 'paid').amount.value",
+          "type": "decimal"
+        },
+        {
+          "name": "currency",
+          "path": "total.amount.currency",
+          "type": "string"
+        }
       ]
     }
   ]

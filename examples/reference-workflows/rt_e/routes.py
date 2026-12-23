@@ -37,7 +37,9 @@ def omop_manifest(repo_root: Path) -> Path:
 def direct_route(ndjson: Path) -> dict:
     """Load the NDJSON strictly and run the public OMOP composition. Returns fingerprints and timing."""
     import fhir4ds
-    from fhir4ds.viewdef.omop_runner import create_omop_views  # the package module's public entry (its __all__)
+    from fhir4ds.viewdef.omop_runner import (
+        create_omop_views,  # the package module's public entry (its __all__)
+    )
 
     con = fhir4ds.create_connection()
     loader = fhir4ds.FHIRDataLoader(con)

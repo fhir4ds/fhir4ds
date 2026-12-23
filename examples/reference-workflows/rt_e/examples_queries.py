@@ -13,8 +13,6 @@ import json
 import time
 from pathlib import Path
 
-from . import common
-
 VD_PATH = Path(__file__).with_name("resources") / "ExplanationOfBenefit.extract.json"
 
 SUMMARIES = {

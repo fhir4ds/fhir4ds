@@ -95,7 +95,7 @@ def unwrap_model_file(text: str) -> str:
 def model_identity(model_sql: str, file_text: str) -> dict:
     """Equal after unwrapping and whitespace normalization, with the first differing line when not."""
     a, b = normalize_sql(model_sql).splitlines(), normalize_sql(unwrap_model_file(file_text)).splitlines()
-    first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
+    first = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), None)
     equal = first is None and len(a) == len(b)
     return {"equal": equal, "first_differing_line": first,
             "left_line": a[first][:200] if first is not None else None,

@@ -7,12 +7,6 @@ itself a parity check of one graph reached two ways.
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
-from . import common
-from .routes import dbt_manifest
-
 
 def render_listing(dependencies: dict[str, tuple[str, ...] | list[str]], schema: str) -> dict:
     """Pure: a Markdown table and a Mermaid graph of ``model -> models it depends on``."""
