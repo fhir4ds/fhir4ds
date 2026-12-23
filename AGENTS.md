@@ -83,9 +83,12 @@ Each rule is the short form; the linked page is authoritative.
   were invisible; still run the tree locally before claiming a tip is clean. ([S103](docs/procedures/S103-a-claim-about-a-commit-must-come-from-a-clean-worktree-at-th.md))
 - **Submodule pin bumps** need `git -c diff.ignoreSubmodules=none commit`; verify with `git ls-tree HEAD <path>`.
   ([S104](docs/procedures/S104-diff-ignoresubmodules-all-hides-submodule-pin-bumps-from-git.md))
-- **A CI job that passes explicit paths can hide a red directory:** the `testpaths-sweep` job runs
-  pytest with no path so `testpaths` is collected in full; a new explicit list must be justified
-  against it. ([S122](docs/procedures/S122-every-ci-job-that-passes-explicit-paths-can-hide-a-red-direc.md))
+- **A CI job that passes explicit paths can hide a red directory:** the `Sweep shard` jobs each
+  collect `testpaths` in full with no path and run the files `scripts/shard_testpaths.py plan`
+  deals them; a new explicit list must be justified against that sweep. ([S122](docs/procedures/S122-every-ci-job-that-passes-explicit-paths-can-hide-a-red-direc.md))
+- **The full sweep is ten sharded jobs plus `Sweep summary (every test once)`**, the status to require. Shards
+  come from a run-time collection dealt by `scripts/shard_testpaths.py`; never add a path list to them, and
+  never give the shard id artifacts a shared name. ([S123](docs/procedures/S123-the-testpaths-sweep-is-sharded-from-the-collected-set-never-from-a-list-wp-70.md))
 - **Never `git stash`:** the stash stack is shared by every worktree of this clone. ([S109](docs/procedures/S109-an-abort-inside-load-of-the-bundled-extension-has-two-causes.md))
 
 ### Browser (WASM) parity
