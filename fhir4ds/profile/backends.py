@@ -26,8 +26,11 @@ connection's ``duckdb_functions()``. Every row carries
     DuckDB built-in macro such as ``ifnull`` is not "registered"), ``python_udf`` (on the
     profiled connection, absent from the bundles-only catalog, not a macro).
     Each provider is decided independently, so a name that a DuckDB built-in
-    and a fhir4ds registration share lists both and ``execution`` says it
-    cannot be established by name. (On DuckDB 1.5.6 ``coalesce`` is grammar,
+    and a fhir4ds registration share lists both. For a built-in and a
+    registered MACRO ``execution`` says the macro shadows the built-in
+    (``EXEC_MACRO_SHADOWING_BUILTIN``, PR124-R2-010: measured, the macro wins
+    name resolution); for every other shared name it says it cannot be
+    established by name. (On DuckDB 1.5.6 ``coalesce`` is grammar,
     not a catalog entry: a bare connection does not list it, and fhir4ds's
     registered ``coalesce`` is a ``python_udf`` there.)
 ``execution``
@@ -69,6 +72,7 @@ __all__ = [
     "PROVIDERS",
     "EXEC_BUILTIN",
     "EXEC_MACRO",
+    "EXEC_MACRO_SHADOWING_BUILTIN",
     "EXEC_PYTHON_UDF",
     "EXEC_NATIVE",
     "EXEC_FALLBACK",
@@ -151,6 +155,13 @@ def execution_text(row: FunctionBackend) -> str:
 #: What runs, by provider set (PR124-R06).
 EXEC_BUILTIN = "DuckDB built-in"
 EXEC_MACRO = "SQL macro defined at registration; expanded by the engine, no Python at run time"
+#: PR124-R2-010: a registered macro of a built-in's name. Measured on DuckDB 1.5.6 and 2.0.1:
+#: name resolution is case-insensitive and the macro WINS (``concat(1, 2)`` answers ``'12'`` on a
+#: bare connection and raises the CQL macro's own error on a registered one).
+EXEC_MACRO_SHADOWING_BUILTIN = (
+    "SQL macro defined at registration (shadows the DuckDB built-in of the same name); "
+    "expanded by the engine, no Python at run time"
+)
 EXEC_PYTHON_UDF = "Python UDF registered by fhir4ds"
 EXEC_NATIVE = "C++ extension function"
 EXEC_FALLBACK = "Python fallback implementation (fallback engine)"
@@ -220,6 +231,8 @@ def _execution(
         return Metric(EXEC_MACRO, MEASURED, _CATALOG_SOURCE)
     if providers == [PYTHON_UDF]:
         return Metric(EXEC_PYTHON_UDF, MEASURED, _CATALOG_SOURCE)
+    if providers == [DUCKDB_BUILTIN, REGISTERED_MACRO]:
+        return Metric(EXEC_MACRO_SHADOWING_BUILTIN, MEASURED, _CATALOG_SOURCE)
     if providers == [NATIVE_EXTENSION]:
         return Metric(_native_execution(name, native_providers, flags), MEASURED, _CATALOG_SOURCE)
     return Metric(

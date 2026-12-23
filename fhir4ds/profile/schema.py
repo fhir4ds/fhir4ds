@@ -187,7 +187,7 @@ LIMITATIONS = (
     "ran on is each row's 'execution', decided from three catalogs by NAME (provided_by: a bare DuckDB "
     "connection, the bundles-only connection per bundle, duckdb_functions() on the profiled connection): "
     "DuckDB built-ins stay DuckDB on a fallback engine, and the functions fhir4ds provides run their "
-    "Python implementation there. A name several providers share is not resolved by name and says so, and the "
+    "Python implementation there. A name several providers share is not resolved by name and says so - except a DuckDB built-in with a registered macro of the same name, which runs the macro - and the "
     "comparison is by name: a Python UDF registered under a DuckDB built-in's name AND function type cannot be "
     "told from the built-in.",
     "A ValueSet that is loaded with no member is recorded as loaded only on the --snapshot path "

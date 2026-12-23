@@ -72,7 +72,10 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    the bundles-only catalog per bundle, and the profiled connection's `duckdb_functions()`.
    DuckDB built-ins stay DuckDB on a fallback engine; a bundle-only function is C++ or the
    Python fallback by the engine flags (per the providing bundle when mixed); a registered
-   macro is named as one; a name several providers share is "cannot be established by name".
+   macro is named as one; a built-in that a registered macro is defined over runs the macro
+   (the label says it shadows the built-in; measured on DuckDB 1.5.6 and 2.0.1, where the
+   macro wins name resolution); any other name several providers share is "cannot be
+   established by name".
    The report's "what runs" column prints it; occurrences are textual, an estimate.
    PR124-R08: `plan_ms` (a separate PREPARE probe) and `execute_ms` (the statement text
    submitted as is: binding, planning, execution, fetch) OVERLAP and are never added;

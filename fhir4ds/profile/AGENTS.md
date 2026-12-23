@@ -72,7 +72,10 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   `execution`: only built-in -> "DuckDB built-in" (both engines); only macro -> the macro
   sentence; only Python UDF -> "Python UDF registered by fhir4ds"; only extension -> C++ when
   both flags are true, the Python fallback when both are false, per the PROVIDING bundle when
-  mixed, else "cannot be established"; several providers -> "cannot be established by name",
+  mixed, else "cannot be established"; several providers -> "cannot be established by name", except a DuckDB built-in
+  + a registered macro -> "SQL macro defined at registration (shadows the DuckDB built-in of
+  the same name)" (PR124-R2-010: verified on 1.5.6 and 2.0.1 that the macro wins name
+  resolution - `concat(1, 2)` gives `'12'` bare and the CQL macro's error registered),
   except a shadow-list name, whose desktop rule is stated. An unreadable catalog is
   `unavailable` with the reason. Measured on 1.5.6: `coalesce` is grammar (absent from the
   bare catalog), so fhir4ds's `coalesce` is a `python_udf`; `lower`/`concat` are built-in AND

@@ -100,17 +100,43 @@ def test_a_python_udf_is_labelled_as_one() -> None:
         assert row.provided_by == [PYTHON_UDF] and row.execution.value == "Python UDF registered by fhir4ds"
 
 
-def test_a_name_a_builtin_and_a_registered_macro_both_provide_is_not_guessed() -> None:
-    """``concat`` as the real catalogs give it: DuckDB's scalar and the CQL ``Concat`` macro."""
-    row = _rows(SQL, NATIVE_FLAGS)["concat"]
-    assert row.backend == NATIVE_OR_BUILTIN
-    assert row.provided_by == [BUILTIN, MACRO]
-    assert row.execution.value == "cannot be established by name: provided by DuckDB built-in and registered macro"
+def test_a_registered_macro_over_a_builtins_name_says_it_shadows_the_builtin() -> None:
+    """``concat`` as the real catalogs give it: DuckDB's scalar and the CQL ``Concat`` macro.
+    PR124-R2-010: measured on DuckDB 1.5.6 and 2.0.1 - a macro of a built-in's name WINS name
+    resolution (``concat(1, 2)`` answers ``'12'`` on a bare connection and raises the CQL
+    macro's own "CQL Concat requires String operands" on a registered one), so what runs is the
+    macro: the label is stated, not left as "cannot be established"."""
+    for flags in (NATIVE_FLAGS, FALLBACK_FLAGS):
+        row = _rows(SQL, flags)["concat"]
+        assert row.backend == NATIVE_OR_BUILTIN
+        assert row.provided_by == [BUILTIN, MACRO]
+        assert row.execution.value == (
+            "SQL macro defined at registration (shadows the DuckDB built-in of the same name); "
+            "expanded by the engine, no Python at run time"
+        )
+
+
+def test_the_registered_macro_really_wins_over_the_builtin_on_this_duckdb() -> None:
+    import duckdb
+
+    bare = duckdb.connect()
+    try:
+        assert bare.execute("SELECT concat(1, 2)").fetchone()[0] == "12"
+    finally:
+        bare.close()
+    connection = duckdb.connect(config={"allow_unsigned_extensions": True})
+    try:
+        fhir4ds.register(connection)
+        with pytest.raises(duckdb.InvalidInputException, match="CQL Concat requires String operands"):
+            connection.execute("SELECT concat(1, 2)").fetchall()
+    finally:
+        connection.close()
 
 
 def test_several_providers_are_never_resolved_by_guess() -> None:
     """Whatever the provider set, the sentence names every provider and resolves nothing.
-    (Two catalogs can give ``[duckdb_builtin, registered_macro]`` only - ``concat`` above; a
+    (Two catalogs give ``[duckdb_builtin, registered_macro]`` - the macro shadows the built-in,
+    the test above; a
     Python UDF under a built-in's name and type is invisible to a comparison by name, which the
     limitation says.)"""
     for providers, words in (
@@ -188,7 +214,7 @@ def test_the_real_catalogs_tell_the_same_story() -> None:
     assert rows["count"].provided_by == [BUILTIN] and rows["count"].execution.value == "DuckDB built-in"
     # measured 2026-12-22 on 1.5.6: the registration adds a `lower` and a `concat` MACRO over DuckDB's scalars
     assert rows["lower"].provided_by == [BUILTIN, MACRO] and rows["concat"].provided_by == [BUILTIN, MACRO]
-    assert all(r.execution.value == "cannot be established by name: provided by DuckDB built-in and registered macro"
+    assert all(r.execution.value.startswith("SQL macro defined at registration (shadows the DuckDB built-in")
                for r in (rows["lower"], rows["concat"]))
     # coalesce: whatever this DuckDB lists, the provider set follows the three catalogs by definition
     expected = [
