@@ -524,9 +524,24 @@ def _apply_quantity_compare(
     return None
 
 
+def _quantity_unit(q_dict: dict) -> str:
+    """The unit of a parsed quantity, always a str (empty = dimensionless).
+
+    Same rule as native parse_quantity_json(): a non-string `code`/`unit`
+    is no unit. A parsed dict may also come straight from a caller, so the
+    type is enforced here and not only in `_parse_quantity`."""
+    code = q_dict.get("code")
+    if isinstance(code, str) and code:
+        return code
+    unit = q_dict.get("unit")
+    if isinstance(unit, str) and unit:
+        return unit
+    return ""
+
+
 def _compare_cql_duration_quantities(q1_dict: dict, q2_dict: dict, op: str):
-    unit1 = (q1_dict.get("code") or q1_dict.get("unit") or "1")
-    unit2 = (q2_dict.get("code") or q2_dict.get("unit") or "1")
+    unit1 = _quantity_unit(q1_dict) or "1"
+    unit2 = _quantity_unit(q2_dict) or "1"
     if unit1 not in _CQL_EQUIVALENT_DURATION_DAYS and unit2 not in _CQL_EQUIVALENT_DURATION_DAYS:
         return _DURATION_NOT_APPLICABLE
     if unit1 not in _CQL_EQUIVALENT_DURATION_DAYS or unit2 not in _CQL_EQUIVALENT_DURATION_DAYS:
@@ -646,7 +661,22 @@ def _parse_quantity(value: str | None) -> dict | None:
             # of int; a Boolean `value` is invalid per spec.
             quantity_value = float(quantity_value)
 
-        code = data.get("code") or data.get("unit") or "1"
+        # Mirrors native parse_quantity_json(): only a STRING `code`, else a
+        # STRING `unit`, is a unit. Any other JSON type (an object, a number,
+        # a list) reads as "no unit" so the caller normalises it to "1".
+        # `CQLListElementEqual` routes any two JSON objects that contain the
+        # text "value" and "unit" through quantityCompare — including FHIR
+        # resources, whose `code` is a CodeableConcept object. Keeping that
+        # object in the unit slot raised `TypeError: unhashable type: 'dict'`
+        # in `_compare_cql_duration_quantities` (CMS832, FHIR4-168).
+        raw_code = data.get("code")
+        raw_unit = data.get("unit")
+        if isinstance(raw_code, str):
+            code = raw_code
+        elif isinstance(raw_unit, str):
+            code = raw_unit
+        else:
+            code = "1"
         result = {
             "value": quantity_value,
             "code": code,
@@ -655,9 +685,8 @@ def _parse_quantity(value: str | None) -> dict | None:
         if raw_precision is not None:
             result["_precision"] = raw_precision
         # Preserve the unit field for FHIRPath .unit access
-        unit = data.get("unit")
-        if unit is not None:
-            result["unit"] = unit
+        if isinstance(raw_unit, str):
+            result["unit"] = raw_unit
         return result
     except JSONDecodeError as e:
         _logger.warning("_parse_quantity failed: %s", e)

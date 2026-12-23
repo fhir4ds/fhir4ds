@@ -40,6 +40,7 @@ Working rules for anyone editing the CQL engine under `fhir4ds/cql`. Full map wi
 
 ## Traps
 
+- A JSON object that merely CONTAINS `"value"` and `"unit"` reaches `quantityCompare` through `CQLListElementEqual` (`fhir4ds/cql/duckdb/macros/list.py`), including FHIR resources whose `code` is an object; every Python quantity UDF must read the unit as a STRING only (`_parse_quantity` / `_quantity_unit` in `fhir4ds/cql/duckdb/udf/quantity.py`, mirroring native `parse_quantity_json`) — a dict in the unit slot is `TypeError: unhashable type` (CMS832, FHIR4-168).
 - Duplicate dataclass names: `SymbolInfo`, `FunctionInfo`, `LibraryInfo`, `PatientContext`, `ParameterBinding` exist in more than one module; import them from the module you mean (`fhir4ds/cql/translator/translator.py:122`).
 - Several JSON configs load once at import with silent-empty fallbacks (`fhir4ds/cql/translator/retrieve_config.py`, `fhir4ds/cql/translator/column_generation.py:77`, `fhir4ds/cql/translator/expressions/_property.py:137-138`): a missing file changes behavior without an error.
 - The C++ engine (`extensions/cql`) mirrors the Python UDFs (`fhir4ds/cql/duckdb/udf/datetime.py`, `fhir4ds/cql/duckdb/udf/valueset.py`); a one-sided change breaks cross-engine parity. The browser copy of `ExpandValueSet` lives in `web/cql-cleanroom/src/lib/cql-macros.ts`.
