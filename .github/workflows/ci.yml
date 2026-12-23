@@ -623,4 +623,4 @@ jobs:
         run: |
           cd examples/reference-workflows
           set -o pipefail
-          PYTHONPATH=. python -m rt_e.run --repo-root .. --out ../rte-smoke --cohort demo --dbt-python "$(command -v python)" --cap "ci" | tee ../rte-smoke.log
+          ../../scripts/capped.sh 100 4 python -m rt_e.run --repo-root ../.. --out /tmp/rte-smoke --cohort demo --dbt-python "$(command -v python)" --cap "100 4" | tee ../rte-smoke.log

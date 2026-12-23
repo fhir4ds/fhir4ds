@@ -34,8 +34,9 @@ def normalize_cell(value) -> str:
 
 def digest_rows(rows: list[list]) -> str:
     """sha256 over the sorted normalized rows: order-independent, multiplicity-preserving."""
-    lines = sorted("\x1f".join(normalize_cell(cell) for cell in row) for row in rows)
-    return hashlib.sha256("\x1e".join(lines).encode("utf-8")).hexdigest()
+    # one JSON array per row: a cell cannot be confused with a row boundary, whatever it contains
+    lines = sorted(json.dumps([normalize_cell(cell) for cell in row], ensure_ascii=False) for row in rows)
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
 def fingerprint(columns: list[tuple[str, str]], rows: list[list]) -> dict:

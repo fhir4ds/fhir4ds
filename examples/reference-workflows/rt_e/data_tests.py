@@ -14,7 +14,7 @@ from pathlib import Path
 from .routes import read_warehouse, run_results
 
 OMOP_TABLES = ("person", "visit_occurrence", "condition_occurrence", "procedure_occurrence", "drug_exposure",
-               "device_exposure", "measurement", "observation", "death")
+               "device_exposure", "measurement", "observation", "death")  # the single list; run.py imports it
 TEST_FILE = Path("models/_rt_e_data_tests.yml")
 SINGULAR_DIR = Path("tests")
 
@@ -76,18 +76,30 @@ def write_tests(project: Path, warehouse: Path, schema: str = "omop") -> dict:
     return {"plan": plan, "tests": count, "relations": sorted(plan), "file": str(project / TEST_FILE)}
 
 
+def failing_tests_from_log(log: str) -> list[str]:
+    """Pure: the tests dbt reported as failures in its log (``Failure in test <name>``)."""
+    import re
+
+    return sorted(set(re.findall(r"Failure in test (\S+)", log)))
+
+
 def run_tests(dbt_python: Path, project: Path, warehouse: Path, expected: int) -> dict:
-    """``dbt test``. A non-zero exit is reported with the exit code and the log; stale results are never read as its own."""
+    """``dbt test``. A run that completed with failures names the failing tests; a run that did not
+    complete says so and claims no result."""
     from .routes import dbt_command
 
     run = dbt_command(dbt_python, project, "test", warehouse=warehouse)
-    if run["exit"] != 0:
-        return {"ok": False, "exit": run["exit"], "passed": None, "failed": None, "total": None, "expected": expected,
-                "failed_tests": [], "log_tail": run["log_tail"][-900:],
-                "reading": "dbt test did not complete; no test result is claimed"}
-    results = run_results(project)
-    ok = results["passed"] == expected and results["failed"] == 0 and results["total"] == expected
-    return {"ok": ok, "exit": run["exit"], "done": run["done_line"], "passed": results["passed"],
-            "failed": results["failed"], "total": results["total"], "expected": expected,
-            "failed_tests": sorted(n for n, r in results["per_model"].items() if r["status"] not in ("success", "pass")),
-            "log_tail": run["log_tail"][-900:] if not ok else None}
+    base = {"exit": run["exit"], "expected": expected}
+    if run["exit"] == 0:
+        results = run_results(project)
+        ok = results["passed"] == expected and results["failed"] == 0 and results["total"] == expected
+        return {**base, "ok": ok, "completed": True, "passed": results["passed"], "failed": results["failed"],
+                "total": results["total"], "failed_tests": sorted(
+                    n for n, r in results["per_model"].items() if r["status"] not in ("success", "pass")),
+                "log_tail": run["log_tail"][-900:] if not ok else None}
+    named = failing_tests_from_log(run["log_tail"])
+    if named:
+        return {**base, "ok": False, "completed": True, "failed_tests": named, "passed": expected - len(named) if len(named) <= expected else None,
+                "failed": len(named), "total": expected, "log_tail": run["log_tail"][-900:]}
+    return {**base, "ok": False, "completed": False, "failed_tests": [], "passed": None, "failed": None, "total": None,
+            "log_tail": run["log_tail"][-900:], "reading": "dbt test did not complete; no test result is claimed"}

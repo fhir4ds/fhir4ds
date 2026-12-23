@@ -12,28 +12,33 @@ APIs only; nothing under `fhir4ds/` changes.
 ## Clean install (no warehouse account; DuckDB only)
 
 ```bash
+cd ..   # the repository root
 python -m venv .venv-dbt
 .venv-dbt/bin/pip install -e '.[dbt]' 'duckdb==1.5.6'      # or 'duckdb>=2.0.1,<2.0.2' on Python 3.11
+cd examples/reference-workflows
 ```
 
-## Run (from this directory, heavy commands under the repository's `scripts/capped.sh`)
+## Run (from this directory, i.e. `examples/reference-workflows`; the repository root is `../..`)
+
+Heavy commands run under the repository's `scripts/capped.sh <mem_gb> <cpus>`, one at a time:
 
 ```bash
 # smoke — the built-in OMOP demo (11 resources), both routes, every scenario, data tests
-PYTHONPATH=. python -m rt_e.run --repo-root .. --out /tmp/rt-e-demo --cohort demo \
-    --dbt-python .venv-dbt/bin/python --cap "100 6"
+PYTHONPATH=../.. ../../scripts/capped.sh 100 6 python -m rt_e.run --repo-root ../.. --out /tmp/rt-e-demo --cohort demo \
+    --dbt-python ../.venv-dbt/bin/python --cap "100 6"
 
 # a cohort — a directory of FHIR Bundles or NDJSON, or one NDJSON file
-PYTHONPATH=. python -m rt_e.run --repo-root .. --out /tmp/rt-e-cohort --cohort /path/to/fhir \
-    --dbt-python .venv-dbt/bin/python --cap "100 6"
+PYTHONPATH=../.. ../../scripts/capped.sh 100 6 python -m rt_e.run --repo-root ../.. --out /tmp/rt-e-cohort --cohort /path/to/fhir \
+    --dbt-python ../.venv-dbt/bin/python --cap "100 6"
 ```
 
 The dbt environment must have the SAME DuckDB slot as the interpreter running the harness and an
 editable install of the checkout under test; the run refuses a second copy of `fhir4ds` (set
 `PYTHONPATH` to the checkout).
 
-Exit codes: **0** ok · **3** BLOCKED (dbt environment or input missing; the message carries the
-command) · **1** PROBLEM.
+Exit codes: **0** ok (every step ran and holds) · **3** BLOCKED (the dbt environment or the input
+is missing, or a step was skipped with `--skip-scenarios` / `--skip-data-tests`; the manifest
+lists `skipped_steps` and every BLOCKED message carries the command) · **1** PROBLEM.
 
 ## What is compared
 
@@ -42,14 +47,14 @@ command) · **1** PROBLEM.
 | Column names, in order | `DESCRIBE` on both routes |
 | Column types | `DESCRIBE`; reported per column when they differ |
 | Row counts | per relation |
-| Rows | a sha256 over whitespace-normalized, sorted rows; duplicates kept, NULL a sentinel |
+| Rows | a sha256 over the sorted rows, each rendered as a JSON array of normalized cells (NULL a sentinel distinct from every string, one spelling for numbers, JSON for nested values); duplicates kept, order ignored |
 | Model identity | public `fhir4ds.dbt.DbtModel.sql` against the SQL in each generated model file; two `dbt init` runs byte-identical |
 | Dependencies | `DbtProject.dependencies` against dbt's own `target/manifest.json` |
 
 The direct route builds 18 relations; the dbt project has 24. The six extra dbt relations are
 NAMED intermediate steps (`drug_exposure__*`, `omop_conceptmap`) that the direct composition
-inlines into `drug_exposure`; they are listed in `parity.csv` as `dbt-only named step`, with their
-row counts, and are not claimed equal to anything.
+inlines into `drug_exposure`; they are listed in `parity.csv` as `dbt-only named step` (their row
+counts are filled in where the run read them) and are not claimed equal to anything.
 
 **Parity is not correctness.** Two routes of one generator agreeing says the delivery paths agree.
 The only independent expectation is the built-in demo's `expected-rows.json` (authored counts),
@@ -64,8 +69,10 @@ checked against the direct route.
 | `--select +visit_occurrence` | built set == the model and its transitive ancestors; the target equal to direct |
 | changed input | one patient added, one patient removed: each a new input hash; parity holds on each |
 | repeat run (view, table) | every relation's digest equals the first run's |
-| staging failure | a second bad file under `data/`: dbt exits non-zero, the source ids are unchanged, no staging table remains — in view AND table mode; the direct strict load refuses the file too |
-| model failure | one model broken: dbt fails; the state afterwards is REPORTED (view: the failed model's relation is absent, the rest read the new source; table: same here because the broken model has no descendants) — nothing is rolled back |
+| staging failure | a bad file under `data/`: dbt exits non-zero, the source ids are unchanged, no staging table remains and the built relations are unchanged — in view AND table mode; the direct strict load refuses the same file for its content (a missing file would not count) |
+| replaced good file | the good `resources.ndjson` replaced by a bad one: dbt fails and the WAREHOUSE source is intact; the staged file on disk is broken until restored — stated, not glossed |
+| model failure | one model broken: dbt fails; the state afterwards is REPORTED (view: the failed model's relation is absent, the rest read the new source; table: same here because the broken model has no descendants) — nothing is rolled back; the
+broken model must be the one that failed, and the only relation absent |
 
 Incremental materialization is **not** run: the generated project documents it as unsupported
 (no unique key; rows duplicate on every run).
@@ -73,10 +80,14 @@ Incremental materialization is **not** run: the generated project documents it a
 ## Data tests
 
 `fhir4ds dbt init` generates none. This workflow writes `models/_rt_e_data_tests.yml` into the
-generated project (additive; the generated models are never edited): `unique` and `not_null` on
+generated project (additive; the generated models are never edited — scenario copies change only
+`dbt_project.yml`'s documented materialization switch and, in the model-failure copies, one model
+file): `unique` and `not_null` on
 each relation's `<table>_id`, `not_null` on `person_id`, and a `relationships` test
 `person_id -> person.person_id` wherever the column exists — 33 tests on the demo, all from the
-columns the built relations actually have. A failing test is a PROBLEM and names the test.
+columns the built relations actually have. A failing test is a PROBLEM that names the failing
+tests (read from dbt's results, or from its log when it wrote none); a `dbt test` that did not
+complete says so and claims no result.
 
 ## Outputs (`--out`)
 
@@ -92,11 +103,9 @@ cross-check), `example_queries.json` (rows and wall time), `vocabulary_gaps` (in
   manifest's `vocabulary_gaps` gives, per relation and column, rows with a MAPPED (non-zero)
   concept id and rows with `0`. Measured: on the 42-patient Synthea cohort every clinical concept
   id is `0` (no ConceptMaps in that input); on the built-in demo only gender is mapped.
-- **The EOB extract reflects the source**: Synthea's ExplanationOfBenefit carries no `outcome`, no
-  insurer reference and no `paid` total, so those columns come back NULL for that cohort.
-- **ExplanationOfBenefit is not in the OMOP composition.** The EOB example is a SQL-on-FHIR
-  ViewDefinition authored here (`resources/ExplanationOfBenefit.extract.json`), run through
-  `fhir4ds.generate_view_sql`; it is skipped, with that reason, for an input without EOBs.
+- **The EOB extract reflects the source**: Synthea's ExplanationOfBenefit carries no insurer
+  reference and no `paid` total, so those columns come back NULL for that cohort (`outcome` is a
+  code on ExplanationOfBenefit and is returned).
 - **RT-A's manifest and tiers are not landed** (AMUX-334). This runs on the built-in demo and on
   the 42-patient linked cohort; the 1,000-patient tier is not run.
 - **Reading a built warehouse needs the product's connection**: its views call the `fhirpath`

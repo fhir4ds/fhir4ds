@@ -83,13 +83,26 @@ def test_tree_digest_ignores_staged_input_and_dbt_output(tmp_path):
     assert len(parity.tree_digest(tmp_path)) == 3
 
 
-def test_iter_resources_flattens_bundles_and_refuses_a_document_without_a_type():
+def test_iter_resources_flattens_bundles_counts_empty_entries_and_refuses_bad_documents():
     bundle = {"resourceType": "Bundle", "entry": [{"resource": {"resourceType": "Patient", "id": "p"}},
                                                    {"fullUrl": "urn:no-resource"}]}
-    found = stage_input.iter_resources([bundle, {"resourceType": "Observation"}])
-    assert [r["resourceType"] for r in found] == ["Patient", "Observation"]  # the entry without a resource is not a resource
+    found, empty = stage_input.iter_resources([bundle, {"resourceType": "Observation"}])
+    assert [r["resourceType"] for r in found] == ["Patient", "Observation"] and empty == 1
     with pytest.raises(common.StageProblem, match="no resourceType"):
         stage_input.iter_resources([{"id": "x"}])
+    nested = {"resourceType": "Bundle", "entry": [{"resource": dict(bundle)}]}
+    with pytest.raises(common.StageProblem, match="nested in a Bundle"):
+        stage_input.iter_resources([nested])
+
+
+def test_staging_writes_through_a_temporary_file(tmp_path):
+
+    source = tmp_path / "in"
+    source.mkdir()
+    (source / "p.json").write_text(json.dumps({"resourceType": "Patient", "id": "p"}), encoding="utf-8")
+    staged = stage_input.stage(source, tmp_path / "out")
+    assert staged["resources"] == 1 and staged["bundle_entries_without_resource"] == 0
+    assert not list((tmp_path / "out").glob("*.tmp"))
 
 
 def test_a_missing_cohort_is_blocked_with_the_command_not_an_empty_run(tmp_path):
@@ -119,7 +132,7 @@ def test_dependency_listing_and_cross_check():
 
 
 def test_closure_of_ancestors_is_transitive():
-    assert scenarios._closure("c", {"c": ["b"], "b": ["a"], "a": []}) == {"a", "b", "c"}
+    assert scenarios.closure("c", {"c": ["b"], "b": ["a"], "a": []}) == {"a", "b", "c"}
 
 
 def test_only_view_and_table_are_accepted(tmp_path):
@@ -149,7 +162,7 @@ def test_direct_route_matches_the_authored_demo_expectation(tmp_path):
     direct = routes.direct_route(Path(staged["ndjson"]))
     from rt_e.run import demo_expectation
 
-    check = demo_expectation(direct)
+    check = demo_expectation(REPO, direct)
     assert check["ok"], check["tables"]
     assert direct["relations"]["person"]["rows"] == 2 and direct["relations"]["drug_exposure"]["rows"] == 3
 
@@ -205,3 +218,120 @@ def test_without_dbt_the_dbt_steps_are_blocked_not_skipped(tmp_path):
     manifest = common.read_json(out / "run_manifest.json")
     assert code == 3 and manifest["status"] == "BLOCKED"
     assert "install" in manifest["steps"]["dbt_environment"]["reason"] and manifest["problems"] == []
+
+
+# -- every scenario predicate, each with a planted fault ---------------------------------
+
+
+def _results(passed, failed=0):
+    return {"passed": passed, "failed": failed, "total": passed + failed, "per_model": {}, "skipped": 0, "seconds": 0}
+
+
+def test_run_counts_need_every_expected_model():
+    assert scenarios.run_counts_ok(0, _results(24), 24)
+    assert not scenarios.run_counts_ok(2, _results(24), 24)          # failed exit
+    assert not scenarios.run_counts_ok(0, _results(23, 1), 24)       # one failure
+    assert not scenarios.run_counts_ok(0, _results(20), 24)          # fewer ran than expected
+
+
+def test_parity_ok_needs_relations_and_no_direct_only_relation():
+    fp = parity.fingerprint([["id", "INTEGER"]], [[1]])
+    assert scenarios.parity_ok(parity.parity_table({"a": fp}, {"a": fp}))
+    assert not scenarios.parity_ok(parity.parity_table({}, {}))                    # nothing compared
+    assert not scenarios.parity_ok(parity.parity_table({"a": fp, "b": fp}, {"a": fp}))  # b missing from dbt
+
+
+def test_selection_variant_repeat_staging_and_model_failure_predicates():
+    assert scenarios.selection_ok(0, {"a", "b"}, {"a", "b"}, True)
+    assert not scenarios.selection_ok(0, {"b"}, {"a", "b"}, True) and not scenarios.selection_ok(0, {"a", "b"}, {"a", "b"}, False)
+    fp = parity.fingerprint([["id", "INTEGER"]], [[1]])
+    good = parity.parity_table({"a": fp}, {"a": fp})
+    v = scenarios.variant_ok(0, _results(24), 24, good, "sha1", "sha2", 2, 3)
+    assert v["ok"] and set(v["checks"]) == {"dbt_run", "parity", "input_hash_differs", "person_rows_changed"}
+    assert not scenarios.variant_ok(0, _results(24), 24, good, "sha1", "sha1", 2, 3)["ok"]   # same input
+    assert not scenarios.variant_ok(0, _results(24), 24, good, "sha1", "sha2", 2, 2)["ok"]  # nothing changed
+    assert scenarios.repeat_ok(0, {"a": "d"}, {"a": "d"})
+    assert not scenarios.repeat_ok(0, {"a": "d"}, {"a": "e"}) and not scenarios.repeat_ok(0, {}, {})
+    s = scenarios.staging_case_ok(2, True, True, True)
+    assert s["ok"] and not scenarios.staging_case_ok(0, True, True, True)["ok"]
+    assert not scenarios.staging_case_ok(2, False, True, True)["ok"] and not scenarios.staging_case_ok(2, True, False, True)["ok"]
+    assert not scenarios.staging_case_ok(2, True, True, False)["ok"]
+    assert scenarios.model_failure_ok(2, ["visit_occurrence"], "visit_occurrence", ["visit_occurrence"])["ok"]
+    assert not scenarios.model_failure_ok(2, ["person"], "visit_occurrence", ["visit_occurrence"])["ok"]  # another model failed
+    assert not scenarios.model_failure_ok(2, ["visit_occurrence"], "visit_occurrence", ["visit_occurrence", "person"])["ok"]
+
+
+def test_direct_refusal_counts_only_the_loaders_own_content_error():
+    assert scenarios.direct_refusal(ValueError("Malformed JSON at line 1 in data/bad.ndjson"))
+    assert scenarios.direct_refusal(ValueError("missing resourceType"))
+    assert not scenarios.direct_refusal(FileNotFoundError("gone"))          # a missing file is not a refusal of content
+    assert not scenarios.direct_refusal(RuntimeError("Malformed JSON"))      # not the loader's error type
+
+
+def test_failing_tests_are_named_from_the_dbt_log():
+    log = "...\nFailure in test not_null_visit_occurrence_id (models/_rt_e_data_tests.yml)\n  Got 1 result\nFailure in test unique_x (y.yml)\n"
+    assert data_tests.failing_tests_from_log(log) == ["not_null_visit_occurrence_id", "unique_x"]
+    assert data_tests.failing_tests_from_log("Done. PASS=33") == []
+
+
+def test_digest_rows_cannot_be_confused_by_a_cell_with_a_separator():
+    assert parity.digest_rows([["a\x1fb"]]) != parity.digest_rows([["a", "b"]])
+
+
+def test_a_blocked_early_step_gives_3_and_a_complete_manifest(tmp_path):
+    from rt_e import run as runner
+
+    common.require_product(REPO)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    out = tmp_path / "run"
+    code = runner.main(["--repo-root", str(REPO), "--out", str(out), "--cohort", str(empty)])
+    manifest = common.read_json(out / "run_manifest.json")
+    assert code == 3 and manifest["status"] == "BLOCKED" and manifest["problems"] == []
+    blocked = [v for v in manifest["steps"].values() if isinstance(v, dict) and v.get("status") == "BLOCKED"]
+    assert blocked and any("--cohort demo" in b["reason"] for b in blocked)
+
+
+def test_skipped_steps_make_a_run_blocked(tmp_path):
+    from rt_e import run as runner
+
+    common.require_product(REPO)
+    out = tmp_path / "run"
+    code = runner.main(["--repo-root", str(REPO), "--out", str(out), "--cohort", "demo", "--skip-scenarios", "--skip-data-tests"])
+    manifest = common.read_json(out / "run_manifest.json")
+    assert code == 3 and manifest["skipped_steps"] and manifest["steps"]["model_failure"]["status"] == "SKIPPED"
+
+
+AUTHORED_EOBS = [
+    {"resourceType": "Patient", "id": "p1", "gender": "female", "birthDate": "1970-01-01"},
+    {"resourceType": "ExplanationOfBenefit", "id": "e1", "status": "active", "use": "claim", "outcome": "complete",
+     "type": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/claim-type", "code": "professional"}]},
+     "patient": {"reference": "Patient/p1"}, "insurer": {"reference": "Organization/o1"}, "created": "2026-03-01",
+     "total": [{"category": {"coding": [{"code": "submitted"}]}, "amount": {"value": 120.5, "currency": "USD"}},
+               {"category": {"coding": [{"code": "paid"}]}, "amount": {"value": 100.0, "currency": "USD"}}]},
+    {"resourceType": "ExplanationOfBenefit", "id": "e2", "status": "active", "use": "claim",
+     "type": {"coding": [{"code": "institutional"}]}, "patient": {"reference": "Patient/p1"}, "created": "2026-04-01",
+     "total": [{"category": {"coding": [{"code": "submitted"}]}, "amount": {"value": 10.0, "currency": "USD"}}]},
+]
+
+
+def test_the_eob_extract_returns_the_authored_values_when_executed():
+    from rt_e import examples_queries
+
+    import fhir4ds
+
+    common.require_product(REPO)
+    con = fhir4ds.create_connection()
+    assert fhir4ds.FHIRDataLoader(con).load_resources(AUTHORED_EOBS) == 3
+    try:
+        cur = con.execute(examples_queries.eob_extract_sql("resources"))
+        columns = [d[0] for d in cur.description]
+        rows = sorted(cur.fetchall(), key=lambda r: r[0])
+    finally:
+        con.close()
+    by_id = {r[columns.index("eob_id")]: dict(zip(columns, r, strict=True)) for r in rows}
+    assert set(by_id) == {"e1", "e2"}
+    e1 = by_id["e1"]
+    assert e1["patient_ref"] == "Patient/p1" and e1["insurer_ref"] == "Organization/o1" and e1["claim_type"] == "professional"
+    assert float(e1["total_submitted"]) == 120.5 and float(e1["total_paid"]) == 100.0 and e1["currency"] == "USD"
+    assert by_id["e2"]["total_paid"] is None and by_id["e2"]["insurer_ref"] is None   # absent in the source: NULL

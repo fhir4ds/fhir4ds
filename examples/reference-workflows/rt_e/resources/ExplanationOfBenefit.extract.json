@@ -29,7 +29,7 @@
         },
         {
           "name": "outcome",
-          "path": "outcome.coding.code",
+          "path": "outcome",
           "type": "string"
         },
         {
@@ -69,7 +69,7 @@
         },
         {
           "name": "currency",
-          "path": "total.amount.currency",
+          "path": "total.where(category.coding.code = 'submitted').amount.currency",
           "type": "string"
         }
       ]

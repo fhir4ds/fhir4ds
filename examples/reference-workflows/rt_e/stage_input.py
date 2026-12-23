@@ -9,17 +9,19 @@ connection the caller opened with ``fhir4ds.create_connection``.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from . import common
 from .parity import fingerprint
 
 
-def iter_resources(documents: list) -> list[dict]:
+def iter_resources(documents: list) -> tuple[list[dict], int]:
     """Pure: every resource in Bundle/transaction documents and single-resource documents.
 
-    A Bundle entry without a resource is counted, not silently dropped. A document that is neither
-    a Bundle nor a resource with ``resourceType`` is an error (strict).
+    Returns the resources and the number of Bundle entries that carry no resource (counted, never
+    silently dropped: the caller records it). A Bundle nested inside a Bundle, a document that is
+    neither a Bundle nor a resource with ``resourceType``, and a non-object are errors (strict).
     """
     resources: list[dict] = []
     empty_entries = 0
@@ -29,6 +31,8 @@ def iter_resources(documents: list) -> list[dict]:
         if document.get("resourceType") == "Bundle":
             for entry in document.get("entry", []):
                 resource = entry.get("resource") if isinstance(entry, dict) else None
+                if isinstance(resource, dict) and resource.get("resourceType") == "Bundle":
+                    raise common.StageProblem("a Bundle nested in a Bundle is not flattened; export one level")
                 if isinstance(resource, dict) and resource.get("resourceType"):
                     resources.append(resource)
                 else:
@@ -37,7 +41,7 @@ def iter_resources(documents: list) -> list[dict]:
             resources.append(document)
         else:
             raise common.StageProblem("a staged document has no resourceType")
-    return resources
+    return resources, empty_entries
 
 
 def flatten_input(source: Path) -> dict:
@@ -60,8 +64,9 @@ def flatten_input(source: Path) -> dict:
             documents += [json.loads(line) for line in text.splitlines() if line.strip()]
         else:
             documents.append(json.loads(text))
-    resources = iter_resources(documents)
-    return {"source": str(source), "files": len(files), "resources": resources, "documents": len(documents)}
+    resources, empty_entries = iter_resources(documents)
+    return {"source": str(source), "files": len(files), "resources": resources, "documents": len(documents),
+            "bundle_entries_without_resource": empty_entries}
 
 
 def stage(fhir_source: Path, data_dir: Path, name: str = "resources.ndjson") -> dict:
@@ -69,13 +74,16 @@ def stage(fhir_source: Path, data_dir: Path, name: str = "resources.ndjson") -> 
     loaded = flatten_input(fhir_source)
     data_dir.mkdir(parents=True, exist_ok=True)
     target = data_dir / name
-    with target.open("w", encoding="utf-8") as handle:
+    temporary = data_dir / (name + ".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
         for resource in loaded["resources"]:
             handle.write(json.dumps(resource, ensure_ascii=False, separators=(",", ":")) + "\n")
+    os.replace(temporary, target)  # a reader never sees a half-written staging file
     by_type: dict[str, int] = {}
     for resource in loaded["resources"]:
         by_type[resource["resourceType"]] = by_type.get(resource["resourceType"], 0) + 1
     return {"source": loaded["source"], "files": loaded["files"], "documents": loaded["documents"],
+            "bundle_entries_without_resource": loaded["bundle_entries_without_resource"],
             "resources": len(loaded["resources"]),
             "by_type": dict(sorted(by_type.items())), "ndjson": str(target), "sha256": common.sha256_file(target)}
 
