@@ -12,7 +12,7 @@ only).
 
 ## What runs, and where
 
-| Step | Offline CI (committed fixture) | Local / scheduled (generated or full data) |
+| Step | Offline CI (committed fixture; both stacks) | Local / scheduled (generated or full data) |
 |---|---|---|
 | Synthea v4 CSV → claims contract → FHIR | 3 patients, 23 claims | 42 patients, 1,556 claims |
 | Delivery lifecycle (7 scenarios, 15 deliveries) | yes | yes |
@@ -22,7 +22,10 @@ only).
 | BCDA sandbox | never | only with `BCDA_CLIENT_ID` / `BCDA_CLIENT_SECRET` |
 
 CI: the job **Reference workflows (offline integration smoke)** runs
-`python -m pytest examples/reference-workflows`; a skip or an error fails it.
+`python -m pytest examples/reference-workflows` on both supported stacks (Python 3.10 / DuckDB 1.5.6
+and Python 3.11 / DuckDB 2.0.1); a skip, an error or a failing test fails it. Before every run the harness
+checks that the `fhir4ds` command it spawns imports the same package copy as the tests; with several
+checkouts installed on a machine that is otherwise easy to get wrong silently.
 
 ## Commands
 
