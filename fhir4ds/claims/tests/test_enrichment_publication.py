@@ -19,7 +19,7 @@ ENRICHED = ("enrichment_run.json", "conceptmap.json")
 def _fake_enrich(monkeypatch, release: str = "r1") -> None:
     from fhir4ds.claims import cli
 
-    def stub(resources, args, policy):
+    def stub(resources, args, policy, policy_data):
         assert args.enrich and args.terminology_db
         return EnrichmentRun(
             entries=(), terminology_release=release, policy_digest="d", contract_version="1.0.0"

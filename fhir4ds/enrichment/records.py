@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from .collect import CodingRef
@@ -28,9 +29,12 @@ class EnrichmentEntry:
     applied_codes: tuple[str, ...]  # target codes appended to the resource
     patient_id: str | None = None
     lookup_code: str | None = None  # the normalised spelling sent to the engine, if different
+    display: str | None = None  # the authored display of the source coding
+    candidates: tuple[dict[str, Any], ...] = ()  # review material from strategies, never applied
+    strategy_outcomes: Mapping[str, str] = field(default_factory=dict)  # strategy -> outcome
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "resource_ref": self.resource_ref,
             "path": self.path,
             "system": self.system,
@@ -43,7 +47,13 @@ class EnrichmentEntry:
             "applied_codes": list(self.applied_codes),
             "patient_id": self.patient_id,
             "lookup_code": self.lookup_code,
+            "display": self.display,
         }
+        if self.candidates:
+            payload["candidates"] = [dict(c) for c in self.candidates]
+        if self.strategy_outcomes:
+            payload["strategy_outcomes"] = dict(self.strategy_outcomes)
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EnrichmentEntry:
@@ -60,6 +70,9 @@ class EnrichmentEntry:
             applied_codes=tuple(data.get("applied_codes", ())),
             patient_id=data.get("patient_id"),
             lookup_code=data.get("lookup_code"),
+            display=data.get("display"),
+            candidates=tuple(dict(c) for c in data.get("candidates", ())),
+            strategy_outcomes=dict(data.get("strategy_outcomes", {})),
         )
 
     @property
@@ -92,12 +105,19 @@ class EnrichmentRun:
     def counters(self) -> dict[str, Any]:
         by_outcome = Counter(e.outcome for e in self.entries)
         by_pair: Counter[tuple[str, str]] = Counter(e.pair for e in self.entries)
-        return {
+        counters: dict[str, Any] = {
             "codings": len(self.entries),
             "applied": self.applied,
             "by_outcome": dict(sorted(by_outcome.items())),
             "by_vocabulary_pair": {f"{a}->{b}": n for (a, b), n in sorted(by_pair.items())},
         }
+        # imported here: strategies imports records
+        from .strategies import strategy_counters
+
+        by_strategy = strategy_counters(self)
+        if by_strategy:
+            counters["by_strategy"] = by_strategy
+        return counters
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -140,4 +160,5 @@ def entry_from(
         applied_codes=applied,
         patient_id=ref.patient_id,
         lookup_code=lookup_code if lookup_code != ref.code else None,
+        display=ref.display,
     )

@@ -160,31 +160,45 @@ def _run_preflight(args: argparse.Namespace) -> int:
 
 
 def _enrichment_policy(args: argparse.Namespace):
-    """The validated enrichment policy, or None: an invalid one stops the conversion here."""
+    """``(policy, policy_data)``: medterm4ds's policy and the validated JSON it came from,
+    both None without --enrich. An invalid one stops the conversion here (WP-69: the
+    strategy lists live in the JSON, not in medterm4ds's policy model)."""
     from fhir4ds.enrichment.normalize import policy_from_dict
 
     if not getattr(args, "enrich", False):
         if getattr(args, "enrich_policy", None):
             raise ConversionError("--enrich-policy needs --enrich")
-        return None
+        return None, None
     if not args.terminology_db:
         raise ConversionError("--enrich needs --terminology-db (a medterm4ds terminology database)")
     try:
-        policy = policy_from_dict(_read_policy(args.enrich_policy)) if args.enrich_policy else None
+        policy_data = _read_policy(args.enrich_policy) if args.enrich_policy else None
+        policy = policy_from_dict(policy_data) if policy_data is not None else None
     except ValueError as exc:
         raise ConversionError(f"invalid enrichment policy: {exc}") from exc
-    return policy
+    return policy, policy_data
 
 
-def _enrich(resources: list, args: argparse.Namespace, policy) -> EnrichmentRun:
-    """Terminology enrichment over the converted resources, in place (AMUX-315)."""
+def _enrich(resources: list, args: argparse.Namespace, policy, policy_data) -> EnrichmentRun:
+    """Terminology enrichment over the converted resources, in place (AMUX-315).
+
+    ``policy_data`` is the validated policy object: the strategy lists it names are
+    fhir4ds-side settings (WP-69) that medterm4ds's policy model does not carry.
+    """
     from fhir4ds.enrichment.apply import enrich_resources
-    from fhir4ds.enrichment.service import MedtermEnricher, open_terminology_engine
+    from fhir4ds.enrichment.service import (
+        MedtermEnricher,
+        MedtermStrategyEngine,
+        open_terminology_engine,
+    )
 
+    engine = open_terminology_engine(args.terminology_db)
     return enrich_resources(
         resources,
-        MedtermEnricher(open_terminology_engine(args.terminology_db), policy=policy),
+        MedtermEnricher(engine, policy=policy),
         normalize_formats=not args.no_normalize_formats,
+        policy_data=policy_data,
+        strategy_engine=MedtermStrategyEngine(engine),
     )
 
 
@@ -217,7 +231,7 @@ def _run_convert(args: argparse.Namespace) -> int:
     mapping = load_mapping_file(_mapping_path(args))
     provider = provider_from_spec(mapping.source)
     _validate_output_inputs(args, provider)
-    enrichment_policy = _enrichment_policy(args)  # refused here, before anything is read
+    enrichment_policy, enrichment_policy_data = _enrichment_policy(args)  # refused here, first
     con = _connection(args)
     try:
         # Preflight and conversion use exactly the same normalized input rows.
@@ -230,7 +244,7 @@ def _run_convert(args: argparse.Namespace) -> int:
         if args.enrich:
             from fhir4ds.enrichment.findings import to_claims_findings
 
-            enrichment = _enrich(result.resources, args, enrichment_policy)
+            enrichment = _enrich(result.resources, args, enrichment_policy, enrichment_policy_data)
             result.findings.extend(to_claims_findings(enrichment, feed=mapping.source_system))
         if not args.no_preflight:
             known = {finding.id for finding in result.findings}

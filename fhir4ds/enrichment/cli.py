@@ -154,7 +154,7 @@ def _run(args: argparse.Namespace) -> int:
     from .findings import neutral_findings
     from .normalize import policy_from_dict
     from .publish import publish_files, refuse_aliases
-    from .service import MedtermEnricher, open_terminology_engine
+    from .service import MedtermEnricher, MedtermStrategyEngine, open_terminology_engine
 
     paths = CODING_PATHS
     if args.paths:
@@ -166,13 +166,20 @@ def _run(args: argparse.Namespace) -> int:
             raise ValueError("--paths must map a resource type to a list of coding locations")
         paths = {k: tuple(v) for k, v in raw.items()}
     # Everything that can be refused is refused before the output directory is touched.
-    policy = policy_from_dict(_read_json(args.policy)) if args.policy else None
+    policy_data = _read_json(args.policy) if args.policy else None
+    policy = policy_from_dict(policy_data) if policy_data is not None else None
     resources = _read_resources(args.input)
     out = Path(args.out)
     refuse_aliases(out, list(_inputs(args.input, args.policy, args.terminology_db, args.paths)))
-    enricher = MedtermEnricher(open_terminology_engine(args.terminology_db), policy=policy)
+    engine = open_terminology_engine(args.terminology_db)
+    enricher = MedtermEnricher(engine, policy=policy)
     result = enrich_resources(
-        resources, enricher, paths=paths, normalize_formats=not args.no_normalize_formats
+        resources,
+        enricher,
+        paths=paths,
+        normalize_formats=not args.no_normalize_formats,
+        policy_data=policy_data,
+        strategy_engine=MedtermStrategyEngine(engine),
     )
     publish_files(
         Path(args.out),

@@ -27,6 +27,7 @@ from .normalize import lookup_code, nullable_sort_key
 from .provenance import build_enriched_coding, enrichment_identity
 from .records import EnrichmentEntry, EnrichmentRun, entry_from
 from .service import Enricher, enrich_tuples
+from .strategies import run_strategies, specs_by_source
 
 #: The v0 policy: a claimed automatic answer is admissible only when every target is
 #: an ``equivalent`` mapping. Pass the catalogue's ``automatic_relationships`` to widen.
@@ -69,19 +70,29 @@ def enrich_resources(
     paths: Mapping[str, tuple[str, ...]] = CODING_PATHS,
     normalize_formats: bool = True,
     automatic_relationships: Iterable[str] = DEFAULT_AUTOMATIC_RELATIONSHIPS,
+    policy_data: Mapping[str, Any] | None = None,
+    strategy_engine: Any = None,
 ) -> EnrichmentRun:
-    """Collect, ask the enricher once per distinct lookup key, validate, then apply."""
+    """Collect, ask the enricher once per distinct lookup key, validate, apply, then (when
+    the policy names strategies) gather candidates with them. Nothing a strategy finds
+    is applied."""
     refs = collect_codings(resources, paths=paths)
     payloads = enrich_tuples(
         [ref.key for ref in refs], enricher, normalize_formats=normalize_formats
     )
-    return apply_enrichment(
+    run = apply_enrichment(
         resources,
         (parse_result(p) for p in payloads),
         paths=paths,
         normalize_formats=normalize_formats,
         automatic_relationships=automatic_relationships,
     )
+    groups = specs_by_source(policy_data)
+    if not groups:
+        return run
+    if strategy_engine is None:
+        raise ValueError("the policy names strategies but no strategy engine was given")
+    return run_strategies(run, groups=groups, engine=strategy_engine)
 
 
 def lookup_key(ref: CodingRef, normalize_formats: bool) -> tuple[str, str, str | None]:

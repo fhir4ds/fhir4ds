@@ -119,7 +119,13 @@ _NDCS = [
 ]
 
 
-def build_terminology_db(path: Path | str, *, extra_ndcs: list[tuple] | None = None) -> Path:
+def build_terminology_db(
+    path: Path | str,
+    *,
+    extra_ndcs: list[tuple] | None = None,
+    extra_atoms: list[tuple] | None = None,
+    extra_edges: list[tuple] | None = None,
+) -> Path:
     """Write the synthetic terminology database; ``extra_ndcs`` adds mrsat rows."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,9 +137,11 @@ def build_terminology_db(path: Path | str, *, extra_ndcs: list[tuple] | None = N
             "CREATE TABLE mrconso (CODE VARCHAR, TTY VARCHAR, STR VARCHAR, AUI VARCHAR,"
             " SUPPRESS VARCHAR, SAB VARCHAR, CUI VARCHAR)"
         )
-        con.executemany("INSERT INTO mrconso VALUES (?, ?, ?, ?, ?, ?, ?)", _ATOMS)
+        con.executemany(
+            "INSERT INTO mrconso VALUES (?, ?, ?, ?, ?, ?, ?)", _ATOMS + list(extra_atoms or ())
+        )
         con.execute("CREATE TABLE mrrel (AUI1 VARCHAR, AUI2 VARCHAR, RELA VARCHAR, REL VARCHAR)")
-        con.executemany("INSERT INTO mrrel VALUES (?, ?, ?, ?)", _EDGES)
+        con.executemany("INSERT INTO mrrel VALUES (?, ?, ?, ?)", _EDGES + list(extra_edges or ()))
         con.execute("CREATE TABLE mrsat (CODE VARCHAR, SAB VARCHAR, ATN VARCHAR, ATV VARCHAR)")
         con.executemany("INSERT INTO mrsat VALUES (?, ?, ?, ?)", _NDCS + list(extra_ndcs or ()))
     finally:

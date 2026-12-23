@@ -21,6 +21,7 @@ RULES = {
     "ambiguous": "terminology.ambiguous",
 }
 VERSION_MISMATCH_RULE = "terminology.version-mismatch"
+SEARCH_ERROR_RULE = "terminology.search-error"
 #: (rule -> claims severity). CRITICAL/HIGH would abort the claims CLI.
 CLAIMS_SEVERITY = {
     "terminology.candidate": "MEDIUM",
@@ -29,6 +30,7 @@ CLAIMS_SEVERITY = {
     "terminology.inactive": "MEDIUM",
     "terminology.ambiguous": "MEDIUM",
     VERSION_MISMATCH_RULE: "LOW",
+    SEARCH_ERROR_RULE: "MEDIUM",
 }
 OWNER = "terminology"
 REVIEWED_CODING = "validated"
@@ -60,6 +62,8 @@ def _verification(rule: str) -> str:
         )
     if rule == VERSION_MISMATCH_RULE:
         return "confirm which terminology release the source claims to use"
+    if rule == SEARCH_ERROR_RULE:
+        return "the strategy could not answer for this code; candidates from it are missing"
     return "confirm the code against the source vocabulary; the source coding is preserved"
 
 
@@ -72,7 +76,37 @@ def neutral_findings(run: EnrichmentRun) -> list[dict[str, Any]]:
             out.append(_neutral(entry, rule, False))
         if any(f == "declared_version_differs" for f in entry.engine_findings):
             out.append(_neutral(entry, VERSION_MISMATCH_RULE, True))
+        out.extend(_strategy_findings(entry, rule, out))
     return out
+
+
+def _strategy_candidates(entry: EnrichmentEntry) -> str:
+    return "; ".join(
+        f"{c.get('source')} {c.get('code')} [{c.get('strategy')}"
+        + (f" {c.get('match_grade')}" if c.get("match_grade") else "")
+        + (f" depth {c.get('depth')}" if c.get("depth") else "")
+        + "]"
+        for c in entry.candidates
+    )
+
+
+def _strategy_findings(entry: EnrichmentEntry, rule: str | None, emitted: list[dict]) -> list[dict]:
+    """Candidates a strategy found and the calls that failed (WP-69, design D-8)."""
+    extra: list[dict[str, Any]] = []
+    if entry.candidates:
+        listed = _strategy_candidates(entry)
+        if rule == "terminology.candidate" and emitted:
+            emitted[-1]["evidence"] += f"; strategy candidates: {listed}"
+        else:
+            extra.append(_neutral(entry, "terminology.candidate", False))
+            extra[-1][
+                "evidence"
+            ] = f"{entry.system} {entry.code}: {entry.outcome}; strategy candidates: {listed}"
+    for name, outcome in entry.strategy_outcomes.items():
+        if outcome.startswith("error"):
+            extra.append(_neutral(entry, SEARCH_ERROR_RULE, False))
+            extra[-1]["evidence"] = f"{entry.system} {entry.code}: {name}: {outcome[7:]}"
+    return extra
 
 
 def _neutral(entry: EnrichmentEntry, rule: str, mismatch: bool) -> dict[str, Any]:

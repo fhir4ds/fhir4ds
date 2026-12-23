@@ -56,7 +56,21 @@ class PolicyError(ValueError):
 
 #: Mirrors of the medterm4ds policy vocabulary; a test asserts they agree when it is installed.
 POLICY_FIELDS = frozenset({"catalogue", "automatic_max_targets", "resolve_mode"})
-CATALOGUE_ENTRY_FIELDS = frozenset({"source", "target", "mode", "automatic_relationships"})
+CATALOGUE_ENTRY_FIELDS = frozenset(
+    {"source", "target", "mode", "automatic_relationships", "strategies"}
+)
+#: fhir4ds-side strategy vocabulary (design FEATURE_TERMINOLOGY_ENRICHMENT_STRATEGIES.md §4).
+#: ``equivalent`` is not a strategy: the identifier step always runs first.
+STRATEGY_KINDS = frozenset({"umls_hierarchy", "search"})
+STRATEGY_FIELDS = {
+    "umls_hierarchy": frozenset({"kind", "when", "directions", "max_depth", "apply"}),
+    "search": frozenset({"kind", "when", "mode", "min_match_grade", "max_candidates", "apply"}),
+}
+STRATEGY_APPLIES = frozenset({"candidate", "automatic"})
+SEARCH_MODES = frozenset({"semantic", "lexical", "hybrid"})
+MATCH_GRADES = frozenset({"certain", "probable", "possible"})
+STRATEGY_WHENS = frozenset({"always", "unresolved"})
+HIERARCHY_DIRECTIONS = frozenset({"ancestors", "descendants"})
 ENTRY_MODES = frozenset({"automatic", "candidates_only"})
 RESOLVE_MODES = frozenset({"active_only", "resolve_current", "historical"})
 
@@ -138,7 +152,113 @@ def _validate_catalogue_entry(entry: Any, position: int) -> tuple[str, str | Non
             f"{name} is 'candidates_only' and names automatic_relationships: a pair is either "
             "automatic or not"
         )
+    if "strategies" in entry:
+        _validate_strategies(entry["strategies"], name, target)
     return source, target
+
+
+def _validate_strategies(specs: Any, name: str, target: str | None) -> None:
+    if not isinstance(specs, list) or not specs:
+        raise PolicyError(f"{name}.strategies must be a non-empty list of objects")
+    for position, spec in enumerate(specs):
+        where = f"{name}.strategies[{position}]"
+        if not isinstance(spec, Mapping):
+            raise PolicyError(f"{where} must be an object, got {type(spec).__name__}")
+        kind = spec.get("kind")
+        if kind not in STRATEGY_KINDS:
+            raise PolicyError(f"{where}.kind must be one of {sorted(STRATEGY_KINDS)}, got {kind!r}")
+        unknown = sorted(set(spec) - STRATEGY_FIELDS[kind])
+        if unknown:
+            raise PolicyError(
+                f"unknown fields {unknown} in {where} ({kind}); expected one of "
+                f"{sorted(STRATEGY_FIELDS[kind])}"
+            )
+        when = spec.get("when", "unresolved" if kind == "search" else "always")
+        if when not in STRATEGY_WHENS:
+            raise PolicyError(f"{where}.when must be one of {sorted(STRATEGY_WHENS)}, got {when!r}")
+        if "apply" in spec:
+            apply_as = spec["apply"]
+            if apply_as not in STRATEGY_APPLIES:
+                raise PolicyError(
+                    f"{where}.apply must be one of {sorted(STRATEGY_APPLIES)}, got {apply_as!r}"
+                )
+            if apply_as == "automatic":
+                # Design §11 D-5: refused, not defaulted. Measured 2026-12-21: a top-1
+                # 'certain' semantic hit is the right code 80.4% of the time, and hierarchy
+                # has no measured precision at all. Nothing a strategy finds may be written.
+                raise PolicyError(
+                    f"{where}.apply: automatic application of strategy results is not "
+                    "available in this version (a top-1 'certain' search hit was correct in "
+                    "80.4% of measured cases; hierarchy precision is unmeasured); use "
+                    "'candidate' and review"
+                )
+        if kind == "search":
+            if target is None:
+                raise PolicyError(
+                    f"{where}: a search strategy maps into another vocabulary, so {name} "
+                    "needs a target"
+                )
+            mode = spec.get("mode", "semantic")
+            if mode not in SEARCH_MODES:
+                raise PolicyError(
+                    f"{where}.mode must be one of {sorted(SEARCH_MODES)}, got {mode!r}"
+                )
+            grade = spec.get("min_match_grade", "certain")
+            if grade not in MATCH_GRADES:
+                raise PolicyError(
+                    f"{where}.min_match_grade must be one of {sorted(MATCH_GRADES)}, got {grade!r}"
+                )
+            cap = spec.get("max_candidates", 3)
+            if isinstance(cap, bool) or not isinstance(cap, int) or not 1 <= cap <= 20:
+                raise PolicyError(
+                    f"{where}.max_candidates must be an integer in 1..20, got {cap!r}"
+                )
+        if kind == "umls_hierarchy":
+            # With a target the walk starts from the code's equivalent in the target
+            # vocabulary (breadth across vocabularies); without one, in its own.
+            directions = spec.get("directions", ["ancestors", "descendants"])
+            if (
+                not isinstance(directions, list)
+                or not directions
+                or not all(d in HIERARCHY_DIRECTIONS for d in directions)
+            ):
+                raise PolicyError(
+                    f"{where}.directions must be a non-empty list of {sorted(HIERARCHY_DIRECTIONS)}"
+                )
+            depth = spec.get("max_depth", 1)
+            if isinstance(depth, bool) or not isinstance(depth, int) or not 1 <= depth <= 5:
+                raise PolicyError(f"{where}.max_depth must be an integer in 1..5, got {depth!r}")
+    order = [_when_of(spec) for spec in specs]
+    if "always" in order and "unresolved" in order[order.index("always") :]:
+        raise PolicyError(
+            f"{name}.strategies must list 'unresolved' strategies before 'always' ones, so a "
+            "code that resolved is not searched again"
+        )
+
+
+def _when_of(spec: Mapping[str, Any]) -> str:
+    return spec.get("when", "unresolved" if spec["kind"] == "search" else "always")
+
+
+def strategies_of(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The validated strategy specs of a catalogue entry, with defaults filled in."""
+    specs = []
+    for spec in entry.get("strategies", ()):
+        kind = spec["kind"]
+        filled = {"kind": kind, "when": _when_of(spec)}
+        if kind == "search":
+            filled.update(
+                mode=spec.get("mode", "semantic"),
+                min_match_grade=spec.get("min_match_grade", "certain"),
+                max_candidates=spec.get("max_candidates", 3),
+            )
+        elif kind == "umls_hierarchy":
+            filled.update(
+                directions=tuple(spec.get("directions", ["ancestors", "descendants"])),
+                max_depth=spec.get("max_depth", 1),
+            )
+        specs.append(filled)
+    return specs
 
 
 def policy_from_dict(data: Mapping[str, Any]):
@@ -162,7 +282,8 @@ def policy_from_dict(data: Mapping[str, Any]):
     if "catalogue" in data:
         built = []
         for position, entry in enumerate(data["catalogue"]):
-            kwargs = dict(entry)
+            kwargs = {k: v for k, v in entry.items() if k != "strategies"}
+            kwargs.setdefault("target", None)  # medterm4ds's entry takes the target positionally
             if "automatic_relationships" in kwargs:
                 kwargs["automatic_relationships"] = frozenset(kwargs["automatic_relationships"])
             try:
