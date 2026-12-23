@@ -1,0 +1,201 @@
+"""``datasets/manifest.json``: the shared contract between the reference workstreams.
+
+    python -m rt_a.manifest --prepared <dir from rt_a.prepare> --out datasets/manifest.json
+
+The manifest is DATA, not code: nothing reads a cohort's absolute path from it, and every
+path is relative to the repository root. Each field is measured or ``null`` with its
+reason. A tier that was not generated has ``patient_count: null`` — never a zero.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import sys
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+import fhir4ds
+from fhir4ds.native_slots import SUPPORTED_SLOTS
+
+from . import digest, generate, gold
+from .schema import validate_manifest
+
+WORKFLOWS = Path(__file__).resolve().parents[1]
+REPO = WORKFLOWS.parents[1]
+TUTORIAL = Path("examples/reference-workflows/fixtures/synthea_v4_tutorial")
+MEASURES = (
+    {"id": "CMS125", "library": "CMS125FHIRBreastCancerScreening", "criteria": ("qualifying_encounter", "mammography")},
+    {"id": "CMS50", "library": "CMS50FHIRCRLReceiptofSpecialistReport", "criteria": ("encounter", "intervention", "referral", "consultant_report")},
+)
+OPEN_DECISIONS = (
+    "1. Where the tiny public bundle is distributed (repo, as now, or the Hugging Face dataset convention) and cadence.",
+    "2. Whether 100 / 1,000 are the right tier sizes and whether smoke100 should be committed.",
+    "3. Whether dev42 is retired once smoke100 exists (RT-B's and RT-D's numbers were measured on it).",
+    "4. The third diabetes/medication measure.",
+    "5. Whether a measure with a zero denominator at the tutorial tier is acceptable as the tutorial's measure example.",
+)
+PENDING = "not generated in this checkout; see evidence/gates.md (pending)"
+
+
+def _measure_entry(repo: Path, measure: dict[str, str], valueset_dir: Path | None) -> dict[str, Any]:
+    cql = repo / "tests/data/ecqm-content-qicore-2025/input/cql" / f"{measure['library']}.cql"
+    resource = repo / "tests/data/ecqm-content-qicore-2025/input/resources/measure" / f"{measure['library']}.json"
+    expansions: dict[str, Any] = {}
+    for criterion in measure["criteria"]:
+        for oid in gold.VALUESETS[measure["id"]][criterion]:
+            found = [valueset_dir / f"valueset-{oid}.json"] if valueset_dir else []
+            version = None
+            for candidate in found:
+                if candidate.is_file():
+                    version = json.loads(candidate.read_text()).get("version")
+            expansions[oid] = {"criterion": criterion, "version": version, "version_reason": None if version else "expansion file not in this checkout"}
+    return {
+        "id": measure["id"],
+        "version": json.loads(resource.read_text()).get("version") if resource.is_file() else None,
+        "version_reason": None if resource.is_file() else "Measure resource not in this checkout",
+        "library": cql.relative_to(repo).as_posix(),
+        "file_sha256": digest.sha256_file(cql) if cql.is_file() else None,
+        "file_sha256_reason": None if cql.is_file() else "library file not in this checkout",
+        "measurement_period": {"start": gold.PERIOD["start"], "end": gold.PERIOD["end"]},
+        "valueset_expansion_identity": expansions,
+        "terminology": "the repository's own ValueSet files (tests/data/ecqm-content-qicore-2025, NLM/AHIR expansions); no licensed terminology content is used",
+    }
+
+
+def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> dict[str, Any]:
+    if prepared is None or prepared["tier"] != "tutorial":
+        raise ValueError("the manifest is built from a prepared tutorial tier (python -m rt_a.prepare)")
+    repo = REPO
+    tutorial = repo / TUTORIAL
+    closure = prepared["closure"]["by_type"]
+    variants: dict[str, Any] = {
+        name: {
+            "of_tier": "tutorial",
+            "definition": {"clean": "the patient-complete slice; immutable; its content digest is the reference", "corrupted": "clean plus the named defects of scenarios/defects.json", "repaired": "corrupted plus the inverse operations; its content digest equals clean"}[name],
+            "digest": prepared["variants"][name]["digest"],
+            "gold": f"expected/gold/tutorial.json ({'facts, populations, detections' if name == 'corrupted' else 'facts and populations'})",
+        }
+        for name in ("clean", "corrupted", "repaired")
+    }
+    deliveries = json.loads((WORKFLOWS / "scenarios" / "deliveries.json").read_text())["deliveries"]
+    for name, definition in sorted(deliveries.items()):
+        directory = tutorial / "variants" / name
+        variants[name] = {
+            "of_tier": "tutorial",
+            "definition": {
+                "source": "CSV",
+                "contents": definition["contents"],
+                "rt_b_scenario": definition["rt_b_scenario"],
+                "rt_b_scenario_reason": definition.get("note") or None,
+                "expected": definition["expected"],
+            },
+            "digest": digest.tree_digest(directory)["sha256"],
+            "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+        }
+    policies = json.loads((WORKFLOWS / "scenarios" / "enrichment_policies.json").read_text())["variants"]
+    for name, definition in sorted(policies.items()):
+        directory = tutorial / "variants" / name
+        variants[name] = {
+            "of_tier": "tutorial",
+            "definition": {"input": "clean", "derivation": definition["derivation"], "policy": "scenarios/enrichment_policies.json#" + name},
+            "digest": digest.tree_digest(directory)["sha256"],
+            "gold": None,
+            "gold_reason": "expected enrichment output is not derivable without the terminology engine; the run is recorded unavailable until medterm4ds provides the service",
+        }
+    missing_tier = lambda: {  # noqa: E731
+        "patient_count": None,
+        "patient_count_reason": PENDING,
+        "patient_ids_digest": None,
+        "patient_ids_digest_reason": PENDING,
+        "location": "data_root",
+        "reason": PENDING,
+        "sources": {"csv": {"files": None, "sha256": None, "rows": None}, "fhir": {"files": None, "sha256": None, "rows": None}},
+        "closure": {"shared_entity_counts": None},
+        "crosswalk_digest": None,
+        "digests": {"clean": None, "corrupted": None, "repaired": None},
+    }
+    return {
+        "format_version": 1,
+        "generated_by": {
+            "fhir4ds_version": fhir4ds.__version__,
+            "python": platform.python_version(),
+            "duckdb": duckdb.__version__,
+            "native_engine_slot": SUPPORTED_SLOTS.get(duckdb.__version__, "python fallback"),
+        },
+        "generator": {
+            "tool": "synthea",
+            "version": "4.0.0 (release asset; the dev42 run metadata reports v3.4.0-18-ga07a65555)",
+            "artifact_url": generate.JAR_URL,
+            "artifact_sha256": generate.JAR_SHA256,
+            "seed": generate.SEED,
+            "flags": list(generate.FLAGS),
+            "reference_time": {
+                "requested": None,
+                "requested_reason": "no -r/-e was given to the dev42 run; Synthea v4.0.0 accepts -r referenceDate and -e endDate (verified with --help on the pinned jar), so a later regeneration on another day does not reproduce the committed content unless they are set",
+                "observed": "20261222 (the run date; Synthea's simulation end is the run date)",
+            },
+            "java_version": "17.0.21.1 (the dev42 run)",
+            "licence": None,
+            "licence_reason": "not verified from a file in this checkout (Synthea is distributed under the Apache License 2.0; confirm before publishing)",
+            "citation": "Walonoski J, et al. Synthea: An approach, method, and software mechanism for generating synthetic patients and the synthetic electronic health care record. J Am Med Inform Assoc. 2018;25(3):230-238.",
+        },
+        "inventory": "examples/reference-workflows/datasets/inventory.json",
+        "tiers": {
+            "tutorial": {
+                "patient_count": prepared["patients"],
+                "patient_ids_digest": prepared["patient_ids_digest"],
+                "location": "committed",
+                "sources": {
+                    "csv": {"files": prepared["csv"]["files"], "sha256": prepared["csv"]["sha256"], "rows": prepared["csv"]["rows"]},
+                    "fhir": {"files": prepared["fhir"]["files"], "sha256": prepared["fhir_bytes"], "rows": prepared["fhir"]["resources"]},
+                },
+                "closure": {"shared_entity_counts": closure},
+                "crosswalk_digest": prepared["crosswalk_digest"],
+                "digests": {name: prepared["variants"][name]["digest"] for name in ("clean", "corrupted", "repaired")},
+            },
+            "smoke100": missing_tier(),
+            "scale1000": missing_tier(),
+        },
+        "crosswalk": {
+            "rule": "claims Patient.identifier == clinical Patient.id == csv patients.Id",
+            "verification": {
+                "linked": len(prepared["crosswalk"]["linked"]),
+                "unmatched": len(prepared["crosswalk"]["claims_patients_unmatched"]),
+                "demographic_disagreements": len(prepared["demographics"]["disagreements"]),
+            },
+        },
+        "variants": variants,
+        "measures": [_measure_entry(repo, measure, valueset_dir) for measure in MEASURES],
+        "terminology": {
+            "fixture": "tests/data/ecqm-content-qicore-2025 (committed tree at HEAD)",
+            "licensed_content": "not used",
+        },
+        "tools": {
+            "fhir4ds": fhir4ds.__version__,
+            "medterm4ds": None,
+            "medterm4ds_reason": "optional; never imported by a committed test. The runner measures it at run time (run_manifest.json), the manifest does not pin it.",
+        },
+        "open_decisions": list(OPEN_DECISIONS),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="rt_a.manifest", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--prepared", type=Path, required=True, help="a directory written by rt_a.prepare for the tutorial tier")
+    parser.add_argument("--valuesets", type=Path, help="directory holding valueset-<oid>.json expansions")
+    parser.add_argument("--out", type=Path, default=WORKFLOWS / "datasets" / "manifest.json")
+    args = parser.parse_args(argv)
+    manifest = build(json.loads((args.prepared / "prepared.json").read_text()), args.valuesets)
+    validate_manifest(manifest)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    print(f"tiers={sorted(manifest['tiers'])} variants={len(manifest['variants'])} -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

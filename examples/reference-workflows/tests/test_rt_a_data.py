@@ -1,0 +1,159 @@
+"""The shared data files: manifest, inventory, gold and the enrichment policies.
+
+Each file validates against ``rt_a.schema`` (no new dependency), states only what the
+checkout verifies, and says why wherever it does not know.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+from rt_a import digest, generate, inventory, schema, variants
+from rt_b import reconcile, synthea
+
+from fhir4ds.enrichment.normalize import PolicyError, validate_policy
+
+ROOT = Path(__file__).resolve().parents[1]
+DATASETS = ROOT / "datasets"
+FIXTURE = ROOT / "fixtures" / "synthea_v4_tutorial"
+
+
+@pytest.fixture(scope="module")
+def committed():
+    return {
+        "manifest": json.loads((DATASETS / "manifest.json").read_text()),
+        "inventory": json.loads((DATASETS / "inventory.json").read_text()),
+        "gold": json.loads((ROOT / "expected" / "gold" / "tutorial.json").read_text()),
+    }
+
+
+def test_the_three_files_validate(committed):
+    schema.validate_manifest(committed["manifest"])
+    schema.validate_inventory(committed["inventory"])
+    schema.validate_gold(committed["gold"])
+
+
+def test_the_manifest_states_the_tutorial_tier_from_its_files(committed, tmp_path):
+    tier = committed["manifest"]["tiers"]["tutorial"]
+    assert tier["patient_count"] == 3 and tier["location"] == "committed"
+    assert tier["digests"]["clean"] == tier["digests"]["repaired"] == reconcile.normalized_digest(synthea.read_fhir_directory(FIXTURE / "fhir"))
+    assert tier["digests"]["corrupted"] != tier["digests"]["clean"]
+    assert tier["sources"]["csv"]["rows"] == 301 and tier["sources"]["fhir"]["rows"] == 777
+    # the three FHIR variants carry a CONTENT digest (RT-B's normalized_digest), the
+    # directory variants the digest of their files
+    from rt_a.prepare import materialise_variant
+
+    materialised = materialise_variant(FIXTURE / "fhir", FIXTURE / "variants" / "corrupted", tmp_path / "corrupted")
+    assert tier["digests"]["corrupted"] == reconcile.normalized_digest(synthea.read_fhir_directory(materialised / "fhir"))
+    for name, variant in committed["manifest"]["variants"].items():
+        assert variant["of_tier"] == "tutorial"
+        if name.startswith(("delivery_", "enrichment_")):
+            assert variant["digest"] == digest.tree_digest(FIXTURE / "variants" / name)["sha256"], name
+    assert committed["manifest"]["variants"]["corrupted"]["digest"] == tier["digests"]["corrupted"]
+    assert committed["manifest"]["crosswalk"]["verification"] == {"linked": 3, "unmatched": 0, "demographic_disagreements": 0}
+    assert {m["id"] for m in committed["manifest"]["measures"]} == {"CMS125", "CMS50"}
+    assert len(committed["manifest"]["open_decisions"]) == 5
+
+
+def test_a_tier_that_was_not_generated_is_null_with_its_reason_never_zero(committed):
+    for name in ("smoke100", "scale1000"):
+        tier = committed["manifest"]["tiers"][name]
+        assert tier["patient_count"] is None and tier["patient_count_reason"]
+        assert tier["location"] == "data_root" and set(tier["digests"].values()) == {None}
+
+
+def test_the_generator_record_says_what_was_and_was_not_pinned(committed):
+    generator = committed["manifest"]["generator"]
+    assert generator["artifact_sha256"] == generate.JAR_SHA256 and generator["seed"] == "20261222"
+    assert generator["reference_time"]["requested"] is None and "referenceDate" in generator["reference_time"]["requested_reason"]
+    assert generator["licence"] is None and generator["licence_reason"]
+
+
+def test_the_inventory_builds_again_identically_and_names_what_is_absent(committed):
+    again = inventory.build_inventory()
+    assert again == committed["inventory"]
+    presence = {d["name"]: d["presence"] for d in again["datasets"]}
+    assert presence["synthea_v4_tutorial"] == "committed" and presence["MIMIC-IV-FHIR demo v2.1.0"] == "absent"
+    assert presence["synthea_v4_smoke100"] == presence["synthea_v4_scale1000"] == "absent"
+    absent = next(d for d in again["datasets"] if d["name"] == "MIMIC-IV-FHIR demo v2.1.0")
+    assert "/mnt/d/scaling-data" in absent["location_reason"] and absent["digests"] == {}
+    gitlinks = {d["name"]: d for d in again["datasets"] if d["presence"] == "gitlink"}
+    assert set(gitlinks) == {"dqm-content-cms-2025", "dqm-content-qicore-2026"}
+    assert all("git submodule update --init" in d["note"] for d in gitlinks.values())
+    measure_source = next(d for d in again["datasets"] if d["name"] == "ecqm-content-qicore-2025")
+    assert measure_source["presence"] == "committed" and measure_source["licence"]["sha256"]
+
+
+@pytest.mark.parametrize(
+    "break_it",
+    [
+        lambda m: m["tiers"]["smoke100"].pop("patient_count_reason"),
+        lambda m: m["tiers"].update(scale1000={**m["tiers"]["smoke100"], "patient_count": 0}),
+        lambda m: m["tiers"]["tutorial"].update(location="/absolute/cohort"),
+        lambda m: m.pop("open_decisions"),
+        lambda m: m["variants"]["clean"].pop("gold"),
+        lambda m: m["variants"]["clean"].update(digest="not-a-digest"),
+    ],
+)
+def test_the_manifest_schema_refuses_a_hole(committed, break_it):
+    broken = copy.deepcopy(committed["manifest"])
+    break_it(broken)
+    with pytest.raises(schema.SchemaError):
+        schema.validate_manifest(broken)
+
+
+@pytest.mark.parametrize(
+    "break_it",
+    [
+        lambda i: i["datasets"][0].update(presence="empty"),
+        lambda i: next(d for d in i["datasets"] if d["presence"] == "absent").update(digests={"tree": "0" * 64}),
+        lambda i: next(d for d in i["datasets"] if d["presence"] == "absent").pop("location_reason"),
+        lambda i: i["datasets"].append(copy.deepcopy(i["datasets"][0])),
+        lambda i: next(d for d in i["datasets"] if d["presence"] == "committed").update(digests={}),
+    ],
+)
+def test_the_inventory_schema_refuses_a_hole(committed, break_it):
+    broken = copy.deepcopy(committed["inventory"])
+    break_it(broken)
+    with pytest.raises(schema.SchemaError):
+        schema.validate_inventory(broken)
+
+
+def test_the_gold_schema_refuses_an_unexplained_unknown(committed):
+    broken = copy.deepcopy(committed["gold"])
+    broken["populations"]["CMS50"]["unknown"] = []
+    with pytest.raises(schema.SchemaError, match="CMS50.counts.denominator_exclusions"):
+        schema.validate_gold(broken)
+    broken = copy.deepcopy(committed["gold"])
+    broken["populations"]["CMS125"]["counts"]["initial_population"] = -1
+    with pytest.raises(schema.SchemaError, match="non-negative"):
+        schema.validate_gold(broken)
+
+
+def test_every_enrichment_policy_is_well_formed_for_the_public_parser():
+    definitions = json.loads((ROOT / "scenarios" / "enrichment_policies.json").read_text())["variants"]
+    assert set(definitions) == {"enrichment_off", "enrichment_on", "enrichment_candidate_only"}
+    assert definitions["enrichment_off"]["policy"] is None
+    validate_policy(definitions["enrichment_on"]["policy"])
+    validate_policy(definitions["enrichment_candidate_only"]["policy"])
+    assert all(e["mode"] == "automatic" for e in definitions["enrichment_on"]["policy"]["catalogue"])
+    assert all(e["mode"] == "candidates_only" for e in definitions["enrichment_candidate_only"]["policy"]["catalogue"])
+    with pytest.raises(PolicyError, match="unknown policy fields"):
+        validate_policy({**definitions["enrichment_on"]["policy"], "automatic_max_target": 1})  # a misspelled safety knob
+    for name, definition in definitions.items():
+        descriptor = json.loads((FIXTURE / "variants" / name / "variant.json").read_text())
+        assert descriptor["input"] == "clean" and "unavailable" in descriptor["run_status"]
+        assert (FIXTURE / "variants" / name / "policy.json").is_file() == (definition["policy"] is not None)
+        if definition["policy"] is not None:
+            assert json.loads((FIXTURE / "variants" / name / "policy.json").read_text()) == definition["policy"]
+
+
+def test_the_generator_module_is_pinned_and_is_not_a_test():
+    assert not [name for name in dir(generate) if name.startswith("test")]
+    argv = generate.command(Path("synthea.jar"), 100)
+    assert argv[:5] == ["java", "-jar", "synthea.jar", "-p", "100"] and argv[5:7] == ["-s", "20261222"]
+    assert generate.FLAGS == tuple(argv[7:]) and generate.CLOCK_ARGS == ()
+    assert variants.load_defects  # the defect vocabulary is the generator-independent part

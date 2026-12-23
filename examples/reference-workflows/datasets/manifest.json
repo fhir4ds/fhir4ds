@@ -1,0 +1,407 @@
+{
+  "crosswalk": {
+    "rule": "claims Patient.identifier == clinical Patient.id == csv patients.Id",
+    "verification": {
+      "demographic_disagreements": 0,
+      "linked": 3,
+      "unmatched": 0
+    }
+  },
+  "format_version": 1,
+  "generated_by": {
+    "duckdb": "1.5.6",
+    "fhir4ds_version": "0.0.31",
+    "native_engine_slot": ".duckdb156_extension",
+    "python": "3.10.12"
+  },
+  "generator": {
+    "artifact_sha256": "ed43c20ad40ba5c3bc724503a5af032715fe3c491620b766148e7c2361e6ecc1",
+    "artifact_url": "https://github.com/synthetichealth/synthea/releases/download/v4.0.0/synthea-with-dependencies.jar",
+    "citation": "Walonoski J, et al. Synthea: An approach, method, and software mechanism for generating synthetic patients and the synthetic electronic health care record. J Am Med Inform Assoc. 2018;25(3):230-238.",
+    "flags": [
+      "--exporter.csv.export=true",
+      "--exporter.fhir.export=true",
+      "--exporter.fhir.bundlebundled=false",
+      "--exporter.years_of_history=3"
+    ],
+    "java_version": "17.0.21.1 (the dev42 run)",
+    "licence": null,
+    "licence_reason": "not verified from a file in this checkout (Synthea is distributed under the Apache License 2.0; confirm before publishing)",
+    "reference_time": {
+      "observed": "20261222 (the run date; Synthea's simulation end is the run date)",
+      "requested": null,
+      "requested_reason": "no -r/-e was given to the dev42 run; Synthea v4.0.0 accepts -r referenceDate and -e endDate (verified with --help on the pinned jar), so a later regeneration on another day does not reproduce the committed content unless they are set"
+    },
+    "seed": "20261222",
+    "tool": "synthea",
+    "version": "4.0.0 (release asset; the dev42 run metadata reports v3.4.0-18-ga07a65555)"
+  },
+  "inventory": "examples/reference-workflows/datasets/inventory.json",
+  "measures": [
+    {
+      "file_sha256": "1bbc218970cbf9a4bf4d8aa6598e6664ee619452b1667265fc0ec7a4caa595b3",
+      "file_sha256_reason": null,
+      "id": "CMS125",
+      "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS125FHIRBreastCancerScreening.cql",
+      "measurement_period": {
+        "end": "2026-12-31T00:00:00.0",
+        "start": "2026-01-01T00:00:00.0"
+      },
+      "terminology": "the repository's own ValueSet files (tests/data/ecqm-content-qicore-2025, NLM/AHIR expansions); no licensed terminology content is used",
+      "valueset_expansion_identity": {
+        "2.16.840.1.113883.3.464.1003.101.12.1001": {
+          "criterion": "qualifying_encounter",
+          "version": "20180310",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1016": {
+          "criterion": "qualifying_encounter",
+          "version": "20240110",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1023": {
+          "criterion": "qualifying_encounter",
+          "version": "20170504",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1025": {
+          "criterion": "qualifying_encounter",
+          "version": "20170504",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1080": {
+          "criterion": "qualifying_encounter",
+          "version": "20210220",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1089": {
+          "criterion": "qualifying_encounter",
+          "version": "20210224",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.108.12.1018": {
+          "criterion": "mammography",
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
+        },
+        "2.16.840.1.113883.3.526.3.1240": {
+          "criterion": "qualifying_encounter",
+          "version": "20190315",
+          "version_reason": null
+        }
+      },
+      "version": "0.4.000",
+      "version_reason": null
+    },
+    {
+      "file_sha256": "0c252d7771c48fb962886ad5f3484990d7987185f283c7c4417996c62ecb528e",
+      "file_sha256_reason": null,
+      "id": "CMS50",
+      "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS50FHIRCRLReceiptofSpecialistReport.cql",
+      "measurement_period": {
+        "end": "2026-12-31T00:00:00.0",
+        "start": "2026-01-01T00:00:00.0"
+      },
+      "terminology": "the repository's own ValueSet files (tests/data/ecqm-content-qicore-2025, NLM/AHIR expansions); no licensed terminology content is used",
+      "valueset_expansion_identity": {
+        "2.16.840.1.113883.3.464.1003.101.12.1001": {
+          "criterion": "encounter",
+          "version": "20180310",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1022": {
+          "criterion": "encounter",
+          "version": "20170504",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1023": {
+          "criterion": "encounter",
+          "version": "20170504",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1024": {
+          "criterion": "encounter",
+          "version": "20170504",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1025": {
+          "criterion": "encounter",
+          "version": "20170504",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1046": {
+          "criterion": "referral",
+          "version": "20170504",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.464.1003.121.12.1006": {
+          "criterion": "consultant_report",
+          "version": "20190315",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.526.3.1023": {
+          "criterion": "intervention",
+          "version": "20190315",
+          "version_reason": null
+        },
+        "2.16.840.1.113883.3.526.3.1285": {
+          "criterion": "encounter",
+          "version": "20210209",
+          "version_reason": null
+        }
+      },
+      "version": "0.4.000",
+      "version_reason": null
+    }
+  ],
+  "open_decisions": [
+    "1. Where the tiny public bundle is distributed (repo, as now, or the Hugging Face dataset convention) and cadence.",
+    "2. Whether 100 / 1,000 are the right tier sizes and whether smoke100 should be committed.",
+    "3. Whether dev42 is retired once smoke100 exists (RT-B's and RT-D's numbers were measured on it).",
+    "4. The third diabetes/medication measure.",
+    "5. Whether a measure with a zero denominator at the tutorial tier is acceptable as the tutorial's measure example."
+  ],
+  "terminology": {
+    "fixture": "tests/data/ecqm-content-qicore-2025 (committed tree at HEAD)",
+    "licensed_content": "not used"
+  },
+  "tiers": {
+    "scale1000": {
+      "closure": {
+        "shared_entity_counts": null
+      },
+      "crosswalk_digest": null,
+      "digests": {
+        "clean": null,
+        "corrupted": null,
+        "repaired": null
+      },
+      "location": "data_root",
+      "patient_count": null,
+      "patient_count_reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "patient_ids_digest": null,
+      "patient_ids_digest_reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "sources": {
+        "csv": {
+          "files": null,
+          "rows": null,
+          "sha256": null
+        },
+        "fhir": {
+          "files": null,
+          "rows": null,
+          "sha256": null
+        }
+      }
+    },
+    "smoke100": {
+      "closure": {
+        "shared_entity_counts": null
+      },
+      "crosswalk_digest": null,
+      "digests": {
+        "clean": null,
+        "corrupted": null,
+        "repaired": null
+      },
+      "location": "data_root",
+      "patient_count": null,
+      "patient_count_reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "patient_ids_digest": null,
+      "patient_ids_digest_reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "sources": {
+        "csv": {
+          "files": null,
+          "rows": null,
+          "sha256": null
+        },
+        "fhir": {
+          "files": null,
+          "rows": null,
+          "sha256": null
+        }
+      }
+    },
+    "tutorial": {
+      "closure": {
+        "shared_entity_counts": {
+          "Location": {
+            "present": 130,
+            "referenced": 6
+          },
+          "Organization": {
+            "present": 129,
+            "referenced": 6
+          },
+          "Practitioner": {
+            "present": 129,
+            "referenced": 6
+          },
+          "PractitionerRole": {
+            "present": 129,
+            "referenced": 0
+          }
+        }
+      },
+      "crosswalk_digest": "7553643c22c9d51b2c6c45146d7c227d662906c749379e47c52d36333d3b1a69",
+      "digests": {
+        "clean": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
+        "corrupted": "dde18a089488299421d93d7b505fc18e23a98fee11296c7493752b1063618f78",
+        "repaired": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459"
+      },
+      "location": "committed",
+      "patient_count": 3,
+      "patient_ids_digest": "66b60e42077ec24b4f0d67c1755b5061e1998968a91431720e11bd2ac659e2bc",
+      "sources": {
+        "csv": {
+          "files": 8,
+          "rows": 301,
+          "sha256": "4f816b305dff28b5c96dfa6d27c5c66c1f362a3a47b189e2e01c7b8ae9172a1c"
+        },
+        "fhir": {
+          "files": 5,
+          "rows": 777,
+          "sha256": "d110724986d25e11f551cb6f3075dc5928d0f0c106970aae0f9d3af2a6be5792"
+        }
+      }
+    }
+  },
+  "tools": {
+    "fhir4ds": "0.0.31",
+    "medterm4ds": null,
+    "medterm4ds_reason": "optional; never imported by a committed test. The runner measures it at run time (run_manifest.json), the manifest does not pin it."
+  },
+  "variants": {
+    "clean": {
+      "definition": "the patient-complete slice; immutable; its content digest is the reference",
+      "digest": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
+      "gold": "expected/gold/tutorial.json (facts and populations)",
+      "of_tier": "tutorial"
+    },
+    "corrupted": {
+      "definition": "clean plus the named defects of scenarios/defects.json",
+      "digest": "dde18a089488299421d93d7b505fc18e23a98fee11296c7493752b1063618f78",
+      "gold": "expected/gold/tutorial.json (facts, populations, detections)",
+      "of_tier": "tutorial"
+    },
+    "delivery_1": {
+      "definition": {
+        "contents": "the tier's raw CSV, byte for byte",
+        "expected": "accepted; every source row accounted; nothing duplicated",
+        "rt_b_scenario": "first_delivery",
+        "rt_b_scenario_reason": null,
+        "source": "CSV"
+      },
+      "digest": "ee193f0c11b3db21188e2607de8890325b1c4f730edc512bceb126eb1af06b9b",
+      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "of_tier": "tutorial"
+    },
+    "delivery_2": {
+      "definition": {
+        "contents": "the same rows with the body of every file in reverse order",
+        "expected": "accepted; CSV content digest equal to delivery_1; bytes differ",
+        "rt_b_scenario": "repeat_delivery",
+        "rt_b_scenario_reason": null,
+        "source": "CSV"
+      },
+      "digest": "9d9e4da5421d10019d43ed6a56836838f23b232ec3d1febe1395d3190b270d8a",
+      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "of_tier": "tutorial"
+    },
+    "delivery_eligibility": {
+      "definition": {
+        "contents": "delivery_1 without any payer_transitions row whose STARTDATE is before 2012-01-01",
+        "expected": "encounters before 2012 fall outside every delivered coverage period; reported as a coverage gap, never as an empty eligibility table",
+        "rt_b_scenario": null,
+        "rt_b_scenario_reason": "no RT-B lifecycle scenario covers an eligibility overlap yet; recorded as a gap",
+        "source": "CSV"
+      },
+      "digest": "4ae843c78026395f38949408f5745ed10dbad7e266ad0cd8aea815537b08a349",
+      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "of_tier": "tutorial"
+    },
+    "delivery_missing_table": {
+      "definition": {
+        "contents": "delivery_1 without medications.csv",
+        "expected": "refused, naming the missing file; never read as a table with zero rows",
+        "rt_b_scenario": null,
+        "rt_b_scenario_reason": "no RT-B lifecycle scenario covers a missing table yet; recorded as a gap",
+        "source": "CSV"
+      },
+      "digest": "18d26c6b092fe697a03d073a3740851920233730143568646c8ef201cd6e4734",
+      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "of_tier": "tutorial"
+    },
+    "delivery_out_of_order": {
+      "definition": {
+        "contents": {
+          "delivery-2": "contract tables medical_header, medical_line and diagnosis as CSV: version 5 of the first claim (sorted claim id) that has lines and diagnoses",
+          "delivery-3": "the same tables for version 3 of that claim"
+        },
+        "expected": "version 3 delivered after version 5 does not demote the current state",
+        "rt_b_scenario": "out_of_order",
+        "rt_b_scenario_reason": null,
+        "source": "CSV"
+      },
+      "digest": "4b8ed760218a215c52040c58cf698424fbbd61aa1f443fe430d89e8d3b35b705",
+      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "of_tier": "tutorial"
+    },
+    "delivery_retry": {
+      "definition": {
+        "contents": {
+          "invalid": "delivery_1 with the CODE cell of the first CHARGE row of claims_transactions.csv emptied",
+          "retry": "delivery_1, byte for byte"
+        },
+        "expected": "invalid is refused for the declared reason and leaves the state intact; retry is accepted",
+        "rt_b_scenario": "invalid_required_null",
+        "rt_b_scenario_reason": null,
+        "source": "CSV"
+      },
+      "digest": "90a582d21b4bcc173f6666f258e6847a76655be55f66a1201c991fbab00384d0",
+      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "of_tier": "tutorial"
+    },
+    "enrichment_candidate_only": {
+      "definition": {
+        "derivation": "nothing is applied (mode candidates_only); every proposal is kept as a finding with its candidates and match grade",
+        "input": "clean",
+        "policy": "scenarios/enrichment_policies.json#enrichment_candidate_only"
+      },
+      "digest": "416857a66ab833a6b83bcdc1a09a654bc0e7fd5b118bb7be772f414420ca9b99",
+      "gold": null,
+      "gold_reason": "expected enrichment output is not derivable without the terminology engine; the run is recorded unavailable until medterm4ds provides the service",
+      "of_tier": "tutorial"
+    },
+    "enrichment_off": {
+      "definition": {
+        "derivation": "the unchanged input: no coding added, no finding; the baseline every enrichment run is compared with",
+        "input": "clean",
+        "policy": "scenarios/enrichment_policies.json#enrichment_off"
+      },
+      "digest": "5c9cde5e200d689d86541e7eeb2d78cdb2a082aef1560049d09ce96c4c7631b7",
+      "gold": null,
+      "gold_reason": "expected enrichment output is not derivable without the terminology engine; the run is recorded unavailable until medterm4ds provides the service",
+      "of_tier": "tutorial"
+    },
+    "enrichment_on": {
+      "definition": {
+        "derivation": "one coding appended per target only for an equivalence-justified answer; every other outcome is a finding; source codings never modified",
+        "input": "clean",
+        "policy": "scenarios/enrichment_policies.json#enrichment_on"
+      },
+      "digest": "d3ea73258bbed9d1ce88e7a6ff2a3bacbdd11f3f845be3fde265b831a78b70ed",
+      "gold": null,
+      "gold_reason": "expected enrichment output is not derivable without the terminology engine; the run is recorded unavailable until medterm4ds provides the service",
+      "of_tier": "tutorial"
+    },
+    "repaired": {
+      "definition": "corrupted plus the inverse operations; its content digest equals clean",
+      "digest": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
+      "gold": "expected/gold/tutorial.json (facts and populations)",
+      "of_tier": "tutorial"
+    }
+  }
+}
