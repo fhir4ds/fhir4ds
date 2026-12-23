@@ -26,14 +26,16 @@ the status to require for branch protection. No job passes a hand-maintained pat
 
 ## Changing the number of shards
 
-Change three things together in `.github/workflows/ci.yml`: the matrix list, `SWEEP_SHARDS`, the
-job name, and the expected file count in the summary step. Re-record the table first if the suite
-has changed shape:
+Change three things together in `.github/workflows/ci.yml`: the matrix list, `SWEEP_SHARDS` and the
+job name. The summary reads the shard count from the uploaded stats files, so a matrix and a
+`SWEEP_SHARDS` that disagree fail loudly: too few jobs and `check` reports missing ids, too many
+and the extra job's `plan` exits non-zero. Re-record the table first if the suite has changed shape
+(the plugin writes from the xdist controller only):
 
     PYTHONPATH=scripts scripts/capped.sh 100 8 python -m pytest -n 8 -q -p no:cacheprovider \
         -p shard_durations_plugin --durations-out=.github/test-durations.json
 
-## Measured on 2026-12-23 (dev `25458c32ef9c`)
+## Measured on 2026-12-22 and 2026-12-23 UTC (dev `25458c32ef9c`, PR #130)
 
 - Whole tree: 19,476 tests in 685 files; 18,079 worker-seconds; heaviest file
   `fhir4ds/cql/tests/integration/test_conformance_baseline.py` at 935 s.
@@ -48,5 +50,8 @@ has changed shape:
   but one, and the check would pass on a fraction of the sweep.
 - The unit tests are `fhir4ds/tests/test_shard_testpaths_wp70.py`; one of them reads the committed
   duration table and deals the recorded ids, so an empty or broken table fails a test.
+- The table dates from one recording. A RENAMED heavy file is charged at the default until the
+  table is recorded again, so its shard runs long; that costs time and nothing else. Run links
+  for every figure on this page are on card WP-70.
 - `fhir4ds/tests/test_packaging.py` fails while a new `.py` under `fhir4ds/` is untracked: commit
   before reading a full-sweep result.
