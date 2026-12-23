@@ -366,12 +366,12 @@ jobs:
         run: python scripts/shard_testpaths.py plan --count "$SWEEP_SHARDS" --index "${{ matrix.shard }}" --out shard-files.txt --stats "shard-stats-${{ matrix.shard }}.json"
 
       - name: "Collect the shard (the ids this job will run)"
-        run: set -o pipefail; xargs -a shard-files.txt -d '\n' python -m pytest --collect-only -q -o addopts="--tb=short -p no:benchmark" -p no:cacheprovider | grep '::' | sort > "shard-ids-${{ matrix.shard }}.txt"
+        run: set -o pipefail; xargs -r -a shard-files.txt -d '\n' python -m pytest --collect-only -q -o addopts="--tb=short -p no:benchmark" -p no:cacheprovider | grep '::' | sort > "shard-ids-${{ matrix.shard }}.txt"
 
       - name: "Pytest (this shard's files)"
         env:
           FHIR4DS_REQUIRE_WASM_PARITY: "1"
-        run: xargs -a shard-files.txt -d '\n' python -m pytest -n auto -q -p no:cacheprovider
+        run: xargs -r -a shard-files.txt -d '\n' python -m pytest -n auto -q -p no:cacheprovider
 
       - name: Upload the shard's ids and statistics
         if: always()
@@ -381,6 +381,7 @@ jobs:
           path: |
             shard-ids-${{ matrix.shard }}.txt
             shard-stats-${{ matrix.shard }}.json
+          # both files: the summary counts the reported shards from the stats files
           if-no-files-found: error
           retention-days: 14
 
@@ -429,6 +430,8 @@ jobs:
           python scripts/shard_testpaths.py ids --out whole-ids.txt
           # One id file per shard with its own name: a shared name would let a
           # merge hide a missing shard, which is what this check exists to catch.
-          echo "id files: $(ls shard-ids/shard-ids-*.txt | wc -l) of 10"
-          test "$(ls shard-ids/shard-ids-*.txt | wc -l)" -eq 10
+          # The shard count is read from what the shards reported, never typed here.
+          STATS=$(ls shard-ids/shard-stats-*.json | wc -l)
+          echo "id files: $(ls shard-ids/shard-ids-*.txt | wc -l) of $STATS reported"
+          test "$(ls shard-ids/shard-ids-*.txt | wc -l)" -eq "$STATS"
           python scripts/shard_testpaths.py check --whole whole-ids.txt --shard shard-ids/shard-ids-*.txt

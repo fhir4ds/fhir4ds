@@ -6,7 +6,9 @@ Use in ONE full local run of the sweep::
         -p shard_durations_plugin --durations-out=.github/test-durations.json
 
 The file is the balance table for ``scripts/shard_testpaths.py plan``. It is
-regenerated when the suite changes shape; it never decides what runs.
+regenerated when the suite changes shape; it never decides what runs. Only the
+xdist controller writes it; with ``-n`` the durations are gathered from the
+reports the workers send back.
 """
 
 from __future__ import annotations
@@ -28,6 +30,10 @@ def pytest_runtest_logreport(report):
 
 
 def pytest_sessionfinish(session, exitstatus):
+    # Under pytest-xdist the plugin is forwarded to every worker and each worker
+    # session reaches this hook too; only the controller writes the file.
+    if hasattr(session.config, "workerinput"):
+        return
     out = Path(session.config.getoption("--durations-out", ".github/test-durations.json"))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(_durations, indent=1, sort_keys=True) + "\n", encoding="utf-8")

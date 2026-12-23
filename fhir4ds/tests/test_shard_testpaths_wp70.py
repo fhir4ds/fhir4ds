@@ -131,38 +131,60 @@ def test_collect_ids_runs_a_real_collection_with_no_path(tmp_path, monkeypatch):
         shard.collect_ids(sys.executable)
 
 
-def test_the_plugin_records_the_call_phase_by_node_id(tmp_path):
-    durations: dict[str, float] = {}
+def test_the_plugin_records_only_the_call_phase_of_tests_that_ran(tmp_path, monkeypatch):
+    import pytest as real_pytest
 
-    class Report:
-        nodeid = "a/test_a.py::test_x"
-        duration = 1.5
-        when = "call"
+    (tmp_path / "test_recorded.py").write_text(
+        "import time, pytest\n"
+        "def test_passes():\n    time.sleep(0.05)\n"
+        "@pytest.mark.skip(reason='did not run')\n"
+        "def test_skipped():\n    pass\n"
+        "@pytest.fixture\n"
+        "def slow():\n    time.sleep(0.2)\n    return 1\n"
+        "def test_setup_is_not_the_call(slow):\n    assert slow == 1\n"
+    )
+    out = tmp_path / "durations.json"
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "scripts"))
+    code = real_pytest.main(
+        [str(tmp_path / "test_recorded.py"), "-p", "shard_durations_plugin", f"--durations-out={out}",
+         "-q", "-p", "no:cacheprovider", "-o", "addopts="]
+    )
+    assert code == 0
+    recorded = json.loads(out.read_text())
+    assert sorted(recorded) == [
+        "test_recorded.py::test_passes",
+        "test_recorded.py::test_setup_is_not_the_call",
+    ]
+    assert recorded["test_recorded.py::test_setup_is_not_the_call"] < 0.1 < 0.2, "the 0.2 s setup must not be charged to the call"
+
+
+def test_a_worker_session_does_not_write_the_table(tmp_path, monkeypatch):
+    out = tmp_path / "durations.json"
 
     class Config:
+        workerinput = {"workerid": "gw0"}
+
         @staticmethod
         def getoption(name, default=None):
-            return str(tmp_path / "durations.json")
+            return str(out)
 
     class Session:
         config = Config()
 
-    monkeypatched = plugin.pytest_runtest_logreport
-    original = plugin._durations
-    try:
-        plugin._durations = durations
-        monkeypatched(Report())
-        Report.when = "setup"
-        monkeypatched(Report())
-        plugin.pytest_sessionfinish(Session(), 0)
-    finally:
-        plugin._durations = original
-    assert json.loads((tmp_path / "durations.json").read_text()) == {"a/test_a.py::test_x": 1.5}
+    monkeypatch.setattr(plugin, "_durations", {"a.py::test_x": 1.0})
+    plugin.pytest_sessionfinish(Session(), 0)
+    assert not out.exists()
+
+
+def test_a_zero_record_is_read_as_unrecorded(tmp_path):
+    table = tmp_path / "durations.json"
+    table.write_text(json.dumps({"a.py::test_a": 0.0, "a.py::test_b": 2.5, "a.py::test_c": -1}))
+    assert shard.read_durations(table) == {"a.py::test_b": 2.5}
 
 
 def test_the_recorded_table_deals_the_recorded_run_exactly_once():
     table = shard.read_durations(REPO_ROOT / ".github" / "test-durations.json")
-    assert table, "an empty table would make every test free"
+    assert table, "an empty table is refused by plan"
     ids = sorted(table)
     files = {shard.file_of(n) for n in ids}
     for count in (6, 12, 16):

@@ -49495,3 +49495,139 @@ LINE 1: SELECT ToChars(NULL)
       Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
     - CqlIntervalOperatorsTest.xml::TimeProperInNull
       Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-23T02:14:56+00:00]  ViewDefinition  |  144/144 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T02:15:01+00:00]  FHIRPath (R4)  |  1038/1038 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T02:16:12+00:00]  CQL  |  2226/2230 (99.8%)  |  FAIL
+  Failures (4):
+    - CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
+      Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {"start":16,"end":44,"lowClosed":true,"highClosed":true} (str)
+    - CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2
+      Expected 1 (int), got {"start":0,"end":1,"lowClosed":true,"highClosed":true} (str)
+    - CqlIntervalOperatorsTest.xml::TimeProperContainsNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+    - CqlIntervalOperatorsTest.xml::TimeProperInNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-23T02:20:14+00:00]  DQM (QI-Core 2025)  |  47/47 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T02:27:45+00:00]  DQM (US-Core 2025)  |  74/74 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T02:30:24+00:00]  ALL SUITES (master run)  |  3616/3616 (100.0%)  |  FAIL
+  Failures (4):
+    - CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
+      Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {"start":16,"end":44,"lowClosed":true,"highClosed":true} (str)
+    - CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2
+      Expected 1 (int), got {"start":0,"end":1,"lowClosed":true,"highClosed":true} (str)
+    - CqlIntervalOperatorsTest.xml::TimeProperContainsNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+    - CqlIntervalOperatorsTest.xml::TimeProperInNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-23T03:05:34+00:00]  ViewDefinition  |  144/144 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T03:05:36+00:00]  FHIRPath (R4)  |  1038/1038 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T03:06:01+00:00]  CQL  |  2226/2230 (99.8%)  |  FAIL
+  Failures (4):
+    - CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
+      Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {"start":16,"end":44,"lowClosed":true,"highClosed":true} (str)
+    - CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2
+      Expected 1 (int), got {"start":0,"end":1,"lowClosed":true,"highClosed":true} (str)
+    - CqlIntervalOperatorsTest.xml::TimeProperContainsNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+    - CqlIntervalOperatorsTest.xml::TimeProperInNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-23T03:07:36+00:00]  DQM (QI-Core 2025)  |  47/47 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T03:11:26+00:00]  DQM (US-Core 2025)  |  74/74 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T03:12:57+00:00]  ALL SUITES (master run)  |  3616/3616 (100.0%)  |  FAIL
+  Failures (4):
+    - CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
+      Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {"start":16,"end":44,"lowClosed":true,"highClosed":true} (str)
+    - CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2
+      Expected 1 (int), got {"start":0,"end":1,"lowClosed":true,"highClosed":true} (str)
+    - CqlIntervalOperatorsTest.xml::TimeProperContainsNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+    - CqlIntervalOperatorsTest.xml::TimeProperInNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-23T03:37:31+00:00]  ViewDefinition  |  144/144 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T03:37:34+00:00]  FHIRPath (R4)  |  1038/1038 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T03:37:58+00:00]  CQL  |  2226/2230 (99.8%)  |  FAIL
+  Failures (4):
+    - CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
+      Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {"start":16,"end":44,"lowClosed":true,"highClosed":true} (str)
+    - CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2
+      Expected 1 (int), got {"start":0,"end":1,"lowClosed":true,"highClosed":true} (str)
+    - CqlIntervalOperatorsTest.xml::TimeProperContainsNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+    - CqlIntervalOperatorsTest.xml::TimeProperInNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-23T03:39:34+00:00]  DQM (QI-Core 2025)  |  47/47 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T03:43:00+00:00]  DQM (US-Core 2025)  |  74/74 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T03:44:35+00:00]  ALL SUITES (master run)  |  3616/3616 (100.0%)  |  FAIL
+  Failures (4):
+    - CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
+      Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {"start":16,"end":44,"lowClosed":true,"highClosed":true} (str)
+    - CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2
+      Expected 1 (int), got {"start":0,"end":1,"lowClosed":true,"highClosed":true} (str)
+    - CqlIntervalOperatorsTest.xml::TimeProperContainsNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+    - CqlIntervalOperatorsTest.xml::TimeProperInNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-23T04:08:19+00:00]  ViewDefinition  |  144/144 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T04:08:21+00:00]  FHIRPath (R4)  |  1038/1038 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T04:08:44+00:00]  CQL  |  2226/2230 (99.8%)  |  FAIL
+  Failures (4):
+    - CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
+      Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {"start":16,"end":44,"lowClosed":true,"highClosed":true} (str)
+    - CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2
+      Expected 1 (int), got {"start":0,"end":1,"lowClosed":true,"highClosed":true} (str)
+    - CqlIntervalOperatorsTest.xml::TimeProperContainsNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+    - CqlIntervalOperatorsTest.xml::TimeProperInNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-23T04:10:13+00:00]  DQM (QI-Core 2025)  |  47/47 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T04:13:19+00:00]  DQM (US-Core 2025)  |  74/74 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-23T04:14:41+00:00]  ALL SUITES (master run)  |  3616/3616 (100.0%)  |  FAIL
+  Failures (4):
+    - CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
+      Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {"start":16,"end":44,"lowClosed":true,"highClosed":true} (str)
+    - CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2
+      Expected 1 (int), got {"start":0,"end":1,"lowClosed":true,"highClosed":true} (str)
+    - CqlIntervalOperatorsTest.xml::TimeProperContainsNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+    - CqlIntervalOperatorsTest.xml::TimeProperInNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]

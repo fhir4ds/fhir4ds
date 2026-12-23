@@ -14,7 +14,9 @@ actually collects. Three commands, each usable on its own:
     longest-first to the shard with the least load so far. A test with no
     recorded duration (a new test, a renamed file) is charged the 90th
     percentile of the recorded per-test durations, so a new file is never
-    treated as free and never left out: whatever is collected is dealt.
+    treated as free and never left out: whatever is collected is dealt. A
+    RENAMED heavy file is therefore under-weighed until the table is recorded
+    again: its shard runs long, which costs time and nothing else.
 
 ``check --whole FILE --shard FILE...``
     Fail unless the union of the shard id files equals the whole id file with
@@ -63,8 +65,13 @@ def read_ids(path: Path) -> list[str]:
 
 
 def read_durations(path: Path) -> dict[str, float]:
-    """Per-test seconds written by ``shard_durations_plugin``, keyed by node id."""
-    return {nodeid: float(seconds) for nodeid, seconds in json.loads(path.read_text(encoding="utf-8")).items()}
+    """Per-test seconds written by ``shard_durations_plugin``, keyed by node id.
+
+    A recorded value of zero or less is not a measurement and is dropped, so it
+    falls to the default like an unrecorded test.
+    """
+    table = json.loads(path.read_text(encoding="utf-8"))
+    return {nodeid: float(seconds) for nodeid, seconds in table.items() if float(seconds) > 0}
 
 
 def write_lines(path: Path, lines: list[str]) -> None:
