@@ -48,7 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stages", default="dqm,testgen", help="comma list of: " + ",".join(STAGES))
     parser.add_argument("--snapshot", type=Path, help="cohort snapshot (enables the assessment stage's populations)")
     parser.add_argument("--profile-tree", type=Path, help="a tree that has `fhir4ds profile` (PR #124)")
-    parser.add_argument("--skip-stages", action="store_true", help="internal: run the stages only")
+    parser.add_argument("--testgen-max-total", type=int,
+                        help="candidates testgen may generate per measure (the stage's default is 20; CI uses fewer)")
     args = parser.parse_args(argv)
     try:
         args.repo_root = common.require_repo_root(args.repo_root)
@@ -71,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.snapshot is None:
                 parser.error("--snapshot is required for the assessment stage")
             extra += ["--snapshot", str(args.snapshot.resolve())]
+        if stage == "testgen" and args.testgen_max_total is not None:
+            extra += ["--max-total", str(args.testgen_max_total)]
         if stage == "profile" and args.profile_tree is not None:
             extra = ["--repo-root", str(args.profile_tree)]
         command = stage_command(stage, args.out, extra)

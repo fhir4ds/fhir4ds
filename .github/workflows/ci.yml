@@ -500,7 +500,7 @@ jobs:
   reference-workflows-rtd:
     name: Reference workflows RT-D (clinical authoring, verification)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
@@ -545,7 +545,10 @@ jobs:
           cd examples/reference-workflows
           set -o pipefail
           set +e
-          python -m rt_d.run --repo-root ../.. --out ../rtd-smoke | tee ../rtd-smoke.log
+          # --testgen-max-total 6: the full default (20 per measure) makes the smoke about 35 minutes on a
+          # 4-vCPU runner and ran into the job timeout on 2026-12-23; the small size keeps every check
+          # (never-label, replay, the signed gold cases) and leaves the full run as the manual command.
+          python -m rt_d.run --repo-root ../.. --testgen-max-total 6 --out ../rtd-smoke | tee ../rtd-smoke.log
           code=${PIPESTATUS[0]}
           set -e
           # rt_d.run exits 3 when a stage is BLOCKED by a defect registered in rt_d/known_defects.json
