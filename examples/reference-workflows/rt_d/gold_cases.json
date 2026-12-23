@@ -1,0 +1,5 @@
+{
+  "schema": 1,
+  "note": "Hand-authored gold cases. `expected` was written from the CQL text before the case was run. A case asserts nothing until `signoff` records an independent reviewer's sign-off. A signed case that disagrees is a bug-fix card; the expected value is never edited to pass.",
+  "cases": []
+}

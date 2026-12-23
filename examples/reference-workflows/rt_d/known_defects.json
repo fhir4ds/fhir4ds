@@ -1,0 +1,5 @@
+{
+  "schema": 1,
+  "note": "Product defects, each with its bug-fix card, that block a stage step for one measure. A matching failure is reported BLOCKED with the card id; an entry whose failure no longer reproduces is a PROBLEM, so an entry cannot outlive its fix.",
+  "defects": []
+}
