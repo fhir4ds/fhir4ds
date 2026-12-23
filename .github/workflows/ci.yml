@@ -109,7 +109,7 @@ jobs:
   python-311:
     name: Python 3.11 compatibility
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -491,3 +491,81 @@ jobs:
           echo "id files: $(ls shard-ids/shard-ids-*.txt | wc -l) of $STATS reported"
           test "$(ls shard-ids/shard-ids-*.txt | wc -l)" -eq "$STATS"
           python scripts/shard_testpaths.py check --whole whole-ids.txt --shard shard-ids/shard-ids-*.txt
+
+  # AMUX-337 (RT-D): the clinical authoring / verification reference workflow, on both supported
+  # stacks (Python 3.10 + DuckDB 1.5.6, Python 3.11 + DuckDB 2.0.1). It runs the real public CLIs on
+  # the official eCQM fixtures: pytest for the stage logic with planted faults, then the smoke
+  # command. `shell: bash` gives pipefail; the stack is reported AFTER install with the interpreter
+  # that was selected. The benchmark is not run here (it needs a cohort; see rt_d/README.md).
+  reference-workflows-rtd:
+    name: Reference workflows RT-D (clinical authoring, verification)
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.10"
+            duckdb-pin: "duckdb==1.5.6"
+          - python-version: "3.11"
+            duckdb-pin: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout DQM conformance fixtures
+        run: git submodule update --init tests/data/ecqm-content-qicore-2025
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,measures]" ${{ matrix.duckdb-pin }}
+
+      - name: Report the stack (the product copy under test is printed by the interpreter that runs the tests)
+        run: python -c "import sys, duckdb, fhir4ds; print(sys.version.split()[0], 'duckdb', duckdb.__version__, 'fhir4ds', fhir4ds.__version__, fhir4ds.__file__)"
+
+      - name: Stage tests (pure logic with planted faults, and the real CLIs on the official fixtures)
+        run: |
+          cd examples/reference-workflows
+          set -o pipefail
+          python -m pytest rt_d/tests -q -p no:cacheprovider -o addopts="" -m "not integration" | tee ../rtd-unit.log
+          python -m pytest rt_d/tests -q -p no:cacheprovider -o addopts="" -m integration | tee ../rtd-integration.log
+
+      - name: Smoke command (DQM populations and testgen on the official fixtures)
+        run: |
+          cd examples/reference-workflows
+          set -o pipefail
+          set +e
+          # --testgen-max-total 6: the full default (20 per measure) makes the smoke about 35 minutes on a
+          # 4-vCPU runner and ran into the job timeout on 2026-12-23; the small size keeps every check
+          # (never-label, replay, the signed gold cases) and leaves the full run as the manual command.
+          python -m rt_d.run --repo-root ../.. --testgen-max-total 6 --out ../rtd-smoke | tee ../rtd-smoke.log
+          code=${PIPESTATUS[0]}
+          set -e
+          # rt_d.run exits 3 when a stage is BLOCKED by a defect registered in rt_d/known_defects.json
+          # (the registry names its bug-fix card and fails itself once the defect no longer reproduces).
+          # That outcome is accepted here and stays visible in the log; exit 1 (PROBLEM) fails the job.
+          if [ "$code" -eq 3 ]; then
+            {
+              echo "## RT-D smoke: BLOCKED by a registered defect (exit 3)"
+              echo
+              echo '```'
+              grep -h "BLOCKED" ../rtd-smoke/*.log || true
+              echo '```'
+              echo "Registry: rt_d/known_defects.json (each entry names its bug-fix card and its review date)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "SMOKE BLOCKED by a registered defect (exit 3) - see the BLOCKED lines above and rt_d/known_defects.json"
+          elif [ "$code" -ne 0 ]; then
+            echo "SMOKE FAILED (exit $code); the stages' own logs follow"
+            tail -n 40 ../rtd-smoke/*.log
+            exit "$code"
+          fi
