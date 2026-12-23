@@ -195,6 +195,9 @@ def test_a_late_execution_failure_is_kept_but_incomplete(
         assert (metric.status == MEASURED) is (completed > 0)
         assert "incomplete" in metric.reason and f"{completed} of {REPEATS} samples" in metric.reason
         assert "incomplete" in figure(metric) and f"incomplete: {completed} of {REPEATS} samples" in figure(metric)
+        # PR124-R2-011: one reason, one prefix - the failure text without its own "Not measured:"
+        assert metric.reason is not None and metric.reason.startswith(f"incomplete: {completed} of {REPEATS} samples; the statement failed")
+        assert "Not measured" not in metric.reason and "not measured" not in metric.reason
     assert "failed at execute" in failed.stages.profile_run_ms.reason
     if completed:
         assert failed.results.content is not None  # the first result stays for diagnosis

@@ -1353,7 +1353,7 @@ class _Capture:
             completion = INCOMPLETE
         incomplete = (
             f"incomplete: {completed} of {requested} samples; "
-            + (self.reason("execute").capitalize() if self.failure is not None else "fewer samples than requested")
+            + (_why(self.reason("execute")) if self.failure is not None else "fewer samples than requested")
             if completion == INCOMPLETE
             else None
         )
@@ -1382,7 +1382,7 @@ class _Capture:
         prepared_reason = self.prepared_error or self.reason("execute_prepared")
         p_completion = NOT_RUN if p_requested == 0 or not self.prepared_prefix else COMPLETE if p_completed == p_requested else INCOMPLETE
         p_incomplete = (
-            f"incomplete: {p_completed} of {p_requested} samples; {prepared_reason.capitalize()}"
+            f"incomplete: {p_completed} of {p_requested} samples; {_why(prepared_reason)}"
             if p_completion == INCOMPLETE else None
         )
 
@@ -1592,6 +1592,16 @@ class _Capture:
 
 def _error_text_summary(failure: FailureInfo) -> str:
     return f"{failure.exception_type}: {failure.message[:300]}"
+
+
+def _why(reason: str) -> str:
+    """The failure text of a stage's ``reason`` without its own "Not measured:" prefix: after the
+    ``incomplete: N of M samples;`` prefix it would read as two reasons (PR124-R2-011)."""
+    text = reason.strip()
+    for prefix in ("Not measured: ", "not measured: "):
+        if text.startswith(prefix):
+            return text[len(prefix):].strip()
+    return text
 
 
 def _of_samples(
