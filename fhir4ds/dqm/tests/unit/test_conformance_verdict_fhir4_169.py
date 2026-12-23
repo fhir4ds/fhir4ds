@@ -481,6 +481,7 @@ def test_a_stopped_run_replaces_the_previous_ok_summary(tmp_path, monkeypatch, c
     _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124", "CMS145"], errored=set())
     _code, first = _run(monkeypatch, out, [*SUITE_ARGS, "--skip-errors"])
     assert first["verdict"] == "OK"
+    capfd.readouterr()  # the first run's output is not under test
     _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124", "CMS145"], errored={"CMS506"})
 
     code, second = _run(monkeypatch, out, [*SUITE_ARGS])  # no flag: stops at the first error
