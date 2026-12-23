@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Product defects, each with its bug-fix card, that block a stage step. A matching failure is reported BLOCKED with the card id. `duckdb_major` limits an entry to those DuckDB major versions (absent: every version). An entry whose failure no longer reproduces on a version it applies to is a PROBLEM, so an entry cannot outlive its fix.",
+  "note": "Product defects, each with its bug-fix card, that block a stage step. Only a FAILED PROCESS of the testgen step an entry names (`step`: coverage, generate or replay) can be covered; an invariant violation never is. A matching failure is reported BLOCKED with the card id. `duckdb_major` limits an entry to those DuckDB major versions (absent: every version). An entry past its `review_by` date may no longer cover a failure (PROBLEM), and an entry whose failure no longer reproduces on a version it applies to is a PROBLEM, so an entry cannot outlive its fix.",
   "defects": [
     {
       "card": "FHIR4-182",
@@ -9,8 +9,10 @@
       "duckdb_major": [
         2
       ],
+      "review_by": "2027-01-31",
       "signature": "TransactionContext Error: Current transaction is aborted",
-      "what": "fhir4ds testgen coverage: fixture load fails on DuckDB 2.x (passes on 1.5.x)"
+      "what": "fhir4ds testgen coverage: fixture load fails on DuckDB 2.x (passes on 1.5.x)",
+      "step": "coverage"
     }
   ]
 }

@@ -36,7 +36,9 @@ def compare_populations(actual_rows: list[dict], expected: dict[str, dict[str, b
     """Pure comparison of actual flags (conformance CSV rows) with expected flags.
 
     A population the report does not list is expected false (a report lists the
-    populations it measured); how often that happens is reported, not hidden.
+    populations it measured); how often that happens is reported, not hidden. A population the
+    reports expect that is missing from the results is a disagreement: an expected population
+    that was never evaluated is not a pass.
     """
     disagreements = []
     absent = 0
@@ -47,12 +49,17 @@ def compare_populations(actual_rows: list[dict], expected: dict[str, dict[str, b
         if patient_id not in expected:
             disagreements.append({"patient_id": patient_id, "kind": "patient-not-in-reports"})
             continue
-        for name, value in row.items():
+        want = expected[patient_id]
+        for name in sorted(set(row) | set(want)):
             if name == "patient_id":
                 continue
-            if name not in expected[patient_id]:
+            if name not in row:
+                if want[name]:
+                    disagreements.append({"patient_id": patient_id, "population": name, "kind": "not-evaluated"})
+                continue
+            if name not in want:
                 absent += 1
-            if common.parse_bool(value) is not expected[patient_id].get(name, False):
+            if common.parse_bool(row[name]) is not want.get(name, False):
                 disagreements.append({"patient_id": patient_id, "population": name, "kind": "flag"})
     return {"patients": len(actual_rows), "disagreements": disagreements, "flags_absent_in_report": absent}
 
@@ -89,7 +96,9 @@ def run_measures(repo_root: Path, out_dir: Path, measure_ids: list[str]) -> dict
             "timings_ms": common.read_json(out_dir / "stats" / f"{measure_id}.json")["timings_ms"],
             "gate_digest_equal": None,
         }
-        if gate and measure_id in gate:
+        if gate is not None:
+            if measure_id not in gate:
+                raise common.StageProblem(f"{measure_id}: the gate record {GATE_RECORD} does not hold this measure")
             mine, theirs = digests[measure_id], gate[measure_id]["content"]
             record["gate_digest_equal"] = {
                 "normalised": mine["digest_normalised"] == theirs["digest_normalised"],

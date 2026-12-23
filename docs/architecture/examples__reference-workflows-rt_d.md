@@ -21,8 +21,10 @@ working rules and the list of what it does not claim are in `examples/reference-
 Pure functions (no I/O): `expected.flags_from_measure_report`, `expected.patient_id_of_case`,
 `dqm_stage.compare_populations`, `testgen_stage.check_candidates`, `check_tests_document`,
 `gold_states`, `registered_defect`, `assessment.summarise_assessment`, `summarise_flags`,
-`qualifies`, `benchmark.summarise`, `table`, `profile_stage.check_runs`, `check_refusal`,
-`stage_ms`, `run.classify`.
+`qualifies`, `benchmark.summarise`, `table`, `audit_agrees`, `population_flags` (reads one CSV),
+`profile_stage.check_runs`, `check_refusal`, `stage_ms`, `stage_problems`, `run.classify`,
+`testgen_stage.applies`, `expired`, `signed_by_another_reviewer`, `gold_disagreements`,
+`assessment._failure`.
 
 ## Invariants
 
@@ -46,14 +48,19 @@ Pure functions (no I/O): `expected.flags_from_measure_report`, `expected.patient
 The conformance CLI (`fhir4ds.dqm.tests.conformance.cli`) and its `results/`, `stats/`,
 `content_digests.json` and `all_measures_summary.json` files belong to the conformance harness.
 This workflow reads them because they are the normal DQM entry point for official fixtures; the
-integration tests pin the fields it reads. The official fixture layout (`input/cql`,
+integration tests pin the fields it reads. The release gate record `conformance/reports/dqm_report.json`
+is read the same way, on the assumption that the CLI's `--cell-digests` and the gate record compute
+the same digest (both are produced by `content_digest.py`); a gate record without the measure is a
+PROBLEM, not a pass. The official fixture layout (`input/cql`,
 `input/tests/measure`, `input/resources/measure`, `input/vocabulary/valueset/external`,
 `bundles/measure/<library>/<library>-files/valuesets-<library>-bundle.json`) is pinned the same way.
 
 ## Known product defects found while building it
 
-FHIR4-173, FHIR4-174, FHIR4-179, FHIR4-180, FHIR4-181 (see the README). None is worked around in
-the product; `known_defects.json` is empty because none of them blocks a stage step reproducibly.
+FHIR4-173, FHIR4-174, FHIR4-179, FHIR4-180, FHIR4-181, FHIR4-182 (see the README). None is worked
+around in the product. `known_defects.json` holds one entry, FHIR4-182, which blocks the testgen step
+on DuckDB 2.x reproducibly; an entry names the testgen step it covers and covers only a failed process of
+that step, carries a `review_by` date, and fails the stage once the defect no longer reproduces.
 
 ## Tests
 

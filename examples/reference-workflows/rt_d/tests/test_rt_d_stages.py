@@ -33,7 +33,7 @@ needs_fixtures = pytest.mark.skipif(not FIXTURES.exists(), reason="official eCQM
 # -- expected flags are independent of the engine -----------------------------------
 
 
-def test_the_fixture_path_is_the_repository_and_the_clis_are_importable():
+def test_the_repository_path_is_the_one_under_test():
     assert (REPO / "pyproject.toml").exists(), REPO
     import fhir4ds  # noqa: F401 - the product copy under test
     assert Path(fhir4ds.__file__).resolve().is_relative_to(REPO.resolve()), fhir4ds.__file__
@@ -91,6 +91,10 @@ def test_compare_populations_is_empty_on_agreement_and_counts_absent_flags():
     want = {"a": {"Initial Population": True}}
     result = dqm_stage.compare_populations(rows, want)
     assert result["disagreements"] == [] and result["flags_absent_in_report"] == 1
+    # a population the reports expect that the results do not hold at all was never evaluated
+    gone = dqm_stage.compare_populations([{"patient_id": "a", "Denominator": "False"}],
+                                         {"a": {"Initial Population": True, "Denominator": False}})
+    assert gone["disagreements"] == [{"patient_id": "a", "population": "Initial Population", "kind": "not-evaluated"}]
 
 
 def test_read_actual_drops_the_engine_match_column(tmp_path):
@@ -131,19 +135,25 @@ def test_gold_states_unsigned_cases_are_never_asserted():
 
 
 def test_a_registered_defect_is_matched_by_measure_signature_and_duckdb_version(tmp_path, monkeypatch):
-    any_measure = {"card": "X-1", "stage": "testgen", "measure": "*", "signature": "transaction is aborted"}
+    any_measure = {"card": "X-1", "stage": "testgen", "step": "coverage", "measure": "*", "signature": "transaction is aborted"}
     one_measure = {**any_measure, "card": "X-2", "measure": "CMS50", "duckdb_major": [2]}
-    assert testgen_stage.applies(any_measure, "CMS125", 1) and testgen_stage.applies(any_measure, "CMS50", 2)
-    assert testgen_stage.applies(one_measure, "CMS50", 2)
-    assert not testgen_stage.applies(one_measure, "CMS125", 2)   # another measure
-    assert not testgen_stage.applies(one_measure, "CMS50", 1)    # another DuckDB major version
-    assert not testgen_stage.applies({**any_measure, "stage": "profile"}, "CMS50", 2)  # another stage
-    # the shipped registry: FHIR4-182 covers every measure on DuckDB 2.x only, and its signature is the one measured
-    shipped = common.read_json(Path(testgen_stage.__file__).with_name("known_defects.json"))["defects"]
+    assert testgen_stage.applies(any_measure, "CMS125", 1, "coverage") and testgen_stage.applies(any_measure, "CMS50", 2, "coverage")
+    assert testgen_stage.applies(one_measure, "CMS50", 2, "coverage")
+    assert not testgen_stage.applies(any_measure, "CMS50", 2, "generate")  # another step
+    assert not testgen_stage.applies(one_measure, "CMS125", 2, "coverage")   # another measure
+    assert not testgen_stage.applies(one_measure, "CMS50", 1, "coverage")    # another DuckDB major version
+    assert not testgen_stage.applies({**any_measure, "stage": "profile"}, "CMS50", 2, "coverage")  # another stage
+    # the shipped registry: FHIR4-182 covers every measure on DuckDB 2.x only, with a review date
+    shipped = testgen_stage._registry()
     assert [d["card"] for d in shipped] == ["FHIR4-182"] and shipped[0]["duckdb_major"] == [2]
+    assert testgen_stage.expired({**shipped[0], "review_by": "2027-01-31"}, today="2026-12-23") is False
+    assert testgen_stage.expired({**shipped[0], "review_by": "2027-01-31"}, today="2027-02-01") is True  # past its review date
+    assert testgen_stage.expired({k: v for k, v in shipped[0].items() if k != "review_by"}) is True  # no date: covers nothing
     monkeypatch.setattr(testgen_stage, "_duckdb_major", lambda: 2)
-    assert testgen_stage.registered_defect("CMS50", "x TransactionContext Error: Current transaction is aborted (please ROLLBACK)")["card"] == "FHIR4-182"
-    assert testgen_stage.registered_defect("CMS50", "some other failure") is None
+    assert shipped[0]["step"] == "coverage"  # the step that fails on 2.x (measured)
+    assert testgen_stage.registered_defect(
+        "CMS50", "x TransactionContext Error: Current transaction is aborted (please ROLLBACK)", "coverage")["card"] == "FHIR4-182"
+    assert testgen_stage.registered_defect("CMS50", "some other failure", "coverage") is None
 
 
 # -- benchmark and runner arithmetic -------------------------------------------------
@@ -152,7 +162,9 @@ def test_a_registered_defect_is_matched_by_measure_signature_and_duckdb_version(
 def test_summarise_keeps_missing_values_absent():
     assert benchmark.summarise([None, None]) == {"n": 0}
     s = benchmark.summarise([10.0, 2.0, None, 4.0])
-    assert s == {"n": 3, "cold": 10.0, "median": 4.0, "min": 2.0, "max": 10.0}
+    assert s == {"n": 3, "cold": 10.0, "median": 4.0, "min": 2.0, "max": 10.0, "cold_measured": True}
+    late = benchmark.summarise([None, 1.0, 3.0])
+    assert late["cold"] is None and late["cold_measured"] is False and late["n"] == 2
 
 
 def test_table_separates_rows_with_different_input_hashes():
@@ -164,7 +176,8 @@ def test_table_separates_rows_with_different_input_hashes():
     assert sorted(rows) == ["aaaaaaaaaaaa", "bbbbbbbbbbbb"]
     assert rows["aaaaaaaaaaaa"]["db_load"]["median"] == 2.0 and rows["bbbbbbbbbbbb"]["db_load"]["median"] == 9.0
     assert rows["aaaaaaaaaaaa"]["evaluate_content_equal"] is True
-    assert rows["aaaaaaaaaaaa"]["audit_disagreements"] == 2  # one per run: the fixture below reports one patient
+    assert rows["aaaaaaaaaaaa"]["audit_disagreements"] == 2  # one per run
+    assert "profile" not in rows["aaaaaaaaaaaa"]  # not measured by this stage, so not in the table
 
 
 def test_classify_exit_codes():
@@ -186,8 +199,9 @@ def test_population_flags_read_both_cell_shapes_and_audit_agrees_lists_differenc
     assert a == {"p1": {"Denominator": True, "Numerator": False}, "p2": {"Denominator": False, "Numerator": True}}
     assert b["p1"] == a["p1"]
     assert benchmark.audit_agrees(a, b) == ["p2"]
+    assert benchmark.audit_agrees(a, {k: v for k, v in b.items() if k != "p1"}) == ["p1", "p2"]  # a missing patient differs
     (audited / "results.csv").write_text("patient_id,Denominator\np1,maybe\n", encoding="utf-8")
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(common.StageProblem, match="not a population flag"):
         benchmark.population_flags(audited)
     with pytest.raises(common.StageProblem):
         benchmark._flag('{"evidence": []}')
@@ -209,6 +223,7 @@ def test_assessment_summary_keeps_unavailable_reasons_and_qualifies_by_rule():
     a = {"requirements": rows, "contract": {"coverage": {"retrieves_total": 2}}}
     s = assessment.summarise_assessment(a)
     assert s["status"] == {"assessed": 2, "unavailable": 1}
+    assert s["assessed_without_match_count"] == 0
     assert s["unavailable_reasons"] == {"valueset_not_loaded": 1}
     assert s["resource_types_without_matching_records"] == ["Procedure"]
     assert assessment.qualifies(s, a) is False  # an unavailable retrieve, and only one assessed requirement with matches
@@ -241,9 +256,7 @@ def test_dqm_stage_reproduces_the_official_populations(tmp_path):
         "gate_digest_equal": {"exact": True, "normalised": True} if summary["gate_record"] else None}
 
 
-@pytest.mark.integration
-@needs_fixtures
-def test_dqm_stage_does_not_fail_when_the_conformance_cli_cannot_write(tmp_path, monkeypatch):
+def test_dqm_stage_fails_when_the_conformance_cli_cannot_run(tmp_path, monkeypatch):
     def broken(*args, **kwargs):
         raise common.StageProblem("boom")
     monkeypatch.setattr(common, "run_command", broken)
@@ -273,10 +286,52 @@ def _blocked(tmp_path: Path) -> int:
     return sum(1 for c in candidates if c["status"] == "blocked")
 
 
-def test_profile_stage_is_blocked_not_silent_when_the_profiler_is_absent(tmp_path):
+def test_profile_stage_is_blocked_not_silent_when_the_profiler_is_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(profile_stage, "profiler_available", lambda root: False)
     summary, code = profile_stage.run_stage(REPO, tmp_path)
     assert code == 3 and summary["status"] == "BLOCKED" and "PR #124" in summary["reason"]
     assert run.classify({"profile": code})[0] == "BLOCKED"
+
+
+def _fake_profile(measure, engine, error=None):
+    return {"measure": measure, "engine": engine, "translate_only": False, "exit": 0, "sha256": "x",
+            "facts": {"error": error}}
+
+
+def test_profile_stage_exit_code_follows_everything_it_records(tmp_path, monkeypatch):
+    runs = []
+    monkeypatch.setattr(profile_stage, "profiler_available", lambda root: True)
+    monkeypatch.setattr(profile_stage, "_tree_commit", lambda root: "deadbeef")
+    state = {"run_error": None, "compare_exit": 0, "report_exit": 0, "plain_exit": 0}
+
+    def fake_run(root, measure_id, out, **kwargs):
+        runs.append(measure_id)
+        out.write_text("{}", encoding="utf-8")
+        return _fake_profile(measure_id, "native", state["run_error"])
+
+    def fake_compare(root, before, after, out):
+        out.mkdir(parents=True, exist_ok=True)
+        exit_code = state["compare_exit"] if "fallback" in str(after) else 2
+        (out / "compare.json").write_text("{}", encoding="utf-8")
+        return {"exit": exit_code}
+
+    monkeypatch.setattr(profile_stage, "profile_run", fake_run)
+    monkeypatch.setattr(profile_stage, "compare", fake_compare)
+    monkeypatch.setattr(profile_stage, "plain_run", lambda root, measure, out: {"exit": state["plain_exit"], "timings_ms": {}})
+
+    def fake_report(*args, **kwargs):
+        import subprocess
+        return subprocess.CompletedProcess(args[0], state["report_exit"], "", "")
+
+    monkeypatch.setattr(common, "run_command", fake_report)
+    summary, code = profile_stage.run_stage(REPO, tmp_path)
+    assert code == 0 and summary["status"] == "ok" and sorted(runs) == sorted(["CMS130", "CMS130", "CMS133", "CMS0334"])
+    for key, bad in (("run_error", "evaluation failed"), ("compare_exit", 1), ("report_exit", 1), ("plain_exit", 1)):
+        before = state[key]
+        state[key] = bad
+        summary, code = profile_stage.run_stage(REPO, tmp_path)
+        assert code == 1 and summary["status"] == "PROBLEM" and summary["problems"], key
+        state[key] = before
 
 
 @pytest.mark.integration
@@ -298,3 +353,129 @@ def test_benchmark_worker_separates_the_stages_on_three_official_cases(tmp_path)
     assert log["evaluate_content_sha256"]
     assert log["audit_disagreements"] == []  # normal and audit mode agree on every flag
     assert log["environment"]["tz"] == "UTC" and "duckdb_threads" in log["environment"]
+
+
+# -- review findings CR-001, CR-002, CR-003, CR-012, CR-013, CR-015, CR-016 ----------------------
+
+
+def test_a_gold_case_needs_every_expected_population_as_a_boolean():
+    case = {"id": "g", "expected": {"Numerator": False}}
+    assert testgen_stage.gold_disagreements(case, {"Numerator": False}) == {}
+    with pytest.raises(common.StageProblem, match="no flag for"):
+        testgen_stage.gold_disagreements(case, {})  # all-false expectation must not pass on an empty answer
+    with pytest.raises(common.StageProblem, match="not a Boolean flag"):
+        testgen_stage.gold_disagreements(case, {"Numerator": "false"})
+    assert testgen_stage.gold_disagreements(case, {"Numerator": True}) == {"Numerator": {"expected": False, "actual": True}}
+
+
+def test_the_signoff_gate_needs_another_reviewer_and_a_date():
+    unsigned = {"id": "u", "author": "wasm-parity", "signoff": None}
+    assert testgen_stage.gold_states([unsigned]) == {"signed": [], "pending_review": ["u"]}
+    for bad in ("self", {"reviewer": "wasm-parity", "date": "2026-12-24"}, {"reviewer": "conductor"}):
+        assert testgen_stage.gold_states([{**unsigned, "signoff": bad}])["signed"] == [], bad
+    good = {**unsigned, "signoff": {"reviewer": "conductor", "date": "2026-12-24"}}
+    assert testgen_stage.gold_states([good]) == {"signed": ["u"], "pending_review": []}
+    # an unsigned case is never evaluated: run_gold runs nothing and reports no case results
+    assert testgen_stage.run_gold(REPO, [unsigned], Path("/tmp/never-written-rt-d-2"))["cases"] == {}
+
+
+def _registry(monkeypatch, defect):
+    monkeypatch.setattr(testgen_stage, "_duckdb_major", lambda: 2)
+    monkeypatch.setattr(testgen_stage, "_registry", lambda: [defect])
+
+
+def test_the_registry_covers_only_a_failed_generate_process(tmp_path, monkeypatch):
+    signature = "TransactionContext Error: Current transaction is aborted"
+    _registry(monkeypatch, {"card": "X-1", "stage": "testgen", "step": "coverage", "measure": "*", "signature": signature,
+                            "review_by": "2999-01-01"})
+    (tmp_path / "CMS50").mkdir()
+    (tmp_path / "CMS50" / "coverage.log").write_text(f"Traceback: {signature}\n", encoding="utf-8")
+
+    # a failed process of a step the entry does not name is NOT covered
+    def generate_failed_other(root, measure_id, out_dir, **kwargs):
+        raise testgen_stage.StepFailure("generate", 1, signature)
+    monkeypatch.setattr(testgen_stage, "run_measure", generate_failed_other)
+    with pytest.raises(testgen_stage.StepFailure):
+        testgen_stage.run_measure_reported(REPO, "CMS50", tmp_path)
+
+    # an invariant violation whose log happens to contain the signature is NOT covered
+    def labelled(root, measure_id, out_dir, **kwargs):
+        raise common.StageProblem(f"{measure_id}: testgen labelled an expectation; log said {signature}")
+    monkeypatch.setattr(testgen_stage, "run_measure", labelled)
+    with pytest.raises(common.StageProblem, match="labelled"):
+        testgen_stage.run_measure_reported(REPO, "CMS50", tmp_path)
+
+    # a failed process of another step is NOT covered
+    def replay_failed(root, measure_id, out_dir, **kwargs):
+        raise testgen_stage.StepFailure("replay", 1, signature)
+    monkeypatch.setattr(testgen_stage, "run_measure", replay_failed)
+    with pytest.raises(testgen_stage.StepFailure):
+        testgen_stage.run_measure_reported(REPO, "CMS50", tmp_path)
+
+    # a failed process of the step the entry names IS covered, and reported as BLOCKED
+    def coverage_failed(root, measure_id, out_dir, **kwargs):
+        raise testgen_stage.StepFailure("coverage", 2, "see log")
+    monkeypatch.setattr(testgen_stage, "run_measure", coverage_failed)
+    summary, blocker = testgen_stage.run_measure_reported(REPO, "CMS50", tmp_path)
+    assert summary is None and blocker["card"] == "X-1" and blocker["step"] == "coverage"
+
+
+def test_an_expired_registry_entry_covers_nothing(tmp_path, monkeypatch):
+    signature = "Current transaction is aborted"
+    _registry(monkeypatch, {"card": "X-2", "stage": "testgen", "step": "coverage", "measure": "*", "signature": signature,
+                            "review_by": "2020-01-01"})
+    (tmp_path / "CMS50").mkdir()
+    (tmp_path / "CMS50" / "coverage.log").write_text(signature, encoding="utf-8")
+
+    def coverage_failed(root, measure_id, out_dir, **kwargs):
+        raise testgen_stage.StepFailure("coverage", 2, "see log")
+    monkeypatch.setattr(testgen_stage, "run_measure", coverage_failed)
+    with pytest.raises(common.StageProblem, match="reviewed by 2020-01-01"):
+        testgen_stage.run_measure_reported(REPO, "CMS50", tmp_path)
+
+
+def test_a_registry_entry_cannot_outlive_its_fix(tmp_path, monkeypatch):
+    _registry(monkeypatch, {"card": "X-3", "stage": "testgen", "step": "coverage", "measure": "*", "signature": "anything",
+                            "review_by": "2999-01-01"})
+    (tmp_path / "CMS50").mkdir()
+    monkeypatch.setattr(testgen_stage, "run_measure", lambda root, measure_id, out_dir, **kwargs: {"measure": measure_id})
+    with pytest.raises(common.StageProblem, match=r"\['X-3'\].*the stage passed: remove the entry"):
+        testgen_stage.run_measure_reported(REPO, "CMS50", tmp_path)
+
+
+def test_assessment_failure_is_a_problem_only_in_strict_mode(tmp_path, monkeypatch):
+    import subprocess
+
+    def run(args, cwd=None, env=None):
+        return subprocess.CompletedProcess(args, 1, "", "workload: boom")
+    monkeypatch.setattr(common, "run_command", run)
+    with pytest.raises(common.StageProblem, match="workload extract exited 1"):
+        assessment.assess_measure(REPO, "CMS50", tmp_path / "snap.duckdb", tmp_path / "strict", tmp_path / "vs")
+    record = assessment.assess_measure(REPO, "CMS50", tmp_path / "snap.duckdb", tmp_path / "loose", tmp_path / "vs", strict=False)
+    assert record["qualifies"] is False and "boom" in record["assessment_error"]
+
+
+def test_a_gate_record_without_the_measure_is_a_problem(tmp_path, monkeypatch):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    (repo / "tests/data/ecqm-content-qicore-2025/input/tests/measure/CMS50FHIRX/p1").mkdir(parents=True)
+    (repo / "tests/data/ecqm-content-qicore-2025/input/tests/measure/CMS50FHIRX/p1/Patient-p1.json").write_text("{}", encoding="utf-8")
+    (repo / "tests/data/ecqm-content-qicore-2025/input/tests/measure/CMS50FHIRX/p1/MeasureReport-r1.json").write_text(json.dumps(
+        {"resourceType": "MeasureReport", "group": [{"population": [{"code": {"coding": [{"code": "denominator"}]}, "count": 1}]}]}),
+        encoding="utf-8")
+    (repo / "conformance/reports").mkdir(parents=True)
+    (repo / "conformance/reports/dqm_report.json").write_text(json.dumps({"CMS125": {"content": {}}}), encoding="utf-8")
+
+    def run(args, cwd=None, env=None):
+        out = Path(args[args.index("--output") + 1])
+        (out / "results").mkdir(parents=True)
+        (out / "stats").mkdir(parents=True)
+        (out / "results/CMS50.csv").write_text("patient_id,Denominator\np1,True\n", encoding="utf-8")
+        (out / "stats/CMS50.json").write_text(json.dumps({"timings_ms": {}}), encoding="utf-8")
+        (out / "content_digests.json").write_text(json.dumps({"measures": {"CMS50": {"digest_exact": "e", "digest_normalised": "n"}}}),
+                                                  encoding="utf-8")
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(common, "run_command", run)
+    with pytest.raises(common.StageProblem, match="does not hold this measure"):
+        dqm_stage.run_measures(repo, tmp_path / "out", ["CMS50"])

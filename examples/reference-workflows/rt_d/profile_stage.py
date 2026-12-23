@@ -150,8 +150,31 @@ def compare(repo_root: Path, before: Path, after: Path, out: Path) -> dict:
 
 
 def check_runs(runs: list[dict]) -> list[str]:
-    """Pure: the runs whose profile cannot be trusted for a comparison."""
-    return [f"{r['measure']}/{r['engine']}" for r in runs if r["exit"] != 0 or not r.get("sha256")]
+    """Pure: the runs whose profile cannot be trusted for a comparison.
+
+    A run is trusted only when its process exited 0, it wrote a profile, and that profile
+    records no evaluation error.
+    """
+    return [f"{r['measure']}/{r['engine']}" for r in runs
+            if r["exit"] != 0 or not r.get("sha256") or (r.get("facts") or {}).get("error") is not None]
+
+
+def stage_problems(runs: list[dict], engines: dict, refused: dict, report: dict, plain: dict) -> list[str]:
+    """Pure: everything that keeps the stage from being ``ok``.
+
+    The engines comparison must have produced a result (exit 0), the mismatched-input comparison
+    must have been refused (exit 2), the report and the plain run must have succeeded, and no run
+    may be untrusted.
+    """
+    problems = [f"untrusted run {name}" for name in check_runs(runs)]
+    if engines["exit"] != 0:
+        problems.append(f"the engines comparison did not produce a result (exit {engines['exit']})")
+    problems += [f"mismatched-input compare: {p}" for p in check_refusal(refused)]
+    if report["exit"] != 0:
+        problems.append(f"profile report exited {report['exit']}")
+    if plain["exit"] != 0:
+        problems.append(f"the plain conformance run exited {plain['exit']}")
+    return problems
 
 
 def check_refusal(comparison: dict) -> list[str]:
@@ -183,7 +206,7 @@ def run_stage(repo_root: Path, out_dir: Path) -> tuple[dict, int]:
     plain = plain_run(repo_root, "CMS130", out_dir / "plain_cms130")
     profiled = native.get("facts") or {}
     summary = {
-        "status": "PROBLEM" if untrusted else "ok",
+        "status": "ok",
         "before_after": {
             "what": "CMS130 on the official fixture: the conformance run without the profiler (before) against the "
                     "profiled native run (after); the input is the same fixture, the profiler's capture is what differs",
@@ -202,8 +225,10 @@ def run_stage(repo_root: Path, out_dir: Path) -> tuple[dict, int]:
         "report": {"exit": report.returncode, "dir": str(out_dir / "report")},
         "cross_check": "not performed: benchmarks/scaling needs /mnt/d/scaling-data, absent on this machine",
     }
+    problems = stage_problems(runs, engines, refused, summary["report"], plain)
+    summary["problems"] = problems
+    summary["status"] = "PROBLEM" if problems else "ok"
     common.write_json(out_dir / "profile_summary.json", summary)
-    problems = list(untrusted) + [f"mismatched-input compare: {p}" for p in summary["refusal_problems"]]
     if problems:
         return summary, 1
     return summary, 0

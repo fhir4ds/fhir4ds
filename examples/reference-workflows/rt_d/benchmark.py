@@ -4,13 +4,16 @@ One "run" is one fresh process (``--worker``), so the first run is cold and
 the rest warm. Stages, each timed on its own:
 
 * ``db_load``       - loading the cohort's FHIR into a new DuckDB file (public ``FHIRDataLoader``);
-* ``evaluate``      - ``fhir4ds dqm run`` (public CLI, in a subprocess): translation, execution and
-                      output writing, as one wall figure. The engine's own split of translation
-                      against execution is reported by the profiler (PR #124); without it this
-                      stage does not claim a split it did not measure;
-* ``evaluate_audit``- the same with ``--audit-mode full`` (what an audit costs);
-* ``profile``       - a ``fhir4ds profile run`` on the same snapshot when the profiler is on the
-                      tree (its overhead against the plain run); ``None`` with the reason otherwise.
+* ``db_load``       - loading the cohort's FHIR into a new DuckDB file (public ``FHIRDataLoader``);
+* ``evaluate``      - ``fhir4ds dqm run`` (public CLI, in a subprocess): that command loads the
+                      source directory AGAIN itself, then translates, executes and writes its
+                      output, as one wall figure. The split of translation against execution is
+                      reported by the profiler stage (PR #124), not here;
+* ``evaluate_audit``- the same with ``--audit-mode full`` (what an audit costs), and the normal and
+                      the audit flags must agree for every patient.
+
+Not measured by this stage: the profiler's own overhead (see the profile stage), and the
+engine's translation/execution split.
 
 Rows with different input hashes are different experiments and are never
 compared as a speedup. Run the whole benchmark under ``scripts/capped.sh`` and
@@ -38,18 +41,6 @@ from .dqm_stage import FIXTURE_DATA
 PERIOD = "2026-01-01:2026-12-31"
 
 
-def valueset_paths(repo_root: Path, measure_id: str) -> list[Path]:
-    """The suite's shared vocabulary directory, the one the conformance runner loads.
-
-    (``fhir4ds/dqm/tests/conformance/config.py`` names ``input/vocabulary/valueset/external``;
-    that file is internal, so the path is restated here and pinned by the integration test.)
-    """
-    path = repo_root / FIXTURE_DATA / "input/vocabulary/valueset/external"
-    if not path.is_dir():
-        raise common.StageProblem(f"no value-set directory at {path}")
-    return [path]
-
-
 def measure_paths(repo_root: Path, measure_id: str) -> dict[str, Path]:
     """The Measure resource, its CQL and its own value-set bundle in the official content.
 
@@ -66,16 +57,6 @@ def measure_paths(repo_root: Path, measure_id: str) -> dict[str, Path]:
         if not path.exists():
             raise common.StageProblem(f"{measure_id}: missing {path}")
     return {"measure": measure, "library": library, "valuesets": bundle}
-
-
-def own_valueset_bundle(repo_root: Path, measure_id: str) -> Path:
-    """The measure's own value-set bundle: every value set the measure declares."""
-    library = library_path(repo_root, measure_id)
-    path = (repo_root / FIXTURE_DATA / "bundles/measure" / library.stem / f"{library.stem}-files"
-            / f"valuesets-{library.stem}-bundle.json")
-    if not path.exists():
-        raise common.StageProblem(f"{measure_id}: no value-set bundle at {path}")
-    return path
 
 
 def materialise_valuesets(bundle: Path, target: Path) -> Path:
@@ -100,8 +81,10 @@ def materialise_valuesets(bundle: Path, target: Path) -> Path:
 def worker(repo_root: Path, dataset_root: Path, measure_id: str, out: Path) -> dict:
     """One fresh-process run; writes ``run.json``. The evaluation timezone is UTC for the whole process."""
     os.environ["TZ"] = "UTC"
+    os.environ["PYTHONHASHSEED"] = "0"  # read by the CLI subprocesses; no digest depends on hash order today
     if hasattr(time, "tzset"):
         time.tzset()
+    _same_product(repo_root)
     out.mkdir(parents=True, exist_ok=True)
     log: dict = {"measure": measure_id, "input": cohort_files(dataset_root)}
     snapshot = out / "snapshot.duckdb"
@@ -130,10 +113,12 @@ def worker(repo_root: Path, dataset_root: Path, measure_id: str, out: Path) -> d
         log[f"{label}_flags"] = population_flags(result_dir)
         log[f"{label}_output_sha256"] = _tree_digest(result_dir)
     log["audit_disagreements"] = audit_agrees(log["evaluate_flags"], log["evaluate_audit_flags"])
-    log["profile_s"] = None
-    log["profile_note"] = ("profiler overhead is measured by the profile stage, not here: a profile of a snapshot needs "
-                           "the workload identity arguments and is a separate experiment")
-    log["path"] = "public CLI: fhir4ds dqm run (audit-mode none and full); evaluate = translation + execution + output writing"
+    if log["audit_disagreements"]:
+        raise common.StageProblem(
+            f"{measure_id}: normal and audit-mode flags disagree for {len(log['audit_disagreements'])} patient(s): "
+            f"{log['audit_disagreements'][:5]}; a reproduced defect is a bug-fix card")
+    log["path"] = ("public CLI: fhir4ds dqm run (audit-mode none and full); evaluate = a second load of the source "
+                   "by that command + translation + execution + output writing")
     log["environment"] = environment(repo_root)
     common.write_json(out / "run.json", log)
     return log
@@ -171,15 +156,21 @@ def _flag(text: str) -> bool:
         return True
     if text in ("False", "false"):
         return False
-    document = json.loads(text)
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise common.StageProblem(f"not a population flag: {text[:80]!r}") from error
     if isinstance(document, dict) and isinstance(document.get("result"), bool):
         return document["result"]
     raise common.StageProblem(f"not a population flag: {text[:80]!r}")
 
 
 def audit_agrees(plain: dict, audited: dict) -> list[str]:
-    """Pure: the patients whose flags differ between the normal and the audit-mode run."""
-    return sorted(p for p in plain if p in audited and plain[p] != audited[p])
+    """Pure: the patients whose flags differ between the normal and the audit-mode run.
+
+    A patient present in only one of the two runs differs too: both ran on the same snapshot.
+    """
+    return sorted(p for p in set(plain) | set(audited) if plain.get(p) != audited.get(p))
 
 
 def _content_digest(result_dir: Path) -> str | None:
@@ -198,12 +189,28 @@ def _now() -> float:
     return time.perf_counter()
 
 
+def _same_product(repo_root: Path) -> None:
+    """The product copy used in this process must be the one under ``repo_root``.
+
+    The CLI subprocesses run with ``cwd=repo_root`` and import that copy; if this process imported
+    another installed copy, the snapshot and the environment record would describe a different
+    product from the one that was measured.
+    """
+    import fhir4ds
+
+    location = Path(fhir4ds.__file__).resolve()
+    if not location.is_relative_to(repo_root.resolve()):
+        raise common.StageProblem(
+            f"this process imported fhir4ds from {location}, not from {repo_root}: run with PYTHONPATH={repo_root}")
+
+
 def environment(repo_root: Path) -> dict:
     """What the numbers were measured on. Every value is read, none is assumed."""
     import duckdb
 
     import fhir4ds
 
+    _same_product(repo_root)
     conn = fhir4ds.create_connection()
     flags = fhir4ds.register(conn)
     threads = conn.execute("SELECT current_setting('threads')").fetchone()[0]
@@ -227,7 +234,7 @@ def summarise(samples: list[float | None]) -> dict:
     if not values:
         return {"n": 0}
     return {"n": len(values), "cold": samples[0], "median": statistics.median(values),
-            "min": min(values), "max": max(values)}
+            "min": min(values), "max": max(values), "cold_measured": samples[0] is not None}
 
 
 def table(runs: list[dict]) -> dict:
@@ -242,7 +249,7 @@ def table(runs: list[dict]) -> dict:
             "runs": len(group), "patients": sum(r["snapshot"]["resources_by_type"].get("Patient", 0) for r in group) // len(group),
             "resources": group[0]["snapshot"]["resources"],
             **{stage: summarise([r.get(f"{stage}_s") for r in group])
-               for stage in ("db_load", "evaluate", "evaluate_audit", "profile")},
+               for stage in ("db_load", "evaluate", "evaluate_audit")},
             "evaluate_rows": sorted({r.get("evaluate_rows") for r in group}, key=str),
             "evaluate_content_equal": len({r.get("evaluate_content_sha256") for r in group}) == 1,
             # normal versus audit mode: the flags must agree for every patient in every run

@@ -39,7 +39,9 @@ this tree, or a registered defect in `known_defects.json`) · **1** PROBLEM.
   reviewer signs it (`signoff`), and a signed case that disagrees is reported with its bug-fix
   card, never fixed by editing the expectation. `--observe-gold` runs every case and reports
   observed against authored without asserting anything. **The four cases in the registry are
-  unsigned and, because of FHIR4-181, their observed values are all false; they wait for the
+  unsigned. In the recorded run (`--observe-gold`, Python 3.10 / DuckDB 1.5.6) every population of
+  every case came back false, the baseline case included; the same `workload baseline` path answers
+  false for an official passing case with value sets supplied (FHIR4-181). The cases wait for that
   card and for the reviewer.**
 - **Audit-mode agreement on signed gold cases is not measured here**: the public evaluation path
   this stage uses for one case (`workload baseline`) has no audit flag. It is measured on the cohort
@@ -59,7 +61,30 @@ FHIR4-173 (conformance CSV `match` is vacuous), FHIR4-174 (`testgen coverage` ig
 flags), FHIR4-179 (`testgen generate` crashes intermittently on CMS125 seeds), FHIR4-180
 (`fhir4ds dqm run` calls a value set present twice with the same version ambiguous), FHIR4-181
 (`workload baseline` / `assess` answer false for an official passing case with the value sets
-supplied).
+supplied), FHIR4-182 (`testgen` fixture loading fails on DuckDB 2.x with a transaction error).
+
+## The representative measure
+
+Among the suite's measures other than CMS125 and CMS50, in id order, the first whose assessment has
+at least `MIN_AVAILABLE` (20) requirements that the workload tool assessed with matching records
+(the tool's status word is `assessed`) and no `unavailable` retrieve. "None qualifies" is allowed.
+The counts for every measure are written, so the choice can be checked. On the 42-patient cohort
+the rule picked CMS0334 (23 such requirements).
+
+## Blocked outcomes and the defect registry
+
+`known_defects.json` names a product defect with its bug-fix card. An entry names one testgen step
+(`coverage`, `generate` or `replay`) and covers only a **failed process of that step** whose output
+carries the entry's signature, on the DuckDB major versions it names, and only until its
+`review_by` date. A labelled candidate, a replay
+mismatch or any other invariant violation is never covered. When the covered failure happens the
+stage reports `BLOCKED (<card>)` and exits 3; when it stops happening the entry is a PROBLEM until
+it is removed. `rt_d.run` exits 3 for a blocked stage and 1 for a problem; CI accepts 3, prints the
+blocked measures in its step summary, and fails on 1.
+
+FHIR4-179 (an intermittent crash of `testgen generate` on CMS125 seeds) is carded but not
+registered: it does not reproduce on demand. If it fires, the stage exits 1 naming the card in the
+error text.
 
 ## Files
 

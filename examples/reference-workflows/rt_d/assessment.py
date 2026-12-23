@@ -23,7 +23,10 @@ from .dqm_stage import FIXTURE_DATA, measure_dir
 
 WORKLOAD_CLI = "fhir4ds.cli"
 PERIOD = ("2026-01-01", "2026-12-31")
-MIN_ASSESSED_WITH_MATCHES = 20  # "nontrivial coverage": see README
+# "Nontrivial coverage" for the representative-measure rule (README, "The representative measure"):
+# at least this many requirements that the workload tool assessed with matching records.
+# The tool's own status word is `assessed` (it has no `available` status).
+MIN_AVAILABLE = 20
 
 
 def suite_measures(repo_root: Path) -> list[str]:
@@ -56,15 +59,25 @@ def summarise_assessment(assessment: dict) -> dict:
         "assessed_with_matching_records": sum(
             1 for row in rows if row["status"] == "assessed" and (row.get("matching_records") or 0) > 0
         ),
+        "assessed_without_match_count": sum(
+            1 for row in rows if row["status"] == "assessed" and row.get("matching_records") is None
+        ),
         "by_resource_type": dict(sorted(
             collections.Counter(row["resource_type"] or "(none)" for row in rows).items()
         )),
         "contract_coverage": assessment["contract"]["coverage"],
         "resource_types_without_matching_records": sorted(
             {row["resource_type"] for row in rows
-             if row["status"] == "assessed" and not (row.get("matching_records") or 0) and row["resource_type"]}
+             if row["status"] == "assessed" and row.get("matching_records") == 0 and row["resource_type"]}
         ),
     }
+
+
+def _failure(proc, step: str, allowed: tuple[int, ...]) -> str | None:
+    """The failure of a workload command, as text; ``None`` when its exit code is one of ``allowed``."""
+    if proc.returncode in allowed:
+        return None
+    return f"workload {step} exited {proc.returncode}: {(proc.stdout + proc.stderr).strip()[-400:]}"
 
 
 def _reasons(row: dict) -> list[str]:
@@ -83,7 +96,7 @@ def summarise_flags(flags: dict[str, dict[str, bool]]) -> dict:
     }
 
 
-def qualifies(summary: dict, assessment: dict, *, minimum: int = MIN_ASSESSED_WITH_MATCHES) -> bool:
+def qualifies(summary: dict, assessment: dict, *, minimum: int = MIN_AVAILABLE) -> bool:
     """Pure: the stated rule for "a representative measure with nontrivial coverage"."""
     retrieves_unavailable = any(
         row["status"] == "unavailable" and row.get("kind") == "retrieve" for row in assessment["requirements"]
@@ -97,18 +110,32 @@ def valueset_arguments(repo_root: Path, measure_id: str, valuesets: Path, workdi
     Without the measure's own bundle the value sets it declares that the shared vocabulary does not
     hold are unknown membership, and a population comes out false for that reason alone.
     """
-    from .benchmark import materialise_valuesets, own_valueset_bundle
+    from .benchmark import materialise_valuesets
 
     args = ["--valuesets", str(valuesets)]
-    try:
-        args += ["--valuesets", str(materialise_valuesets(own_valueset_bundle(repo_root, measure_id), workdir / "value_sets"))]
-    except common.StageProblem:
-        pass  # a measure without its own bundle is answered from the shared vocabulary only
-    return args
+    bundle = _own_bundle(repo_root, measure_id)
+    if bundle is None:
+        return args  # the measure ships no bundle of its own: the shared vocabulary is all there is
+    # A bundle that holds no ValueSet raises here on purpose: that is not a result to pass over.
+    return args + ["--valuesets", str(materialise_valuesets(bundle, workdir / "value_sets"))]
+
+
+def _own_bundle(repo_root: Path, measure_id: str) -> Path | None:
+    """The measure's own value-set bundle in the official content, or ``None`` when it has none."""
+    library = library_path(repo_root, measure_id)
+    path = (repo_root / FIXTURE_DATA / "bundles/measure" / library.stem / f"{library.stem}-files"
+            / f"valuesets-{library.stem}-bundle.json")
+    return path if path.exists() else None
 
 
 def assess_measure(repo_root: Path, measure_id: str, snapshot: Path, out_dir: Path, valuesets: Path,
-                   populations: dict[str, list[str]] | None = None) -> dict:
+                   populations: dict[str, list[str]] | None = None, *, strict: bool = True) -> dict:
+    """Assess one measure.
+
+    ``strict`` (the measures named on the command line): a failed command, a report that cannot be
+    read or a failed population baseline is a PROBLEM. Without it (the whole-suite table) the
+    failure is recorded and the measure cannot qualify.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     library = library_path(repo_root, measure_id)
     include_dir = library.parent
@@ -123,10 +150,15 @@ def assess_measure(repo_root: Path, measure_id: str, snapshot: Path, out_dir: Pa
         cwd=repo_root)
     record: dict = {"measure": measure_id, "extract_exit": extract.returncode, "assess_exit": assess.returncode}
     # exit 0/1: the assessment ran (1 = with unavailable inputs); the file is the result.
-    # exit 2: invalid input for this measure - recorded, and the measure cannot qualify.
-    if assess.returncode not in (0, 1) or not (out_dir / "assessment.json").exists():
-        record["assessment_error"] = (extract.stderr + assess.stderr)[-600:]
+    # exit 2: invalid input, or a file that cannot be read - not a result.
+    failed = _failure(extract, "extract", (0,)) or _failure(assess, "assess", (0, 1))
+    if failed is None and not (out_dir / "assessment.json").exists():
+        failed = "assess wrote no assessment.json"
+    if failed is not None:
+        record["assessment_error"] = failed
         record["qualifies"] = False
+        if strict:
+            raise common.StageProblem(f"{measure_id}: {failed}")
         return record
     assessment = common.read_json(out_dir / "assessment.json")
     record["assessment"] = summarise_assessment(assessment)
@@ -141,7 +173,9 @@ def assess_measure(repo_root: Path, measure_id: str, snapshot: Path, out_dir: Pa
         if baseline.returncode != 0:
             # The assessment stands; population flags are an extra a measure's definitions may not support here.
             record["populations_error"] = f"workload baseline exited {baseline.returncode}: {baseline.stderr.strip()[-400:]}"
-        else:
+            if strict:
+                raise common.StageProblem(f"{measure_id}: {record['populations_error']}")
+        elif baseline.returncode == 0:
             record["populations"] = summarise_flags(common.read_json(out_dir / "baseline.json")["flags"])
             record["population_caveat"] = (
                 "--allow-unloaded-valuesets: value sets missing from the fixture vocabulary were treated as unknown "
@@ -182,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 try:
                     table[measure_id] = assess_measure(args.repo_root, measure_id, args.snapshot,
-                                                       args.out / measure_id, valuesets)
+                                                       args.out / measure_id, valuesets, strict=False)
                 except common.StageProblem as error:
                     table[measure_id] = {"measure": measure_id, "qualifies": False, "assessment_error": str(error)[:300]}
             for measure_id, record in sorted(table.items()):
@@ -194,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                     measure_dir(args.repo_root, selected)).values() for name in flags}
                 table[selected] = assess_measure(args.repo_root, selected, args.snapshot, args.out / selected,
                                                  valuesets, populations)
-        result = {"cohort_snapshot": str(args.snapshot), "period": list(PERIOD), "minimum_assessed_with_matches": MIN_ASSESSED_WITH_MATCHES,
+        result = {"cohort_snapshot": str(args.snapshot), "period": list(PERIOD), "minimum_assessed_with_matches": MIN_AVAILABLE,
                   "representative_measure": selected, "measures": table,
                   "reading": "Counts describe what the cohort's input contains. A zero population is missing input evidence, not care performance. "
                              "Population flags come from workload baseline, which answers false for an official passing case with value sets "

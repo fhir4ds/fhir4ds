@@ -25,9 +25,20 @@ from pathlib import Path
 from . import common
 
 TESTGEN_CLI = "fhir4ds.cli"
-# testgen's documented statuses: a candidate awaits review, or its mutation was blocked with the evidence.
-# Anything else (an accepted or rejected label) would mean an expectation was labelled.
+# testgen's documented statuses (fhir4ds/testgen/records.py): a candidate awaits review, or its mutation
+# was blocked with the evidence. Anything else (an accepted or rejected label) would mean an expectation
+# was labelled. Design §4.2 said `needs_review` only; `blocked` is the product's own second status.
 ALLOWED_STATUSES = ("needs_review", "blocked")
+
+
+class StepFailure(common.StageProblem):
+    """A step's PROCESS failed (non-zero exit). Only this can be covered by a registered defect that names the step;
+    an invariant violation (a labelled candidate, a replay mismatch) never is."""
+
+    def __init__(self, step: str, exit_code: int, detail: str):
+        super().__init__(f"{step} exited {exit_code}: {detail}")
+        self.step = step
+        self.exit_code = exit_code
 PERIOD = {"low": "2026-01-01T00:00:00.0", "high": "2026-12-31T00:00:00.0", "lowClosed": True, "highClosed": True}
 TESTGEN_PERIOD_NOTE = (
     "The Measurement Period is passed with --parameters: on this tree testgen coverage does not build it "
@@ -72,25 +83,39 @@ def coverage_counts(report: dict) -> dict:
                                    "matched_leaves", "patients_observed")}
 
 
+def _registry() -> list[dict]:
+    """The registered defects (``known_defects.json`` next to this module)."""
+    return common.read_json(Path(__file__).with_name("known_defects.json"))["defects"]
+
+
 def _duckdb_major() -> int:
     import duckdb
 
     return int(duckdb.__version__.split(".")[0])
 
 
-def applies(defect: dict, measure_id: str, duckdb_major: int) -> bool:
-    """Pure: does a registry entry cover this measure on this DuckDB major version?"""
+def applies(defect: dict, measure_id: str, duckdb_major: int, step: str) -> bool:
+    """Pure: does a registry entry cover this step of this measure on this DuckDB major version?"""
     measure = defect["measure"]
     on_measure = measure in ("*", measure_id)
     on_duckdb = "duckdb_major" not in defect or duckdb_major in defect["duckdb_major"]
-    return defect["stage"] == "testgen" and on_measure and on_duckdb
+    return defect["stage"] == "testgen" and defect.get("step") == step and on_measure and on_duckdb
 
 
-def registered_defect(measure_id: str, text: str) -> dict | None:
-    """The registered defect whose signature appears in a failed step's output for this measure."""
-    registry = common.read_json(Path(__file__).with_name("known_defects.json"))["defects"]
-    for defect in registry:
-        if applies(defect, measure_id, _duckdb_major()) and defect["signature"] in text:
+def expired(defect: dict, today: str | None = None) -> bool:
+    """Pure: a registry entry past its ``review_by`` date may no longer cover a failure."""
+    import datetime
+
+    if "review_by" not in defect:
+        return True  # an entry without a review date never covers anything
+    day = today or datetime.date.today().isoformat()
+    return day > defect["review_by"]
+
+
+def registered_defect(measure_id: str, text: str, step: str) -> dict | None:
+    """The registered defect for this step whose signature appears in the failed process's output."""
+    for defect in _registry():
+        if applies(defect, measure_id, _duckdb_major(), step) and defect["signature"] in text:
             return defect
     return None
 
@@ -99,15 +124,24 @@ def run_measure_reported(repo_root: Path, measure_id: str, out_dir: Path, **kwar
     """``(summary, blocker)``: exactly one is set. A registered defect that no longer reproduces is a PROBLEM."""
     try:
         summary = run_measure(repo_root, measure_id, out_dir, **kwargs)
-    except common.StageProblem as error:
-        log_path = out_dir / measure_id / "generate.log"
+    except StepFailure as failure:
+        # Only a failed process can be a registered defect, and only for the step the entry names:
+        # a labelled candidate or a replay mismatch is an invariant violation and is never covered.
+        if failure.step not in ("coverage", "generate", "replay"):
+            raise
+        log_path = out_dir / measure_id / f"{failure.step}.log"
         log = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
-        defect = registered_defect(measure_id, log + str(error))
+        defect = registered_defect(measure_id, log + str(failure), failure.step)
         if defect is None:
             raise
-        return None, {"measure": measure_id, "card": defect["card"], "what": defect["what"], "detail": str(error)[:300]}
-    registry = common.read_json(Path(__file__).with_name("known_defects.json"))["defects"]
-    stale = [d["card"] for d in registry if applies(d, measure_id, _duckdb_major())]
+        if expired(defect):
+            raise common.StageProblem(
+                f"known_defects.json: {defect['card']} was to be reviewed by {defect['review_by']} and still "
+                f"reproduces for {measure_id}: renew the entry with a reason or fix the defect") from failure
+        return None, {"measure": measure_id, "card": defect["card"], "step": failure.step,
+                      "what": defect.get("what", ""), "detail": str(failure)[:300]}
+    stale = [d["card"] for d in _registry() if any(applies(d, measure_id, _duckdb_major(), step)
+                                                  for step in ("coverage", "generate", "replay"))]
     if stale:
         raise common.StageProblem(f"known_defects.json names {stale} for {measure_id} but the stage passed: remove the entry")
     return summary, None
@@ -121,18 +155,19 @@ def run_measure(repo_root: Path, measure_id: str, out_dir: Path, *, max_total: i
     coverage = common.run_command(common.module_command(
         TESTGEN_CLI, "testgen", "coverage", *args, "--max-seeds", str(max_seeds), "--out", str(out_dir / "coverage.json")),
         cwd=repo_root)
+    (out_dir / "coverage.log").write_text(coverage.stdout + coverage.stderr, encoding="utf-8")
     if coverage.returncode != 0:
-        raise common.StageProblem(f"{measure_id}: testgen coverage exited {coverage.returncode}: {coverage.stderr[-400:]}")
+        raise StepFailure("coverage", coverage.returncode, f"{measure_id}: {coverage.stderr[-400:]}")
     report = common.read_json(out_dir / "coverage.json")
     if report["errors"]:
         raise common.StageProblem(f"{measure_id}: testgen coverage reports {len(report['errors'])} evaluation errors")
     generated = common.run_command(common.module_command(
         TESTGEN_CLI, "testgen", "generate", *args, "--max-seeds", str(max_seeds), "--max-total", str(max_total),
-        "--period-start", "2026-01-01", "--period-end", "2026-12-31", "--out", str(out_dir / "generate")),
+        "--out", str(out_dir / "generate")),
         cwd=repo_root)
     (out_dir / "generate.log").write_text(generated.stdout + generated.stderr, encoding="utf-8")
     if generated.returncode != 0:
-        raise common.StageProblem(f"{measure_id}: testgen generate exited {generated.returncode}; see {out_dir / 'generate.log'}")
+        raise StepFailure("generate", generated.returncode, f"{measure_id}: see {out_dir / 'generate.log'}")
     violations = check_candidates(common.read_json(out_dir / "generate/candidates.json"))
     labelled = check_tests_document(common.read_json(out_dir / "generate/tests.json"))
     replay = common.run_command(common.module_command(
@@ -153,8 +188,10 @@ def run_measure(repo_root: Path, measure_id: str, out_dir: Path, *, max_total: i
     if violations or labelled:
         raise common.StageProblem(f"{measure_id}: testgen labelled an expectation ({len(violations)} candidates, "
                                   f"{len(labelled)} tests.json cases); that contradicts INV-F and is a defect to card")
-    if replay.returncode != 0 or replay_report["mismatches"]:
-        raise common.StageProblem(f"{measure_id}: testgen replay mismatches={replay_report['mismatches']} (exit {replay.returncode})")
+    if replay_report["mismatches"]:
+        raise common.StageProblem(f"{measure_id}: testgen replay mismatches={replay_report['mismatches']}")
+    if replay.returncode != 0:
+        raise StepFailure("replay", replay.returncode, f"{measure_id}: see {out_dir / 'replay'}")
     return summary
 
 
@@ -176,10 +213,17 @@ def load_gold(path: Path) -> list[dict]:
     return [{**{"measure": registry["measure"]}, **case} for case in registry["cases"]]
 
 
+def signed_by_another_reviewer(case: dict) -> bool:
+    """Pure: a sign-off is a record naming a reviewer who is not the case's author, with a date."""
+    signoff = case.get("signoff")
+    return (isinstance(signoff, dict) and bool(signoff.get("reviewer")) and bool(signoff.get("date"))
+            and signoff.get("reviewer") != case.get("author"))
+
+
 def gold_states(cases: list[dict]) -> dict[str, list[str]]:
     """Pure: signed cases (asserted) and pending ones (reported, never asserted)."""
-    signed = [c["id"] for c in cases if c.get("signoff")]
-    pending = [c["id"] for c in cases if not c.get("signoff")]
+    signed = [c["id"] for c in cases if signed_by_another_reviewer(c)]
+    pending = [c["id"] for c in cases if not signed_by_another_reviewer(c)]
     return {"signed": signed, "pending_review": pending}
 
 
@@ -187,7 +231,7 @@ def run_gold(repo_root: Path, cases: list[dict], out_dir: Path) -> dict:
     """Evaluate every SIGNED case on its one-patient snapshot; unsigned cases are only listed."""
     result = {"states": gold_states(cases), "cases": {}}
     for case in cases:
-        if not case.get("signoff"):
+        if not signed_by_another_reviewer(case):
             continue
         result["cases"][case["id"]] = _run_signed_case(repo_root, case, out_dir / case["id"])
     disagreements = {k: v for k, v in result["cases"].items() if v["disagreements"]}
@@ -259,6 +303,23 @@ def _set_pointer(document: dict, pointer: str, value) -> None:
     node[parts[-1]] = value
 
 
+def gold_disagreements(case: dict, actual: dict) -> dict:
+    """Pure: where the engine's flags differ from a case's authored expectation.
+
+    Every population the case expects must come back as a real Boolean: an absent flag is not a
+    false one, and a non-Boolean cell is an error rather than something to read by truthiness.
+    """
+    for name, value in actual.items():
+        if not isinstance(value, bool):
+            raise common.StageProblem(f"{case['id']}: population {name!r} is not a Boolean flag: {value!r}")
+    missing = sorted(set(case["expected"]) - set(actual))
+    if missing:
+        raise common.StageProblem(
+            f"{case['id']}: the engine returned no flag for {missing}; an absent flag is not a false one")
+    return {name: {"expected": want, "actual": actual[name]} for name, want in case["expected"].items()
+            if actual[name] is not want}
+
+
 def _run_signed_case(repo_root: Path, case: dict, out_dir: Path, *, assert_expected: bool = True) -> dict:
     from .assessment import PERIOD, library_path, valueset_arguments
     from .cohort import build_snapshot
@@ -280,8 +341,7 @@ def _run_signed_case(repo_root: Path, case: dict, out_dir: Path, *, assert_expec
     if len(flags) != 1:
         raise common.StageProblem(f"{case['id']}: expected one patient in the snapshot, found {len(flags)}")
     actual = next(iter(flags.values()))
-    disagreements = {name: {"expected": want, "actual": bool(actual.get(name))} for name, want in case["expected"].items()
-                     if bool(actual.get(name)) is not want}
+    disagreements = gold_disagreements(case, actual)
     return {"expected": case["expected"], "actual": actual, "disagreements": disagreements,
             "card": case.get("card")}
 
