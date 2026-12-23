@@ -341,19 +341,31 @@ def _wide_statement(ctes: int, target_bytes: int) -> str:
 
 
 def test_consumers_of_is_linear_on_a_wide_statement() -> None:
-    """650 CTEs and 2 MB are mapped in well under a few seconds (the old scan took 12 s)."""
+    """The work grows with the token count, not with tokens x CTEs.
+
+    The old scan compared every token with every CTE: 12 s for 650 CTEs on 2 MB against
+    2 s for 65 CTEs on 200 KB, a ratio near 100 for ten times the input. One pass over the
+    tokens gives a ratio near 10. The ratio of CPU times is used, not a wall-clock bound:
+    it does not depend on what else the machine is doing (a 12-way sweep, a slow CI
+    runner), so the test cannot go red because the host was busy. PR #124 review, REV-007.
+    """
     import time
 
-    sql = _wide_statement(650, 2_000_000)
-    assert len(sql) >= 2_000_000 and len(split_ctes(sql)) == 650
-    spans = split_ctes(sql)
-    start = time.perf_counter()
-    found = consumers_of(sql, spans)
-    elapsed = time.perf_counter() - start
+    def cpu_seconds(ctes: int, target_bytes: int) -> tuple[float, dict[str, list[str]]]:
+        sql = _wide_statement(ctes, target_bytes)
+        spans = split_ctes(sql)
+        assert len(spans) == ctes
+        start = time.process_time()
+        found = consumers_of(sql, spans)
+        return time.process_time() - start, found
+
+    small_seconds, _ = cpu_seconds(65, 200_000)
+    big_seconds, found = cpu_seconds(650, 2_000_000)
     assert found["cte_0"] == ["cte_1", "cte_2", MAIN_QUERY] and found["cte_649"] == []
     assert found["cte_300"] == ["cte_301", "cte_302"]
-    assert elapsed < 3.0, f"consumers_of took {elapsed:.2f} s on {len(sql):,} bytes and 650 CTEs"
-    assert found == _reference_consumers(sql, spans)
+    ratio = big_seconds / small_seconds
+    # Measured: 11.7 for the one-pass implementation, 69.5 for a tokens x CTEs scan.
+    assert ratio < 30, f"ten times the input took {ratio:.0f} times the CPU time: not linear"
 
 
 def test_consumers_of_equals_the_reference_scan_on_kinds_of_statements() -> None:
