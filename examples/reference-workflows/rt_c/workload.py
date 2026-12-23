@@ -328,8 +328,7 @@ def report(snapshot: Path, assessments: list[dict], directory: Path, *, full: bo
             f"ATTACH {quote_sql_literal(str(snapshot.resolve(strict=True)))} AS rt_c_snapshot (READ_ONLY)"
         )
         con.execute("CREATE VIEW resources AS SELECT * FROM rt_c_snapshot.main.resources")
-        if full:
-            register(con)
+        register(con)
         result = build_quality_report(
             con,
             reference_rubric() if full else None,
