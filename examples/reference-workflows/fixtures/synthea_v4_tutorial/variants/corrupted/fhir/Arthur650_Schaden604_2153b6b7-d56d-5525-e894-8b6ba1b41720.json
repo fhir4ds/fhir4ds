@@ -187,6 +187,101 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-20d7-dee84e1ac9cc",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "2153b6b7-d56d-5525-20d7-dee84e1ac9cc",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "2153b6b7-d56d-5525-20d7-dee84e1ac9cc"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "185347001",
+                "display": "Encounter for problem (procedure)"
+              }
+            ],
+            "text": "Encounter for problem (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "display": "Arthur650 Romeo514 Schaden604"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2016-08-15T09:48:21-05:00",
+              "end": "2016-08-15T10:03:21-05:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999995795",
+              "display": "Dr. Sulema841 Ryan260"
+            }
+          }
+        ],
+        "period": {
+          "start": "2016-08-15T09:48:21-05:00",
+          "end": "2016-08-15T10:03:21-05:00"
+        },
+        "reasonCode": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "762952008",
+                "display": "Peanut (substance)"
+              }
+            ]
+          }
+        ],
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|e55be38d-1d5b-3562-95fa-a9e2f551035d",
+              "display": "SOUTHCOAST HOSPITAL GROUP, INC"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|4ffa4412-1493-3beb-b8f0-6614dde953a4",
+          "display": "SOUTHCOAST HOSPITAL GROUP, INC"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
+      }
+    },
+    {
       "fullUrl": "urn:uuid:3158fbb3-2066-5a39-baac-d2db0e16160e",
       "resource": {
         "resourceType": "CareTeam",
@@ -784,420 +879,98 @@
       }
     },
     {
-      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-3880-265c82b0685b",
+      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-f7ce-518032c0f262",
       "resource": {
-        "resourceType": "AllergyIntolerance",
-        "id": "2153b6b7-d56d-5525-3880-265c82b0685b",
+        "resourceType": "Encounter",
+        "id": "2153b6b7-d56d-5525-f7ce-518032c0f262",
         "meta": {
           "profile": [
-            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-allergyintolerance"
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
           ]
         },
-        "clinicalStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
-              "code": "active"
-            }
-          ]
-        },
-        "verificationStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
-              "code": "confirmed"
-            }
-          ]
-        },
-        "type": "allergy",
-        "category": [
-          "environment"
-        ],
-        "criticality": "low",
-        "code": {
-          "coding": [
-            {
-              "system": "http://snomed.info/sct",
-              "code": "609328004",
-              "display": "Allergic disposition (finding)"
-            }
-          ],
-          "text": "Allergic disposition (finding)"
-        },
-        "patient": {
-          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720"
-        },
-        "recordedDate": "2016-08-25T16:48:21-05:00"
-      },
-      "request": {
-        "method": "POST",
-        "url": "AllergyIntolerance"
-      }
-    },
-    {
-      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-5f7c-d4e7e7186e1d",
-      "resource": {
-        "resourceType": "AllergyIntolerance",
-        "id": "2153b6b7-d56d-5525-5f7c-d4e7e7186e1d",
-        "meta": {
-          "profile": [
-            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-allergyintolerance"
-          ]
-        },
-        "clinicalStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
-              "code": "active"
-            }
-          ]
-        },
-        "verificationStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
-              "code": "confirmed"
-            }
-          ]
-        },
-        "type": "allergy",
-        "category": [
-          "environment"
-        ],
-        "criticality": "low",
-        "code": {
-          "coding": [
-            {
-              "system": "http://snomed.info/sct",
-              "code": "84489001",
-              "display": "Mold (organism)"
-            }
-          ],
-          "text": "Mold (organism)"
-        },
-        "patient": {
-          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720"
-        },
-        "recordedDate": "2016-08-25T16:48:21-05:00"
-      },
-      "request": {
-        "method": "POST",
-        "url": "AllergyIntolerance"
-      }
-    },
-    {
-      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-ee7b-de86b603520d",
-      "resource": {
-        "resourceType": "AllergyIntolerance",
-        "id": "2153b6b7-d56d-5525-ee7b-de86b603520d",
-        "meta": {
-          "profile": [
-            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-allergyintolerance"
-          ]
-        },
-        "clinicalStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
-              "code": "active"
-            }
-          ]
-        },
-        "verificationStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
-              "code": "confirmed"
-            }
-          ]
-        },
-        "type": "allergy",
-        "category": [
-          "environment"
-        ],
-        "criticality": "low",
-        "code": {
-          "coding": [
-            {
-              "system": "http://snomed.info/sct",
-              "code": "260147004",
-              "display": "House dust mite (organism)"
-            }
-          ],
-          "text": "House dust mite (organism)"
-        },
-        "patient": {
-          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720"
-        },
-        "recordedDate": "2016-08-25T16:48:21-05:00"
-      },
-      "request": {
-        "method": "POST",
-        "url": "AllergyIntolerance"
-      }
-    },
-    {
-      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-5ec8-1ad2e9edfd75",
-      "resource": {
-        "resourceType": "AllergyIntolerance",
-        "id": "2153b6b7-d56d-5525-5ec8-1ad2e9edfd75",
-        "meta": {
-          "profile": [
-            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-allergyintolerance"
-          ]
-        },
-        "clinicalStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
-              "code": "active"
-            }
-          ]
-        },
-        "verificationStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
-              "code": "confirmed"
-            }
-          ]
-        },
-        "type": "allergy",
-        "category": [
-          "environment"
-        ],
-        "criticality": "low",
-        "code": {
-          "coding": [
-            {
-              "system": "http://snomed.info/sct",
-              "code": "264287008",
-              "display": "Animal dander (substance)"
-            }
-          ],
-          "text": "Animal dander (substance)"
-        },
-        "patient": {
-          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720"
-        },
-        "recordedDate": "2016-08-25T16:48:21-05:00",
-        "reaction": [
+        "identifier": [
           {
-            "manifestation": [
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "2153b6b7-d56d-5525-f7ce-518032c0f262"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
               {
-                "coding": [
-                  {
-                    "system": "http://snomed.info/sct",
-                    "code": "247472004",
-                    "display": "Wheal (finding)"
-                  }
-                ],
-                "text": "Wheal (finding)"
+                "system": "http://snomed.info/sct",
+                "code": "185347001",
+                "display": "Encounter for problem (procedure)"
               }
-            ]
-          },
+            ],
+            "text": "Encounter for problem (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "display": "Arthur650 Romeo514 Schaden604"
+        },
+        "participant": [
           {
-            "manifestation": [
+            "type": [
               {
                 "coding": [
                   {
-                    "system": "http://snomed.info/sct",
-                    "code": "271807003",
-                    "display": "Eruption of skin (disorder)"
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
                   }
                 ],
-                "text": "Eruption of skin (disorder)"
+                "text": "primary performer"
               }
-            ]
-          },
+            ],
+            "period": {
+              "start": "2016-08-25T16:48:21-05:00",
+              "end": "2016-08-25T17:14:24-05:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999995795",
+              "display": "Dr. Sulema841 Ryan260"
+            }
+          }
+        ],
+        "period": {
+          "start": "2016-08-25T16:48:21-05:00",
+          "end": "2016-08-25T17:14:24-05:00"
+        },
+        "reasonCode": [
           {
-            "manifestation": [
+            "coding": [
               {
-                "coding": [
-                  {
-                    "system": "http://snomed.info/sct",
-                    "code": "878820003",
-                    "display": "Rhinoconjunctivitis (disorder)"
-                  }
-                ],
-                "text": "Rhinoconjunctivitis (disorder)"
+                "system": "http://snomed.info/sct",
+                "code": "609328004",
+                "display": "Allergic disposition (finding)"
               }
             ]
           }
-        ]
-      },
-      "request": {
-        "method": "POST",
-        "url": "AllergyIntolerance"
-      }
-    },
-    {
-      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-9943-f110b29b99c4",
-      "resource": {
-        "resourceType": "AllergyIntolerance",
-        "id": "2153b6b7-d56d-5525-9943-f110b29b99c4",
-        "meta": {
-          "profile": [
-            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-allergyintolerance"
-          ]
-        },
-        "clinicalStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
-              "code": "active"
-            }
-          ]
-        },
-        "verificationStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
-              "code": "confirmed"
-            }
-          ]
-        },
-        "type": "allergy",
-        "category": [
-          "environment"
         ],
-        "criticality": "low",
-        "code": {
-          "coding": [
-            {
-              "system": "http://snomed.info/sct",
-              "code": "256277009",
-              "display": "Grass pollen (substance)"
-            }
-          ],
-          "text": "Grass pollen (substance)"
-        },
-        "patient": {
-          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720"
-        },
-        "recordedDate": "2016-08-25T16:48:21-05:00"
-      },
-      "request": {
-        "method": "POST",
-        "url": "AllergyIntolerance"
-      }
-    },
-    {
-      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-791f-1bb28946b153",
-      "resource": {
-        "resourceType": "AllergyIntolerance",
-        "id": "2153b6b7-d56d-5525-791f-1bb28946b153",
-        "meta": {
-          "profile": [
-            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-allergyintolerance"
-          ]
-        },
-        "clinicalStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
-              "code": "active"
-            }
-          ]
-        },
-        "verificationStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
-              "code": "confirmed"
-            }
-          ]
-        },
-        "type": "allergy",
-        "category": [
-          "environment"
-        ],
-        "criticality": "low",
-        "code": {
-          "coding": [
-            {
-              "system": "http://snomed.info/sct",
-              "code": "782576004",
-              "display": "Tree pollen (substance)"
-            }
-          ],
-          "text": "Tree pollen (substance)"
-        },
-        "patient": {
-          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720"
-        },
-        "recordedDate": "2016-08-25T16:48:21-05:00"
-      },
-      "request": {
-        "method": "POST",
-        "url": "AllergyIntolerance"
-      }
-    },
-    {
-      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-1708-f80c394b2553",
-      "resource": {
-        "resourceType": "AllergyIntolerance",
-        "id": "2153b6b7-d56d-5525-1708-f80c394b2553",
-        "meta": {
-          "profile": [
-            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-allergyintolerance"
-          ]
-        },
-        "clinicalStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
-              "code": "active"
-            }
-          ]
-        },
-        "verificationStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
-              "code": "confirmed"
-            }
-          ]
-        },
-        "type": "allergy",
-        "category": [
-          "food"
-        ],
-        "criticality": "low",
-        "code": {
-          "coding": [
-            {
-              "system": "http://snomed.info/sct",
-              "code": "762952008",
-              "display": "Peanut (substance)"
-            }
-          ],
-          "text": "Peanut (substance)"
-        },
-        "patient": {
-          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720"
-        },
-        "recordedDate": "2016-08-25T16:48:21-05:00",
-        "reaction": [
+        "location": [
           {
-            "manifestation": [
-              {
-                "coding": [
-                  {
-                    "system": "http://snomed.info/sct",
-                    "code": "402387002",
-                    "display": "Allergic angioedema (disorder)"
-                  }
-                ],
-                "text": "Allergic angioedema (disorder)"
-              }
-            ]
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|e55be38d-1d5b-3562-95fa-a9e2f551035d",
+              "display": "SOUTHCOAST HOSPITAL GROUP, INC"
+            }
           }
-        ]
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|4ffa4412-1493-3beb-b8f0-6614dde953a4",
+          "display": "SOUTHCOAST HOSPITAL GROUP, INC"
+        }
       },
       "request": {
         "method": "POST",
-        "url": "AllergyIntolerance"
+        "url": "Encounter"
       }
     },
     {
@@ -2252,6 +2025,101 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-10bc-0d9a3f724de9",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "2153b6b7-d56d-5525-10bc-0d9a3f724de9",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "2153b6b7-d56d-5525-10bc-0d9a3f724de9"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "185345009",
+                "display": "Encounter for symptom (procedure)"
+              }
+            ],
+            "text": "Encounter for symptom (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "display": "Arthur650 Romeo514 Schaden604"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2017-04-17T09:48:21-05:00",
+              "end": "2017-04-17T10:03:21-05:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999995795",
+              "display": "Dr. Sulema841 Ryan260"
+            }
+          }
+        ],
+        "period": {
+          "start": "2017-04-17T10:03:21-05:00",
+          "end": "2017-04-17T09:48:21-05:00"
+        },
+        "reasonCode": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "232353008",
+                "display": "Perennial allergic rhinitis with seasonal variation (disorder)"
+              }
+            ]
+          }
+        ],
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|e55be38d-1d5b-3562-95fa-a9e2f551035d",
+              "display": "SOUTHCOAST HOSPITAL GROUP, INC"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|4ffa4412-1493-3beb-b8f0-6614dde953a4",
+          "display": "SOUTHCOAST HOSPITAL GROUP, INC"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
+      }
+    },
+    {
       "fullUrl": "urn:uuid:2153b6b7-d56d-5525-cce2-a2d3f60f61ab",
       "resource": {
         "resourceType": "Condition",
@@ -2805,6 +2673,90 @@
       "request": {
         "method": "POST",
         "url": "ExplanationOfBenefit"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-8304-cda42dd1a26e",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "2153b6b7-d56d-5525-8304-cda42dd1a26e",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "2153b6b7-d56d-5525-8304-cda42dd1a26e"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "410620009",
+                "display": "Well child visit (procedure)"
+              }
+            ],
+            "text": "Well child visit (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "display": "Arthur650 Romeo514 Schaden604"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2023-02-27T08:48:21-06:00",
+              "end": "2023-02-27T09:03:21-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999946996",
+              "display": "Dr. Sharyl439 Williamson769"
+            }
+          }
+        ],
+        "period": {
+          "start": "2023-02-27T08:48:21-06:00",
+          "end": "2023-02-27T09:03:21-06:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|1fe64421-e135-335c-b0a0-63ca40974ef3",
+              "display": "COMPASSIONATE HEALTH CARE GROUP LLC"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|4fa643ae-1f58-3c2e-9f33-0ba56345ad10",
+          "display": "COMPASSIONATE HEALTH CARE GROUP LLC"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
       }
     },
     {
@@ -3362,6 +3314,90 @@
       "request": {
         "method": "POST",
         "url": "ExplanationOfBenefit"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-e5b1-f0294228de97",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "2153b6b7-d56d-5525-e5b1-f0294228de97",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "2153b6b7-d56d-5525-e5b1-f0294228de97"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "410620009",
+                "display": "Well child visit (procedure)"
+              }
+            ],
+            "text": "Well child visit (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "display": "Arthur650 Romeo514 Schaden604"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2024-03-04T08:48:21-06:00",
+              "end": "2024-03-04T09:03:21-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999946996",
+              "display": "Dr. Sharyl439 Williamson769"
+            }
+          }
+        ],
+        "period": {
+          "start": "2024-03-04T08:48:21-06:00",
+          "end": "2024-03-04T09:03:21-06:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|1fe64421-e135-335c-b0a0-63ca40974ef3",
+              "display": "COMPASSIONATE HEALTH CARE GROUP LLC"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|4fa643ae-1f58-3c2e-9f33-0ba56345ad10",
+          "display": "COMPASSIONATE HEALTH CARE GROUP LLC"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
       }
     },
     {
@@ -4482,6 +4518,90 @@
       "request": {
         "method": "POST",
         "url": "ExplanationOfBenefit"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-b549-1d5c247b7b15",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "2153b6b7-d56d-5525-b549-1d5c247b7b15",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "2153b6b7-d56d-5525-b549-1d5c247b7b15"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "410620009",
+                "display": "Well child visit (procedure)"
+              }
+            ],
+            "text": "Well child visit (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "display": "Arthur650 Romeo514 Schaden604"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2025-03-10T09:48:21-05:00",
+              "end": "2025-03-10T10:03:21-05:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999946996",
+              "display": "Dr. Sharyl439 Williamson769"
+            }
+          }
+        ],
+        "period": {
+          "start": "2025-03-10T09:48:21-05:00",
+          "end": "2025-03-10T10:03:21-05:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|1fe64421-e135-335c-b0a0-63ca40974ef3",
+              "display": "COMPASSIONATE HEALTH CARE GROUP LLC"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|4fa643ae-1f58-3c2e-9f33-0ba56345ad10",
+          "display": "COMPASSIONATE HEALTH CARE GROUP LLC"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
       }
     },
     {
@@ -5995,6 +6115,101 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-ce50-caad8d65050f",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "2153b6b7-d56d-5525-ce50-caad8d65050f",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "2153b6b7-d56d-5525-ce50-caad8d65050f"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "185349003",
+                "display": "Encounter for check up (procedure)"
+              }
+            ],
+            "text": "Encounter for check up (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "display": "Arthur650 Romeo514 Schaden604"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2025-03-17T09:48:21-05:00",
+              "end": "2025-03-17T10:13:11-05:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999995795",
+              "display": "Dr. Sulema841 Ryan260"
+            }
+          }
+        ],
+        "period": {
+          "start": "2025-03-17T09:48:21-05:00",
+          "end": "2025-03-17T10:13:11-05:00"
+        },
+        "reasonCode": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "103697008",
+                "display": "Patient referral for dental care (procedure)"
+              }
+            ]
+          }
+        ],
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|e55be38d-1d5b-3562-95fa-a9e2f551035d",
+              "display": "SOUTHCOAST HOSPITAL GROUP, INC"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|4ffa4412-1493-3beb-b8f0-6614dde953a4",
+          "display": "SOUTHCOAST HOSPITAL GROUP, INC"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
+      }
+    },
+    {
       "fullUrl": "urn:uuid:2153b6b7-d56d-5525-0f68-9937a07b56f8",
       "resource": {
         "resourceType": "Procedure",
@@ -6603,6 +6818,90 @@
       "request": {
         "method": "POST",
         "url": "ExplanationOfBenefit"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-425b-ce5c55ca437f",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "2153b6b7-d56d-5525-425b-ce5c55ca437f",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "2153b6b7-d56d-5525-425b-ce5c55ca437f"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "410620009",
+                "display": "Well child visit (procedure)"
+              }
+            ],
+            "text": "Well child visit (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "display": "Arthur650 Romeo514 Schaden604"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2026-03-16T09:48:21-05:00",
+              "end": "2026-03-16T10:03:21-05:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999946996",
+              "display": "Dr. Sharyl439 Williamson769"
+            }
+          }
+        ],
+        "period": {
+          "start": "2026-03-16T09:48:21-05:00",
+          "end": "2026-03-16T10:03:21-05:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|1fe64421-e135-335c-b0a0-63ca40974ef3",
+              "display": "COMPASSIONATE HEALTH CARE GROUP LLC"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|4fa643ae-1f58-3c2e-9f33-0ba56345ad10",
+          "display": "COMPASSIONATE HEALTH CARE GROUP LLC"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
       }
     },
     {

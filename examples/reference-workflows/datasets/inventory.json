@@ -2,7 +2,7 @@
   "datasets": [
     {
       "citation": "MIMIC-IV-FHIR demo (PhysioNet); access requires the data use agreement",
-      "digests": {},
+      "digests": null,
       "digests_reason": "absent datasets have no digests",
       "licence": null,
       "licence_reason": "not verified in this checkout",
@@ -44,7 +44,7 @@
     },
     {
       "citation": "CMS 2025 US Core measures (fhir4ds fixture fork)",
-      "digests": {},
+      "digests": null,
       "digests_reason": "content depends on submodule initialisation and is not stated",
       "licence": null,
       "licence_reason": "the content is not part of the checkout until git submodule update --init; no LICENSE file is verified here",
@@ -59,7 +59,7 @@
     },
     {
       "citation": "dqm-content-qicore-2026 (cqframework)",
-      "digests": {},
+      "digests": null,
       "digests_reason": "content depends on submodule initialisation and is not stated",
       "licence": null,
       "licence_reason": "the content is not part of the checkout until git submodule update --init; no LICENSE file is verified here",
@@ -93,7 +93,7 @@
     },
     {
       "citation": "Synthea (synthetichealth/synthea v4.0.0)",
-      "digests": {},
+      "digests": null,
       "digests_reason": "not in this checkout",
       "licence": null,
       "licence_reason": "not verified in this checkout",
@@ -107,12 +107,12 @@
     },
     {
       "citation": "Synthea (synthetichealth/synthea v4.0.0)",
-      "digests": {},
+      "digests": null,
       "digests_reason": "absent datasets have no digests",
       "licence": null,
       "licence_reason": "not verified in this checkout",
       "location": null,
-      "location_reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "location_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
       "name": "synthea_v4_scale1000",
       "note": "absent, not empty",
       "presence": "absent",
@@ -121,12 +121,12 @@
     },
     {
       "citation": "Synthea (synthetichealth/synthea v4.0.0)",
-      "digests": {},
+      "digests": null,
       "digests_reason": "absent datasets have no digests",
       "licence": null,
       "licence_reason": "not verified in this checkout",
       "location": null,
-      "location_reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "location_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
       "name": "synthea_v4_smoke100",
       "note": "absent, not empty",
       "presence": "absent",
@@ -136,7 +136,7 @@
     {
       "citation": "Synthea: synthetic patient data generator, MIT license (the generator's own licence; the generated data carries none). Not verified from a file here.",
       "digests": {
-        "tree": "1fbab9b52946a6c5dd68771853c06b72efeb43d64f56d1c9659fd8db88ef3ef8"
+        "tree": "4d82b92968d9efe654a625a90c7df43f43a7c7789e4d4f5759bbb7829dabc983"
       },
       "licence": null,
       "licence_reason": "not verified in this checkout",

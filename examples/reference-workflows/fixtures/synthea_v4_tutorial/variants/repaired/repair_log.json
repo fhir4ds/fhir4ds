@@ -52,7 +52,7 @@
       "repair": "restore recorded original"
     },
     {
-      "changes": "18",
+      "changes": "8",
       "defect_id": "resource_type_missing",
       "mutation": "remove_type",
       "repair": "restore the removed resources"

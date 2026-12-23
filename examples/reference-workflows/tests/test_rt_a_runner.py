@@ -9,11 +9,16 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "fixtures" / "synthea_v4_tutorial"
 SCRIPT = ROOT / "run_reference_workflows.py"
 GOLD = ROOT / "expected" / "gold" / "tutorial.json"
 
@@ -79,9 +84,76 @@ def test_a_stage_whose_tool_is_missing_is_unavailable_and_its_count_is_unknown(f
 
 def test_summary_row_counts_are_independently_counted(full_run):
     summary = full_run[3]
-    assert summary["row_counts"] == {"source": 301, "mapped": 170, "clean": 777, "corrupted": 761, "repaired": 777, "enriched": None}
+    assert summary["row_counts"] == {"source": 301, "mapped": 170, "clean": 777, "corrupted": 771, "repaired": 777, "enriched": None}
     assert set(summary["row_count_reasons"]) == {"enriched"}
     assert summary["stage_status"]["quality"] == "ran"
+
+
+def test_the_readme_command_run_from_the_examples_directory_measures(runner):
+    """Review F-01: the README's first command is run FROM examples/reference-workflows."""
+    import os
+    import subprocess
+
+    out = Path(tempfile.mkdtemp(prefix="rt-a-readme-"))
+    environment = {**os.environ, "PYTHONPATH": str(ROOT.parents[1]), "TZ": "UTC"}
+    proc = subprocess.run([sys.executable, str(SCRIPT), "--tier", "tutorial", "--out", str(out), "--stages", "quality,measures"], cwd=ROOT, capture_output=True, text=True, check=False, env=environment)
+    stages = {s["name"]: s for s in json.loads((out / "run_manifest.json").read_text())["stages"]}
+    assert proc.returncode == 0 and re.search(r"(?m)^measures\s+ran\b", proc.stdout), proc.stdout[-800:] + proc.stderr[-800:]
+    assert stages["measures"]["status"] == "ran" and "not in this checkout" not in stages["measures"]["reason"]
+    shutil.rmtree(out)
+
+
+def test_planted_bogus_detections_fail_the_gold_check(runner, tmp_path):
+    """Review F-02: the detections block is derived from what the defects did, never copied from the file."""
+    planted = tmp_path / "gold.json"
+    wrong = json.loads(GOLD.read_text())
+    for detection in wrong["defects"]["expected_detections"]:
+        detection["resource_ids"] = ["bogus-id"]
+    planted.write_text(json.dumps(wrong))
+    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted)])
+    quality = next(s for s in json.loads((tmp_path / "out" / "run_manifest.json").read_text())["stages"] if s["name"] == "quality")
+    assert code == 1 and quality["status"] == "failed"
+    check = next(c for c in quality["checks"] if c["name"] == "the committed gold equals what the sources derive")
+    assert check["detail"] and all(path.startswith("defects.expected_detections[") for path in check["detail"])
+
+
+def test_an_allocation_failure_is_blamed_on_the_sandbox_only_under_a_finite_limit(runner):
+    """Review F-06: both branches."""
+    assert runner.allocation_failure_is_limit(64 * 2**30) is True
+    assert runner.allocation_failure_is_limit(None) is False
+
+
+def test_a_valid_retry_whose_report_cannot_be_read_fails(runner, tmp_path, monkeypatch):
+    """Review F-08."""
+    stage = runner.Stage("ingest", "test")
+    unreadable = {"exit_code": 0, "accepted": True, "report_read": False, "rules": [], "findings": [], "stderr_tail": []}
+    monkeypatch.setattr(runner, "_convert_once", lambda csv_dir, work: dict(unreadable))
+    runner._check_retry_delivery(FIXTURE / "variants" / "delivery_retry", tmp_path, stage)
+    names = [c["name"] for c in stage.checks if not c["ok"]]
+    assert "delivery_retry/retry is accepted and its report was read" in names and stage.status == "failed"
+
+
+def test_a_measure_with_unknown_gold_is_never_reported_as_checked(runner, tmp_path):
+    """Review F-09: compared n of m is said; no measure compared is unavailable."""
+    one = tmp_path / "one.json"
+    wrong = json.loads(GOLD.read_text())
+    wrong["populations"]["CMS50"]["counts"]["initial_population"] = None
+    wrong["populations"]["CMS50"]["unknown"] = [{"population": "initial_population", "patients": ["x"]}]
+    one.write_text(json.dumps(wrong))
+    out = tmp_path / "out-one"
+    assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(one)]) == 0
+    stage = next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
+    assert stage["status"] == "ran" and stage["reason"] == "compared 1 of 2 measures; not compared (gold unknown): ['CMS50']"
+    assert stage["counts"]["CMS50_measured"]["initial_population"] == 0 and stage["counts"]["CMS50_compared"]["status"] == "not compared"
+    both = tmp_path / "both.json"
+    for measure in ("CMS125", "CMS50"):
+        wrong["populations"][measure]["counts"]["initial_population"] = None
+        wrong["populations"][measure]["unknown"] = [{"population": "initial_population", "patients": ["x"]}]
+    both.write_text(json.dumps(wrong))
+    out = tmp_path / "out-both"
+    assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(both)]) == 0
+    stage = next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
+    assert stage["status"] == "unavailable" and "no measure was compared" in stage["reason"] and stage["reason"] != "every check passed"
 
 
 def test_a_planted_wrong_expected_fact_fails_the_run(runner, tmp_path):

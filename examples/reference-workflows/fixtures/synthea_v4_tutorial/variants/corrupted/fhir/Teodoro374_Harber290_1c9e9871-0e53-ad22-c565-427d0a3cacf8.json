@@ -218,6 +218,90 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-950c-d19beeea2044",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "1c9e9871-0e53-ad22-950c-d19beeea2044",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "1c9e9871-0e53-ad22-950c-d19beeea2044"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "410620009",
+                "display": "Well child visit (procedure)"
+              }
+            ],
+            "text": "Well child visit (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "display": "Mr. Teodoro374 Jim478 Harber290"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2012-02-15T07:57:19-06:00",
+              "end": "2012-02-15T08:17:58-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999964890",
+              "display": "Dr. Natalia964 Castellanos521"
+            }
+          }
+        ],
+        "period": {
+          "start": "2012-02-15T07:57:19-06:00",
+          "end": "2012-02-15T08:17:58-06:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|f7665a61-f43a-3933-ac1d-bce932b1ec2b",
+              "display": "LAKESIDE FAMILY PRACTICE"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|0e3a24c3-b772-3059-b3fd-8a4710068a82",
+          "display": "LAKESIDE FAMILY PRACTICE"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
+      }
+    },
+    {
       "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-4a3a-2981aea145c5",
       "resource": {
         "resourceType": "Condition",
@@ -771,6 +855,90 @@
       "request": {
         "method": "POST",
         "url": "ExplanationOfBenefit"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-b9c0-3a3ae547854a",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "1c9e9871-0e53-ad22-b9c0-3a3ae547854a",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "1c9e9871-0e53-ad22-b9c0-3a3ae547854a"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "162673000",
+                "display": "General examination of patient (procedure)"
+              }
+            ],
+            "text": "General examination of patient (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "display": "Mr. Teodoro374 Jim478 Harber290"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2014-02-26T07:57:19-06:00",
+              "end": "2014-02-26T08:40:00-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999964890",
+              "display": "Dr. Natalia964 Castellanos521"
+            }
+          }
+        ],
+        "period": {
+          "start": "2014-02-26T07:57:19-06:00",
+          "end": "2014-02-26T08:40:00-06:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|f7665a61-f43a-3933-ac1d-bce932b1ec2b",
+              "display": "LAKESIDE FAMILY PRACTICE"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|0e3a24c3-b772-3059-b3fd-8a4710068a82",
+          "display": "LAKESIDE FAMILY PRACTICE"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
       }
     },
     {
@@ -1464,6 +1632,101 @@
       "request": {
         "method": "POST",
         "url": "ExplanationOfBenefit"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-1c77-aaf74893d114",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "1c9e9871-0e53-ad22-1c77-aaf74893d114",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "1c9e9871-0e53-ad22-1c77-aaf74893d114"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "185347001",
+                "display": "Encounter for problem (procedure)"
+              }
+            ],
+            "text": "Encounter for problem (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "display": "Mr. Teodoro374 Jim478 Harber290"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2016-12-16T02:57:19-06:00",
+              "end": "2016-12-16T03:12:19-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999992594",
+              "display": "Dr. Leontine92 Schmeler639"
+            }
+          }
+        ],
+        "period": {
+          "start": "2016-12-16T02:57:19-06:00",
+          "end": "2016-12-16T03:12:19-06:00"
+        },
+        "reasonCode": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "40275004",
+                "display": "Contact dermatitis (disorder)"
+              }
+            ]
+          }
+        ],
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|44a65c6e-7e42-3664-8b9a-fa175d7aed5e",
+              "display": "BROCKTON HOSPITAL, INC."
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|afc661fd-71d9-3fc3-adf2-3fc3b5e8a140",
+          "display": "BROCKTON HOSPITAL, INC."
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
       }
     },
     {
@@ -2212,54 +2475,98 @@
       }
     },
     {
-      "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-457c-c604bf857f66",
+      "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-284c-5f3c8f104185",
       "resource": {
-        "resourceType": "AllergyIntolerance",
-        "id": "1c9e9871-0e53-ad22-457c-c604bf857f66",
+        "resourceType": "Encounter",
+        "id": "1c9e9871-0e53-ad22-284c-5f3c8f104185",
         "meta": {
           "profile": [
-            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-allergyintolerance"
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
           ]
         },
-        "clinicalStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
-              "code": "active"
-            }
-          ]
-        },
-        "verificationStatus": {
-          "coding": [
-            {
-              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
-              "code": "confirmed"
-            }
-          ]
-        },
-        "type": "allergy",
-        "category": [
-          "environment"
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "1c9e9871-0e53-ad22-284c-5f3c8f104185"
+          }
         ],
-        "criticality": "low",
-        "code": {
-          "coding": [
-            {
-              "system": "http://snomed.info/sct",
-              "code": "609328004",
-              "display": "Allergic disposition (finding)"
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "185347001",
+                "display": "Encounter for problem (procedure)"
+              }
+            ],
+            "text": "Encounter for problem (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "display": "Mr. Teodoro374 Jim478 Harber290"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2017-01-02T09:57:19-06:00",
+              "end": "2017-01-02T10:26:46-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999992594",
+              "display": "Dr. Leontine92 Schmeler639"
             }
-          ],
-          "text": "Allergic disposition (finding)"
+          }
+        ],
+        "period": {
+          "start": "2017-01-02T09:57:19-06:00",
+          "end": "2017-01-02T10:26:46-06:00"
         },
-        "patient": {
-          "reference": "urn:uuid:1c9e9871-0e53-ad22-c565-427d0a3cacf8"
-        },
-        "recordedDate": "2017-01-02T09:57:19-06:00"
+        "reasonCode": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "609328004",
+                "display": "Allergic disposition (finding)"
+              }
+            ]
+          }
+        ],
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|44a65c6e-7e42-3664-8b9a-fa175d7aed5e",
+              "display": "BROCKTON HOSPITAL, INC."
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|afc661fd-71d9-3fc3-adf2-3fc3b5e8a140",
+          "display": "BROCKTON HOSPITAL, INC."
+        }
       },
       "request": {
         "method": "POST",
-        "url": "AllergyIntolerance"
+        "url": "Encounter"
       }
     },
     {
@@ -3478,6 +3785,90 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-1323-f6376631d68e",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "1c9e9871-0e53-ad22-1323-f6376631d68e",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "1c9e9871-0e53-ad22-1323-f6376631d68e"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "162673000",
+                "display": "General examination of patient (procedure)"
+              }
+            ],
+            "text": "General examination of patient (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "display": "Mr. Teodoro374 Jim478 Harber290"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2018-03-07T07:57:19-06:00",
+              "end": "2018-03-07T08:51:44-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999964890",
+              "display": "Dr. Natalia964 Castellanos521"
+            }
+          }
+        ],
+        "period": {
+          "start": "2018-03-07T07:57:19-06:00",
+          "end": "2018-03-07T08:51:44-06:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|f7665a61-f43a-3933-ac1d-bce932b1ec2b",
+              "display": "LAKESIDE FAMILY PRACTICE"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|0e3a24c3-b772-3059-b3fd-8a4710068a82",
+          "display": "LAKESIDE FAMILY PRACTICE"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
+      }
+    },
+    {
       "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-a044-564318c25a6d",
       "resource": {
         "resourceType": "Condition",
@@ -4035,6 +4426,90 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-4734-a1ef635e9d21",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "1c9e9871-0e53-ad22-4734-a1ef635e9d21",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "1c9e9871-0e53-ad22-4734-a1ef635e9d21"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "162673000",
+                "display": "General examination of patient (procedure)"
+              }
+            ],
+            "text": "General examination of patient (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "display": "Mr. Teodoro374 Jim478 Harber290"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2021-03-10T07:57:19-06:00",
+              "end": "2021-03-10T08:49:54-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999964890",
+              "display": "Dr. Natalia964 Castellanos521"
+            }
+          }
+        ],
+        "period": {
+          "start": "2021-03-10T07:57:19-06:00",
+          "end": "2021-03-10T08:49:54-06:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|f7665a61-f43a-3933-ac1d-bce932b1ec2b",
+              "display": "LAKESIDE FAMILY PRACTICE"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|0e3a24c3-b772-3059-b3fd-8a4710068a82",
+          "display": "LAKESIDE FAMILY PRACTICE"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
+      }
+    },
+    {
       "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-c986-750b8531fc48",
       "resource": {
         "resourceType": "Condition",
@@ -4589,6 +5064,90 @@
       "request": {
         "method": "POST",
         "url": "ExplanationOfBenefit"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:1c9e9871-0e53-ad22-54b0-4e6e899123c8",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "1c9e9871-0e53-ad22-54b0-4e6e899123c8",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "1c9e9871-0e53-ad22-54b0-4e6e899123c8"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "162673000",
+                "display": "General examination of patient (procedure)"
+              }
+            ],
+            "text": "General examination of patient (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "display": "Mr. Teodoro374 Jim478 Harber290"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2024-03-13T08:57:19-05:00",
+              "end": "2024-03-13T09:32:08-05:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999964890",
+              "display": "Dr. Natalia964 Castellanos521"
+            }
+          }
+        ],
+        "period": {
+          "start": "2024-03-13T08:57:19-05:00",
+          "end": "2024-03-13T09:32:08-05:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|f7665a61-f43a-3933-ac1d-bce932b1ec2b",
+              "display": "LAKESIDE FAMILY PRACTICE"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|0e3a24c3-b772-3059-b3fd-8a4710068a82",
+          "display": "LAKESIDE FAMILY PRACTICE"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
       }
     },
     {

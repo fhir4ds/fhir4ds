@@ -14,12 +14,17 @@ data Synthea produces:
 * **CMS50** ``CMS50FHIRCRLReceiptofSpecialistReport`` — Initial Population: (an encounter
   from the named value sets during the period, or a performed intervention procedure), and
   a referral (``ServiceRequest`` in "Referral", ``active``/``completed``, ``intent order``)
-  authored in the first ten months.
+  authored in the first ten months. No top-level ``ServiceRequest`` makes the referral leg false.
+
+The conclusion for CMS50 on a Synthea v4 tier rests on the referral leg: the export has no TOP-LEVEL
+``ServiceRequest``. It does carry *contained* ones (``id "referral"``, ``status completed``, ``intent order``,
+no ``code``, no ``authoredOn``, nested inside other resources); they cannot match the "Referral" value set or
+the authoredOn window, and ``facts.contained_service_requests`` records how many there are.
 
 A Boolean that depends on a value set the checkout does not carry is ``None`` (unknown),
 and any count that depends on a ``None`` is ``None`` with the reason — never a zero.
-Three-valued logic keeps the decided cases decided: with no ``ServiceRequest`` at all the
-referral leg of CMS50 is false whatever the value sets say.
+Three-valued logic keeps the decided cases decided: with no top-level ``ServiceRequest``
+the referral leg of CMS50 is false whatever the value sets say.
 """
 
 from __future__ import annotations
@@ -66,12 +71,17 @@ VALUESETS: dict[str, dict[str, tuple[str, ...]]] = {
             "2.16.840.1.113883.3.464.1003.101.12.1023",  # Preventive Care Services Initial Office Visit, 18 and Up
             "2.16.840.1.113883.3.464.1003.101.12.1024",  # Preventive Care, Established Office Visit, 0 to 17
         ),
-        "intervention": ("2.16.840.1.113883.3.526.3.1023",),  # Behavioral/Neuropsych Assessment
+        "intervention": (
+            "2.16.840.1.113883.3.526.3.1023",  # Behavioral/Neuropsych Assessment
+            "2.16.840.1.113883.3.526.3.1492",  # Psych Visit Diagnostic Evaluation (review F-10)
+        ),
         "referral": ("2.16.840.1.113883.3.464.1003.101.12.1046",),  # Referral
         "consultant_report": ("2.16.840.1.113883.3.464.1003.121.12.1006",),  # Consultant Report
     },
 }
 MEASURE_IDS = ("CMS125", "CMS50")
+# The value-set expansions the checkout carries (an ordinary committed tree); relative to the repository root.
+VALUESET_DIR = Path("tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external")
 POPULATIONS = ("initial_population", "denominator", "numerator", "denominator_exclusions")
 
 
@@ -91,6 +101,21 @@ def or3(*values: bool | None) -> bool | None:
 
 
 # --- value sets --------------------------------------------------------------------------------
+
+
+def checkout_valuesets(repo_root: Path) -> dict[str, frozenset[tuple[str, str]] | None]:
+    """The expansions from the checkout's own value-set directory (all unknown when it is absent)."""
+    return load_valuesets(repo_root / VALUESET_DIR if (repo_root / VALUESET_DIR).is_dir() else None)
+
+
+def valueset_status(expansions: dict[str, frozenset[tuple[str, str]] | None]) -> dict[str, Any]:
+    known = sum(1 for v in expansions.values() if v is not None)
+    return {
+        "directory": VALUESET_DIR.as_posix() if known else None,
+        **({} if known else {"directory_reason": "the checkout carries no expansions"}),
+        "known": known,
+        "unknown": sorted(o for o, v in expansions.items() if v is None),
+    }
 
 
 def load_valuesets(directory: Path | None) -> dict[str, frozenset[tuple[str, str]] | None]:
@@ -284,7 +309,7 @@ def populations(resources: list[dict[str, Any]], scope: list[str], expansions: d
             "library": {"CMS125": "CMS125FHIRBreastCancerScreening", "CMS50": "CMS50FHIRCRLReceiptofSpecialistReport"}[measure],
             "rule": {
                 "CMS125": "IP = AgeInYearsAt(2026-12-31) in [42,74] and Patient.gender = 'female' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
-                "CMS50": "IP = (finished Encounter in the period with a type in the six office/ophthalmology/preventive value sets, or a performed Procedure in the period with a Behavioral/Neuropsych or literal CPT code) and a ServiceRequest in Referral, active/completed, intent order, authoredOn in [2026-01-01, 2026-10-31]; Denominator = IP; Numerator = IP and a completed Task in Consultant Report closing that referral",
+                "CMS50": "IP = (finished Encounter in the period with a type in the six office/ophthalmology/preventive value sets, or a performed Procedure in the period with a Behavioral/Neuropsych Assessment, Psych Visit Diagnostic Evaluation or literal CPT code) and a ServiceRequest in Referral, active/completed, intent order, authoredOn in [2026-01-01, 2026-10-31]; Denominator = IP; Numerator = IP and a completed Task in Consultant Report closing that referral",
             }[measure],
             "not_derived": [
                 {"population": "denominator_exclusions", "reason": "CMS125 exclusions need the Hospice, PalliativeCare and AdvancedIllnessandFrailty libraries and their value sets; CMS50 declares none. Not derived here: null, not zero."},
@@ -299,6 +324,21 @@ def populations(resources: list[dict[str, Any]], scope: list[str], expansions: d
 # --- facts, detections ------------------------------------------------------------------------
 
 
+def _contained_service_requests(node: Any) -> list[dict[str, Any]]:
+    """ServiceRequests nested anywhere inside a resource (contained resources may themselves contain)."""
+    found: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        for item in node.get("contained") or []:
+            if isinstance(item, dict):
+                if item.get("resourceType") == "ServiceRequest":
+                    found.append(item)
+                found.extend(_contained_service_requests(item))
+    elif isinstance(node, list):
+        for item in node:
+            found.extend(_contained_service_requests(item))
+    return found
+
+
 def facts(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]], scope: list[str]) -> dict[str, Any]:
     """Counts and shapes of the tier a quality rule can be checked against."""
     table = csv_patients(csv_rows)
@@ -306,8 +346,12 @@ def facts(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]],
     observations = [r for r in resources if r.get("resourceType") == "Observation"]
     quantities = [o["valueQuantity"] for o in observations if isinstance(o.get("valueQuantity"), dict)]
     encounters = [r for r in resources if r.get("resourceType") == "Encounter"]
+    contained = [c for r in resources for c in _contained_service_requests(r)]
     return {
         "patients": len(scope),
+        "top_level_service_requests": sum(1 for r in resources if r.get("resourceType") == "ServiceRequest"),
+        "contained_service_requests": len(contained),
+        "contained_service_requests_with_code_and_authored_on": sum(1 for c in contained if c.get("code") and c.get("authoredOn")),
         "csv_rows_per_file": {name: len(rows) - 1 for name, rows in sorted(csv_rows.items())},
         "resources": len(resources),
         "resources_by_type": counts_by_type(resources),

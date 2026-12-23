@@ -10,7 +10,7 @@
         "resource_ids": [
           "1c9e9871-0e53-ad22-0311-215ce4aee934"
         ],
-        "rule": "observation-status-missing"
+        "rule": "observation-status"
       },
       {
         "defect_id": "encounter_period_invalid",
@@ -21,7 +21,7 @@
         "resource_ids": [
           "2153b6b7-d56d-5525-10bc-0d9a3f724de9"
         ],
-        "rule": "encounter-period-invalid"
+        "rule": "encounter-period-order"
       },
       {
         "defect_id": "quantity_unit_absent",
@@ -94,28 +94,17 @@
         "expected": "detected",
         "patients": [
           "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
-          "2153b6b7-d56d-5525-e894-8b6ba1b41720",
-          "e979ca69-2e85-004f-158d-668967396093"
+          "2153b6b7-d56d-5525-e894-8b6ba1b41720"
         ],
         "resource_ids": [
-          "1c9e9871-0e53-ad22-1323-f6376631d68e",
-          "1c9e9871-0e53-ad22-1c77-aaf74893d114",
-          "1c9e9871-0e53-ad22-284c-5f3c8f104185",
-          "1c9e9871-0e53-ad22-4734-a1ef635e9d21",
-          "1c9e9871-0e53-ad22-54b0-4e6e899123c8",
-          "1c9e9871-0e53-ad22-950c-d19beeea2044",
-          "1c9e9871-0e53-ad22-b9c0-3a3ae547854a",
-          "2153b6b7-d56d-5525-10bc-0d9a3f724de9",
-          "2153b6b7-d56d-5525-20d7-dee84e1ac9cc",
-          "2153b6b7-d56d-5525-425b-ce5c55ca437f",
-          "2153b6b7-d56d-5525-8304-cda42dd1a26e",
-          "2153b6b7-d56d-5525-b549-1d5c247b7b15",
-          "2153b6b7-d56d-5525-ce50-caad8d65050f",
-          "2153b6b7-d56d-5525-e5b1-f0294228de97",
-          "2153b6b7-d56d-5525-f7ce-518032c0f262",
-          "e979ca69-2e85-004f-5683-79b6dde9797f",
-          "e979ca69-2e85-004f-b33a-20f6cc6ae07a",
-          "e979ca69-2e85-004f-fd00-d77013ac332d"
+          "1c9e9871-0e53-ad22-457c-c604bf857f66",
+          "2153b6b7-d56d-5525-1708-f80c394b2553",
+          "2153b6b7-d56d-5525-3880-265c82b0685b",
+          "2153b6b7-d56d-5525-5ec8-1ad2e9edfd75",
+          "2153b6b7-d56d-5525-5f7c-d4e7e7186e1d",
+          "2153b6b7-d56d-5525-791f-1bb28946b153",
+          "2153b6b7-d56d-5525-9943-f110b29b99c4",
+          "2153b6b7-d56d-5525-ee7b-de86b603520d"
         ],
         "rule": "resource-type-missing"
       }
@@ -164,22 +153,22 @@
       {
         "expected": "not detected",
         "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
-        "rule": "encounter-period-invalid"
+        "rule": "encounter-period-order"
       },
       {
         "expected": "not detected",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "encounter-period-invalid"
+        "rule": "encounter-period-order"
       },
       {
         "expected": "not detected",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
-        "rule": "observation-status-missing"
+        "rule": "observation-status"
       },
       {
         "expected": "not detected",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "observation-status-missing"
+        "rule": "observation-status"
       },
       {
         "expected": "not detected",
@@ -200,6 +189,11 @@
         "expected": "not detected",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
         "rule": "referral-unresolved"
+      },
+      {
+        "expected": "not detected",
+        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "rule": "resource-type-missing"
       }
     ]
   },
@@ -210,6 +204,8 @@
       "2153b6b7-d56d-5525-e894-8b6ba1b41720": "2015-03-02",
       "e979ca69-2e85-004f-158d-668967396093": "2013-12-09"
     },
+    "contained_service_requests": 23,
+    "contained_service_requests_with_code_and_authored_on": 0,
     "csv_rows_per_file": {
       "claims": 23,
       "claims_transactions": 172,
@@ -254,7 +250,8 @@
       "PractitionerRole": 129,
       "Procedure": 13,
       "Provenance": 3
-    }
+    },
+    "top_level_service_requests": 0
   },
   "format_version": 1,
   "populations": {
@@ -297,7 +294,7 @@
           "mammography_in_window": null,
           "numerator": false,
           "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
-          "qualifying_encounter": null
+          "qualifying_encounter": false
         },
         {
           "age_at_period_end": 13,
@@ -310,7 +307,7 @@
           "mammography_in_window": null,
           "numerator": false,
           "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-          "qualifying_encounter": null
+          "qualifying_encounter": false
         }
       ],
       "rule": "IP = AgeInYearsAt(2026-12-31) in [42,74] and Patient.gender = 'female' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
@@ -355,7 +352,7 @@
           "denominator": false,
           "denominator_exclusions": null,
           "first_referral_in_first_10_months": false,
-          "has_encounter_in_period": null,
+          "has_encounter_in_period": false,
           "has_intervention_in_period": false,
           "initial_population": false,
           "numerator": false,
@@ -366,7 +363,7 @@
           "denominator": false,
           "denominator_exclusions": null,
           "first_referral_in_first_10_months": false,
-          "has_encounter_in_period": null,
+          "has_encounter_in_period": false,
           "has_intervention_in_period": false,
           "initial_population": false,
           "numerator": false,
@@ -374,7 +371,7 @@
           "report_closing_referral": false
         }
       ],
-      "rule": "IP = (finished Encounter in the period with a type in the six office/ophthalmology/preventive value sets, or a performed Procedure in the period with a Behavioral/Neuropsych or literal CPT code) and a ServiceRequest in Referral, active/completed, intent order, authoredOn in [2026-01-01, 2026-10-31]; Denominator = IP; Numerator = IP and a completed Task in Consultant Report closing that referral",
+      "rule": "IP = (finished Encounter in the period with a type in the six office/ophthalmology/preventive value sets, or a performed Procedure in the period with a Behavioral/Neuropsych Assessment, Psych Visit Diagnostic Evaluation or literal CPT code) and a ServiceRequest in Referral, active/completed, intent order, authoredOn in [2026-01-01, 2026-10-31]; Denominator = IP; Numerator = IP and a completed Task in Consultant Report closing that referral",
       "unknown": [
         {
           "patients": [
@@ -419,7 +416,8 @@
           "2.16.840.1.113883.3.464.1003.101.12.1024"
         ],
         "intervention": [
-          "2.16.840.1.113883.3.526.3.1023"
+          "2.16.840.1.113883.3.526.3.1023",
+          "2.16.840.1.113883.3.526.3.1492"
         ],
         "referral": [
           "2.16.840.1.113883.3.464.1003.101.12.1046"

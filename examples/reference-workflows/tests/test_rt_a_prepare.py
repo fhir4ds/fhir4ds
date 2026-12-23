@@ -75,11 +75,50 @@ def test_gold_populations_are_the_independent_derivation_with_their_numbers(two_
         assert populations["rule"]
     rows = crosswalk.read_csv_dir(FIXTURE / "csv")
     resources = synthea.read_fhir_directory(FIXTURE / "fhir")
-    again = gold.derive(rows, resources, sorted(PATIENTS), gold.load_valuesets(None), committed["defects"])
+    # the checkout's own expansions: a fact the sources decide is a value, not a null (review F-05)
+    expansions = gold.checkout_valuesets(ROOT.parents[1])
+    assert gold.valueset_status(expansions)["known"] == 14 and gold.valueset_status(expansions)["unknown"] == [gold.VALUESETS["CMS125"]["mammography"][0]]
+    again = gold.derive(rows, resources, sorted(PATIENTS), expansions, committed["defects"])
     assert again == committed and digest.digest_of(again) == prepared["gold_digest"]
     # the same derivation on the corrupted variant keeps the populations (every impact is none)
     corrupted = variants.apply_defects(digest.load_bundles(FIXTURE / "fhir"), sorted(PATIENTS), variants.load_defects(ROOT / "scenarios" / "defects.json"))[0]
-    assert gold.populations(digest.resources_of(corrupted), sorted(PATIENTS), gold.load_valuesets(None))["CMS50"]["counts"] == committed["populations"]["CMS50"]["counts"]
+    assert gold.populations(digest.resources_of(corrupted), sorted(PATIENTS), expansions)["CMS50"]["counts"] == committed["populations"]["CMS50"]["counts"]
+    legs = committed["populations"]
+    assert [r["qualifying_encounter"] for r in legs["CMS125"]["per_patient"]] == [False, False, False]
+    assert [r["has_encounter_in_period"] for r in legs["CMS50"]["per_patient"]] == [False, False, False]
+    assert [r["mammography_in_window"] for r in legs["CMS125"]["per_patient"]] == [False, None, None]  # no Mammography expansion here
+    assert committed["facts"]["top_level_service_requests"] == 0 and committed["facts"]["contained_service_requests"] == 23
+
+
+def test_the_eligibility_delivery_removes_exactly_the_rows_its_rule_names():
+    """Review F-04: the filter keys on START_DATE (Synthea v4), so the variant really differs."""
+    full = digest.read_csv_rows(FIXTURE / "csv" / "payer_transitions.csv")
+    kept = digest.read_csv_rows(FIXTURE / "variants" / "delivery_eligibility" / "csv" / "payer_transitions.csv")
+    start = full[0].index("START_DATE")
+    early = [r for r in full[1:] if r[start] < "2012-01-01"]
+    assert full[0] == kept[0] == kept[0] and [r for r in full[1:] if r[start] >= "2012-01-01"] == kept[1:]
+    assert len(early) == 16 and len(kept) - 1 == len(full) - 1 - len(early)
+    tree = lambda name: digest.tree_digest(FIXTURE / "variants" / name / "csv")["sha256"]  # noqa: E731
+    assert len({tree("delivery_1"), tree("delivery_2"), tree("delivery_eligibility"), tree("delivery_missing_table")}) == 4
+    assert digest.tree_digest(FIXTURE / "variants" / "delivery_retry" / "retry" / "csv")["sha256"] == tree("delivery_1")  # the retry is the valid feed
+
+
+def test_materialise_variant_refuses_to_touch_the_clean_tier(tmp_path):
+    """Review F-14: a wrong destination must never delete the committed fixtures."""
+    from rt_a.prepare import materialise_variant
+
+    base = tmp_path / "tier" / "fhir"
+    base.mkdir(parents=True)
+    (base / "a.json").write_text("{}")
+    for bad in (base, base.parent, tmp_path):
+        with pytest.raises(ValueError, match="overlaps"):
+            materialise_variant(base, FIXTURE / "variants" / "corrupted", bad)
+    assert (base / "a.json").is_file()
+    (tmp_path / "busy").mkdir()
+    (tmp_path / "busy" / "mine.txt").write_text("x")
+    with pytest.raises(ValueError, match="not a materialised variant"):
+        materialise_variant(base, FIXTURE / "variants" / "corrupted", tmp_path / "busy")
+    assert (tmp_path / "busy" / "mine.txt").is_file()
 
 
 def test_a_planted_wrong_expected_fact_is_reported_not_absorbed():

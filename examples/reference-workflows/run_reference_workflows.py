@@ -47,9 +47,12 @@ from rt_a import crosswalk, digest, gold, schema, variants  # noqa: E402
 from rt_b import reconcile, reference_run, synthea  # noqa: E402
 
 ALL_STAGES = ("ingest", "identity", "quality", "measures", "workload", "enrichment")
+# Resolved against the repository root, never against the current directory: the README's
+# first command is run FROM examples/reference-workflows (review F-01).
+MEASURE_SOURCE = Path(__file__).resolve().parents[2] / "tests/data/ecqm-content-qicore-2025/input"
+VALUESET_DIR = MEASURE_SOURCE / "vocabulary" / "valueset" / "external"
 MEASURE_LIBRARIES = {"CMS125": "CMS125FHIRBreastCancerScreening", "CMS50": "CMS50FHIRCRLReceiptofSpecialistReport"}
 POPULATION_COLUMNS = {"initial_population": "Initial Population", "denominator": "Denominator", "numerator": "Numerator"}
-MEASURE_SOURCE = Path("tests/data/ecqm-content-qicore-2025/input")
 MEDTERM_SERVICE = Path("medterm4ds/services/enrichment.py")
 
 
@@ -77,16 +80,21 @@ class Stage:
         self.started = time.perf_counter()
         self.elapsed_s: float | None = None
         self.checks: list[dict[str, Any]] = []
+        self._ran_reason = "every check passed"
         self.outputs: list[dict[str, Any]] = []
         self.counts: dict[str, Any] = {}
 
     def unavailable(self, reason: str) -> None:
         self.status, self.reason = "unavailable", reason
 
+    def ran_with(self, reason: str) -> None:
+        """The stage ran, but not every check it could have made: say so instead of 'every check passed'."""
+        self.status, self._ran_reason = "ran", reason
+
     def finish(self) -> None:
         self.elapsed_s = round(time.perf_counter() - self.started, 3)
         if self.status == "ran":
-            self.reason = "every check passed"
+            self.reason = self._ran_reason
         elif self.status == "failed":
             self.reason = "; ".join(c["name"] for c in self.checks if not c["ok"]) or self.reason
 
@@ -184,12 +192,14 @@ def _check_retry_delivery(retry: Path, work: Path, stage: Stage) -> None:
     stage.check(f"delivery_retry/invalid is refused for the declared reason ({reason})", invalid["rules"] == [reason], invalid["rules"])
     valid = _convert_once(retry / "retry" / "csv", work / "delivery_retry_retry")
     # the valid feed is accepted; its informational findings are RT-B's recorded behaviours, the refusal rule is not among them
-    stage.check("delivery_retry/retry is accepted and not for the refusal rule", valid["accepted"] and reason not in valid["rules"], {"exit_code": valid["exit_code"], "rules": valid["rules"]})
+    # an accepted delivery whose report cannot be read is a failure, not an empty findings list (review F-08)
+    stage.check("delivery_retry/retry is accepted and its report was read", valid["accepted"] and valid["report_read"], {"exit_code": valid["exit_code"], "report_read": valid["report_read"]})
+    stage.check("delivery_retry/retry is not refused for the refusal rule", valid["report_read"] and reason not in valid["rules"], valid["rules"])
     stage.counts["delivery_retry_invalid_resources"] = 0 if not invalid["accepted"] else None
     stage.counts["delivery_retry_retry_resources"] = len(reference_run.runner.load_ndjson_dir(work / "delivery_retry_retry" / "out")) if valid["accepted"] else None
 
 
-def run_identity(summary: dict[str, Any], stage: Stage) -> None:
+def run_identity(summary: dict[str, Any], stage: Stage, work: Path) -> None:
     identity = summary["identity"]
     if identity is None:
         stage.check("the identity stage produced a report", False, summary["problems"])
@@ -199,7 +209,13 @@ def run_identity(summary: dict[str, Any], stage: Stage) -> None:
         stage.check(f"{step}: no pair that is not a duplicate was linked (precision 1.0)", block.get("precision") == 1.0, block)
         stage.counts[f"{step}_recall"] = block.get("recall")
         stage.counts[f"{step}_duplicate_pairs"] = block.get("duplicate_pairs", block.get("labeled_clusters"))
-    stage.check("crosswalk: every claims patient links to a clinical patient", identity["crosswalk_linked"] >= 1)
+    claims_patients = reference_run.runner.load_ndjson_dir(work / "work" / "first_delivery" / "delivery-1" / "out")
+    claims_patients = [r for r in claims_patients if r.get("resourceType") == "Patient"]
+    stage.check(
+        "crosswalk: every claims patient links to a clinical patient",
+        len(claims_patients) > 0 and identity["crosswalk_linked"] == len(claims_patients),
+        {"claims_patients": len(claims_patients), "linked": identity["crosswalk_linked"]},
+    )
     stage.counts["crosswalk_linked"] = identity["crosswalk_linked"]
 
 
@@ -213,6 +229,7 @@ def run_quality(root: Path, tier: str, gold_path: Path, out: Path, stage: Stage)
     clean_digest = reconcile.normalized_digest(clean)
     corrupted, log = variants.apply_defects(bundles, scope, defects)
     repaired = variants.apply_repairs(corrupted, log)
+    repaired_count = len(digest.resources_of(repaired))
     corrupted_digest = reconcile.normalized_digest(digest.resources_of(corrupted))
     stage.check("repaired content digest equals the clean digest", reconcile.normalized_digest(digest.resources_of(repaired)) == clean_digest)
     stage.check("corrupted content digest differs from the clean digest", corrupted_digest != clean_digest)
@@ -224,21 +241,25 @@ def run_quality(root: Path, tier: str, gold_path: Path, out: Path, stage: Stage)
         stage.check(f"defect {defect['id']} changes the content and its repair restores it", changed and undone)
     variants_dir = root / "variants"
     if not (variants_dir / "corrupted").is_dir():
-        return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, clean_digest, corrupted_digest)
+        return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corrupted_digest, repaired_count, defects, log)
     committed = json.loads((variants_dir / "corrupted" / "variant.json").read_text())
     stage.check("the committed corrupted overlay has the digest the defects produce", committed["digests"]["corrupted"] == corrupted_digest)
     stage.counts["defects"] = len(defects)
     stage.counts["resources_clean"] = len(clean)
     stage.counts["resources_corrupted"] = len(digest.resources_of(corrupted))
-    return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, clean_digest, corrupted_digest)
+    stage.counts["resources_repaired"] = repaired_count
+    return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corrupted_digest, repaired_count, defects, log)
 
 
-def _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, clean_digest, corrupted_digest):
+def _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corrupted_digest, repaired_count, defects, log):
     expected = json.loads(gold_path.read_text())
-    derived = gold.derive(rows, clean, scope, gold.load_valuesets(None), expected.get("defects"))
+    # detections come from what the defects DID to this tier, never from the committed file (review F-02)
+    expansions = gold.checkout_valuesets(_repo_root())
+    derived = gold.derive(rows, clean, scope, expansions, gold.detections(defects, log, clean, scope))
     differences = gold.differences(expected, derived)
     stage.check("the committed gold equals what the sources derive", differences == [], differences[:12])
     stage.counts["gold_digest"] = digest.digest_of(derived)
+    stage.counts["gold_value_sets"] = gold.valueset_status(expansions)
     for measure in gold.MEASURE_IDS:
         stage.counts[f"gold_{measure}"] = derived["populations"][measure]["counts"]
     variants_dir = root / "variants"
@@ -291,7 +312,7 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
     if missing:
         stage.unavailable(f"measure libraries are not in this checkout: {missing}")
         return None
-    valueset_dir = MEASURE_SOURCE / "vocabulary" / "valueset" / "external"
+    valueset_dir = VALUESET_DIR
     database = out / "measures" / "tier.duckdb"
     database.parent.mkdir(parents=True, exist_ok=True)
     if database.exists():
@@ -301,6 +322,8 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
     counts = _load_valuesets(fhir4ds.FHIRDataLoader(con), valueset_dir)
     stage.counts.update({"fhir_resources_loaded": loaded, **counts})
     scope = sorted(row["patient_id"] for row in derived_gold["populations"]["CMS125"]["per_patient"])
+    compared: list[str] = []
+    not_compared: list[str] = []
     # CQL DateTime text such as 2026-01-01T00:00:00.0 carries one fractional digit, which Python 3.10's
     # fromisoformat refuses; read the whole-second part.
     start, end = (dt.datetime.strptime(gold.PERIOD[key].split(".")[0], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc) for key in ("start", "end"))
@@ -325,10 +348,17 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
         stage.counts[f"{measure}_measured"] = measured
         unknown = [name for name in POPULATION_COLUMNS if expected.get(name) is None]
         if unknown:
-            stage.counts[f"{measure}_compared"] = {"status": "not compared", "reason": f"gold is unknown for {unknown} in this checkout (no value-set expansions were given); the measured counts are recorded, not judged"}
+            stage.counts[f"{measure}_compared"] = {"status": "not compared", "reason": f"gold is unknown for {unknown} (the value-set expansion is not in this checkout); the measured counts are recorded, not judged"}
+            not_compared.append(measure)
             continue
         stage.check(f"{measure}: measured populations equal the gold populations", all(measured[name] == expected[name] for name in POPULATION_COLUMNS), {"measured": measured, "gold": {n: expected[n] for n in POPULATION_COLUMNS}})
+        compared.append(measure)
     con.close()
+    # a measure skipped for unknown gold was NOT checked; the stage must not claim otherwise (review F-09)
+    if not compared:
+        stage.unavailable(f"no measure was compared: gold is unknown for {not_compared} in this checkout")
+    elif not_compared:
+        stage.ran_with(f"compared {len(compared)} of {len(compared) + len(not_compared)} measures; not compared (gold unknown): {not_compared}")
     _write_json(out / "measures" / "counts.json", stage.counts)
     stage.output(out / "measures" / "counts.json", out)
     return database
@@ -346,14 +376,15 @@ def run_workload(database: Path | None, out: Path, stage: Stage) -> None:
         assessment = out / "workload" / f"{measure}.assessment.json"
         steps = (
             ("extract", [sys.executable, "-m", "fhir4ds.workload", "extract", str(cql_dir / f"{name}.cql"), "--id", measure, "--kind", "measure", "--include-dir", str(cql_dir), "--output", str(contract)]),
-            ("assess", [sys.executable, "-m", "fhir4ds.workload", "assess", "--contract", str(contract), "--db", str(database), "--valuesets", str(MEASURE_SOURCE / "vocabulary" / "valueset" / "external"), "--output", str(assessment)]),
+            ("assess", [sys.executable, "-m", "fhir4ds.workload", "assess", "--contract", str(contract), "--db", str(database), "--valuesets", str(VALUESET_DIR), "--output", str(assessment)]),
         )
         for step, argv in steps:
             proc = subprocess.run(argv, capture_output=True, text=True, check=False, env=environment)
             tail = (proc.stderr or proc.stdout)[-600:]
-            if _ADDRESS_SPACE_CAP in proc.stderr:
-                # a 32 KB block that cannot be allocated is this sandbox's address-space ceiling, not
-                # a finding about the data: the stage could not run here, which is not a failed check
+            if _ADDRESS_SPACE_CAP in proc.stderr and allocation_failure_is_limit(_address_limit_bytes()):
+                # a 32 KB block that cannot be allocated while a FINITE address-space limit is in force
+                # is consistent with the documented scripts/capped.sh hazard; without such a limit it is
+                # an engine failure and is recorded as one (review F-06)
                 stage.unavailable(
                     f"`fhir4ds workload {step}` could not allocate a small block inside this process's address-space limit "
                     f"({_address_limit_gb()} GB): consistent with the documented scripts/capped.sh hazard (resident memory stays small, "
@@ -379,11 +410,22 @@ def run_workload(database: Path | None, out: Path, stage: Stage) -> None:
 _ADDRESS_SPACE_CAP = "Out of Memory Error: Failed to allocate block"
 
 
-def _address_limit_gb() -> str:
+def _address_limit_bytes() -> int | None:
+    """The soft ``RLIMIT_AS`` in bytes, or ``None`` when it is unlimited."""
     import resource
 
     soft, _ = resource.getrlimit(resource.RLIMIT_AS)
-    return "unlimited" if soft == resource.RLIM_INFINITY else str(round(soft / 2**30))
+    return None if soft == resource.RLIM_INFINITY else soft
+
+
+def allocation_failure_is_limit(limit_bytes: int | None) -> bool:
+    """An allocation failure may be blamed on the sandbox only while a finite address-space limit is in force."""
+    return limit_bytes is not None
+
+
+def _address_limit_gb() -> str:
+    limit = _address_limit_bytes()
+    return "unlimited" if limit is None else str(round(limit / 2**30))
 
 
 def _medterm_available() -> str | None:
@@ -423,14 +465,21 @@ def run_enrichment(root: Path, out: Path, stage: Stage, terminology_db: Path | N
         if proc.returncode == 0:
             enriched = [json.loads(line) for line in (target / "enriched.ndjson").read_text().splitlines() if line.strip()]
             stage.counts[f"{name}_resources"] = len(enriched)
+            stage.check(f"{name}: one output resource per input resource", len(enriched) == len(clean), {"input": len(clean), "output": len(enriched)})
             if name == "enrichment_off":
                 stage.check("enrichment_off returns the input unchanged", reconcile.content_digest(enriched) == input_digest)
+            else:
+                authored = {(r.get("resourceType"), r.get("id")) for r in clean}
+                stage.check(f"{name}: source codings are never removed", authored <= {(r.get("resourceType"), r.get("id")) for r in enriched})
         stage.output(target, out)
     stage.counts["input_resources"] = len(clean)
 
 
 def _repo_root() -> Path:
+    """The repository root: every path the runner uses is resolved against it, never against the cwd."""
     return HERE.parent.parent
+
+
 
 
 # --- the run -----------------------------------------------------------------------------------
@@ -463,7 +512,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
                 # identity is the linkage half of the one RT-B reference run
                 summary = summary or run_ingest(root, out, records["ingest"] if name == "identity" else stage)
                 if name == "identity":
-                    run_identity(summary, stage)
+                    run_identity(summary, stage, out / "ingest")
             elif name == "quality":
                 derived_gold = run_quality(root, tier, gold_path, out, stage)
             elif name == "measures":
@@ -482,8 +531,6 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
 
     import fhir4ds
 
-    lifecycle = out / "ingest" / "lifecycle_report.json"
-    lifecycle_first = json.loads(lifecycle.read_text())["scenarios"][0]["deliveries"][0] if lifecycle.is_file() else None
     source_rows = records["ingest"].counts.get("source_csv_rows")
     counts = records["quality"].counts
     row_counts: dict[str, Any] = {
@@ -491,7 +538,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
         "mapped": records["ingest"].counts.get("mapped_claims_resources"),
         "clean": counts.get("resources_clean"),
         "corrupted": counts.get("resources_corrupted"),
-        "repaired": counts.get("resources_clean"),
+        "repaired": counts.get("resources_repaired"),
         "enriched": records["enrichment"].counts.get("enrichment_on_resources"),
     }
     reasons = {
@@ -516,8 +563,8 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
             "python": sys.version.split()[0],
             "duckdb": duckdb.__version__,
             "fhir4ds": fhir4ds.__version__,
-            "medterm4ds": "installed" if _medterm_available() is None else None,
-            "medterm4ds_reason": _medterm_available(),
+            "medterm4ds_enrichment_service": _medterm_available() is None,
+            "medterm4ds_enrichment_service_reason": _medterm_available(),
         },
         "stages": [records[name].record() for name in ALL_STAGES],
         "ok": all(s.status != "failed" for s in records.values()),
@@ -534,7 +581,6 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
     }
     _write_json(out / "run_manifest.json", run_manifest)
     _write_json(out / "summary.json", summary_doc)
-    del lifecycle_first
     return run_manifest, summary_doc
 
 

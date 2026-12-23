@@ -62,15 +62,18 @@ def _check_fields(obj: Any, fields: dict[str, type] | tuple[str, ...], where: st
 def check_nulls(value: Any, where: str, ancestor_reason: bool = False) -> None:
     """Every ``null`` is explained: ``<field>_reason`` beside it, or ``reason`` on its object or an ancestor.
 
-    ``<field>_reason: null`` next to a non-null ``<field>`` says "no reason needed"; next to a
-    null it is a hole and is refused. A reason for ANOTHER field never explains a null.
+    A ``<field>_reason`` key is present ONLY when its value is null (no empty reasons beside known
+    values) and must be a non-empty string. A reason for ANOTHER field never explains a null.
     """
     if isinstance(value, dict):
         here = ancestor_reason or "reason" in value
         for key, item in value.items():
-            if key.endswith("_reason") and item is None:
-                if value.get(key[: -len("_reason")]) is None:
-                    raise SchemaError(f"{where}.{key} is null and so is the value it should explain")
+            if key.endswith("_reason"):
+                explained = value.get(key[: -len("_reason")])
+                if explained is not None:
+                    raise SchemaError(f"{where}.{key} is present but {key[: -len('_reason')]} is not null: a reason belongs only beside a null")
+                if not isinstance(item, str) or not item:
+                    raise SchemaError(f"{where}.{key} must be a non-empty reason for the null {key[: -len('_reason')]!r}")
                 continue
             if item is None and not (here or f"{key}_reason" in value):
                 raise SchemaError(f"{where}.{key} is null without a reason")
@@ -125,7 +128,20 @@ def validate_manifest(manifest: Any) -> None:
         _check_fields(measure, MEASURE_FIELDS, f"manifest.measures[{index}]")
         _check_digest(measure["file_sha256"], f"manifest.measures[{index}].file_sha256")
         _check_relative(measure["library"], f"manifest.measures[{index}].library")
+    _check_one_base(manifest, "manifest")
     check_nulls(manifest, "manifest")
+
+
+def _check_one_base(value: Any, where: str) -> None:
+    """Every path is relative to the repository root: none starts with an example-directory folder."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _check_one_base(item, f"{where}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _check_one_base(item, f"{where}[{index}]")
+    elif isinstance(value, str) and value.startswith(("expected/", "scenarios/", "fixtures/", "rt_a/", "rt_b/")):
+        raise SchemaError(f"{where} is relative to the example directory, not the repository root: {value!r} (prefix it with examples/reference-workflows/)")
 
 
 def validate_inventory(inventory: Any) -> None:
@@ -144,10 +160,13 @@ def validate_inventory(inventory: Any) -> None:
         _check_relative(dataset["location"], f"{where}.location")
         if dataset["presence"] == "committed" and not dataset["digests"]:
             raise SchemaError(f"{where}: a committed dataset states its digests")
-        if dataset["presence"] == "absent" and dataset["digests"]:
+        if dataset["presence"] == "absent" and dataset["digests"] is not None:
             raise SchemaError(f"{where}: an absent dataset has no digests; record null with a reason")
-        for key, value in dataset["digests"].items():
+        if dataset["digests"] is not None and dataset["presence"] != "committed":
+            raise SchemaError(f"{where}: only a committed dataset states digests")
+        for key, value in (dataset["digests"] or {}).items():
             _check_digest(value, f"{where}.digests.{key}")
+    _check_one_base(inventory, "inventory")
     check_nulls(inventory, "inventory")
 
 

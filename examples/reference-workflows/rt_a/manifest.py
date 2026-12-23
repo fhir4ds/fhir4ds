@@ -3,7 +3,7 @@
     python -m rt_a.manifest --prepared <dir from rt_a.prepare> --out datasets/manifest.json
 
 The manifest is DATA, not code: nothing reads a cohort's absolute path from it, and every
-path is relative to the repository root. Each field is measured or ``null`` with its
+path in it is relative to the REPOSITORY ROOT (one base; review F-16). Each field is measured or ``null`` with its
 reason. A tier that was not generated has ``patient_count: null`` — never a zero.
 """
 
@@ -38,7 +38,9 @@ OPEN_DECISIONS = (
     "4. The third diabetes/medication measure.",
     "5. Whether a measure with a zero denominator at the tutorial tier is acceptable as the tutorial's measure example.",
 )
-PENDING = "not generated in this checkout; see evidence/gates.md (pending)"
+# A reason a consumer of this checkout can follow (review F-17): the evidence files are not in it.
+PENDING = "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)"
+EXAMPLE = "examples/reference-workflows/"
 
 
 def _measure_entry(repo: Path, measure: dict[str, str], valueset_dir: Path | None) -> dict[str, Any]:
@@ -77,7 +79,8 @@ def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> 
             "of_tier": "tutorial",
             "definition": {"clean": "the patient-complete slice; immutable; its content digest is the reference", "corrupted": "clean plus the named defects of scenarios/defects.json", "repaired": "corrupted plus the inverse operations; its content digest equals clean"}[name],
             "digest": prepared["variants"][name]["digest"],
-            "gold": f"expected/gold/tutorial.json ({'facts, populations, detections' if name == 'corrupted' else 'facts and populations'})",
+            "gold": EXAMPLE + "expected/gold/tutorial.json",
+            "gold_holds": "facts, populations, detections" if name == "corrupted" else "facts and populations",
         }
         for name in ("clean", "corrupted", "repaired")
     }
@@ -94,14 +97,15 @@ def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> 
                 "expected": definition["expected"],
             },
             "digest": digest.tree_digest(directory)["sha256"],
-            "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+            "gold": EXAMPLE + "expected/synthea_v4_tutorial.json",
+            "gold_holds": "RT-B facts derived from the same source CSV",
         }
     policies = json.loads((WORKFLOWS / "scenarios" / "enrichment_policies.json").read_text())["variants"]
     for name, definition in sorted(policies.items()):
         directory = tutorial / "variants" / name
         variants[name] = {
             "of_tier": "tutorial",
-            "definition": {"input": "clean", "derivation": definition["derivation"], "policy": "scenarios/enrichment_policies.json#" + name},
+            "definition": {"input": "clean", "derivation": definition["derivation"], "policy": EXAMPLE + "scenarios/enrichment_policies.json#" + name},
             "digest": digest.tree_digest(directory)["sha256"],
             "gold": None,
             "gold_reason": "expected enrichment output is not derivable without the terminology engine; the run is recorded unavailable until medterm4ds provides the service",
@@ -118,7 +122,7 @@ def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> 
         "crosswalk_digest": None,
         "digests": {"clean": None, "corrupted": None, "repaired": None},
     }
-    return {
+    return _compact({
         "format_version": 1,
         "generated_by": {
             "fhir4ds_version": fhir4ds.__version__,
@@ -130,6 +134,8 @@ def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> 
             "tool": "synthea",
             "version": "4.0.0 (release asset; the dev42 run metadata reports v3.4.0-18-ga07a65555)",
             "artifact_url": generate.JAR_URL,
+            # not a *_reason key: the url is known; what is not verified is that the pinned jar IS that asset (review F-19)
+            "artifact_url_verification": "not verified against the release asset: the pinned sha256 is that of the scratch jar the dev42 cohort was generated with",
             "artifact_sha256": generate.JAR_SHA256,
             "seed": generate.SEED,
             "flags": list(generate.FLAGS),
@@ -160,6 +166,11 @@ def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> 
             "smoke100": missing_tier(),
             "scale1000": missing_tier(),
         },
+        "defect_rules": {
+            rule: {k: v for k, v in status.items() if v is not None}
+            for rule, status in json.loads((WORKFLOWS / "scenarios" / "defects.json").read_text())["rule_status"].items()
+        },
+        "defect_rules_note": "rules whose status is 'planned, no product check yet (RT-C)' are names RT-C will implement; no product check exists for them",
         "crosswalk": {
             "rule": "claims Patient.identifier == clinical Patient.id == csv patients.Id",
             "verification": {
@@ -180,7 +191,16 @@ def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> 
             "medterm4ds_reason": "optional; never imported by a committed test. The runner measures it at run time (run_manifest.json), the manifest does not pin it.",
         },
         "open_decisions": list(OPEN_DECISIONS),
-    }
+    })
+
+
+def _compact(value: Any) -> Any:
+    """A ``<field>_reason`` is written only when its value is null (one rule, no empty reasons)."""
+    if isinstance(value, dict):
+        return {k: _compact(v) for k, v in value.items() if not (k.endswith("_reason") and v is None)}
+    if isinstance(value, list):
+        return [_compact(v) for v in value]
+    return value
 
 
 def main(argv: list[str] | None = None) -> int:

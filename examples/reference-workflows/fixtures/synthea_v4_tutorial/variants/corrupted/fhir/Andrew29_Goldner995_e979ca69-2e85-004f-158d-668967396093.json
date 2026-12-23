@@ -187,6 +187,90 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:e979ca69-2e85-004f-b33a-20f6cc6ae07a",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "e979ca69-2e85-004f-b33a-20f6cc6ae07a",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "e979ca69-2e85-004f-b33a-20f6cc6ae07a"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "410620009",
+                "display": "Well child visit (procedure)"
+              }
+            ],
+            "text": "Well child visit (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:e979ca69-2e85-004f-158d-668967396093",
+          "display": "Andrew29 Mervin111 Goldner995"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2024-12-23T16:51:10-06:00",
+              "end": "2024-12-23T17:06:10-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999965293",
+              "display": "Dr. Corazon138 Bogan287"
+            }
+          }
+        ],
+        "period": {
+          "start": "2024-12-23T16:51:10-06:00",
+          "end": "2024-12-23T17:06:10-06:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|a72a0057-1d67-3c42-8d8d-6413dd7f6446",
+              "display": "CONNECTICUT RIVER INTERNISTS. LLP"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|a8f1424c-00bc-3403-8db5-cd600978f3a4",
+          "display": "CONNECTICUT RIVER INTERNISTS. LLP"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
+      }
+    },
+    {
       "fullUrl": "urn:uuid:e979ca69-2e85-004f-738b-3041700a2487",
       "resource": {
         "resourceType": "Condition",
@@ -3095,6 +3179,90 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:e979ca69-2e85-004f-5683-79b6dde9797f",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "e979ca69-2e85-004f-5683-79b6dde9797f",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "e979ca69-2e85-004f-5683-79b6dde9797f"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "410620009",
+                "display": "Well child visit (procedure)"
+              }
+            ],
+            "text": "Well child visit (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:e979ca69-2e85-004f-158d-668967396093",
+          "display": "Andrew29 Mervin111 Goldner995"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2025-12-29T16:51:10-06:00",
+              "end": "2025-12-29T17:06:10-06:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999965293",
+              "display": "Dr. Corazon138 Bogan287"
+            }
+          }
+        ],
+        "period": {
+          "start": "2025-12-29T16:51:10-06:00",
+          "end": "2025-12-29T17:06:10-06:00"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|a72a0057-1d67-3c42-8d8d-6413dd7f6446",
+              "display": "CONNECTICUT RIVER INTERNISTS. LLP"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|a8f1424c-00bc-3403-8db5-cd600978f3a4",
+          "display": "CONNECTICUT RIVER INTERNISTS. LLP"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
+      }
+    },
+    {
       "fullUrl": "urn:uuid:e979ca69-2e85-004f-6ad1-0c634cda38db",
       "resource": {
         "resourceType": "Condition",
@@ -5390,6 +5558,101 @@
       "request": {
         "method": "POST",
         "url": "ExplanationOfBenefit"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:e979ca69-2e85-004f-fd00-d77013ac332d",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "e979ca69-2e85-004f-fd00-d77013ac332d",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/core/StructureDefinition/us-core-encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "use": "official",
+            "system": "https://github.com/synthetichealth/synthea",
+            "value": "e979ca69-2e85-004f-fd00-d77013ac332d"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        },
+        "type": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "185345009",
+                "display": "Encounter for symptom (procedure)"
+              }
+            ],
+            "text": "Encounter for symptom (procedure)"
+          }
+        ],
+        "subject": {
+          "reference": "urn:uuid:e979ca69-2e85-004f-158d-668967396093",
+          "display": "Andrew29 Mervin111 Goldner995"
+        },
+        "participant": [
+          {
+            "type": [
+              {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                    "code": "PPRF",
+                    "display": "primary performer"
+                  }
+                ],
+                "text": "primary performer"
+              }
+            ],
+            "period": {
+              "start": "2026-04-14T23:51:10-05:00",
+              "end": "2026-04-15T00:06:10-05:00"
+            },
+            "individual": {
+              "reference": "Practitioner?identifier=http://hl7.org/fhir/sid/us-npi|9999997999",
+              "display": "Dr. Erick204 Mayer370"
+            }
+          }
+        ],
+        "period": {
+          "start": "2026-04-14T23:51:10-05:00",
+          "end": "2026-04-15T00:06:10-05:00"
+        },
+        "reasonCode": [
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "444814009",
+                "display": "Viral sinusitis (disorder)"
+              }
+            ]
+          }
+        ],
+        "location": [
+          {
+            "location": {
+              "reference": "Location?identifier=https://github.com/synthetichealth/synthea|9c91b187-42e7-374f-9027-6d15228f2f93",
+              "display": "BAYSTATE FRANKLIN MEDICAL CENTER"
+            }
+          }
+        ],
+        "serviceProvider": {
+          "reference": "Organization?identifier=https://github.com/synthetichealth/synthea|38508743-50d1-3429-8fe2-37e42ddaf20e",
+          "display": "BAYSTATE FRANKLIN MEDICAL CENTER"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Encounter"
       }
     },
     {

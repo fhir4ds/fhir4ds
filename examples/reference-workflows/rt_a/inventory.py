@@ -74,7 +74,7 @@ def _source_dataset(name: str, path: str, upstream: str, citation: str) -> dict[
             "citation": citation,
             "presence": "gitlink",
             "location": path,
-            "digests": {},
+            "digests": None,
             "digests_reason": "content depends on submodule initialisation and is not stated",
             "note": f"pinned to {entry[1]}; EMPTY in a fresh checkout; tests that need it require git submodule update --init {path}",
         }
@@ -89,7 +89,7 @@ def _source_dataset(name: str, path: str, upstream: str, citation: str) -> dict[
         "presence": "absent" if not populated else "local",
         "location": None,
         "location_reason": f"no gitlink and no committed tree at {path}",
-        "digests": {},
+        "digests": None,
         "digests_reason": "absent datasets have no digests",
         "note": "absent, not empty",
     }
@@ -148,14 +148,14 @@ def build_inventory() -> dict[str, Any]:
             "presence": "local",
             "location": None,
             "location_reason": "volatile scratch outside every checkout (/tmp/opencode/amux-335); provenance only, not a tier",
-            "digests": {},
+            "digests": None,
             "digests_reason": "not in this checkout",
             "note": "recorded as generator provenance; regenerate a tier instead of reading it",
         }
     )
     for name, version, reason in (
-        ("synthea_v4_smoke100", "v4.0.0, seed 20261222, 100 patients", "not generated in this checkout; see evidence/gates.md (pending)"),
-        ("synthea_v4_scale1000", "v4.0.0, seed 20261222, 1000 patients", "not generated in this checkout; see evidence/gates.md (pending)"),
+        ("synthea_v4_smoke100", "v4.0.0, seed 20261222, 100 patients", "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)"),
+        ("synthea_v4_scale1000", "v4.0.0, seed 20261222, 1000 patients", "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)"),
         ("MIMIC-IV-FHIR demo v2.1.0", "2.1.0", "absent from this worktree and /mnt/d/scaling-data is not reachable from it"),
     ):
         datasets.append(
@@ -169,7 +169,7 @@ def build_inventory() -> dict[str, Any]:
                 "presence": "absent",
                 "location": None,
                 "location_reason": reason,
-                "digests": {},
+                "digests": None,
                 "digests_reason": "absent datasets have no digests",
                 "note": "absent, not empty",
             }

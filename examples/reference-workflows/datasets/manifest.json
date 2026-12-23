@@ -7,6 +7,54 @@
       "unmatched": 0
     }
   },
+  "defect_rules": {
+    "code-system-mismatch": {
+      "near_equivalents": [
+        "piqi-sam-condition-condition-hasrecognizedcodesystem"
+      ],
+      "status": "planned, no product check yet (RT-C)"
+    },
+    "code-version-unknown": {
+      "near_equivalents": [],
+      "status": "planned, no product check yet (RT-C)"
+    },
+    "codeable-concept-without-coding": {
+      "near_equivalents": [
+        "piqi-sam-condition-condition-hascode"
+      ],
+      "status": "planned, no product check yet (RT-C)"
+    },
+    "duplicate-event": {
+      "near_equivalents": [],
+      "product_check": "duplicate-event",
+      "status": "product check (fhir4ds/piqi/reporting.py)"
+    },
+    "encounter-period-order": {
+      "near_equivalents": [],
+      "product_check": "encounter-period-order",
+      "status": "product check (fhir4ds/piqi/reporting.py)"
+    },
+    "observation-status": {
+      "near_equivalents": [],
+      "product_check": "observation-status",
+      "status": "product check (fhir4ds/piqi/reporting.py)"
+    },
+    "quantity-unit-absent": {
+      "near_equivalents": [
+        "piqi-sam-labresult-resultunit-ispopulated"
+      ],
+      "status": "planned, no product check yet (RT-C)"
+    },
+    "referral-unresolved": {
+      "near_equivalents": [],
+      "status": "planned, no product check yet (RT-C)"
+    },
+    "resource-type-missing": {
+      "near_equivalents": [],
+      "status": "planned, no product check yet (RT-C)"
+    }
+  },
+  "defect_rules_note": "rules whose status is 'planned, no product check yet (RT-C)' are names RT-C will implement; no product check exists for them",
   "format_version": 1,
   "generated_by": {
     "duckdb": "1.5.6",
@@ -17,6 +65,7 @@
   "generator": {
     "artifact_sha256": "ed43c20ad40ba5c3bc724503a5af032715fe3c491620b766148e7c2361e6ecc1",
     "artifact_url": "https://github.com/synthetichealth/synthea/releases/download/v4.0.0/synthea-with-dependencies.jar",
+    "artifact_url_verification": "not verified against the release asset: the pinned sha256 is that of the scratch jar the dev42 cohort was generated with",
     "citation": "Walonoski J, et al. Synthea: An approach, method, and software mechanism for generating synthetic patients and the synthetic electronic health care record. J Am Med Inform Assoc. 2018;25(3):230-238.",
     "flags": [
       "--exporter.csv.export=true",
@@ -40,7 +89,6 @@
   "measures": [
     {
       "file_sha256": "1bbc218970cbf9a4bf4d8aa6598e6664ee619452b1667265fc0ec7a4caa595b3",
-      "file_sha256_reason": null,
       "id": "CMS125",
       "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS125FHIRBreastCancerScreening.cql",
       "measurement_period": {
@@ -51,33 +99,33 @@
       "valueset_expansion_identity": {
         "2.16.840.1.113883.3.464.1003.101.12.1001": {
           "criterion": "qualifying_encounter",
-          "version": "20180310",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1016": {
           "criterion": "qualifying_encounter",
-          "version": "20240110",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1023": {
           "criterion": "qualifying_encounter",
-          "version": "20170504",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1025": {
           "criterion": "qualifying_encounter",
-          "version": "20170504",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1080": {
           "criterion": "qualifying_encounter",
-          "version": "20210220",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1089": {
           "criterion": "qualifying_encounter",
-          "version": "20210224",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.108.12.1018": {
           "criterion": "mammography",
@@ -86,16 +134,14 @@
         },
         "2.16.840.1.113883.3.526.3.1240": {
           "criterion": "qualifying_encounter",
-          "version": "20190315",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         }
       },
-      "version": "0.4.000",
-      "version_reason": null
+      "version": "0.4.000"
     },
     {
       "file_sha256": "0c252d7771c48fb962886ad5f3484990d7987185f283c7c4417996c62ecb528e",
-      "file_sha256_reason": null,
       "id": "CMS50",
       "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS50FHIRCRLReceiptofSpecialistReport.cql",
       "measurement_period": {
@@ -106,52 +152,56 @@
       "valueset_expansion_identity": {
         "2.16.840.1.113883.3.464.1003.101.12.1001": {
           "criterion": "encounter",
-          "version": "20180310",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1022": {
           "criterion": "encounter",
-          "version": "20170504",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1023": {
           "criterion": "encounter",
-          "version": "20170504",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1024": {
           "criterion": "encounter",
-          "version": "20170504",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1025": {
           "criterion": "encounter",
-          "version": "20170504",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1046": {
           "criterion": "referral",
-          "version": "20170504",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.464.1003.121.12.1006": {
           "criterion": "consultant_report",
-          "version": "20190315",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.526.3.1023": {
           "criterion": "intervention",
-          "version": "20190315",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         },
         "2.16.840.1.113883.3.526.3.1285": {
           "criterion": "encounter",
-          "version": "20210209",
-          "version_reason": null
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
+        },
+        "2.16.840.1.113883.3.526.3.1492": {
+          "criterion": "intervention",
+          "version": null,
+          "version_reason": "expansion file not in this checkout"
         }
       },
-      "version": "0.4.000",
-      "version_reason": null
+      "version": "0.4.000"
     }
   ],
   "open_decisions": [
@@ -178,10 +228,10 @@
       },
       "location": "data_root",
       "patient_count": null,
-      "patient_count_reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "patient_count_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
       "patient_ids_digest": null,
-      "patient_ids_digest_reason": "not generated in this checkout; see evidence/gates.md (pending)",
-      "reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "patient_ids_digest_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
+      "reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
       "sources": {
         "csv": {
           "files": null,
@@ -207,10 +257,10 @@
       },
       "location": "data_root",
       "patient_count": null,
-      "patient_count_reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "patient_count_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
       "patient_ids_digest": null,
-      "patient_ids_digest_reason": "not generated in this checkout; see evidence/gates.md (pending)",
-      "reason": "not generated in this checkout; see evidence/gates.md (pending)",
+      "patient_ids_digest_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
+      "reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
       "sources": {
         "csv": {
           "files": null,
@@ -248,7 +298,7 @@
       "crosswalk_digest": "7553643c22c9d51b2c6c45146d7c227d662906c749379e47c52d36333d3b1a69",
       "digests": {
         "clean": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
-        "corrupted": "dde18a089488299421d93d7b505fc18e23a98fee11296c7493752b1063618f78",
+        "corrupted": "630f0409bbb7f6164f67a55ef3f41e8b944685a8c834494ac78f095a983369be",
         "repaired": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459"
       },
       "location": "committed",
@@ -277,13 +327,15 @@
     "clean": {
       "definition": "the patient-complete slice; immutable; its content digest is the reference",
       "digest": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
-      "gold": "expected/gold/tutorial.json (facts and populations)",
+      "gold": "examples/reference-workflows/expected/gold/tutorial.json",
+      "gold_holds": "facts and populations",
       "of_tier": "tutorial"
     },
     "corrupted": {
       "definition": "clean plus the named defects of scenarios/defects.json",
-      "digest": "dde18a089488299421d93d7b505fc18e23a98fee11296c7493752b1063618f78",
-      "gold": "expected/gold/tutorial.json (facts, populations, detections)",
+      "digest": "630f0409bbb7f6164f67a55ef3f41e8b944685a8c834494ac78f095a983369be",
+      "gold": "examples/reference-workflows/expected/gold/tutorial.json",
+      "gold_holds": "facts, populations, detections",
       "of_tier": "tutorial"
     },
     "delivery_1": {
@@ -291,11 +343,11 @@
         "contents": "the tier's raw CSV, byte for byte",
         "expected": "accepted; every source row accounted; nothing duplicated",
         "rt_b_scenario": "first_delivery",
-        "rt_b_scenario_reason": null,
         "source": "CSV"
       },
       "digest": "ee193f0c11b3db21188e2607de8890325b1c4f730edc512bceb126eb1af06b9b",
-      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "gold": "examples/reference-workflows/expected/synthea_v4_tutorial.json",
+      "gold_holds": "RT-B facts derived from the same source CSV",
       "of_tier": "tutorial"
     },
     "delivery_2": {
@@ -303,11 +355,11 @@
         "contents": "the same rows with the body of every file in reverse order",
         "expected": "accepted; CSV content digest equal to delivery_1; bytes differ",
         "rt_b_scenario": "repeat_delivery",
-        "rt_b_scenario_reason": null,
         "source": "CSV"
       },
       "digest": "9d9e4da5421d10019d43ed6a56836838f23b232ec3d1febe1395d3190b270d8a",
-      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "gold": "examples/reference-workflows/expected/synthea_v4_tutorial.json",
+      "gold_holds": "RT-B facts derived from the same source CSV",
       "of_tier": "tutorial"
     },
     "delivery_eligibility": {
@@ -318,8 +370,9 @@
         "rt_b_scenario_reason": "no RT-B lifecycle scenario covers an eligibility overlap yet; recorded as a gap",
         "source": "CSV"
       },
-      "digest": "4ae843c78026395f38949408f5745ed10dbad7e266ad0cd8aea815537b08a349",
-      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "digest": "9e6e5a9dde4325e3a767a736c7ca2ac93fb8f92f9d39c0676167aa4121ca80eb",
+      "gold": "examples/reference-workflows/expected/synthea_v4_tutorial.json",
+      "gold_holds": "RT-B facts derived from the same source CSV",
       "of_tier": "tutorial"
     },
     "delivery_missing_table": {
@@ -331,7 +384,8 @@
         "source": "CSV"
       },
       "digest": "18d26c6b092fe697a03d073a3740851920233730143568646c8ef201cd6e4734",
-      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "gold": "examples/reference-workflows/expected/synthea_v4_tutorial.json",
+      "gold_holds": "RT-B facts derived from the same source CSV",
       "of_tier": "tutorial"
     },
     "delivery_out_of_order": {
@@ -342,11 +396,11 @@
         },
         "expected": "version 3 delivered after version 5 does not demote the current state",
         "rt_b_scenario": "out_of_order",
-        "rt_b_scenario_reason": null,
         "source": "CSV"
       },
       "digest": "4b8ed760218a215c52040c58cf698424fbbd61aa1f443fe430d89e8d3b35b705",
-      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "gold": "examples/reference-workflows/expected/synthea_v4_tutorial.json",
+      "gold_holds": "RT-B facts derived from the same source CSV",
       "of_tier": "tutorial"
     },
     "delivery_retry": {
@@ -357,18 +411,18 @@
         },
         "expected": "invalid is refused for the declared reason and leaves the state intact; retry is accepted",
         "rt_b_scenario": "invalid_required_null",
-        "rt_b_scenario_reason": null,
         "source": "CSV"
       },
       "digest": "548e9d0316dbce8126abf494b0181c6cce10c066c47ebe27c33fb2984de7359d",
-      "gold": "expected/synthea_v4_tutorial.json (RT-B facts from the same source CSV)",
+      "gold": "examples/reference-workflows/expected/synthea_v4_tutorial.json",
+      "gold_holds": "RT-B facts derived from the same source CSV",
       "of_tier": "tutorial"
     },
     "enrichment_candidate_only": {
       "definition": {
         "derivation": "nothing is applied (mode candidates_only); every proposal is kept as a finding with its candidates and match grade",
         "input": "clean",
-        "policy": "scenarios/enrichment_policies.json#enrichment_candidate_only"
+        "policy": "examples/reference-workflows/scenarios/enrichment_policies.json#enrichment_candidate_only"
       },
       "digest": "416857a66ab833a6b83bcdc1a09a654bc0e7fd5b118bb7be772f414420ca9b99",
       "gold": null,
@@ -379,7 +433,7 @@
       "definition": {
         "derivation": "the unchanged input: no coding added, no finding; the baseline every enrichment run is compared with",
         "input": "clean",
-        "policy": "scenarios/enrichment_policies.json#enrichment_off"
+        "policy": "examples/reference-workflows/scenarios/enrichment_policies.json#enrichment_off"
       },
       "digest": "5c9cde5e200d689d86541e7eeb2d78cdb2a082aef1560049d09ce96c4c7631b7",
       "gold": null,
@@ -390,7 +444,7 @@
       "definition": {
         "derivation": "one coding appended per target only for an equivalence-justified answer; every other outcome is a finding; source codings never modified",
         "input": "clean",
-        "policy": "scenarios/enrichment_policies.json#enrichment_on"
+        "policy": "examples/reference-workflows/scenarios/enrichment_policies.json#enrichment_on"
       },
       "digest": "d3ea73258bbed9d1ce88e7a6ff2a3bacbdd11f3f845be3fde265b831a78b70ed",
       "gold": null,
@@ -400,7 +454,8 @@
     "repaired": {
       "definition": "corrupted plus the inverse operations; its content digest equals clean",
       "digest": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
-      "gold": "expected/gold/tutorial.json (facts and populations)",
+      "gold": "examples/reference-workflows/expected/gold/tutorial.json",
+      "gold_holds": "facts and populations",
       "of_tier": "tutorial"
     }
   }

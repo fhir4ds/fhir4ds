@@ -65,11 +65,51 @@ def test_a_tier_that_was_not_generated_is_null_with_its_reason_never_zero(commit
         assert tier["location"] == "data_root" and set(tier["digests"].values()) == {None}
 
 
+def test_every_manifest_path_has_one_base_the_repository_root(committed):
+    """Review F-16: no path is relative to the example directory."""
+    manifest = committed["manifest"]
+    repo_root = (ROOT.parents[1] / manifest["inventory"]).is_file()
+    assert repo_root
+    for variant in manifest["variants"].values():
+        if variant["gold"] is not None:
+            assert (ROOT.parents[1] / variant["gold"]).is_file(), variant["gold"]
+        if "policy" in variant["definition"]:
+            assert variant["definition"]["policy"].startswith("examples/reference-workflows/scenarios/")
+    for measure in manifest["measures"]:
+        assert (ROOT.parents[1] / measure["library"]).is_file()
+    for dataset in committed["inventory"]["datasets"]:
+        if dataset["location"] is not None:
+            assert (ROOT.parents[1] / dataset["location"]).exists(), dataset["location"]
+        else:
+            assert dataset["location_reason"]
+
+
+def test_a_reason_key_belongs_only_beside_a_null(committed):
+    """Review F-16: no `<field>_reason: null` beside a known value, in either file."""
+    def walk(value, where):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key.endswith("_reason"):
+                    assert value[key[:-7]] is None and isinstance(item, str) and item, f"{where}.{key}"
+                walk(item, f"{where}.{key}")
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                walk(item, f"{where}[{index}]")
+    walk(committed["manifest"], "manifest")
+    walk(committed["inventory"], "inventory")
+
+
 def test_the_generator_record_says_what_was_and_was_not_pinned(committed):
+    manifest = committed["manifest"]
     generator = committed["manifest"]["generator"]
     assert generator["artifact_sha256"] == generate.JAR_SHA256 and generator["seed"] == "20261222"
     assert generator["reference_time"]["requested"] is None and "referenceDate" in generator["reference_time"]["requested_reason"]
     assert generator["licence"] is None and generator["licence_reason"]
+    assert generator["artifact_url"] and "not verified against the release asset" in generator["artifact_url_verification"]  # review F-19
+    assert "evidence/gates.md" not in json.dumps(manifest) and "README.md" in manifest["tiers"]["smoke100"]["reason"]  # review F-17
+    rules = manifest["defect_rules"]
+    assert sum(1 for r in rules.values() if r["status"].startswith("planned")) == 6 and "RT-C" in manifest["defect_rules_note"]
+    assert "2.16.840.1.113883.3.526.3.1492" in next(m for m in manifest["measures"] if m["id"] == "CMS50")["valueset_expansion_identity"]  # review F-10
 
 
 def test_the_inventory_builds_again_identically_and_names_what_is_absent(committed):
@@ -79,7 +119,7 @@ def test_the_inventory_builds_again_identically_and_names_what_is_absent(committ
     assert presence["synthea_v4_tutorial"] == "committed" and presence["MIMIC-IV-FHIR demo v2.1.0"] == "absent"
     assert presence["synthea_v4_smoke100"] == presence["synthea_v4_scale1000"] == "absent"
     absent = next(d for d in again["datasets"] if d["name"] == "MIMIC-IV-FHIR demo v2.1.0")
-    assert "/mnt/d/scaling-data" in absent["location_reason"] and absent["digests"] == {}
+    assert "/mnt/d/scaling-data" in absent["location_reason"] and absent["digests"] is None and absent["digests_reason"]
     gitlinks = {d["name"]: d for d in again["datasets"] if d["presence"] == "gitlink"}
     assert set(gitlinks) == {"dqm-content-cms-2025", "dqm-content-qicore-2026"}
     assert all("git submodule update --init" in d["note"] for d in gitlinks.values())
@@ -96,6 +136,8 @@ def test_the_inventory_builds_again_identically_and_names_what_is_absent(committ
         lambda m: m.pop("open_decisions"),
         lambda m: m["variants"]["clean"].pop("gold"),
         lambda m: m["variants"]["clean"].update(digest="not-a-digest"),
+        lambda m: m["generator"].update(licence="MIT"),  # a reason left beside a value that is no longer null
+        lambda m: m["variants"]["clean"].update(gold="expected/gold/tutorial.json"),  # example-relative path
     ],
 )
 def test_the_manifest_schema_refuses_a_hole(committed, break_it):
@@ -110,6 +152,7 @@ def test_the_manifest_schema_refuses_a_hole(committed, break_it):
     [
         lambda i: i["datasets"][0].update(presence="empty"),
         lambda i: next(d for d in i["datasets"] if d["presence"] == "absent").update(digests={"tree": "0" * 64}),
+        lambda i: next(d for d in i["datasets"] if d["presence"] == "absent").update(digests=None, digests_reason=None),
         lambda i: next(d for d in i["datasets"] if d["presence"] == "absent").pop("location_reason"),
         lambda i: i["datasets"].append(copy.deepcopy(i["datasets"][0])),
         lambda i: next(d for d in i["datasets"] if d["presence"] == "committed").update(digests={}),

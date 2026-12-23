@@ -1,7 +1,7 @@
 """Bounded preparation of one tier: slice -> closure -> crosswalk -> variants -> gold -> digests.
 
     python -m rt_a.prepare --dataset-root DIR --tier tutorial --out DIR
-                           [--count N | --patient ID ...] [--valuesets DIR] [--skip-claims]
+                           [--count N | --patient ID ...] [--valuesets DIR | --no-valuesets] [--skip-claims]
 
 The result is deterministic: the same inputs give the same digests (tested by running it
 twice). What it writes under ``--out``:
@@ -36,10 +36,13 @@ from rt_b import reconcile, synthea
 from rt_b import run as rt_b_run
 from rt_b import scenarios as rt_b_scenarios
 
+from fhir4ds.sources.base import quote_identifier
+
 from . import crosswalk, digest, gold, variants
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS = ROOT / "scenarios"
+REPO = ROOT.parents[1]
 
 
 def dump(path: Path, value: Any) -> None:
@@ -156,11 +159,17 @@ def _materialise_out_of_order(source: Path, dest: Path) -> dict[str, Any]:
             for table in ("medical_header", "medical_line", "diagnosis"):
                 target = dest / delivery.delivery_id / f"{table}.csv"
                 target.parent.mkdir(parents=True, exist_ok=True)
-                con.execute(
-                    f"COPY (SELECT * FROM synthea_contract_{table} WHERE claim_id = '{claim}' "
-                    f"AND claim_version = '{version}' ORDER BY 1, 2) "
-                    f"TO '{target.as_posix()}' (HEADER, DELIMITER ',')"
+                # identifier quoted, values bound; the CSV is written here, not by COPY ... TO (review F-15)
+                cursor = con.execute(
+                    f"SELECT * FROM {quote_identifier('synthea_contract_' + table)} "
+                    "WHERE claim_id = ? AND claim_version = ? ORDER BY 1, 2",
+                    [claim, version],
                 )
+                names = [d[0] for d in cursor.description]
+                with target.open("w", newline="", encoding="utf-8") as handle:
+                    writer = csv.writer(handle, lineterminator="\n")
+                    writer.writerow(names)
+                    writer.writerows(cursor.fetchall())
                 written[f"{delivery.delivery_id}/{table}.csv"] = table
     db.unlink()
     return {"claim_id": claim, "files": sorted(written)}
@@ -187,7 +196,7 @@ def materialise_deliveries(source: Path, variants_dir: Path) -> dict[str, Any]:
 
     _rewrite_csv(csv_dir, variants_dir / "delivery_retry" / "invalid" / "csv", blank_first_charge)
     out["delivery_out_of_order"] = _materialise_out_of_order(source, variants_dir / "delivery_out_of_order")
-    start = "STARTDATE"
+    start = "START_DATE"  # payer_transitions.csv (Synthea v4); review F-04
     _rewrite_csv(csv_dir, variants_dir / "delivery_eligibility" / "csv", lambda header, body: body if start not in header else [r for r in body if r[header.index(start)] >= "2012-01-01"])
     _copy_csv(csv_dir, variants_dir / "delivery_missing_table" / "csv", tuple(n for n in synthea.SYNTHEA_CSV_FILES if n != "medications"))
     for name in definitions:
@@ -212,7 +221,7 @@ def materialise_enrichment(variants_dir: Path) -> dict[str, Any]:
 # --- the whole preparation --------------------------------------------------------------------
 
 
-def prepare(dataset_root: Path, tier: str, out: Path, *, count: int | None = None, patient_ids: list[str] | None = None, valuesets: Path | None = None, skip_claims: bool = False) -> dict[str, Any]:
+def prepare(dataset_root: Path, tier: str, out: Path, *, count: int | None = None, patient_ids: list[str] | None = None, valuesets: Path | None = None, skip_claims: bool = False, use_checkout_valuesets: bool = True) -> dict[str, Any]:
     if (count is None) == (patient_ids is None):
         raise ValueError("the tier is either a slice (count) or an explicit inclusion list (patient_ids)")
     out.mkdir(parents=True, exist_ok=True)
@@ -257,7 +266,9 @@ def prepare(dataset_root: Path, tier: str, out: Path, *, count: int | None = Non
     dump(out / "variants" / "corrupted" / "variant.json", {"of_tier": tier, "changed_files": changed, "unchanged_files": sorted(b["file"] for b in loaded["bundles"] if b["file"] not in changed), "digests": {"clean": clean_digest, "corrupted": corrupted_digest, "repaired": repaired_digest}, "materialise": "rt_a.prepare.materialise_variant(clean_fhir_dir, this_dir, dest)"})
     dump(out / "variants" / "repaired" / "repair_log.json", {"of_tier": tier, "digest": repaired_digest, "equals_clean": repaired_digest == clean_digest, "operations": variants.repair_operations(log)})
 
-    expansions = gold.load_valuesets(valuesets)
+    # the checkout's own expansions unless told otherwise: a fact the sources decide is never left null (review F-05)
+    directory = valuesets or (REPO / gold.VALUESET_DIR if use_checkout_valuesets else None)
+    expansions = gold.load_valuesets(directory if directory is not None and directory.is_dir() else None)
     detections = gold.detections(defects, log, clean_resources, scope)
     gold_doc = gold.derive(rows, clean_resources, scope, expansions, detections)
     dump(out / "gold.json", gold_doc)
@@ -282,6 +293,7 @@ def prepare(dataset_root: Path, tier: str, out: Path, *, count: int | None = Non
         "deliveries": materialise_deliveries(source, out / "variants"),
         "enrichment": materialise_enrichment(out / "variants"),
         "value_sets": {oid: None if v is None else len(v) for oid, v in sorted(expansions.items())},
+        "value_set_status": gold.valueset_status(expansions),
         "gold_digest": digest.digest_of(gold_doc),
         "crosswalk_digest": digest.digest_of(crosswalk_doc),
     }
@@ -290,9 +302,18 @@ def prepare(dataset_root: Path, tier: str, out: Path, *, count: int | None = Non
 
 
 def materialise_variant(base_fhir: Path, variant_dir: Path, dest: Path) -> Path:
-    """A full tier directory for a committed delta variant: the clean FHIR files plus the overlay."""
-    if dest.exists():
-        shutil.rmtree(dest)
+    """A full tier directory for a committed delta variant: the clean FHIR files plus the overlay.
+
+    ``dest`` is replaced when it exists, so it must be outside the clean tier: a wrong
+    argument must never delete the committed fixtures (review F-14).
+    """
+    base, target = Path(base_fhir).resolve(), Path(dest).resolve()
+    if target == base or target in base.parents or base in target.parents:
+        raise ValueError(f"dest {target} is the clean tier or overlaps it; materialise into a separate directory")
+    if target.exists():
+        if any(target.iterdir()) and not (target / "fhir").is_dir():
+            raise ValueError(f"dest {target} exists and is not a materialised variant")
+        shutil.rmtree(target)
     shutil.copytree(base_fhir, dest / "fhir")
     overlay = variant_dir / "fhir"
     if overlay.is_dir():
@@ -308,10 +329,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True)
     parser.add_argument("--count", type=int)
     parser.add_argument("--patient", action="append", help="explicit inclusion list (repeatable)")
-    parser.add_argument("--valuesets", type=Path, help="directory holding valueset-<oid>.json expansions; without it value-set facts are null with a reason")
+    parser.add_argument("--valuesets", type=Path, help="directory holding valueset-<oid>.json expansions (default: the checkout's own)")
+    parser.add_argument("--no-valuesets", action="store_true", help="derive without expansions: value-set facts are null with a reason")
     parser.add_argument("--skip-claims", action="store_true")
     args = parser.parse_args(argv)
-    prepared = prepare(Path(args.dataset_root), args.tier, Path(args.out), count=args.count, patient_ids=args.patient, valuesets=args.valuesets, skip_claims=args.skip_claims)
+    if args.valuesets and args.no_valuesets:
+        parser.error("--valuesets and --no-valuesets exclude each other")
+    prepared = prepare(Path(args.dataset_root), args.tier, Path(args.out), count=args.count, patient_ids=args.patient, valuesets=args.valuesets, skip_claims=args.skip_claims, use_checkout_valuesets=not args.no_valuesets)
     print(f"tier={args.tier} patients={prepared['patients']} clean={prepared['variants']['clean']['digest'][:12]} corrupted={prepared['variants']['corrupted']['digest'][:12]} gold={prepared['gold_digest'][:12]}")
     return 0
 

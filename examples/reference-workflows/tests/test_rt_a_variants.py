@@ -45,8 +45,9 @@ def test_every_defect_of_the_plan_list_is_in_the_vocabulary(tier):
         "version_mismatch",
         "resource_type_missing",
     ]
-    rules = json.loads((ROOT / "scenarios" / "defects.json").read_text())["rules"]
-    assert {d["rule"] for d in defects} == set(rules) and len(rules) == 9
+    vocabulary = json.loads((ROOT / "scenarios" / "defects.json").read_text())
+    rules, rule_status = vocabulary["rules"], vocabulary["rule_status"]
+    assert {d["rule"] for d in defects} == set(rules) == set(rule_status) and len(rules) == 9
     assert all(set(d["impact"]) >= {"CMS125", "CMS50"} for d in defects)
 
 
@@ -119,21 +120,75 @@ def test_unresolved_referral_adds_an_active_order_with_no_report(tier):
 def test_a_missing_resource_type_removes_every_resource_of_that_type(tier):
     bundles, scope, defects = tier
     corrupted, log = variants.apply_defects(bundles, scope, [defects[8]])
-    assert not [r for r in digest.resources_of(corrupted) if r["resourceType"] == "Encounter"]
-    assert len(log[0]["changes"]) == 18 and len(log[0]["resource_ids"]) == 18
+    assert not [r for r in digest.resources_of(corrupted) if r["resourceType"] == "AllergyIntolerance"]
+    assert len(log[0]["changes"]) == 8 and len(log[0]["resource_ids"]) == 8
 
 
-def test_all_defects_together_change_only_what_they_name(tier):
+def _product_check_ids() -> set[str]:
+    """Check ids `fhir4ds/piqi` defines: `Check(...)` / `record(...)` ids and the SAM `rule` fields."""
+    import re
+
+    repo = ROOT.parents[1]
+    ids: set[str] = set()
+    for path in (repo / "fhir4ds" / "piqi").rglob("*.py"):
+        if "/tests/" in path.as_posix():
+            continue
+        text = path.read_text()
+        ids |= set(re.findall(r'Check\(\s*\n?\s*"([a-z0-9][a-z0-9-]+)"', text))
+        ids |= set(re.findall(r'\brecord\(\s*"([a-z0-9][a-z0-9-]+)"', text))
+    for path in (repo / "fhir4ds" / "piqi" / "resources" / "sams").glob("*.sqlquery.json"):
+        ids.add(path.name[: -len(".sqlquery.json")])  # a SAM's rule id is its file stem
+    assert {"observation-status", "encounter-period-order", "duplicate-event"} <= ids
+    return ids
+
+
+def test_every_rule_is_a_product_check_or_is_listed_as_planned():
+    """Review F-07: a rule id is either a fhir4ds/piqi check or disclosed as planned (RT-C)."""
+    vocabulary = json.loads((ROOT / "scenarios" / "defects.json").read_text())
+    product = _product_check_ids()
+    for rule, status in vocabulary["rule_status"].items():
+        assert status["status"] in ("product check (fhir4ds/piqi/reporting.py)", "planned, no product check yet (RT-C)")
+        if status["status"].startswith("product check"):
+            assert rule in product and rule == status["product_check"]
+        else:
+            assert rule not in product and "product_check" not in status
+            assert all(n in product for n in status["near_equivalents"])
+    assert sum(1 for s in vocabulary["rule_status"].values() if s["status"].startswith("product check")) == 3
+
+
+def test_every_defect_is_visible_in_the_combined_corrupted_variant(tier, tmp_path):
+    """Review F-03: applied together, each defect's target still carries its mutation."""
     bundles, scope, defects = tier
-    clean = digest.resources_of(bundles)
-    bad = digest.resources_of(variants.apply_defects(bundles, scope, defects)[0])
-    untouched = ("Encounter", "Observation", "ServiceRequest")
-    assert {k: v for k, v in digest.counts_by_type(clean).items() if k not in untouched} == {k: v for k, v in digest.counts_by_type(bad).items() if k not in untouched}
-    counts = digest.counts_by_type(bad)
-    assert (counts.get("Encounter", 0), counts["Observation"], counts["ServiceRequest"]) == (0, 92, 1)
-    # 18 encounters removed, one added referral, one repeated id (the named duplicate): 777 - 18 + 1
-    assert len(bad) == 761 and len({(r["resourceType"], r["id"]) for r in bad}) == 760
-    assert len({r["id"] for r in bad}) == len({r["id"] for r in clean}) - 18 + 1
+    from rt_a.prepare import materialise_variant
+
+    combined = materialise_variant(FIXTURE / "fhir", COMMITTED / "corrupted", tmp_path / "corrupted")
+    bad_list = digest.resources_of(digest.load_bundles(combined / "fhir"))
+    bad = _by_id(bad_list)
+    clean = _by_id(digest.resources_of(bundles))
+    _, log = variants.apply_defects(bundles, scope, defects)
+    predicates = {
+        "observation-status": _status,
+        "encounter-period-order": _ordered,
+        "quantity-unit-absent": _unit,
+        "codeable-concept-without-coding": _coding,
+        "code-system-mismatch": _snomed,
+        "code-version-unknown": _no_version,
+    }
+    for defect, record in zip(defects, log, strict=True):
+        for rid in record["resource_ids"]:
+            keys = [k for k in bad if k[1] == rid]
+            if defect["mutation"]["op"] == "remove_type":
+                assert not keys, f"{defect['id']}: {rid} survived in the combined variant"
+                continue
+            assert keys, f"{defect['id']}: its target {rid} is not in the combined variant"
+            if defect["rule"] in predicates:
+                # the mutation is on the combined copy and absent on the clean one
+                assert predicates[defect["rule"]](clean[keys[0]])
+                assert not predicates[defect["rule"]](bad[keys[0]])
+    duplicate = log[3]["resource_ids"][0]
+    assert sum(1 for r in bad_list if r["resourceType"] == "Observation" and r["id"] == duplicate) == 2
+    assert bad[("ServiceRequest", f"rt-a-referral-unresolved-{sorted(scope)[0]}")]["status"] == "active"
+    assert ("Encounter", log[1]["resource_ids"][0]) in bad  # not swallowed by a whole-set defect
 
 
 def test_repairs_restore_the_clean_digest_and_each_maps_to_one_defect(tier):

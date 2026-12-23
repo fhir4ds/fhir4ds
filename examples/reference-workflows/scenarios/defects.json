@@ -1,9 +1,9 @@
 {
   "format_version": 1,
-  "description": "The declarative defect vocabulary of the corrupted variant. Each defect names the detection rule that must fire, a deterministic target (the rank-th resource of the sorted, filtered list; patient_rank is the patient's position in the sorted scope — no RNG), the mutation, its expected impact on each selected measure when applied alone to the clean tier, and the repair (the inverse). Patients a rule does not target are negative controls (expected/gold).",
+  "description": "The declarative defect vocabulary of the corrupted variant. Each defect names the detection rule that must fire, a deterministic target (the rank-th resource of the sorted, filtered list; patient_rank is the patient's position in the sorted scope — no RNG), the mutation, its expected impact on each selected measure when applied alone to the clean tier, and the repair (the inverse). Targets never overlap: a whole-set mutation is on a resource type no other defect touches. Patients a rule does not target are negative controls (expected/gold).",
   "rules": {
-    "observation-status-missing": "Observation.status is 1..1 in FHIR; a missing status cannot be told apart from entered-in-error",
-    "encounter-period-invalid": "Encounter.period.end must not precede Encounter.period.start",
+    "observation-status": "Observation.status is 1..1 in FHIR; a missing status cannot be told apart from entered-in-error",
+    "encounter-period-order": "Encounter.period.end must not precede Encounter.period.start",
     "quantity-unit-absent": "Observation.valueQuantity without a unit cannot be compared to a threshold",
     "duplicate-event": "the same resource delivered twice (same resourceType and id)",
     "referral-unresolved": "an active referral (ServiceRequest, intent order) with no completed consultant report",
@@ -15,36 +15,83 @@
   "defects": [
     {
       "id": "observation_status_missing",
-      "rule": "observation-status-missing",
-      "target": {"resource_type": "Observation", "patient_rank": 0, "rank": 0},
-      "mutation": {"op": "remove", "path": "/status"},
-      "impact": {"CMS125": "none", "CMS50": "none", "because": "CMS125 reads Observations only for its numerator, inside an initial population of 0; CMS50 reads none"}
+      "rule": "observation-status",
+      "target": {
+        "resource_type": "Observation",
+        "patient_rank": 0,
+        "rank": 0
+      },
+      "mutation": {
+        "op": "remove",
+        "path": "/status"
+      },
+      "impact": {
+        "CMS125": "none",
+        "CMS50": "none",
+        "because": "CMS125 reads Observations only for its numerator, inside an initial population of 0; CMS50 reads none"
+      }
     },
     {
       "id": "encounter_period_invalid",
-      "rule": "encounter-period-invalid",
-      "target": {"resource_type": "Encounter", "patient_rank": 1, "rank": 0},
-      "mutation": {"op": "swap", "a": "/period/start", "b": "/period/end"},
-      "impact": {"CMS125": "none", "CMS50": "none", "because": "the target encounter is outside the measurement period, so no period criterion reads it"}
+      "rule": "encounter-period-order",
+      "target": {
+        "resource_type": "Encounter",
+        "patient_rank": 1,
+        "rank": 0
+      },
+      "mutation": {
+        "op": "swap",
+        "a": "/period/start",
+        "b": "/period/end"
+      },
+      "impact": {
+        "CMS125": "none",
+        "CMS50": "none",
+        "because": "the target encounter is outside the measurement period, so no period criterion reads it"
+      }
     },
     {
       "id": "quantity_unit_absent",
       "rule": "quantity-unit-absent",
-      "target": {"resource_type": "Observation", "has_path": "/valueQuantity", "patient_rank": 2, "rank": 0},
-      "mutation": {"op": "remove", "path": "/valueQuantity/unit"},
-      "impact": {"CMS125": "none", "CMS50": "none", "because": "neither measure reads Observation.valueQuantity"}
+      "target": {
+        "resource_type": "Observation",
+        "has_path": "/valueQuantity",
+        "patient_rank": 2,
+        "rank": 0
+      },
+      "mutation": {
+        "op": "remove",
+        "path": "/valueQuantity/unit"
+      },
+      "impact": {
+        "CMS125": "none",
+        "CMS50": "none",
+        "because": "neither measure reads Observation.valueQuantity"
+      }
     },
     {
       "id": "duplicate_event",
       "rule": "duplicate-event",
-      "target": {"resource_type": "Observation", "patient_rank": 0, "rank": 1},
-      "mutation": {"op": "duplicate"},
-      "impact": {"CMS125": "none", "CMS50": "none", "because": "neither measure counts observations; the resource count rises by one"}
+      "target": {
+        "resource_type": "Observation",
+        "patient_rank": 0,
+        "rank": 1
+      },
+      "mutation": {
+        "op": "duplicate"
+      },
+      "impact": {
+        "CMS125": "none",
+        "CMS50": "none",
+        "because": "neither measure counts observations; the resource count rises by one"
+      }
     },
     {
       "id": "referral_unresolved",
       "rule": "referral-unresolved",
-      "target": {"patient_rank": 0},
+      "target": {
+        "patient_rank": 0
+      },
       "mutation": {
         "op": "add",
         "resource": {
@@ -53,41 +100,146 @@
           "status": "active",
           "intent": "order",
           "priority": "routine",
-          "subject": {"reference": "urn:uuid:{patient_id}"},
+          "subject": {
+            "reference": "urn:uuid:{patient_id}"
+          },
           "authoredOn": "2026-03-01T10:00:00-05:00",
-          "code": {"coding": [{"system": "http://snomed.info/sct", "code": "306354000", "display": "Referral to hospital-based dietitian (procedure)"}]}
+          "code": {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "306354000",
+                "display": "Referral to hospital-based dietitian (procedure)"
+              }
+            ]
+          }
         }
       },
       "verified_in": "code 306354000 is in the Referral expansion 2.16.840.1.113883.3.464.1003.101.12.1046 (tests/data/ecqm-content-qicore-2025, input/vocabulary/valueset/external/valueset-<oid>.json, version 20170504)",
-      "impact": {"CMS125": "none", "CMS50": "none", "because": "CMS50: the referral leg becomes true for that patient, but the encounter leg stays false (Synthea's 2026 encounter types 410620009 and 185347001 are in none of the six value sets), so the initial population does not move"}
+      "impact": {
+        "CMS125": "none",
+        "CMS50": "none",
+        "because": "CMS50: the referral leg becomes true for that patient, but the encounter leg stays false (Synthea's 2026 encounter types 410620009 and 185347001 are in none of the six value sets), so the initial population does not move"
+      }
     },
     {
       "id": "coding_missing",
       "rule": "codeable-concept-without-coding",
-      "target": {"resource_type": "Condition", "patient_rank": 1, "rank": 0},
-      "mutation": {"op": "remove", "path": "/code/coding"},
-      "impact": {"CMS125": "none", "CMS50": "none", "because": "neither measure reads Condition.code"}
+      "target": {
+        "resource_type": "Condition",
+        "patient_rank": 1,
+        "rank": 0
+      },
+      "mutation": {
+        "op": "remove",
+        "path": "/code/coding"
+      },
+      "impact": {
+        "CMS125": "none",
+        "CMS50": "none",
+        "because": "neither measure reads Condition.code"
+      }
     },
     {
       "id": "system_mismatch",
       "rule": "code-system-mismatch",
-      "target": {"resource_type": "Condition", "patient_rank": 2, "rank": 0},
-      "mutation": {"op": "set", "path": "/code/coding/0/system", "value": "http://hl7.org/fhir/sid/icd-10-cm"},
-      "impact": {"CMS125": "none", "CMS50": "none", "because": "neither measure reads Condition.code; a value-set membership on the code alone would wrongly match"}
+      "target": {
+        "resource_type": "Condition",
+        "patient_rank": 2,
+        "rank": 0
+      },
+      "mutation": {
+        "op": "set",
+        "path": "/code/coding/0/system",
+        "value": "http://hl7.org/fhir/sid/icd-10-cm"
+      },
+      "impact": {
+        "CMS125": "none",
+        "CMS50": "none",
+        "because": "neither measure reads Condition.code; a value-set membership on the code alone would wrongly match"
+      }
     },
     {
       "id": "version_mismatch",
       "rule": "code-version-unknown",
-      "target": {"resource_type": "Procedure", "patient_rank": 0, "rank": 0},
-      "mutation": {"op": "set", "path": "/code/coding/0/version", "value": "http://snomed.info/sct/731000124108/version/99999999"},
-      "impact": {"CMS125": "none", "CMS50": "none", "because": "the target procedure is outside the measurement period"}
+      "target": {
+        "resource_type": "Procedure",
+        "patient_rank": 0,
+        "rank": 0
+      },
+      "mutation": {
+        "op": "set",
+        "path": "/code/coding/0/version",
+        "value": "http://snomed.info/sct/731000124108/version/99999999"
+      },
+      "impact": {
+        "CMS125": "none",
+        "CMS50": "none",
+        "because": "the target procedure is outside the measurement period"
+      }
     },
     {
       "id": "resource_type_missing",
       "rule": "resource-type-missing",
-      "target": {"resource_type": "Encounter"},
-      "mutation": {"op": "remove_type"},
-      "impact": {"CMS125": "none", "CMS50": "none", "because": "the tutorial's initial populations are 0 before the defect (sex; no referral), so removing every Encounter changes no count; on a tier with members it removes them"}
+      "target": {
+        "resource_type": "AllergyIntolerance"
+      },
+      "mutation": {
+        "op": "remove_type"
+      },
+      "impact": {
+        "CMS125": "none",
+        "CMS50": "none",
+        "because": "neither measure reads AllergyIntolerance; the type is chosen because no other defect touches it, so every defect stays visible in the combined corrupted variant"
+      }
     }
-  ]
+  ],
+  "rule_status": {
+    "observation-status": {
+      "status": "product check (fhir4ds/piqi/reporting.py)",
+      "product_check": "observation-status",
+      "near_equivalents": []
+    },
+    "encounter-period-order": {
+      "status": "product check (fhir4ds/piqi/reporting.py)",
+      "product_check": "encounter-period-order",
+      "near_equivalents": []
+    },
+    "duplicate-event": {
+      "status": "product check (fhir4ds/piqi/reporting.py)",
+      "product_check": "duplicate-event",
+      "near_equivalents": []
+    },
+    "quantity-unit-absent": {
+      "status": "planned, no product check yet (RT-C)",
+      "near_equivalents": [
+        "piqi-sam-labresult-resultunit-ispopulated"
+      ]
+    },
+    "referral-unresolved": {
+      "status": "planned, no product check yet (RT-C)",
+      "near_equivalents": []
+    },
+    "codeable-concept-without-coding": {
+      "status": "planned, no product check yet (RT-C)",
+      "near_equivalents": [
+        "piqi-sam-condition-condition-hascode"
+      ]
+    },
+    "code-system-mismatch": {
+      "status": "planned, no product check yet (RT-C)",
+      "near_equivalents": [
+        "piqi-sam-condition-condition-hasrecognizedcodesystem"
+      ]
+    },
+    "code-version-unknown": {
+      "status": "planned, no product check yet (RT-C)",
+      "near_equivalents": []
+    },
+    "resource-type-missing": {
+      "status": "planned, no product check yet (RT-C)",
+      "near_equivalents": []
+    }
+  },
+  "rule_status_note": "A rule whose id is a fhir4ds/piqi check is scored by that check. Every other rule is a name RT-C will implement; the near_equivalents are SAM checks on a narrower element and do not detect this defect. tests/test_rt_a_variants.py fails when a rule is neither."
 }
