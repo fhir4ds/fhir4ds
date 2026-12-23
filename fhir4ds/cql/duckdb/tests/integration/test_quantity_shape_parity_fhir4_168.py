@@ -138,3 +138,85 @@ def test_distinct_over_observation_resources_end_to_end(fallback: bool) -> None:
     finally:
         connection.close()
     assert rows == [("p-1", 2)]
+
+
+# ---------------------------------------------------------------------------
+# CMS145: a table unit that starts with a separator ('/min', heart rate)
+# ---------------------------------------------------------------------------
+#
+# `HeartRateExam.value < 50 '/min'` lowers to
+# `quantity_compare(parse_quantity(value), parse_quantity(literal), '<')`.
+# Both units are identical and '/min' is in the UCUM conversion table, so the
+# comparison is by value (CQL 1.5 §Equal: null only for INVALID units). The
+# fallback's same-code validity guard split '/min' at the '/' and rejected
+# the empty leading component; native checks whole-unit table membership
+# first. Result: the fallback answered null, native answered TRUE.
+
+HEART_RATE = {"value": 40.0, "unit": "/min", "system": "http://unitsofmeasure.org", "code": "/min"}
+FIFTY_PER_MIN = {"value": 50, "unit": "/min", "system": "http://unitsofmeasure.org"}
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "op", "fn"),
+    [
+        (HEART_RATE, FIFTY_PER_MIN, "<", "quantity_compare"),
+        (HEART_RATE, FIFTY_PER_MIN, "<", "quantityCompare"),
+        (FIFTY_PER_MIN, HEART_RATE, ">", "quantity_compare"),
+        ({"value": 40, "unit": "/h"}, {"value": 50, "unit": "/h"}, "<", "quantity_compare"),
+        # Unknown units stay null on both engines.
+        ({"value": 40, "unit": "xyz"}, {"value": 50, "unit": "xyz"}, "<", "quantity_compare"),
+        ({"value": 40, "unit": "M"}, {"value": 50, "unit": "M"}, "<", "quantity_compare"),
+        ({"value": 40, "unit": "/s"}, {"value": 50, "unit": "/s"}, "<", "quantity_compare"),
+        ({"value": 40, "unit": "mg/dL"}, {"value": 50, "unit": "mg/dL"}, "<", "quantity_compare"),
+        # UCUM year/month: not definite durations; ordering is null on both
+        # engines (the fallback used to raise KeyError).
+        ({"value": 40, "unit": "a"}, {"value": 50, "unit": "a"}, "<", "quantity_compare"),
+        ({"value": 1, "unit": "mo"}, {"value": 29, "unit": "d"}, ">", "quantity_compare"),
+        # Quoted UCUM spellings the conversion table lists as own entries.
+        ({"value": 40, "unit": "'ms'"}, {"value": 50, "unit": "'ms'"}, "<", "quantity_compare"),
+        ({"value": 40, "unit": "'mg'"}, {"value": 50, "unit": "'mg'"}, "<", "quantity_compare"),
+    ],
+)
+def test_same_code_unit_validity_agrees_with_native(left, right, op, fn):
+    sql = (
+        f"SELECT {fn}(parse_quantity(CAST(? AS VARCHAR)), parse_quantity(CAST(? AS VARCHAR)), ?)"
+    )
+    args = [json.dumps(left), json.dumps(right), op]
+    fallback = _fallback_connection()
+    try:
+        native = _native_connection()
+        try:
+            expected = native.execute(sql, args).fetchone()[0]
+        finally:
+            native.close()
+        actual = fallback.execute(sql, args).fetchone()[0]
+    finally:
+        fallback.close()
+    assert actual == expected
+
+
+def _native_table_units() -> list[str]:
+    import re
+
+    from .wasm_runtime_helpers import repo_root
+
+    header = (repo_root() / "extensions" / "cql" / "src" / "include" / "shared" / "ucum_units.hpp").read_text()
+    units = re.findall(r'^\s*\{"([^"]+)",\s*\{', header, re.M)
+    assert len(units) > 50, "the shared UCUM table was not read"
+    return units
+
+
+def test_every_table_unit_is_comparable_by_value_on_both_engines() -> None:
+    """A same-unit comparison of a conversion-table unit is by value (CQL 1.5
+    §Equal: null only for an INVALID unit), whatever separators it contains."""
+    fallback = _fallback_connection()
+    native = _native_connection()
+    sql = "SELECT quantity_compare(parse_quantity(?), parse_quantity(?), '<')"
+    try:
+        for unit in _native_table_units():
+            low = json.dumps({"value": 40.0, "unit": unit})
+            high = json.dumps({"value": 50.0, "unit": unit})
+            assert fallback.execute(sql, [low, high]).fetchone()[0] == native.execute(sql, [low, high]).fetchone()[0], unit
+    finally:
+        fallback.close()
+        native.close()

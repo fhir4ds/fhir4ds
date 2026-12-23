@@ -191,6 +191,9 @@ _CQL_DEFINITE_DURATION_DAYS = {
     if key not in {"year", "years", "a", "month", "months", "mo"}
 }
 
+# UCUM year/month codes (distinct from the calendar keywords year/month).
+_UCUM_YEAR_MONTH_UNITS = frozenset({"a", "mo"})
+
 _DURATION_NOT_APPLICABLE = object()
 
 # Sentinel for "this is not a cross-unit offset-temperature comparison".
@@ -610,6 +613,12 @@ def _compare_cql_duration_quantities(q1_dict: dict, q2_dict: dict, op: str):
         # both-sides case returned above). Calendar and definite durations are
         # not comparable for equality/ordering, so the result is null.
         return None
+    if unit1 in _UCUM_YEAR_MONTH_UNITS or unit2 in _UCUM_YEAR_MONTH_UNITS:
+        # UCUM 'a'/'mo' are neither definite nor calendar-keyword durations:
+        # native definite_duration_day_factor() refuses them, so ordering and
+        # equality of such pairs are null (`1 'mo' > 29 days` -> null). The
+        # fallback used to raise KeyError here (FHIR4-168).
+        return None
 
     left = _exact_days(value1, _CQL_DEFINITE_DURATION_DAYS, unit1)
     right = _exact_days(value2, _CQL_DEFINITE_DURATION_DAYS, unit2)
@@ -981,6 +990,8 @@ _UCUM_VALIDITY_SYMBOLS = frozenset({
     "second", "seconds", "uL", "ug/mL", "week", "weeks", "year", "years",
     "a", "'cm'", "'m'", "'mm'", "'km'", "'kg'", "'g'", "'[ft_i]'",
     "'[in_i]'", "'[lb_av]'", "'[oz_av]'", "/min", "l", "G",
+    # Quoted UCUM spellings the shared table lists as their own entries.
+    "'ms'", "'s'", "'min'", "'h'", "'d'", "'wk'", "'mg'", "'ug'", "'m2'", "'cm2'",
 })
 
 # UCUM case-sensitive metric prefixes (single-char, plus two-char 'da').
@@ -1029,6 +1040,13 @@ def _same_code_unit_valid_for_compare(unit: str | None) -> bool:
     quantity_compare() same-code fast path.
     """
     if unit is None or unit == "1" or unit in _CQL_CALENDAR_DURATION_UNITS:
+        return True
+    # A unit the conversion table lists WHOLE is valid before any component
+    # split — native checks is_valid_quantity_unit(unit) first. '/min' (heart
+    # rate) is a table unit that begins with a separator; the component walk
+    # below would reject its empty leading component and null every
+    # `Observation.value < 50 '/min'` (CMS145, FHIR4-168).
+    if unit in UCUM_TO_PINT or unit in _UCUM_VALIDITY_SYMBOLS:
         return True
     core = ""
     i = 0
