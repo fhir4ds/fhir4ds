@@ -19,10 +19,11 @@ pass the two cap values with ``--cap``; they are recorded.
 
 from __future__ import annotations
 
-import hashlib
+import csv
 import json
 import os
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -67,6 +68,35 @@ def measure_paths(repo_root: Path, measure_id: str) -> dict[str, Path]:
     return {"measure": measure, "library": library, "valuesets": bundle}
 
 
+def own_valueset_bundle(repo_root: Path, measure_id: str) -> Path:
+    """The measure's own value-set bundle: every value set the measure declares."""
+    library = library_path(repo_root, measure_id)
+    path = (repo_root / FIXTURE_DATA / "bundles/measure" / library.stem / f"{library.stem}-files"
+            / f"valuesets-{library.stem}-bundle.json")
+    if not path.exists():
+        raise common.StageProblem(f"{measure_id}: no value-set bundle at {path}")
+    return path
+
+
+def materialise_valuesets(bundle: Path, target: Path) -> Path:
+    """Write the ValueSet resources of a bundle as files, for commands that take ValueSet files.
+
+    The official content ships each measure's value sets as one Bundle; ``fhir4ds workload``
+    reads ValueSet resources. Files are named by index, so nothing depends on a value set's id.
+    """
+    document = json.loads(bundle.read_text(encoding="utf-8"))
+    resources = [entry.get("resource") for entry in document.get("entry", [])]
+    found = [r for r in resources if r and r.get("resourceType") == "ValueSet"]
+    if not found:
+        raise common.StageProblem(f"{bundle} holds no ValueSet resources")
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    for index, valueset in enumerate(found):
+        common.write_json(target / f"valueset-{index:04d}-{valueset.get('id', 'noname')}.json", valueset)
+    return target
+
+
 def worker(repo_root: Path, dataset_root: Path, measure_id: str, out: Path) -> dict:
     """One fresh-process run; writes ``run.json``. The evaluation timezone is UTC for the whole process."""
     os.environ["TZ"] = "UTC"
@@ -94,7 +124,12 @@ def worker(repo_root: Path, dataset_root: Path, measure_id: str, out: Path) -> d
             raise common.StageProblem(f"{measure_id}: fhir4ds dqm run ({label}) exited {proc.returncode}: "
                                       f"{(proc.stdout + proc.stderr)[-500:]}")
         log[f"{label}_rows"] = _count_rows(result_dir)
+        # Two digests on purpose: the population content (results.csv) must be equal across runs;
+        # the whole output tree carries timestamps and durations and is not expected to be.
+        log[f"{label}_content_sha256"] = _content_digest(result_dir)
+        log[f"{label}_flags"] = population_flags(result_dir)
         log[f"{label}_output_sha256"] = _tree_digest(result_dir)
+    log["audit_disagreements"] = audit_agrees(log["evaluate_flags"], log["evaluate_audit_flags"])
     log["profile_s"] = None
     log["profile_note"] = ("profiler overhead is measured by the profile stage, not here: a profile of a snapshot needs "
                            "the workload identity arguments and is a separate experiment")
@@ -111,6 +146,45 @@ def _count_rows(result_dir: Path) -> int | None:
             with path.open(encoding="utf-8", newline="") as handle:
                 return max(sum(1 for _ in handle) - 1, 0)
     return None
+
+
+def population_flags(result_dir: Path) -> dict[str, dict[str, bool]]:
+    """``{patient_id: {column: bool}}`` from a results CSV, in either shape the CLI writes.
+
+    Without audit the cells are ``True`` / ``False``; with ``--audit-mode full`` a cell can be an
+    audit struct whose ``result`` is the flag (seen on DuckDB 2.0.1). An audit cell is read by its
+    ``result``; a cell of any other shape is an error, never a guessed value.
+    """
+    files = sorted(result_dir.rglob("results.csv"))
+    if not files:
+        raise common.StageProblem(f"no results.csv under {result_dir}")
+    flags: dict[str, dict[str, bool]] = {}
+    with files[0].open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            patient = row.pop("patient_id")
+            flags[patient] = {name: _flag(text) for name, text in row.items()}
+    return flags
+
+
+def _flag(text: str) -> bool:
+    if text in ("True", "true"):
+        return True
+    if text in ("False", "false"):
+        return False
+    document = json.loads(text)
+    if isinstance(document, dict) and isinstance(document.get("result"), bool):
+        return document["result"]
+    raise common.StageProblem(f"not a population flag: {text[:80]!r}")
+
+
+def audit_agrees(plain: dict, audited: dict) -> list[str]:
+    """Pure: the patients whose flags differ between the normal and the audit-mode run."""
+    return sorted(p for p in plain if p in audited and plain[p] != audited[p])
+
+
+def _content_digest(result_dir: Path) -> str | None:
+    files = sorted(result_dir.rglob("results.csv"))
+    return common.sha256_of(common.sha256_file(p) for p in files) if files else None
 
 
 def _tree_digest(directory: Path) -> str | None:
@@ -170,7 +244,9 @@ def table(runs: list[dict]) -> dict:
             **{stage: summarise([r.get(f"{stage}_s") for r in group])
                for stage in ("db_load", "evaluate", "evaluate_audit", "profile")},
             "evaluate_rows": sorted({r.get("evaluate_rows") for r in group}, key=str),
-            "evaluate_output_digest_equal": len({r.get("evaluate_output_sha256") for r in group}) == 1,
+            "evaluate_content_equal": len({r.get("evaluate_content_sha256") for r in group}) == 1,
+            # normal versus audit mode: the flags must agree for every patient in every run
+            "audit_disagreements": sum(len(r.get("audit_disagreements") or []) for r in group),
         }
     return rows
 

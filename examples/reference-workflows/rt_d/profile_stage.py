@@ -51,18 +51,91 @@ def profile_run(repo_root: Path, measure_id: str, out: Path, *, engine: str = "n
     if out.exists():
         record["sha256"] = common.sha256_file(out)
         record["facts"] = profile_facts(common.read_json(out))
+        record["sql_file"] = str(out.with_suffix(".sql"))
+        record["sql_bytes"] = save_sql(out, out.with_suffix(".sql"))
     return record
 
 
+def plain_run(repo_root: Path, measure_id: str, out: Path) -> dict:
+    """The same measure on the same official fixture WITHOUT the profiler (the conformance CLI).
+
+    Together with the profile of that measure this is the before/after pair the card asks for:
+    same input identity (the fixture), what differs is the profiler's own capture.
+    """
+    proc = common.run_command(common.module_command(
+        "fhir4ds.dqm.tests.conformance.cli", "--suite", SUITE, "--measure", measure_id, "--output", str(out)),
+        cwd=repo_root)
+    stats = out / "stats" / f"{measure_id}.json"
+    if proc.returncode != 0 or not stats.exists():
+        return {"exit": proc.returncode, "timings_ms": None}
+    return {"exit": 0, "timings_ms": common.read_json(stats).get("timings_ms")}
+
+
+def _val(record) -> object:
+    """The value of a measured figure; the profiler wraps each one with source, status and unit."""
+    if isinstance(record, dict):
+        if record.get("status") == "measured":
+            return record.get("value")
+        return None
+    return record
+
+
+def stage_ms(stages: dict) -> dict:
+    """``{stage: ms}`` for every stage the profile measured; a sampled stage gives its median, min and max."""
+    out: dict[str, object] = {}
+    for name, record in sorted(stages.items()):
+        if not isinstance(record, dict):
+            continue  # the overlap note, not a figure
+        if "value" in record:
+            out[name] = record["value"] if record.get("status") == "measured" else None
+        elif "median" in record:
+            out[f"{name}_median"] = _val(record["median"])
+            out[f"{name}_min"] = _val(record.get("min"))
+            out[f"{name}_max"] = _val(record.get("max"))
+    return out
+
+
 def profile_facts(profile: dict) -> dict:
-    """The figures the card asks for, by name, when the profile carries them (absent keys stay absent)."""
-    facts = {}
-    for key in ("schema_version", "mode", "status", "stages", "stage_timings", "counts", "result_digest",
-                "function_backends", "catalogs", "cte", "identity", "settings", "runtime", "statement"):
-        if key in profile:
-            value = profile[key]
-            facts[key] = value if key != "statement" else {k: v for k, v in value.items() if k != "sql"} if isinstance(value, dict) else "(see profile)"
-    return facts
+    """The figures the card asks for, by name; a figure the profile did not measure stays absent."""
+    stages = profile.get("stages") or {}
+    results = profile.get("results") or {}
+    content = results.get("content") or {}
+    backends: dict[str, int] = {}
+    for entry in profile.get("function_backends") or []:
+        backends[entry.get("backend", "?")] = backends.get(entry.get("backend", "?"), 0) + 1
+    identity = profile.get("identity") or {}
+    snapshot = identity.get("snapshot") or identity.get("inputs", {}).get("snapshot") or {}
+    return {
+        "stage_ms": stage_ms(stages),
+        "results": {"rows": len(results.get("rows") or []),
+                    "columns": len(results.get("columns") or []),
+                    "stable_across_samples": _val(results.get("stable_across_samples")),
+                    "digest_exact": content.get("digest_exact"), "digest_normalised": content.get("digest_normalised")},
+        "function_backends": backends,
+        "ctes": profile.get("mapping_status", {}).get("value") if isinstance(profile.get("mapping_status"), dict) else None,
+        "cte_count": len(profile.get("ctes") or []),
+        "sql_bytes": len(profile.get("sql") or ""),
+        "patients": _patient_count(profile.get("inputs") or {}),
+        "snapshot_sha256": _val(snapshot.get("sha256")) if isinstance(snapshot, dict) else None,
+        "engine": _val(identity.get("engine", {}).get("name")) if isinstance(identity.get("engine"), dict) else None,
+        "capture_duration_ms": profile.get("capture_duration_ms"),
+        "error": profile.get("error"),
+        "tool": profile.get("tool"),
+    }
+
+
+def _patient_count(inputs: dict) -> int | None:
+    """Distinct patients in the snapshot's tables (the largest per-table count; every table holds the same cohort)."""
+    counts = [_val(entry.get("patients")) for entry in inputs.get("patient_scoped") or [] if isinstance(entry, dict)]
+    counts = [c for c in counts if isinstance(c, int)]
+    return max(counts) if counts else None
+
+
+def save_sql(profile_path: Path, target: Path) -> int:
+    """The statement the profile measured, written next to it (the card asks for the actual SQL)."""
+    sql = common.read_json(profile_path).get("sql") or ""
+    target.write_text(sql if sql.endswith("\n") else sql + "\n", encoding="utf-8")
+    return len(sql)
 
 
 def compare(repo_root: Path, before: Path, after: Path, out: Path) -> dict:
@@ -107,8 +180,18 @@ def run_stage(repo_root: Path, out_dir: Path) -> tuple[dict, int]:
     report = common.run_command(common.module_command(
         PROFILE_CLI, "profile", "report", str(out_dir / "cms130_native.json"), "--output-dir", str(out_dir / "report")),
         cwd=repo_root)
+    plain = plain_run(repo_root, "CMS130", out_dir / "plain_cms130")
+    profiled = native.get("facts") or {}
     summary = {
         "status": "PROBLEM" if untrusted else "ok",
+        "before_after": {
+            "what": "CMS130 on the official fixture: the conformance run without the profiler (before) against the "
+                    "profiled native run (after); the input is the same fixture, the profiler's capture is what differs",
+            "shared_input": {"fixture_suite": SUITE, "measure": "CMS130", "snapshot_sha256": profiled.get("snapshot_sha256")},
+            "before_plain_run": plain,
+            "after_profile": {"execute_median_ms": profiled.get("stage_ms", {}).get("execute_ms_median"),
+                              "capture_duration_ms": profiled.get("capture_duration_ms")},
+        },
         "tree": _tree_commit(repo_root),
         "runs": runs,
         "untrusted_runs": untrusted,
@@ -139,8 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     summary, code = run_stage(args.repo_root, args.out)
-    print(json.dumps({k: summary[k] for k in summary if k not in ("runs", "compare_engines", "compare_mismatched_inputs")},
-                     indent=2, sort_keys=True, default=str)[:2500])
+    shown = {k: summary[k] for k in summary if k not in ("runs", "compare_engines", "compare_mismatched_inputs")}
+    print(json.dumps(shown, indent=2, sort_keys=True, default=str)[:2500])
     print("STATUS:", summary["status"])
     return code
 

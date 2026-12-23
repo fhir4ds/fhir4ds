@@ -72,11 +72,25 @@ def coverage_counts(report: dict) -> dict:
                                    "matched_leaves", "patients_observed")}
 
 
+def _duckdb_major() -> int:
+    import duckdb
+
+    return int(duckdb.__version__.split(".")[0])
+
+
+def applies(defect: dict, measure_id: str, duckdb_major: int) -> bool:
+    """Pure: does a registry entry cover this measure on this DuckDB major version?"""
+    measure = defect["measure"]
+    on_measure = measure in ("*", measure_id)
+    on_duckdb = "duckdb_major" not in defect or duckdb_major in defect["duckdb_major"]
+    return defect["stage"] == "testgen" and on_measure and on_duckdb
+
+
 def registered_defect(measure_id: str, text: str) -> dict | None:
     """The registered defect whose signature appears in a failed step's output for this measure."""
     registry = common.read_json(Path(__file__).with_name("known_defects.json"))["defects"]
     for defect in registry:
-        if defect["stage"] == "testgen" and defect["measure"] == measure_id and defect["signature"] in text:
+        if applies(defect, measure_id, _duckdb_major()) and defect["signature"] in text:
             return defect
     return None
 
@@ -93,13 +107,13 @@ def run_measure_reported(repo_root: Path, measure_id: str, out_dir: Path, **kwar
             raise
         return None, {"measure": measure_id, "card": defect["card"], "what": defect["what"], "detail": str(error)[:300]}
     registry = common.read_json(Path(__file__).with_name("known_defects.json"))["defects"]
-    stale = [d["card"] for d in registry if d["stage"] == "testgen" and d["measure"] == measure_id]
+    stale = [d["card"] for d in registry if applies(d, measure_id, _duckdb_major())]
     if stale:
         raise common.StageProblem(f"known_defects.json names {stale} for {measure_id} but the stage passed: remove the entry")
     return summary, None
 
 
-def run_measure(repo_root: Path, measure_id: str, out_dir: Path, *, max_total: int = 40, max_seeds: int = 66) -> dict:
+def run_measure(repo_root: Path, measure_id: str, out_dir: Path, *, max_total: int = 20, max_seeds: int = 66) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     seeds = _seeds_dir(repo_root, measure_id)
     populations = _populations(repo_root, measure_id)
@@ -157,7 +171,9 @@ def _populations(repo_root: Path, measure_id: str) -> dict[str, str]:
 
 
 def load_gold(path: Path) -> list[dict]:
-    return common.read_json(path)["cases"]
+    """The gold cases; a case without its own ``measure`` takes the registry's."""
+    registry = common.read_json(path)
+    return [{**{"measure": registry["measure"]}, **case} for case in registry["cases"]]
 
 
 def gold_states(cases: list[dict]) -> dict[str, list[str]]:
@@ -182,21 +198,80 @@ def run_gold(repo_root: Path, cases: list[dict], out_dir: Path) -> dict:
     return result
 
 
-def _run_signed_case(repo_root: Path, case: dict, out_dir: Path) -> dict:
-    from .assessment import PERIOD, library_path
+def observe_gold(repo_root: Path, cases: list[dict], out_dir: Path) -> dict:
+    """Run EVERY case and report observed against authored - asserting nothing.
+
+    This is the "observed / needs-review" report for cases that have no sign-off yet: a
+    difference is a question for the reviewer (wrong authoring, or a defect to card), not a pass
+    or a fail.
+    """
+    report = {}
+    for case in cases:
+        try:
+            report[case["id"]] = _run_signed_case(repo_root, case, out_dir / case["id"])
+        except common.StageProblem as error:
+            report[case["id"]] = {"error": str(error)[:400]}
+    return report
+
+
+def _vocabulary(repo_root: Path) -> Path:
+    return repo_root / "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset"
+
+
+def build_case_fixture(repo_root: Path, case: dict, target: Path) -> Path:
+    """Materialise a gold case: the seed's clinical resources with the case's edits applied.
+
+    The seed's Bundle and MeasureReport files are left out on purpose: nothing in a
+    gold case may read the official expectation. Each edit sets top-level fields of one
+    resource, named ``Type/id``; a resource that is not in the seed is an error.
+    """
+    import shutil
+
+    seed = Path(case["seed_case"])
+    if not seed.is_absolute():
+        seed = repo_root / seed
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    by_name: dict[str, Path] = {}
+    for path in sorted(seed.glob("*.json")):
+        document = common.read_json(path)
+        if not isinstance(document, dict) or document.get("resourceType") in ("Bundle", "MeasureReport"):
+            continue
+        shutil.copy(path, target / path.name)
+        by_name[f"{document['resourceType']}/{document.get('id')}"] = target / path.name
+    for index, edit in enumerate(case.get("edits", [])):
+        path = by_name.get(edit["resource"])
+        if path is None:
+            raise common.StageProblem(f"{case['id']}: edit {index} names {edit['resource']}, which the seed does not hold")
+        document = common.read_json(path)
+        for pointer, value in edit["set"].items():
+            _set_pointer(document, pointer, value)
+        common.write_json(path, document)
+    return target
+
+
+def _set_pointer(document: dict, pointer: str, value) -> None:
+    parts = pointer.lstrip("/").split("/")
+    node = document
+    for part in parts[:-1]:
+        node = node[part]
+    node[parts[-1]] = value
+
+
+def _run_signed_case(repo_root: Path, case: dict, out_dir: Path, *, assert_expected: bool = True) -> dict:
+    from .assessment import PERIOD, library_path, valueset_arguments
     from .cohort import build_snapshot
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    fixture_dir = Path(case["fixture_dir"])
-    if not fixture_dir.is_absolute():
-        fixture_dir = repo_root / fixture_dir
+    fixture_dir = build_case_fixture(repo_root, case, out_dir / "fixture")
     snapshot = out_dir / "snapshot.duckdb"
     build_snapshot(fixture_dir, snapshot)
     args = [a for label in sorted(case["expected"]) for a in ("--population", f"{label}={label}")]
     baseline = common.run_command(common.module_command(
         "fhir4ds.cli", "workload", "baseline", str(library_path(repo_root, case["measure"])), "--db", str(snapshot),
         "--workload-id", case["measure"], *args, "--include-dir", str(library_path(repo_root, case["measure"]).parent),
-        "--valuesets", str(repo_root / "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset"),
+        *valueset_arguments(repo_root, case["measure"], _vocabulary(repo_root), out_dir),
         "--allow-unloaded-valuesets", "--parameter", f"Measurement Period={PERIOD[0]}..{PERIOD[1]}",
         "--output", str(out_dir / "baseline.json")), cwd=repo_root)
     if baseline.returncode != 0:
@@ -217,8 +292,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--measures", default="CMS125,CMS50")
-    parser.add_argument("--max-total", type=int, default=40)
+    parser.add_argument("--max-total", type=int, default=20)
     parser.add_argument("--gold", type=Path, default=Path(__file__).with_name("gold_cases.json"))
+    parser.add_argument("--observe-gold", action="store_true",
+                        help="also run every gold case and report observed against authored, asserting nothing")
     parser.add_argument("--skip-generate", action="store_true", help="coverage only (for quick smoke)")
     args = parser.parse_args(argv)
     try:
@@ -230,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
             if blocker:
                 summary.setdefault("blocked", []).append(blocker)
         summary["gold"] = run_gold(args.repo_root, load_gold(args.gold), args.out / "gold")
+        if args.observe_gold:
+            summary["gold_observed"] = observe_gold(args.repo_root, load_gold(args.gold), args.out / "gold_observed")
     except (common.StageProblem, ValueError, KeyError) as error:
         print(f"PROBLEM: {error}")
         return 1

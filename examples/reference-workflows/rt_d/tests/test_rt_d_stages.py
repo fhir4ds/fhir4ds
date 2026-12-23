@@ -13,8 +13,17 @@ import shutil
 from pathlib import Path
 
 import pytest
-
-from rt_d import assessment, benchmark, cohort, common, dqm_stage, expected, profile_stage, run, testgen_stage
+from rt_d import (
+    assessment,
+    benchmark,
+    cohort,
+    common,
+    dqm_stage,
+    expected,
+    profile_stage,
+    run,
+    testgen_stage,
+)
 
 REPO = Path(__file__).parents[4]  # rt_d/tests/ -> rt_d -> reference-workflows -> examples -> repository
 FIXTURES = REPO / "tests/data/ecqm-content-qicore-2025/input/tests/measure"
@@ -121,18 +130,20 @@ def test_gold_states_unsigned_cases_are_never_asserted():
     assert testgen_stage.run_gold(REPO, cases[:1], Path("/tmp/never-written-rt-d"))["cases"] == {}
 
 
-def test_a_registered_defect_is_matched_by_measure_and_signature():
-    text = "Traceback ... AttributeError: type object 'frame' has no attribute 'library'"
-    assert testgen_stage.registered_defect("CMS125", text) is None  # the registry is empty until a defect is entered
-    registry = Path(testgen_stage.__file__).with_name("known_defects.json")
-    saved = registry.read_text(encoding="utf-8")
-    try:
-        registry.write_text(json.dumps({"defects": [{"card": "X-1", "stage": "testgen", "measure": "CMS125",
-                                                      "signature": "has no attribute 'library'", "what": "w"}]}), encoding="utf-8")
-        assert testgen_stage.registered_defect("CMS125", text)["card"] == "X-1"
-        assert testgen_stage.registered_defect("CMS50", text) is None  # another measure is not covered
-    finally:
-        registry.write_text(saved, encoding="utf-8")
+def test_a_registered_defect_is_matched_by_measure_signature_and_duckdb_version(tmp_path, monkeypatch):
+    any_measure = {"card": "X-1", "stage": "testgen", "measure": "*", "signature": "transaction is aborted"}
+    one_measure = {**any_measure, "card": "X-2", "measure": "CMS50", "duckdb_major": [2]}
+    assert testgen_stage.applies(any_measure, "CMS125", 1) and testgen_stage.applies(any_measure, "CMS50", 2)
+    assert testgen_stage.applies(one_measure, "CMS50", 2)
+    assert not testgen_stage.applies(one_measure, "CMS125", 2)   # another measure
+    assert not testgen_stage.applies(one_measure, "CMS50", 1)    # another DuckDB major version
+    assert not testgen_stage.applies({**any_measure, "stage": "profile"}, "CMS50", 2)  # another stage
+    # the shipped registry: FHIR4-182 covers every measure on DuckDB 2.x only, and its signature is the one measured
+    shipped = common.read_json(Path(testgen_stage.__file__).with_name("known_defects.json"))["defects"]
+    assert [d["card"] for d in shipped] == ["FHIR4-182"] and shipped[0]["duckdb_major"] == [2]
+    monkeypatch.setattr(testgen_stage, "_duckdb_major", lambda: 2)
+    assert testgen_stage.registered_defect("CMS50", "x TransactionContext Error: Current transaction is aborted (please ROLLBACK)")["card"] == "FHIR4-182"
+    assert testgen_stage.registered_defect("CMS50", "some other failure") is None
 
 
 # -- benchmark and runner arithmetic -------------------------------------------------
@@ -148,11 +159,12 @@ def test_table_separates_rows_with_different_input_hashes():
     def run_(h, t):
         return {"input": {"fhir": {"sha256_of_digests": h}}, "snapshot": {"resources": 5, "resources_by_type": {"Patient": 2}},
                 "db_load_s": t, "evaluate_s": t, "evaluate_audit_s": None, "profile_s": None,
-                "evaluate_result_rows": 2, "evaluate_output_sha256": "same"}
+                "evaluate_rows": 2, "evaluate_content_sha256": "same", "audit_disagreements": ["p1"]}
     rows = benchmark.table([run_("aaaa" * 16, 1.0), run_("aaaa" * 16, 3.0), run_("bbbb" * 16, 9.0)])
     assert sorted(rows) == ["aaaaaaaaaaaa", "bbbbbbbbbbbb"]
     assert rows["aaaaaaaaaaaa"]["db_load"]["median"] == 2.0 and rows["bbbbbbbbbbbb"]["db_load"]["median"] == 9.0
-    assert rows["aaaaaaaaaaaa"]["evaluate_output_digest_equal"] is True
+    assert rows["aaaaaaaaaaaa"]["evaluate_content_equal"] is True
+    assert rows["aaaaaaaaaaaa"]["audit_disagreements"] == 2  # one per run: the fixture below reports one patient
 
 
 def test_classify_exit_codes():
@@ -160,6 +172,25 @@ def test_classify_exit_codes():
     assert run.classify({"dqm": 0, "profile": 3}) == ("BLOCKED", 3)
     assert run.classify({"dqm": 1, "profile": 3}) == ("PROBLEM", 1)
     assert run.classify({"dqm": 2}) == ("PROBLEM", 1)
+
+
+def test_population_flags_read_both_cell_shapes_and_audit_agrees_lists_differences(tmp_path):
+    plain, audited = tmp_path / "plain", tmp_path / "audit"
+    plain.mkdir()
+    audited.mkdir()
+    (plain / "results.csv").write_text("patient_id,Denominator,Numerator\np1,True,False\np2,False,True\n", encoding="utf-8")
+    (audited / "results.csv").write_text(
+        'patient_id,Denominator,Numerator\np1,"{""result"": true, ""evidence"": []}",false\np2,"{""result"": true}",true\n',
+        encoding="utf-8")
+    a, b = benchmark.population_flags(plain), benchmark.population_flags(audited)
+    assert a == {"p1": {"Denominator": True, "Numerator": False}, "p2": {"Denominator": False, "Numerator": True}}
+    assert b["p1"] == a["p1"]
+    assert benchmark.audit_agrees(a, b) == ["p2"]
+    (audited / "results.csv").write_text("patient_id,Denominator\np1,maybe\n", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        benchmark.population_flags(audited)
+    with pytest.raises(common.StageProblem):
+        benchmark._flag('{"evidence": []}')
 
 
 def test_check_refusal_and_untrusted_runs():
@@ -183,7 +214,7 @@ def test_assessment_summary_keeps_unavailable_reasons_and_qualifies_by_rule():
     assert assessment.qualifies(s, a) is False  # an unavailable retrieve, and only one assessed requirement with matches
     rows[1]["status"] = "assessed"
     rows[1]["matching_records"] = 5
-    for i in range(25):
+    for _ in range(25):
         rows.append({"status": "assessed", "matching_records": 1, "resource_type": "Condition", "kind": "element"})
     assert assessment.qualifies(assessment.summarise_assessment(a), a) is True
 
@@ -223,7 +254,15 @@ def test_dqm_stage_does_not_fail_when_the_conformance_cli_cannot_write(tmp_path,
 @pytest.mark.integration
 @needs_fixtures
 def test_testgen_stage_never_labels_and_replays(tmp_path):
-    summary = testgen_stage.run_measure(REPO, "CMS50", tmp_path, max_total=6)
+    import duckdb
+
+    summary, blocker = testgen_stage.run_measure_reported(REPO, "CMS50", tmp_path, max_total=6)
+    if int(duckdb.__version__.split(".")[0]) >= 2:
+        # FHIR4-182: the fixture load fails on DuckDB 2.x; the stage must say so, not pass or crash
+        assert summary is None and blocker["card"] == "FHIR4-182"
+        assert blocker["measure"] == "CMS50"
+        return
+    assert blocker is None
     assert summary["labelled_candidates"] == [] and summary["tests_json_cases"] == []
     assert summary["replay"] == {"ok": True, "replayed": summary["generated"] - _blocked(tmp_path), "mismatches": 0}
 
@@ -256,4 +295,6 @@ def test_benchmark_worker_separates_the_stages_on_three_official_cases(tmp_path)
     assert log["evaluate_rows"] == 3 and log["evaluate_audit_rows"] == 3
     assert log["db_load_s"] > 0 and log["evaluate_s"] > 0
     assert log["snapshot"]["resources_by_type"]["Patient"] == 3
+    assert log["evaluate_content_sha256"]
+    assert log["audit_disagreements"] == []  # normal and audit mode agree on every flag
     assert log["environment"]["tz"] == "UTC" and "duckdb_threads" in log["environment"]

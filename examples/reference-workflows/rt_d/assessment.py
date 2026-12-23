@@ -91,6 +91,22 @@ def qualifies(summary: dict, assessment: dict, *, minimum: int = MIN_ASSESSED_WI
     return summary["assessed_with_matching_records"] >= minimum and not retrieves_unavailable
 
 
+def valueset_arguments(repo_root: Path, measure_id: str, valuesets: Path, workdir: Path) -> list[str]:
+    """``--valuesets`` for the workload commands: the shared vocabulary and the measure's own bundle.
+
+    Without the measure's own bundle the value sets it declares that the shared vocabulary does not
+    hold are unknown membership, and a population comes out false for that reason alone.
+    """
+    from .benchmark import materialise_valuesets, own_valueset_bundle
+
+    args = ["--valuesets", str(valuesets)]
+    try:
+        args += ["--valuesets", str(materialise_valuesets(own_valueset_bundle(repo_root, measure_id), workdir / "value_sets"))]
+    except common.StageProblem:
+        pass  # a measure without its own bundle is answered from the shared vocabulary only
+    return args
+
+
 def assess_measure(repo_root: Path, measure_id: str, snapshot: Path, out_dir: Path, valuesets: Path,
                    populations: dict[str, list[str]] | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -102,7 +118,8 @@ def assess_measure(repo_root: Path, measure_id: str, snapshot: Path, out_dir: Pa
         *common_args, "--output", str(out_dir / "contract.json")), cwd=repo_root)
     assess = common.run_command(common.module_command(
         WORKLOAD_CLI, "workload", "assess", "--contract", str(out_dir / "contract.json"),
-        "--db", str(snapshot), "--valuesets", str(valuesets), "--output", str(out_dir / "assessment.json")),
+        "--db", str(snapshot), *valueset_arguments(repo_root, measure_id, valuesets, out_dir),
+        "--output", str(out_dir / "assessment.json")),
         cwd=repo_root)
     record: dict = {"measure": measure_id, "extract_exit": extract.returncode, "assess_exit": assess.returncode}
     # exit 0/1: the assessment ran (1 = with unavailable inputs); the file is the result.
@@ -117,7 +134,8 @@ def assess_measure(repo_root: Path, measure_id: str, snapshot: Path, out_dir: Pa
         args = [a for label, defines in sorted(populations.items()) for a in ("--population", f"{label}={defines[0]}")]
         baseline = common.run_command(common.module_command(
             WORKLOAD_CLI, "workload", "baseline", str(library), "--db", str(snapshot), "--workload-id", measure_id,
-            *args, *common_args, "--valuesets", str(valuesets), "--allow-unloaded-valuesets",
+            *args, *common_args, *valueset_arguments(repo_root, measure_id, valuesets, out_dir),
+            "--allow-unloaded-valuesets",
             "--parameter", f"Measurement Period={PERIOD[0]}..{PERIOD[1]}", "--output", str(out_dir / "baseline.json")),
             cwd=repo_root)
         if baseline.returncode != 0:
@@ -127,7 +145,8 @@ def assess_measure(repo_root: Path, measure_id: str, snapshot: Path, out_dir: Pa
             record["populations"] = summarise_flags(common.read_json(out_dir / "baseline.json")["flags"])
             record["population_caveat"] = (
                 "--allow-unloaded-valuesets: value sets missing from the fixture vocabulary were treated as unknown "
-                "membership, so a false flag may mean 'not loaded', not 'not in population'"
+                "membership (a value set in neither the shared vocabulary nor the measure's own bundle), so a false "
+                "flag may mean 'not loaded', not 'in population'"
             )
     record["qualifies"] = qualifies(record["assessment"], assessment)
     return record
@@ -177,7 +196,10 @@ def main(argv: list[str] | None = None) -> int:
                                                  valuesets, populations)
         result = {"cohort_snapshot": str(args.snapshot), "period": list(PERIOD), "minimum_assessed_with_matches": MIN_ASSESSED_WITH_MATCHES,
                   "representative_measure": selected, "measures": table,
-                  "reading": "Counts describe what the cohort's input contains. A zero population is missing input evidence, not care performance."}
+                  "reading": "Counts describe what the cohort's input contains. A zero population is missing input evidence, not care performance. "
+                             "Population flags come from workload baseline, which answers false for an official passing case with value sets "
+                             "supplied (FHIR4-181): read every in_population count as a lower bound until that card is resolved; the "
+                             "requirement counts do not depend on it."}
     except (common.StageProblem, ValueError) as error:
         print(f"PROBLEM: {error}")
         return 1

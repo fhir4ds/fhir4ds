@@ -22,9 +22,14 @@ this tree, or a registered defect in `known_defects.json`) · **1** PROBLEM.
 
 ## What it does not claim
 
-- **Zero populations are about the input.** On the 42-patient linked Synthea cohort both measures
-  have a zero denominator. The assessment says why in counts (resource types with no matching
-  records, requirements that are `unavailable` and their reasons). None of it is care performance.
+- **Zero populations are about the input - and, for now, about the path.** On the 42-patient
+  linked Synthea cohort both measures have a zero denominator. The assessment says why in counts
+  (resource types with no matching records, requirements that are `unavailable` and their
+  reasons). None of it is care performance. In addition, the population flags come from
+  `workload baseline`, which on this tree answers false for an official case the conformance
+  runner passes, although the value sets are supplied (FHIR4-181): **treat every population
+  count from the assessment stage as a lower bound until that card is resolved.** The
+  requirement counts do not depend on it.
 - **Expected values are never the engine's.** `rt_d/expected.py` reads the official
   `MeasureReport-*.json` files with its own name table. The conformance CSV's `match` column is
   ignored: on this tree it is true for every row (FHIR4-173).
@@ -32,7 +37,10 @@ this tree, or a registered defect in `known_defects.json`) · **1** PROBLEM.
   `blocked` with `proposed_expected` null, and `tests.json` must be empty; a violation fails the
   stage. `gold_cases.json` holds hand-authored cases; a case asserts nothing until an independent
   reviewer signs it (`signoff`), and a signed case that disagrees is reported with its bug-fix
-  card, never fixed by editing the expectation.
+  card, never fixed by editing the expectation. `--observe-gold` runs every case and reports
+  observed against authored without asserting anything. **The four cases in the registry are
+  unsigned and, because of FHIR4-181, their observed values are all false; they wait for the
+  card and for the reviewer.**
 - **Audit-mode agreement on signed gold cases is not measured here**: the public evaluation path
   this stage uses for one case (`workload baseline`) has no audit flag. It is measured on the cohort
   by the benchmark (`fhir4ds dqm run --audit-mode full` versus none), not on gold cases.
@@ -48,7 +56,10 @@ this tree, or a registered defect in `known_defects.json`) · **1** PROBLEM.
 ## Known product defects found while building this (cards, not workarounds)
 
 FHIR4-173 (conformance CSV `match` is vacuous), FHIR4-174 (`testgen coverage` ignores the period
-flags), FHIR4-179 (`testgen generate` crashes intermittently on CMS125 seeds).
+flags), FHIR4-179 (`testgen generate` crashes intermittently on CMS125 seeds), FHIR4-180
+(`fhir4ds dqm run` calls a value set present twice with the same version ambiguous), FHIR4-181
+(`workload baseline` / `assess` answer false for an official passing case with the value sets
+supplied).
 
 ## Files
 
