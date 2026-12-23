@@ -475,6 +475,41 @@ def run_enrichment(root: Path, out: Path, stage: Stage, terminology_db: Path | N
     stage.counts["input_resources"] = len(clean)
 
 
+def product_origin() -> dict[str, Any]:
+    """Which ``fhir4ds`` copy the stages import, and whether it is this checkout's (review F-22)."""
+    import fhir4ds
+
+    location = Path(fhir4ds.__file__).resolve()
+    return {"version": fhir4ds.__version__, "file": location.as_posix(), "under_this_checkout": _repo_root() in location.parents}
+
+
+REMEDY = 'pip install -e ".[dev,measures]" in this checkout, or put this checkout first on PYTHONPATH'
+
+
+def foreign_product_detail(error: Exception) -> dict[str, Any] | None:
+    """A missing-name or wrong-signature error raised by a product call under ANOTHER copy of ``fhir4ds``.
+
+    Running against an installed release is allowed; this only says which copy answered and
+    how to switch, so the failure is not read as a defect of this checkout.
+    """
+    if not isinstance(error, (ModuleNotFoundError, ImportError, TypeError)):
+        return None
+    origin = product_origin()
+    if origin["under_this_checkout"]:
+        return None
+    return {
+        "error": f"{type(error).__name__}: {str(error)[:600]}",
+        "fhir4ds_that_answered": origin,
+        "explanation": "this stage imports the INSTALLED fhir4ds, which is not this checkout's copy; the error may belong to that copy's code",
+        "remedy": REMEDY,
+    }
+
+
+def _record_stage_error(stage: Stage, name: str, error: Exception) -> None:
+    detail = foreign_product_detail(error) or str(error)[:600]
+    stage.check(f"{name} raised {type(error).__name__}", False, detail)
+
+
 def _repo_root() -> Path:
     """The repository root: every path the runner uses is resolved against it, never against the cwd."""
     return HERE.parent.parent
@@ -524,7 +559,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
             elif name == "enrichment":
                 run_enrichment(root, out, stage, terminology_db)
         except Exception as error:  # noqa: BLE001 -- a failed stage is recorded by name; the run continues
-            stage.check(f"{name} raised {type(error).__name__}", False, str(error)[:600])
+            _record_stage_error(stage, name, error)
         finally:
             stage.finish()
     import duckdb
@@ -563,6 +598,8 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
             "python": sys.version.split()[0],
             "duckdb": duckdb.__version__,
             "fhir4ds": fhir4ds.__version__,
+            "fhir4ds_file": Path(fhir4ds.__file__).resolve().as_posix(),
+            "fhir4ds_under_this_checkout": _repo_root() in Path(fhir4ds.__file__).resolve().parents,
             "medterm4ds_enrichment_service": _medterm_available() is None,
             "medterm4ds_enrichment_service_reason": _medterm_available(),
         },

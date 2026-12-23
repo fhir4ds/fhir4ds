@@ -91,6 +91,9 @@ only the tutorial tier. The generator is pinned: Synthea v4.0.0, jar sha256
 ```bash
 cd examples/reference-workflows
 
+# The runner uses the INSTALLED fhir4ds. With several checkouts on one machine, install this one
+# (pip install -e ".[dev,measures]" at the repository root) or a stage that fails names the copy that answered.
+
 # the whole reference run on the committed tier (~30 s): ingest, identity, quality, measures, workload, enrichment
 python run_reference_workflows.py --tier tutorial --out /tmp/rt-a
 

@@ -156,6 +156,35 @@ def test_a_measure_with_unknown_gold_is_never_reported_as_checked(runner, tmp_pa
     assert stage["status"] == "unavailable" and "no measure was compared" in stage["reason"] and stage["reason"] != "every check passed"
 
 
+def test_a_stage_that_fails_under_another_product_copy_names_that_copy(runner, tmp_path, monkeypatch):
+    """Review F-22: the reason says which fhir4ds answered and the remedy; no new refusal."""
+    foreign = {"version": "0.0.9", "file": "/elsewhere/site-packages/fhir4ds/__init__.py", "under_this_checkout": False}
+    monkeypatch.setattr(runner, "product_origin", lambda: dict(foreign))
+
+    def boom(*args, **kwargs):
+        raise TypeError("evaluate_measure() got an unexpected keyword argument")
+
+    monkeypatch.setattr(runner, "run_measures", boom)
+    out = tmp_path / "out"
+    assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures"]) == 1
+    stage = next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
+    detail = next(c for c in stage["checks"] if not c["ok"])["detail"]
+    assert detail["fhir4ds_that_answered"] == foreign and detail["remedy"] == "pip install -e \".[dev,measures]\" in this checkout, or put this checkout first on PYTHONPATH"
+    assert "not this checkout's copy" in detail["explanation"] and "unexpected keyword" in detail["error"]
+    # this checkout's copy: the plain error, no copy named
+    own = {**foreign, "file": str(ROOT.parents[1] / "fhir4ds" / "__init__.py"), "under_this_checkout": True}
+    monkeypatch.setattr(runner, "product_origin", lambda: dict(own))
+    stage = runner.Stage("measures", "test")
+    runner._record_stage_error(stage, "measures", TypeError("boom"))
+    assert stage.checks[0]["detail"] == "boom" and stage.status == "failed"
+    # a non-import error under a foreign copy is not blamed on the copy
+    monkeypatch.setattr(runner, "product_origin", lambda: dict(foreign))
+    assert runner.foreign_product_detail(ValueError("data problem")) is None
+    # the manifest records where fhir4ds was imported from
+    environment = json.loads((out / "run_manifest.json").read_text())["environment"]
+    assert environment["fhir4ds_file"].endswith("fhir4ds/__init__.py") and "fhir4ds_under_this_checkout" in environment
+
+
 def test_a_planted_wrong_expected_fact_fails_the_run(runner, tmp_path):
     planted = tmp_path / "gold.json"
     wrong = json.loads(GOLD.read_text())
