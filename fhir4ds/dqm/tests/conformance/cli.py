@@ -530,17 +530,19 @@ def _run_main():
     # OK unless the caller asked for --allow-errors, and then the verdict line says so.
     print()
     scope = f" (subset: {subset['run']} of {subset['in_suite']} measures in {subset['suite']})" if subset else ""
+    # A run that stopped on an error says so on either verdict line: the measures it did not
+    # reach were not judged, whatever the verdict word is.
+    stopped = (
+        f"; the run stopped at {stopped_at} and {len(not_run_ids)} measure(s) were not run "
+        f"({', '.join(not_run_ids)})" if not_run_ids else ""
+    )
     if failed_ids:
         verdict = "REGRESSION"
         # One line, and the counts on it name the errored measures as well.
         print(f"  BASELINE REGRESSION{scope}: {len(failed_ids)} measure(s) below 100% "
-              f"that are NOT in KNOWN_FAILURES ({', '.join(failed_ids)})! — {counts}")
+              f"that are NOT in KNOWN_FAILURES ({', '.join(failed_ids)})! — {counts}{stopped}")
     elif errored_ids and not args.allow_errors:
         verdict = "NOT OK"
-        stopped = (
-            f"; the run stopped at {stopped_at} and {len(not_run_ids)} measure(s) were not run "
-            f"({', '.join(not_run_ids)})" if not_run_ids else ""
-        )
         print(f"  BASELINE NOT OK{scope}: {len(errored_ids)} measure(s) errored "
               f"({', '.join(errored_ids)}); an error is never an OK verdict, whatever "
               f"KNOWN_FAILURES declares{stopped} — {counts}")
