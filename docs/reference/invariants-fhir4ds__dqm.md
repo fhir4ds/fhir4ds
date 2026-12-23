@@ -25,6 +25,33 @@ this file was one measure short. The entry is gone (the gate is 74/74), and
 (`fhir4ds/dqm/tests/unit/test_conformance_discovery.py`) fails when an entry names a measure its
 suite contains. A measure that fails belongs in `KNOWN_FAILURES` with a reason.
 
+<a id="S169"></a>
+
+## `--skip-errors` continues past an error; an error is never an OK verdict (FHIR4-169, 2026-12-23)
+
+The DQM conformance CLI (`fhir4ds/dqm.tests.conformance.cli`) used to leave a measure that raised
+out of the regression count, so `--skip-errors` printed `BASELINE OK` and exited 0 for a run in
+which a measure errored; a one-measure run printed no verdict at all, and `BASELINE REGRESSION`
+also exited 0. The contract now:
+
+- `--skip-errors` means "continue past an error so the rest of the suite is measured". It never
+  means "an error is acceptable".
+- `BASELINE OK` (exit 0) requires every measure to have passed or to be a declared difference
+  (`KNOWN_FAILURES`, or `SKIP_ON_FAILURE`, which is never run).
+- An unexpected error is `BASELINE NOT OK`, an unexpected sub-100% measure is `BASELINE
+  REGRESSION`; both name the measures and exit 1. The verdict is printed for a one-measure run
+  too, and the process always exits explicitly.
+- Every verdict line carries the three counts with ids: `passed P (p perfect + k known), failed N
+  [ids], errored N [ids]`. `all_measures_summary.json` carries the same values (`passed`,
+  `regression_ids`, `errored`, `errored_ids`, `verdict`).
+- `--allow-errors` is the one explicit opt-out, for a first exploratory run: an errored run
+  prints `BASELINE OK WITH ERRORS (allowed by --allow-errors)` and exits 0. A regression still
+  exits 1. It is not a gate verdict and the help text says so.
+
+`conformance/scripts/run_all.py` and `run_dqm.py` have their own loop and do not call this CLI;
+the only in-repo caller is `repeat_compare.py`, which prints the not-OK exit beside its digest
+comparison. Pinned by `fhir4ds/dqm/tests/unit/test_conformance_verdict_fhir4_169.py`.
+
 <a id="S115"></a>
 
 ## A DQM run records what it answered (FHIR4-110, 2026-11-28)

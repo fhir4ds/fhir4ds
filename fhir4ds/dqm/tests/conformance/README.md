@@ -26,7 +26,8 @@ python3 -m fhir4ds.dqm.tests.conformance --measure CMS165 --output ./my-results
 | `--sql-format` | | SQL formatting style: mozilla (default) or default |
 | `--verbose` | `-v` | Print verbose output including generated SQL path |
 | `--audit` | | Run with three-tier audit: full → population-only → non-audit |
-| `--skip-errors` | | Continue on errors instead of stopping |
+| `--skip-errors` | | Continue past an error so the rest of the suite is measured. Never makes an error acceptable: a run in which a measure errored (or fell below 100% without a `KNOWN_FAILURES` entry) prints `BASELINE NOT OK` / `BASELINE REGRESSION` and exits 1 |
+| `--allow-errors` | | Exploratory only, NOT a gate verdict: with an errored measure the verdict is `BASELINE OK WITH ERRORS (allowed by --allow-errors)` and the exit code is 0. A regression still exits 1. Implies `--skip-errors` |
 | `--cell-digests` | | Also write the text rows a cell comparison uses (`results/<ID>.cells.json`) |
 
 ## Example: Running CMS165
