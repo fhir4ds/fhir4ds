@@ -52,7 +52,13 @@ also exited 0. The contract now:
   errors; `regressions` / `regression_ids` is the older spelling of `failed`).
 - `--allow-errors` is the one explicit opt-out, for a first exploratory run: an errored run
   prints `BASELINE OK WITH ERRORS (allowed by --allow-errors)` and exits 0. A regression still
-  exits 1. It is not a gate verdict and the help text says so.
+  exits 1. It is not a gate verdict and the help text says so; `all_measures_summary.json`
+  records `errors_allowed: true` for such a run.
+- A measure that errored is named in `content_digests.json` under `errored` (`{id: {error,
+  error_type}}`); its digest is otherwise absent, so without that key an errored run read like a
+  run never asked for the measure. `repeat_compare` refuses (exit 2) a pair in which either run
+  errored a measure unless `--allow-errors` is given; with it, a measure errored in both runs is
+  `same` and one errored in a single run is `missing`.
 
 `conformance/scripts/run_all.py` and `run_dqm.py` have their own loop and do not call this CLI;
 the only in-repo caller is `repeat_compare.py`, which prints the not-OK exit beside its digest

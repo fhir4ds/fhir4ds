@@ -253,6 +253,7 @@ def _run_main():
     # Track results for summary
     results_summary = []
     content_by_measure = {}
+    errored_by_measure: dict[str, dict[str, str]] = {}
     successful = 0  # ran to a result (perfect, known failure or regression)
     errored_count = 0
     skipped = 0
@@ -372,6 +373,12 @@ def _run_main():
             if err_info["error_chain"]:
                 summary_entry["error_chain"] = err_info["error_chain"]
             results_summary.append(summary_entry)
+            # FHIR4-169: the digest file names the measure too, so an errored run never reads
+            # like a run that was never asked for it.
+            errored_by_measure[config.id] = {
+                "error": err_info["error"],
+                "error_type": err_info["error_type"],
+            }
 
             if config.id in SKIP_ON_FAILURE or skip_errors:
                 print(f"  WARNING: {config.id} failed, skipping: {err_info['error']}")
@@ -400,7 +407,7 @@ def _run_main():
     # FHIR4-110: the run's content digest. Two runs of one tree share ``digest_normalised``.
     suite_digest = suite_content(content_by_measure)
     digest_path = output_dir / "content_digests.json"
-    write_digest_file(digest_path, content_by_measure, suite=args.suite)
+    write_digest_file(digest_path, content_by_measure, suite=args.suite, errored=errored_by_measure)
     print(f"\n{'='*60}")
     print("CONTENT DIGEST (FHIR4-110)")
     print(f"  Measures: {suite_digest['measures']} | patients: {suite_digest['patients']} | "
@@ -408,6 +415,8 @@ def _run_main():
     print(f"  normalised: {suite_digest['digest_normalised']}")
     print(f"  exact:      {suite_digest['digest_exact']}")
     print(f"  per measure: {digest_path}")
+    if errored_by_measure:
+        print(f"  errored (recorded in the digest file): {', '.join(sorted(errored_by_measure))}")
 
     # Classify every measure. For a one-measure run too: the verdict is the contract of the
     # command, and a run that only printed "failed, skipping" used to exit 0 (FHIR4-169).

@@ -36,6 +36,7 @@ The verdict line, the SUMMARY block and `all_measures_summary.json` use one voca
 FHIR4-169 the JSON key `failed` counted ERRORS; that meaning is kept for one release as
 `legacy_failed_errors`, then removed. `errors_allowed: true` means `--allow-errors` was given
 and the file is not a gate result.
+A measure that errored is recorded in `content_digests.json` under `errored`; `repeat_compare` refuses such a pair (exit 2) unless `--allow-errors` is given.
 | `--cell-digests` | | Also write the text rows a cell comparison uses (`results/<ID>.cells.json`) |
 
 ## Example: Running CMS165

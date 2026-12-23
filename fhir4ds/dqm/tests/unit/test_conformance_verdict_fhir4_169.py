@@ -349,3 +349,87 @@ def test_failed_and_errored_mean_the_same_thing_on_the_line_and_in_the_json(
     assert "Failed: 1" in out and "Errored: 1" in out
     # The pre-FHIR4-169 meaning of ``failed`` (it counted errors) stays readable for one release.
     assert summary["legacy_failed_errors"] == 1
+
+
+# --- R169-003: an errored measure is recorded in the digests and refuses a comparison ------
+
+
+def test_an_errored_measure_is_recorded_in_the_digest_file(tmp_path, monkeypatch) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS145"], errored={"CMS145"})
+    _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    record = json.loads((tmp_path / "content_digests.json").read_text())
+
+    assert sorted(record["measures"]) == ["CMS506"]
+    assert record["errored"]["CMS145"]["error_type"] == "RuntimeError"
+    assert "INJECTED failure for CMS145" in record["errored"]["CMS145"]["error"]
+    assert "all_measures_summary.json" not in record["errored"]["CMS145"]
+
+
+def _errored_run(directory: Path, *, errored: set[str]) -> Path:
+    from fhir4ds.dqm.tests.conformance import content_digest as cd
+    from fhir4ds.dqm.tests.unit.test_content_digest_fhir4_110 import _rows
+
+    measures = {mid: cd.measure_content(_rows()) for mid in ("CMSx", "CMSy")} if not errored else {
+        "CMSx": cd.measure_content(_rows())
+    }
+    cd.write_digest_file(
+        directory / "content_digests.json", measures, suite="qi-core-2025",
+        errored={mid: {"error": f"boom {mid}", "error_type": "RuntimeError"} for mid in errored},
+    )
+    return directory
+
+
+def test_repeat_compare_refuses_a_run_with_an_errored_measure_unless_errors_are_allowed(
+    tmp_path, capsys
+) -> None:
+    from fhir4ds.dqm.tests.conformance import repeat_compare as rc
+
+    both = [_errored_run(tmp_path / name, errored={"CMSy"}) for name in ("a", "b")]
+    one_sided = [_errored_run(tmp_path / "clean", errored=set()), both[0]]
+
+    # Both runs errored the same measure: not "same" by default.
+    report = rc.compare_runs(*both)
+    assert report["failed"] and "CMSy" in report["problems"][0] and "--allow-errors" in report["problems"][0]
+    assert rc.main(["--compare", str(both[0]), str(both[1])]) == 2
+    assert rc.main(["--compare", *map(str, one_sided)]) == 2
+    out = capsys.readouterr().out
+    assert out.count("repeat-compare: a run errored a measure") == 2
+
+    # Explicitly allowed: both-errored compares same; one-sided answers missing, never same.
+    allowed = rc.compare_runs(*both, allow_errors=True)
+    assert not allowed["failed"] and allowed["measures"]["CMSy"] == {
+        "class": "same", "errored_in": ["run 1", "run 2"]
+    }
+    sided = rc.compare_runs(*one_sided, allow_errors=True)
+    assert not sided["failed"]
+    assert sided["measures"]["CMSy"] == {"class": "missing", "errored_in": ["run 2"]}
+    assert sided["moved"] == 1
+    assert rc.main(["--compare", *map(str, one_sided), "--allow-errors"]) == 1
+    assert rc.main(["--compare", str(both[0]), str(both[1]), "--allow-errors"]) == 0
+
+
+def test_repeat_compare_run_path_refuses_an_errored_measure(tmp_path, monkeypatch, capsys) -> None:
+    from fhir4ds.dqm.tests.conformance import repeat_compare as rc
+    from fhir4ds.dqm.tests.unit.test_content_digest_fhir4_110 import _fake_run_once, _rows
+
+    clean = _fake_run_once("x", _rows())
+
+    def run_once(tree, suite, measures, output_dir, *, cell_digests=False, timeout_s=3600):
+        record = clean(tree, suite, measures, output_dir, cell_digests=cell_digests)
+        if record["returncode"] == 0 and output_dir.name.endswith("run2"):
+            from fhir4ds.dqm.tests.conformance import content_digest as cd
+
+            path = output_dir / rc.DIGEST_FILE
+            payload = json.loads(path.read_text())
+            payload["errored"] = {"CMSx": {"error": "boom", "error_type": "RuntimeError"}}
+            del payload["measures"]["CMSx"]
+            path.write_text(json.dumps(payload))
+            record["record"] = cd.load_record(path)
+            record["returncode"] = 1
+        return record
+
+    monkeypatch.setattr(rc, "run_once", run_once)
+    status = rc.main(["--measures", "CMSx", "--workdir", str(tmp_path / "w")])
+    out = capsys.readouterr().out
+    assert status == 2
+    assert "repeat-compare: a run errored a measure" in out and "CMSx" in out

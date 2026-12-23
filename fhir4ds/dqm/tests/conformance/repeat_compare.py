@@ -18,7 +18,12 @@ run that fails or moves is reported, never repeated quietly.
         --measures CMS139 CMS986 --runs 2 --attempts 3 --cell-digests
     python -m fhir4ds.dqm.tests.conformance.repeat_compare --compare run1 run2
 
-Exit status: 0 when every pair is ``same``, 1 when anything moved, 2 when a run failed.
+A measure that ERRORED in a run is recorded in that run's digest file. Such a pair is refused
+(exit 2) unless ``--allow-errors`` is given, and then a measure that errored in both runs is
+``same`` while one that errored in only one is ``missing``.
+
+Exit status: 0 when every pair is ``same``, 1 when anything moved, 2 when a run failed or
+errored a measure.
 """
 from __future__ import annotations
 
@@ -129,9 +134,19 @@ def _cell_diff(first: Path, second: Path, measure_id: str, limit: int) -> list[d
 
 
 def compare_runs(
-    first: Path, second: Path, *, cells: bool = False, cell_limit: int = 20
+    first: Path,
+    second: Path,
+    *,
+    cells: bool = False,
+    cell_limit: int = 20,
+    allow_errors: bool = False,
 ) -> dict[str, Any]:
-    """Compare two run directories (or their digest files). Never raises for movement."""
+    """Compare two run directories (or their digest files). Never raises for movement.
+
+    A measure that errored in either run is not an answer. Unless ``allow_errors`` is set the
+    comparison is refused (``failed``) and the measure is named: two runs that both errored the
+    same measure must not read ``same``.
+    """
     def resolve(path: Path) -> Path:
         return path / DIGEST_FILE if path.is_dir() else path
 
@@ -148,13 +163,31 @@ def compare_runs(
         return result
 
     before, after = records
-    if (before["measures"] or {}) and set(before["measures"]) != set(after["measures"] or {}):
+    errored = [set(before["errored"] or {}), set(after["errored"] or {})]
+    if (errored[0] or errored[1]) and not allow_errors:
+        result["failed"] = True
+        for index, ids in enumerate(errored, start=1):
+            if ids:
+                result["problems"].append(
+                    f"run {index} errored measure(s) {sorted(ids)}; an errored measure is not "
+                    f"an answer — fix the error, or pass --allow-errors to compare errors"
+                )
+        return result
+    # An errored measure accounts for its own absence; any other set difference is unexplained.
+    digested = [set(record["measures"] or {}) | ids for record, ids in zip(records, errored, strict=True)]
+    if digested[0] != digested[1]:
         result["failed"] = True
         result["problems"].append(
-            f"the runs digest different measures: {sorted(before['measures'])} vs "
-            f"{sorted(after['measures'])}"
+            f"the runs digest different measures: {sorted(digested[0])} vs "
+            f"{sorted(digested[1])}"
         )
-    comparison = compare_records(before["measures"] or {}, after["measures"] or {})
+    comparison = compare_records(
+        before["measures"] or {},
+        after["measures"] or {},
+        errored_first=errored[0],
+        errored_second=errored[1],
+        errors_are_same=allow_errors,
+    )
     result.update(comparison)
     for measure_id, entry in comparison["measures"].items():
         if entry["class"] == "same":
@@ -172,7 +205,7 @@ def compare_runs(
 def _format(report: dict[str, Any]) -> str:
     lines = []
     if report["failed"]:
-        lines.append("repeat-compare: a run produced no digest")
+        lines.append("repeat-compare: a run errored a measure or produced no digest")
         lines += [f"  - {problem}" for problem in report["problems"]]
         return "\n".join(lines)
     lines.append(
@@ -200,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--suite", default="us-core-2025", help="Content suite")
     parser.add_argument(
-        "--measures", "-m", nargs="+", required=True, help="Measure IDs to run"
+        "--measures", "-m", nargs="+", help="Measure IDs to run (without --compare)"
     )
     parser.add_argument("--runs", type=int, default=2, help="Runs per attempt (default 2)")
     parser.add_argument(
@@ -222,10 +255,20 @@ def main(argv: list[str] | None = None) -> int:
         metavar=("FIRST", "SECOND"),
         help="Compare two existing run directories or digest files; run nothing",
     )
+    parser.add_argument(
+        "--allow-errors",
+        action="store_true",
+        help=(
+            "Compare runs in which a measure errored. Off (default) such a pair is refused "
+            "(exit 2): a measure that errored in both runs is not 'same'."
+        ),
+    )
     args = parser.parse_args(argv)
+    if not args.compare and not args.measures:
+        parser.error("--measures/-m is required unless --compare is given")
 
     if args.compare:
-        report = compare_runs(*args.compare, cells=True)
+        report = compare_runs(*args.compare, cells=True, allow_errors=args.allow_errors)
         print(_format(report))
         return 2 if report["failed"] else (1 if report["moved"] else 0)
 
@@ -277,11 +320,17 @@ def main(argv: list[str] | None = None) -> int:
                         f"was not OK ({run['log']})"
                     )
             for other in outputs[1:]:
-                report = compare_runs(outputs[0], other, cells=args.cell_digests)
+                report = compare_runs(
+                    outputs[0], other, cells=args.cell_digests, allow_errors=args.allow_errors
+                )
                 print(_format(report))
+                if report["failed"]:
+                    # Refused (a run errored a measure, or digests nothing comparable): there is
+                    # no pair to count, and the refusal itself is the finding.
+                    failed = True
+                    continue
                 moved += report["moved"]
                 compared += report["compared"]
-                failed = failed or report["failed"]
     finally:
         if not args.keep:
             import shutil
