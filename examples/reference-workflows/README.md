@@ -68,8 +68,8 @@ populations derived from the source files) and **one runner**. It extends this d
 | Tier | Patients | Where | Status |
 |---|---|---|---|
 | `tutorial` | 3 | committed: `fixtures/synthea_v4_tutorial` (the same slice RT-B uses) | complete |
-| `smoke100` | 100 | data root, not committed | not generated yet |
-| `scale1000` | 1,000 | data root, not committed | not generated yet |
+| `smoke100` | 100 (of 104 generated) | data root, not committed | generated 2026-12-23; prepared twice, identical; gold committed |
+| `scale1000` | 1,000 (of 1,155 generated) | data root, not committed | generated 2026-12-23; prepared twice, identical (4.5 min, 25 GB RSS) |
 
 The **data root** is `FHIR4DS_REFERENCE_DATA` (default `~/.cache/fhir4ds/reference-workflows`); the repository holds
 only the tutorial tier. The generator is pinned: Synthea v4.0.0, jar sha256
@@ -106,9 +106,15 @@ python run_reference_workflows.py --tier smoke100 --out /tmp/rt-a-100 --stages i
 python -m rt_a.prepare --dataset-root <dir with csv/ and fhir/> --tier smoke100 --count 100 --out <dir> \
     --valuesets tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external
 
+# a larger tier: generate (maintainers; Java), prepare under the data root, run
+python -m rt_a.generate --jar synthea-with-dependencies.jar --patients 100 --out $FHIR4DS_REFERENCE_DATA/smoke100/source
+python -m rt_a.prepare --dataset-root $FHIR4DS_REFERENCE_DATA/smoke100/source --tier smoke100 --count 100 \
+    --out $FHIR4DS_REFERENCE_DATA/smoke100/prepared
+python run_reference_workflows.py --tier smoke100 --data-root $FHIR4DS_REFERENCE_DATA --out /tmp/rt-a-100
+
 # regenerate the two data files (maintainers)
 python -m rt_a.inventory
-python -m rt_a.manifest --prepared <dir from rt_a.prepare>
+python -m rt_a.manifest --prepared tutorial=<dir> [--prepared smoke100=<dir> --prepared scale1000=<dir>]
 ```
 
 The runner exits non-zero when a stage that **ran** failed a check. A stage whose tool is missing is
@@ -215,8 +221,8 @@ actually has with `python -m rt_a.inventory`.
   without a clock argument; Synthea v4.0.0 does accept `-r YYYYMMDD` and `-e YYYYMMDD` (checked with `--help` on
   the pinned jar), so pinning is possible but would produce a different cohort than `dev42`. The committed
   digests are the authority. `rt_a.generate` keeps the clock unset until that is decided.
-- **Whether `-p 100` reproduces the first patients of `-p 40` is not verified** (no generation was run for this
-  card yet). Until it is, each tier keeps the same seed and the prefix property is an open question.
+- **The seed-prefix property is false** (verified 2026-12-23): see "Larger tiers". `rt_a.generate` takes the
+  generator's layout as `--dataset-root`; the tier files stay under the data root.
 - Synthea's routine encounter types (`410620009` wellness, `185347001` ambulatory) are in **none** of the office-visit
   value sets, so a synthetic cohort needs many patients before CMS125 or CMS50 has any member.
 - The workload stage's `fhir4ds workload assess` needs more address space than `scripts/capped.sh` allows on this

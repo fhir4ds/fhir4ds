@@ -39,7 +39,7 @@ OPEN_DECISIONS = (
     "5. Whether a measure with a zero denominator at the tutorial tier is acceptable as the tutorial's measure example.",
 )
 # A reason a consumer of this checkout can follow (review F-17): the evidence files are not in it.
-PENDING = "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)"
+PENDING = "not prepared in this checkout; see examples/reference-workflows/README.md, 'Larger tiers' (AMUX-334)"
 EXAMPLE = "examples/reference-workflows/"
 
 
@@ -68,12 +68,61 @@ def _measure_entry(repo: Path, measure: dict[str, str], valueset_dir: Path | Non
     }
 
 
-def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> dict[str, Any]:
-    if prepared is None or prepared["tier"] != "tutorial":
+GENERATION_FILE = "examples/reference-workflows/datasets/generation.json"
+
+
+def _tier_entry(name: str, prepared: dict[str, Any] | None, generation: dict[str, Any]) -> dict[str, Any]:
+    """One tier: measured from its prepared.json, or null with a reason when it was not prepared."""
+    facts = generation["runs"][name]
+    base = {
+        "location": "committed" if name == "tutorial" else "data_root",
+        "generator": {"patients_requested": facts["patients_requested"], "patients_generated": facts["patients_generated"], "generated_utc": facts["generated_utc"], "run_metadata": facts["run_metadata"]},
+    }
+    if name != "tutorial":
+        base["data_root_location"] = generation["data_root_location_template"].replace("<tier>", name)
+        base["gold"] = generation["gold_location"][name]
+        if base["gold"] is None:
+            base["gold_reason"] = "the gold file is 2.5 MB; its digest is recorded in datasets/prepared/scale1000.json and the file stays under the data root (<data_root>/scale1000/prepared/gold.json)"
+    if prepared is None:
+        base.update(
+            {
+                "patient_count": None,
+                "patient_count_reason": PENDING,
+                "patient_ids_digest": None,
+                "sources": {"csv": {"files": None, "sha256": None, "rows": None}, "fhir": {"files": None, "sha256": None, "rows": None}},
+                "closure": {"shared_entity_counts": None},
+                "crosswalk_digest": None,
+                "digests": {"clean": None, "corrupted": None, "repaired": None},
+                "reason": PENDING,
+            }
+        )
+        return base
+    base.update(
+        {
+            "patient_count": prepared["patients"],
+            "patient_ids_digest": prepared["patient_ids_digest"],
+            "sources": {
+                "csv": {"files": prepared["csv"]["files"], "sha256": prepared["csv"]["sha256"], "rows": prepared["csv"]["rows"]},
+                "fhir": {"files": prepared["fhir"]["files"], "sha256": prepared["fhir_bytes"], "rows": prepared["fhir"]["resources"]},
+            },
+            "closure": {"shared_entity_counts": prepared["closure"]["by_type"]},
+            "crosswalk_digest": prepared["crosswalk_digest"],
+            "digests": {variant: prepared["variants"][variant]["digest"] for variant in ("clean", "corrupted", "repaired")},
+        }
+    )
+    if prepared["crosswalk"].get("skipped"):
+        base["crosswalk_note"] = prepared["crosswalk"]["skipped"]
+    return base
+
+
+def build(prepared_by_tier: dict[str, dict[str, Any]], valueset_dir: Path | None = None, generation: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The manifest from each tier's ``prepared.json`` (the tutorial tier is required)."""
+    if prepared_by_tier.get("tutorial", {}).get("tier") != "tutorial":
         raise ValueError("the manifest is built from a prepared tutorial tier (python -m rt_a.prepare)")
+    prepared = prepared_by_tier["tutorial"]
+    generation = generation or json.loads((REPO / GENERATION_FILE).read_text())
     repo = REPO
     tutorial = repo / TUTORIAL
-    closure = prepared["closure"]["by_type"]
     variants: dict[str, Any] = {
         name: {
             "of_tier": "tutorial",
@@ -110,18 +159,6 @@ def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> 
             "gold": None,
             "gold_reason": "expected enrichment output is not derivable without the terminology engine; the run is recorded unavailable until medterm4ds provides the service",
         }
-    missing_tier = lambda: {  # noqa: E731
-        "patient_count": None,
-        "patient_count_reason": PENDING,
-        "patient_ids_digest": None,
-        "patient_ids_digest_reason": PENDING,
-        "location": "data_root",
-        "reason": PENDING,
-        "sources": {"csv": {"files": None, "sha256": None, "rows": None}, "fhir": {"files": None, "sha256": None, "rows": None}},
-        "closure": {"shared_entity_counts": None},
-        "crosswalk_digest": None,
-        "digests": {"clean": None, "corrupted": None, "repaired": None},
-    }
     return _compact({
         "format_version": 1,
         "generated_by": {
@@ -150,22 +187,12 @@ def build(prepared: dict[str, Any] | None, valueset_dir: Path | None = None) -> 
             "citation": "Walonoski J, et al. Synthea: An approach, method, and software mechanism for generating synthetic patients and the synthetic electronic health care record. J Am Med Inform Assoc. 2018;25(3):230-238.",
         },
         "inventory": "examples/reference-workflows/datasets/inventory.json",
-        "tiers": {
-            "tutorial": {
-                "patient_count": prepared["patients"],
-                "patient_ids_digest": prepared["patient_ids_digest"],
-                "location": "committed",
-                "sources": {
-                    "csv": {"files": prepared["csv"]["files"], "sha256": prepared["csv"]["sha256"], "rows": prepared["csv"]["rows"]},
-                    "fhir": {"files": prepared["fhir"]["files"], "sha256": prepared["fhir_bytes"], "rows": prepared["fhir"]["resources"]},
-                },
-                "closure": {"shared_entity_counts": closure},
-                "crosswalk_digest": prepared["crosswalk_digest"],
-                "digests": {name: prepared["variants"][name]["digest"] for name in ("clean", "corrupted", "repaired")},
-            },
-            "smoke100": missing_tier(),
-            "scale1000": missing_tier(),
+        "generator_runs": {
+            name: {"patients_requested": facts["patients_requested"], "patients_generated": facts["patients_generated"], "generated_utc": facts["generated_utc"]}
+            for name, facts in generation["runs"].items()
         },
+        "tiers_are_disjoint": generation["tiers_are_disjoint"],
+        "tiers": {name: _tier_entry(name, prepared_by_tier.get(name), generation) for name in ("tutorial", "smoke100", "scale1000")},
         "defect_rules": {
             rule: {k: v for k, v in status.items() if v is not None}
             for rule, status in json.loads((WORKFLOWS / "scenarios" / "defects.json").read_text())["rule_status"].items()
@@ -205,11 +232,20 @@ def _compact(value: Any) -> Any:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rt_a.manifest", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--prepared", type=Path, required=True, help="a directory written by rt_a.prepare for the tutorial tier")
+    parser.add_argument("--prepared", action="append", required=True, metavar="TIER=DIR", help="a directory written by rt_a.prepare, per tier (tutorial is required; repeatable)")
     parser.add_argument("--valuesets", type=Path, help="directory holding valueset-<oid>.json expansions")
     parser.add_argument("--out", type=Path, default=WORKFLOWS / "datasets" / "manifest.json")
     args = parser.parse_args(argv)
-    manifest = build(json.loads((args.prepared / "prepared.json").read_text()), args.valuesets)
+    prepared_by_tier = {}
+    for item in args.prepared:
+        tier, _, directory = item.partition("=")
+        if not directory:
+            parser.error(f"--prepared expects TIER=DIR, got {item!r}")
+        document = json.loads((Path(directory) / "prepared.json").read_text())
+        if document["tier"] != tier:
+            parser.error(f"{directory} was prepared as {document['tier']!r}, not {tier!r}")
+        prepared_by_tier[tier] = document
+    manifest = build(prepared_by_tier, args.valuesets)
     validate_manifest(manifest)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,9 @@ from fhir4ds.enrichment.normalize import PolicyError, validate_policy
 ROOT = Path(__file__).resolve().parents[1]
 DATASETS = ROOT / "datasets"
 FIXTURE = ROOT / "fixtures" / "synthea_v4_tutorial"
+
+
+PATIENTS_TUTORIAL = json.loads((ROOT / "expected" / "gold" / "tutorial.json").read_text())["facts"]["birth_dates"]
 
 
 @pytest.fixture(scope="module")
@@ -58,11 +62,53 @@ def test_the_manifest_states_the_tutorial_tier_from_its_files(committed, tmp_pat
     assert len(committed["manifest"]["open_decisions"]) == 5
 
 
-def test_a_tier_that_was_not_generated_is_null_with_its_reason_never_zero(committed):
+def test_the_data_root_tiers_are_recorded_from_their_prepared_files(committed):
+    """smoke100 and scale1000 live under the data root: the manifest states digests, counts and generator facts."""
+    manifest = committed["manifest"]
+    for tier, requested, generated in (("smoke100", 100, 104), ("scale1000", 1000, 1155)):
+        entry = manifest["tiers"][tier]
+        prepared = json.loads((DATASETS / "prepared" / f"{tier}.json").read_text())
+        assert entry["location"] == "data_root" and entry["patient_count"] == requested
+        assert entry["generator"]["patients_requested"] == requested and entry["generator"]["patients_generated"] == generated
+        assert entry["patient_ids_digest"] == prepared["patient_ids_digest"]
+        assert entry["sources"]["csv"]["sha256"] == prepared["csv"]["sha256"] and entry["sources"]["fhir"]["sha256"] == prepared["fhir_bytes"]
+        assert entry["sources"]["fhir"]["rows"] == prepared["fhir"]["resources"] and entry["digests"]["repaired"] == entry["digests"]["clean"] != entry["digests"]["corrupted"]
+        assert entry["crosswalk_digest"] == prepared["crosswalk_digest"]
+    assert manifest["generator_runs"]["tutorial"]["patients_generated"] == 42
+    assert "FALSE" in manifest["tiers_are_disjoint"] and "0 of 42" in manifest["tiers_are_disjoint"]
+    assert "claims.reversed-period" in manifest["tiers"]["scale1000"]["crosswalk_note"]  # the public converter refuses that feed
+    assert manifest["tiers"]["scale1000"]["gold"] is None and "2.5 MB" in manifest["tiers"]["scale1000"]["gold_reason"]
+    # the committed smoke100 gold agrees with the prepared digest and gives no coverage
+    smoke = json.loads((ROOT / "expected" / "gold" / "smoke100.json").read_text())
+    assert digest.digest_of(smoke) == json.loads((DATASETS / "prepared" / "smoke100.json").read_text())["gold_digest"]
+    schema.validate_gold(smoke)
+    for measure in ("CMS125", "CMS50"):
+        assert smoke["populations"][measure]["counts"]["initial_population"] == 0
+    facts = smoke["facts"]
+    assert (facts["patients"], facts["gender_female"], facts["patients_with_us_core_sex_extension"]) == (100, 48, 0)
+    assert (facts["top_level_service_requests"], facts["contained_service_requests_with_code_and_authored_on"]) == (0, 0)
+    # nothing large was committed for the data-root tiers
+    assert not (ROOT / "expected" / "gold" / "scale1000.json").exists() and not (ROOT / "fixtures" / "synthea_v4_smoke100").exists()
+
+
+def test_a_tier_without_prepared_files_is_null_with_its_reason_never_zero():
+    """Built from the tutorial tier alone, the other tiers stay null with a reason (never a zero)."""
+    from rt_a import manifest as manifest_module
+
+    generation = json.loads((DATASETS / "generation.json").read_text())
+    built = manifest_module.build({"tutorial": json.loads((DATASETS / "prepared" / "smoke100.json").read_text())} | {"tutorial": _tutorial_prepared()}, generation=generation)
     for name in ("smoke100", "scale1000"):
-        tier = committed["manifest"]["tiers"][name]
-        assert tier["patient_count"] is None and tier["patient_count_reason"]
-        assert tier["location"] == "data_root" and set(tier["digests"].values()) == {None}
+        entry = built["tiers"][name]
+        assert entry["patient_count"] is None and entry["patient_count_reason"]
+        assert entry["location"] == "data_root" and entry["generator"]["patients_requested"] in (100, 1000)
+        assert set(entry["digests"].values()) == {None} and entry["sources"]["csv"]["rows"] is None
+    schema.validate_manifest(built)
+
+
+def _tutorial_prepared():
+    from rt_a import prepare
+
+    return prepare.prepare(FIXTURE, "tutorial", Path(tempfile.mkdtemp(prefix="rt-a-manifest-")), patient_ids=list(PATIENTS_TUTORIAL))
 
 
 def test_every_manifest_path_has_one_base_the_repository_root(committed):
@@ -106,7 +152,8 @@ def test_the_generator_record_says_what_was_and_was_not_pinned(committed):
     assert generator["reference_time"]["requested"] is None and "referenceDate" in generator["reference_time"]["requested_reason"]
     assert generator["licence"] is None and generator["licence_reason"]
     assert generator["artifact_url"] and "not verified against the release asset" in generator["artifact_url_verification"]  # review F-19
-    assert "evidence/gates.md" not in json.dumps(manifest) and "README.md" in manifest["tiers"]["smoke100"]["reason"]  # review F-17
+    assert "evidence/gates.md" not in json.dumps(manifest)  # review F-17: reasons point where this checkout can follow
+    assert "README.md" in manifest["tiers"]["smoke100"].get("gold", "") or manifest["tiers"]["smoke100"]["gold"]
     rules = manifest["defect_rules"]
     assert sum(1 for r in rules.values() if r["status"].startswith("planned")) == 6 and "RT-C" in manifest["defect_rules_note"]
     assert "2.16.840.1.113883.3.526.3.1492" in next(m for m in manifest["measures"] if m["id"] == "CMS50")["valueset_expansion_identity"]  # review F-10
@@ -130,8 +177,8 @@ def test_the_inventory_builds_again_identically_and_names_what_is_absent(committ
 @pytest.mark.parametrize(
     "break_it",
     [
-        lambda m: m["tiers"]["smoke100"].pop("patient_count_reason"),
-        lambda m: m["tiers"].update(scale1000={**m["tiers"]["smoke100"], "patient_count": 0}),
+        lambda m: m["tiers"]["smoke100"].update(location="/data/smoke100"),  # an absolute cohort path
+        lambda m: m["tiers"]["scale1000"].update(patient_count=0),  # a zero standing in for unknown
         lambda m: m["tiers"]["tutorial"].update(location="/absolute/cohort"),
         lambda m: m.pop("open_decisions"),
         lambda m: m["variants"]["clean"].pop("gold"),

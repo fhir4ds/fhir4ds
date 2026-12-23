@@ -112,12 +112,12 @@
       "licence": null,
       "licence_reason": "not verified in this checkout",
       "location": null,
-      "location_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
+      "location_reason": "generated 2026-12-23 into volatile scratch under the data root, not into this checkout; its digests are in examples/reference-workflows/datasets/manifest.json",
       "name": "synthea_v4_scale1000",
       "note": "absent, not empty",
       "presence": "absent",
       "upstream_url": "https://github.com/synthetichealth/synthea",
-      "version": "v4.0.0, seed 20261222, 1000 patients"
+      "version": "v4.0.0, seed 20261222, 1,000 requested / 1,155 generated (tier: the first 1,000 by sorted id)"
     },
     {
       "citation": "Synthea (synthetichealth/synthea v4.0.0)",
@@ -126,12 +126,12 @@
       "licence": null,
       "licence_reason": "not verified in this checkout",
       "location": null,
-      "location_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
+      "location_reason": "generated 2026-12-23 into volatile scratch under the data root, not into this checkout; its digests are in examples/reference-workflows/datasets/manifest.json and its gold in expected/gold/smoke100.json",
       "name": "synthea_v4_smoke100",
       "note": "absent, not empty",
       "presence": "absent",
       "upstream_url": "https://github.com/synthetichealth/synthea",
-      "version": "v4.0.0, seed 20261222, 100 patients"
+      "version": "v4.0.0, seed 20261222, 100 requested / 104 generated (tier: the first 100 by sorted id)"
     },
     {
       "citation": "Synthea: synthetic patient data generator, MIT license (the generator's own licence; the generated data carries none). Not verified from a file here.",

@@ -110,7 +110,19 @@ def claims_patients(source: Path, work: Path, skip: bool) -> tuple[list[dict[str
     first = report["scenarios"][0]["deliveries"][0]
     if first["accepted"] is True:
         return _patients(rt_b_run.load_ndjson_dir(work / "work" / "first_delivery" / "delivery-1" / "out")), None
-    return None, f"the public claims conversion refused this tier's feed (exit {first['exit_code']}); its findings: {first.get('findings') or 'report not captured'}"
+    return None, f"the public claims conversion refused this tier's feed (exit {first['exit_code']}); its findings: {_refusal_findings(source, work) or first.get('findings') or 'report not captured'}"
+
+
+def _refusal_findings(source: Path, work: Path) -> dict[str, Any]:
+    """The refused feed's findings, read from the report the CLI prints on stderr (RT-B keeps only a tail)."""
+    work = work / "refusal"
+    work.mkdir(parents=True, exist_ok=True)
+    database = work / "state.duckdb"
+    rt_b_run.prepare_database(source / "csv", database)
+    mapping = rt_b_run.write_mapping(rt_b_run.MAPPING, "delivery-1", work / "mapping.json")
+    _, stdout, stderr = rt_b_run.run_cli(["claims", "convert", str(mapping), "--out", str(work / "out"), "--db", str(database)])
+    report = rt_b_run.extract_json(stdout, require="mapping_id") or rt_b_run.extract_json(stderr, require="findings") or {}
+    return {"findings": [f"{f.get('severity')} {f.get('rule')}: {f.get('evidence')}" for f in report.get("findings", [])], "ok": report.get("ok")}
 
 
 def _patients(resources: list[dict[str, Any]]) -> list[dict[str, Any]]:

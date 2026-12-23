@@ -85,6 +85,23 @@
     "tool": "synthea",
     "version": "4.0.0 (release asset; the dev42 run metadata reports v3.4.0-18-ga07a65555)"
   },
+  "generator_runs": {
+    "scale1000": {
+      "generated_utc": "2026-12-23T19:18:02+00:00",
+      "patients_generated": 1155,
+      "patients_requested": 1000
+    },
+    "smoke100": {
+      "generated_utc": "2026-12-23T19:17:50+00:00",
+      "patients_generated": 104,
+      "patients_requested": 100
+    },
+    "tutorial": {
+      "generated_utc": "2026-12-22T19:59:01+00:00",
+      "patients_generated": 42,
+      "patients_requested": 40
+    }
+  },
   "inventory": "examples/reference-workflows/datasets/inventory.json",
   "measures": [
     {
@@ -218,59 +235,113 @@
   "tiers": {
     "scale1000": {
       "closure": {
-        "shared_entity_counts": null
+        "shared_entity_counts": {
+          "Location": {
+            "present": 823,
+            "referenced": 637
+          },
+          "Medication": {
+            "present": 5252,
+            "referenced": 0
+          },
+          "Organization": {
+            "present": 822,
+            "referenced": 636
+          },
+          "Practitioner": {
+            "present": 822,
+            "referenced": 636
+          },
+          "PractitionerRole": {
+            "present": 822,
+            "referenced": 0
+          }
+        }
       },
-      "crosswalk_digest": null,
+      "crosswalk_digest": "01d33c40dcce4d28ed48467b69d2e0df6d4336d6a374c79c6f877bbc573b952a",
+      "crosswalk_note": "no claims leg: the public claims conversion refused this tier's feed (exit 1); its findings: {'findings': ['HIGH claims.reversed-period: 12 row(s) have a period ending before it starts'], 'ok': False}",
+      "data_root_location": "<data_root>/scale1000/prepared (written by rt_a.prepare --dataset-root <data_root>/scale1000/source --count N --out <data_root>/scale1000/prepared; the generator's own output is <data_root>/scale1000/source/output)",
       "digests": {
-        "clean": null,
-        "corrupted": null,
-        "repaired": null
+        "clean": "37647b50cd70248fefe19cc4ca9cd95c0149cd44e3f34665e21ab2841a593fc1",
+        "corrupted": "2c70b39736eaccd9c4ab362820ed257a2bfde3568a67513f2a983ccbb988dd7f",
+        "repaired": "37647b50cd70248fefe19cc4ca9cd95c0149cd44e3f34665e21ab2841a593fc1"
       },
+      "generator": {
+        "generated_utc": "2026-12-23T19:18:02+00:00",
+        "patients_generated": 1155,
+        "patients_requested": 1000,
+        "run_metadata": "2026_12_23T19_18_02Z_1000_Massachusetts_e753117b_feaf_4655_8976_ec90c1905673.json"
+      },
+      "gold": null,
+      "gold_reason": "the gold file is 2.5 MB; its digest is recorded in datasets/prepared/scale1000.json and the file stays under the data root (<data_root>/scale1000/prepared/gold.json)",
       "location": "data_root",
-      "patient_count": null,
-      "patient_count_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
-      "patient_ids_digest": null,
-      "patient_ids_digest_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
-      "reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
+      "patient_count": 1000,
+      "patient_ids_digest": "701c35ed32f8eaa0754b13c283754b1c73849d218c5f6c928356cdf1fef28441",
       "sources": {
         "csv": {
-          "files": null,
-          "rows": null,
-          "sha256": null
+          "files": 8,
+          "rows": 418101,
+          "sha256": "a74bc80c0d30135c148a1a8a5a0237acc97de3cc7b5433e89369018065131d07"
         },
         "fhir": {
-          "files": null,
-          "rows": null,
-          "sha256": null
+          "files": 1002,
+          "rows": 449651,
+          "sha256": "92babf160a1cf4d6bd3489fb20344fc04a9d8f3abe4b608bff454a83417b4c3a"
         }
       }
     },
     "smoke100": {
       "closure": {
-        "shared_entity_counts": null
+        "shared_entity_counts": {
+          "Location": {
+            "present": 262,
+            "referenced": 194
+          },
+          "Medication": {
+            "present": 53,
+            "referenced": 0
+          },
+          "Organization": {
+            "present": 261,
+            "referenced": 194
+          },
+          "Practitioner": {
+            "present": 261,
+            "referenced": 194
+          },
+          "PractitionerRole": {
+            "present": 261,
+            "referenced": 0
+          }
+        }
       },
-      "crosswalk_digest": null,
+      "crosswalk_digest": "ba6da9751b03662e3b70ec8f5c74b687ed28403b1f3f1295adc655c9e1cda764",
+      "data_root_location": "<data_root>/smoke100/prepared (written by rt_a.prepare --dataset-root <data_root>/smoke100/source --count N --out <data_root>/smoke100/prepared; the generator's own output is <data_root>/smoke100/source/output)",
       "digests": {
-        "clean": null,
-        "corrupted": null,
-        "repaired": null
+        "clean": "8d03a1aae7b59fd5fe7f5a16c5e3e801f310d55ce03a8210eae1ccf3bdcb6caf",
+        "corrupted": "e79547f3813ec4eda2194b7a081c9200b4eb56d2dcd40112363474e70ef2367b",
+        "repaired": "8d03a1aae7b59fd5fe7f5a16c5e3e801f310d55ce03a8210eae1ccf3bdcb6caf"
       },
+      "generator": {
+        "generated_utc": "2026-12-23T19:17:50+00:00",
+        "patients_generated": 104,
+        "patients_requested": 100,
+        "run_metadata": "the one 2026_*.json under <data_root>/smoke100/source/output/metadata (generation.json beside, in <data_root>/smoke100/source)"
+      },
+      "gold": "examples/reference-workflows/expected/gold/smoke100.json (committed, 259 KB)",
       "location": "data_root",
-      "patient_count": null,
-      "patient_count_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
-      "patient_ids_digest": null,
-      "patient_ids_digest_reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
-      "reason": "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)",
+      "patient_count": 100,
+      "patient_ids_digest": "e36c1fbbd3a30a53875f15a3b05c7a88a18ee795f17135cccdb05b0937898bdb",
       "sources": {
         "csv": {
-          "files": null,
-          "rows": null,
-          "sha256": null
+          "files": 8,
+          "rows": 28351,
+          "sha256": "134301b0c2cc9b88aa8cdb46bca5df02431cc114d9accd0f753f8d8b64fabd52"
         },
         "fhir": {
-          "files": null,
-          "rows": null,
-          "sha256": null
+          "files": 102,
+          "rows": 29508,
+          "sha256": "69f66967819ab2bff3c8c1716f8787d29abf0850386f0bcc51e0d94c476e60bd"
         }
       }
     },
@@ -301,6 +372,12 @@
         "corrupted": "630f0409bbb7f6164f67a55ef3f41e8b944685a8c834494ac78f095a983369be",
         "repaired": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459"
       },
+      "generator": {
+        "generated_utc": "2026-12-22T19:59:01+00:00",
+        "patients_generated": 42,
+        "patients_requested": 40,
+        "run_metadata": "2026_12_22T19_59_01Z_40_Massachusetts_4e530d37_35f5_4f92_9bc7_dcb6deee4846.json"
+      },
       "location": "committed",
       "patient_count": 3,
       "patient_ids_digest": "66b60e42077ec24b4f0d67c1755b5061e1998968a91431720e11bd2ac659e2bc",
@@ -318,6 +395,7 @@
       }
     }
   },
+  "tiers_are_disjoint": "The seed-prefix property is FALSE: with the same seed 20261222 the -p 100 run shares 0 of 42 patients (id, birth date, gender) with the -p 40 run behind the tutorial slice, and patient order is unrelated. The tiers are disjoint populations; the tutorial tier keeps its own pin (-p 40, run 2026-12-22) and no tier can be derived from another. A property of the generator, not a defect. (All 42 ids recur in the -p 100 run with birth dates one or two days later, so they are not identical patients.)",
   "tools": {
     "fhir4ds": "0.0.31",
     "medterm4ds": null,

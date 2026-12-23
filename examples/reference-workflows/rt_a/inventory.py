@@ -154,8 +154,8 @@ def build_inventory() -> dict[str, Any]:
         }
     )
     for name, version, reason in (
-        ("synthea_v4_smoke100", "v4.0.0, seed 20261222, 100 patients", "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)"),
-        ("synthea_v4_scale1000", "v4.0.0, seed 20261222, 1000 patients", "not generated yet; see examples/reference-workflows/README.md, 'Known limits' (AMUX-334)"),
+        ("synthea_v4_smoke100", "v4.0.0, seed 20261222, 100 requested / 104 generated (tier: the first 100 by sorted id)", "generated 2026-12-23 into volatile scratch under the data root, not into this checkout; its digests are in examples/reference-workflows/datasets/manifest.json and its gold in expected/gold/smoke100.json"),
+        ("synthea_v4_scale1000", "v4.0.0, seed 20261222, 1,000 requested / 1,155 generated (tier: the first 1,000 by sorted id)", "generated 2026-12-23 into volatile scratch under the data root, not into this checkout; its digests are in examples/reference-workflows/datasets/manifest.json"),
         ("MIMIC-IV-FHIR demo v2.1.0", "2.1.0", "absent from this worktree and /mnt/d/scaling-data is not reachable from it"),
     ):
         datasets.append(

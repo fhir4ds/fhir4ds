@@ -1,0 +1,32 @@
+{
+  "format_version": 1,
+  "note": "Generator facts per tier, measured 2026-12-23 by the conductor with the pinned jar (sha256 ed43c20ad40ba5c3bc724503a5af032715fe3c491620b766148e7c2361e6ecc1, verified by rt_a.generate). The tiers' files are volatile scratch under the data root; the repository records digests, not data.",
+  "simulation_end": "the run date (2026-12-22 for the -p 40 run, 2026-12-23 for the others): Synthea's clock was not overridden",
+  "runs": {
+    "tutorial": {
+      "patients_requested": 40,
+      "patients_generated": 42,
+      "generated_utc": "2026-12-22T19:59:01+00:00",
+      "run_metadata": "2026_12_22T19_59_01Z_40_Massachusetts_4e530d37_35f5_4f92_9bc7_dcb6deee4846.json",
+      "note": "the committed slice is 3 of these 42 patients"
+    },
+    "smoke100": {
+      "patients_requested": 100,
+      "patients_generated": 104,
+      "generated_utc": "2026-12-23T19:17:50+00:00",
+      "run_metadata": "the one 2026_*.json under <data_root>/smoke100/source/output/metadata (generation.json beside, in <data_root>/smoke100/source)"
+    },
+    "scale1000": {
+      "patients_requested": 1000,
+      "patients_generated": 1155,
+      "generated_utc": "2026-12-23T19:18:02+00:00",
+      "run_metadata": "2026_12_23T19_18_02Z_1000_Massachusetts_e753117b_feaf_4655_8976_ec90c1905673.json"
+    }
+  },
+  "tiers_are_disjoint": "The seed-prefix property is FALSE: with the same seed 20261222 the -p 100 run shares 0 of 42 patients (id, birth date, gender) with the -p 40 run behind the tutorial slice, and patient order is unrelated. The tiers are disjoint populations; the tutorial tier keeps its own pin (-p 40, run 2026-12-22) and no tier can be derived from another. A property of the generator, not a defect. (All 42 ids recur in the -p 100 run with birth dates one or two days later, so they are not identical patients.)",
+  "data_root_location_template": "<data_root>/<tier>/prepared (written by rt_a.prepare --dataset-root <data_root>/<tier>/source --count N --out <data_root>/<tier>/prepared; the generator's own output is <data_root>/<tier>/source/output)",
+  "gold_location": {
+    "smoke100": "examples/reference-workflows/expected/gold/smoke100.json (committed, 259 KB)",
+    "scale1000": null
+  }
+}
