@@ -18,6 +18,10 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 | `rt_b/desynpuf.py`, `rt_b/bcda.py` | the two independent CMS sources |
 | `rt_b/derive_expected.py` | expected facts from the SOURCE files only |
 | `rt_b/reference_run.py` | ingestion → linkage → snapshot, one entry point |
+| `rt_c/quality.py` | local PIQI, feed-check, dedup reports, and independent patient/rule gold scoring |
+| `rt_c/enrichment.py` | fixture mapping oracle, public enrichment CLI audit, and linked/local integrity evidence |
+| `rt_c/workload.py` | workload extraction, assessment, measured population flags, independent gold, and correction replay |
+| `rt_c/snapshot.py` | verifies the RT-B physical snapshot manifest before and after use |
 | `sql/` | the documented normalizations from a source layout to the claims contract |
 | `mappings/` | declarative claims mappings (contract 0.1) |
 | `expected/` | facts and pinned headers, each with the rule that produced it |
