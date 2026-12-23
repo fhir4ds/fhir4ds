@@ -250,8 +250,32 @@ def test_help_text_states_the_contract(capsys) -> None:
 
     # One option's help block in the options section: from its own line to the next option.
     skip_help = _option_help(out, "--skip-errors")
-    assert "continue past an error so the rest of the suite is measured" in skip_help
-    assert "never" in skip_help.lower() and "acceptable" in skip_help
-    allow_help = _option_help(out, "--allow-errors")
-    assert "not a gate verdict" in allow_help
-    assert "OK WITH ERRORS" in allow_help
+    skip_words = skip_help.lower()
+    assert "continue past an error so the rest of the suite is measured" in skip_words
+    assert "never makes an error acceptable" in skip_words
+    assert "exits 1" in skip_words
+    allow_words = _option_help(out, "--allow-errors").lower()
+    assert "not a gate verdict" in allow_words
+    assert "ok with errors" in allow_words and "exits 0" in allow_words
+    assert "still a regression and still exits 1" in allow_words
+
+
+def test_repeat_compare_surfaces_a_non_ok_cli_verdict(tmp_path, monkeypatch, capsys) -> None:
+    """repeat_compare runs the CLI with --skip-errors; a non-zero exit is the not-OK verdict."""
+    from fhir4ds.dqm.tests.conformance import repeat_compare as rc
+    from fhir4ds.dqm.tests.unit.test_content_digest_fhir4_110 import _fake_run_once, _rows
+
+    original = _fake_run_once("clean", _rows())
+
+    def run_once(tree, suite, measures, output_dir, *, cell_digests=False, timeout_s=3600):
+        record = dict(original(tree, suite, measures, output_dir, cell_digests=cell_digests))
+        record["returncode"] = 1
+        return record
+
+    monkeypatch.setattr(rc, "run_once", run_once)
+    status = rc.main(["--measures", "CMSx", "--workdir", str(tmp_path / "w")])
+    out = capsys.readouterr().out
+
+    assert status == 0, "the digests decide movement; the verdict is reported beside them"
+    assert out.count("notice: run") == 2
+    assert "exited 1 — the CLI verdict was not OK" in out

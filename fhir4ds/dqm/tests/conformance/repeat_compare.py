@@ -267,6 +267,15 @@ def main(argv: list[str] | None = None) -> int:
                 for run in runs:
                     print(f"  log: {run['log']}")
                 continue
+            # FHIR4-169: the CLI exits 1 when its verdict is not OK (an unexpected error or a
+            # regression). The digests still decide movement; the verdict is repeated here so
+            # that a pair which agrees on a wrong or incomplete answer is not the only finding.
+            for index, run in enumerate(runs, start=1):
+                if run["returncode"] != 0:
+                    print(
+                        f"  notice: run {index} exited {run['returncode']} — the CLI verdict "
+                        f"was not OK ({run['log']})"
+                    )
             for other in outputs[1:]:
                 report = compare_runs(outputs[0], other, cells=args.cell_digests)
                 print(_format(report))
