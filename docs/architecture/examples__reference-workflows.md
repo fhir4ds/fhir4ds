@@ -21,7 +21,20 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 | `sql/` | the documented normalizations from a source layout to the claims contract |
 | `mappings/` | declarative claims mappings (contract 0.1) |
 | `expected/` | facts and pinned headers, each with the rule that produced it |
+| `expected/gold/<tier>.json` | RT-A: per tier the facts, the CMS125/CMS50 populations with their rules, the expected detections and the negative controls |
 | `fixtures/` | small slices of synthetic or public sample data |
+| `fixtures/synthea_v4_tutorial/variants/` | RT-A: the tutorial's committed variants as deltas — `corrupted` (the changed bundle files), `repaired` (the repair log), `delivery_*` (CSV), `enrichment_*` (policy) |
+| `rt_a/crosswalk.py` | RT-A (pure): patient scope in sorted-id order, owned/orphan/shared partition, shared-entity closure, the three-source crosswalk |
+| `rt_a/variants.py` | RT-A (pure): applies the declarative defects to the clean bundles and undoes them, each repair traceable to one defect id |
+| `rt_a/gold.py` | RT-A (pure): expected facts and CMS125/CMS50 populations from the SOURCE files, three-valued (unknown is `null`, never `0`) |
+| `rt_a/digest.py` | RT-A: byte, CSV-row and FHIR content digests (reusing `rt_b.reconcile`) |
+| `rt_a/prepare.py` | RT-A: slice → closure → crosswalk → variants → gold → digests for one tier; deterministic |
+| `rt_a/schema.py` | RT-A: validates `datasets/manifest.json`, `datasets/inventory.json` and the gold files (no dependency) |
+| `rt_a/inventory.py`, `rt_a/manifest.py` | RT-A: write the inventory from `git ls-tree` and the files, and the manifest from a prepared tier |
+| `rt_a/generate.py` | RT-A, maintainer only, not collected by pytest: the pinned Synthea call, refusing any other jar |
+| `scenarios/` | RT-A: declarative defects, deliveries (with the RT-B scenario each is the input of) and enrichment policies |
+| `datasets/manifest.json`, `datasets/inventory.json` | RT-A: the shared contract between the workstreams — data, not code |
+| `run_reference_workflows.py` | RT-A: runs the stages through public entry points and writes `run_manifest.json` and `summary.json` |
 
 ## Invariants
 
@@ -35,6 +48,18 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 8. **One product copy.** The spawned `fhir4ds` command must import the same package as the tests (`run.assert_same_product`).
 9. **Exit codes survive the invocation form.** `fhir4ds.cli.main.main` returns its code; the fallback wraps it in `sys.exit`.
 
+RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-shared-manifest-is-data-and-expected-populations-come-from-the-source-files.md)):
+
+10. **The manifest is data, not code.** Paths are relative; the data root is resolved at run time. Every value
+    is measured or `null` with its reason; a count is never a stand-in for an unknown (`rt_a/schema.py`).
+11. **Expected populations come from the source files.** `rt_a.gold` reads the tier's CSV and the generator's FHIR
+    only; a measure engine's answer is compared to it, never copied from it.
+12. **An unavailable stage is not a zero.** The runner records `unavailable` with the reason and leaves the count
+    `null`; `failed` is reserved for a check that ran and did not hold.
+13. **No random choice in the preparation.** A defect's target is the k-th resource of a sorted, filtered list;
+    preparing a tier twice gives identical digests.
+
 ## How to check
 
-`python -m pytest examples/reference-workflows` (about one minute; see the README for the environment).
+`python -m pytest examples/reference-workflows` (about two and a half minutes; see the README for the
+environment and which tests need the fixture submodules).

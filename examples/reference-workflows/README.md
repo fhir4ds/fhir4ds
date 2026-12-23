@@ -1,4 +1,4 @@
-# Reference workflows — RT-B: data ingestion and identity
+# Reference workflows — reference datasets (RT-A) and data ingestion and identity (RT-B)
 
 Workstream B of the Developer Tooling Reference Workflows plan (AMUX-335). It proves, on small
 synthetic data and one independent CMS sample, that the **existing public tools** take tabular
@@ -55,6 +55,139 @@ Reports: `lifecycle_report.json` (per delivery: exit code, reconciliation table,
 findings), `linkage/linkage_report.json` (crosswalk, matching and dedup metrics, misses and false
 posititives by seed kind), `snapshot/manifest.json` (counts, normalized digests, per-file sha256).
 `reference_run` exits non-zero and lists every `PROBLEM` when a check fails.
+
+## RT-A: reference datasets and the repeatable runner (AMUX-334)
+
+RT-A adds what the other workstreams share: **named tiers** of one pinned synthetic cohort, **variants** of a tier
+(clean, corrupted, repaired, deliveries, enrichment policies), **gold** (facts and expected CMS125 / CMS50
+populations derived from the source files) and **one runner**. It extends this directory; it forks nothing in
+`rt_b`. Design decision: [ADR 0016](../../docs/adr/0016-the-shared-manifest-is-data-and-expected-populations-come-from-the-source-files.md).
+
+### Inputs
+
+| Tier | Patients | Where | Status |
+|---|---|---|---|
+| `tutorial` | 3 | committed: `fixtures/synthea_v4_tutorial` (the same slice RT-B uses) | complete |
+| `smoke100` | 100 | data root, not committed | not generated yet |
+| `scale1000` | 1,000 | data root, not committed | not generated yet |
+
+The **data root** is `FHIR4DS_REFERENCE_DATA` (default `~/.cache/fhir4ds/reference-workflows`); the repository holds
+only the tutorial tier. The generator is pinned: Synthea v4.0.0, jar sha256
+`ed43c20a…e6ecc1`, seed `20261222`, flags in `datasets/manifest.json`.
+
+### Outputs
+
+| Path | Content |
+|---|---|
+| `datasets/manifest.json` | the shared contract (format 1): generator, tiers with digests, crosswalk, variants, measures. Data, not code: relative paths, every value measured or `null` with its reason |
+| `datasets/inventory.json` | every dataset and whether it is committed, a gitlink, local or **absent** in this checkout |
+| `expected/gold/<tier>.json` | facts, CMS125/CMS50 populations with the rule beside each number, expected detections, negative controls |
+| `fixtures/synthea_v4_tutorial/variants/` | the committed tutorial variants as **deltas** (1.7 MB): `corrupted/` the 3 bundle files a defect changed; `repaired/` the repair log; `delivery_*/` CSV; `enrichment_*/` the policy |
+| `<out>/run_manifest.json` | per stage: command, status `ran` / `failed` / `unavailable` (+ reason), elapsed time, outputs with hashes, checks, counts |
+| `<out>/summary.json` | row counts per variant; an unmeasured count is `null` with its reason |
+
+### Commands
+
+```bash
+cd examples/reference-workflows
+
+# the whole reference run on the committed tier (~30 s): ingest, identity, quality, measures, workload, enrichment
+python run_reference_workflows.py --tier tutorial --out /tmp/rt-a
+
+# a subset; a tier under the data root; a terminology database for the enrichment stage
+python run_reference_workflows.py --tier smoke100 --out /tmp/rt-a-100 --stages ingest,quality,measures \
+    --data-root ~/.cache/fhir4ds/reference-workflows [--terminology-db terminology.duckdb]
+
+# prepare a tier (slice -> closure -> crosswalk -> variants -> gold -> digests); deterministic
+python -m rt_a.prepare --dataset-root <dir with csv/ and fhir/> --tier smoke100 --count 100 --out <dir>
+
+# regenerate the two data files (maintainers)
+python -m rt_a.inventory
+python -m rt_a.manifest --prepared <dir from rt_a.prepare>
+```
+
+The runner exits non-zero when a stage that **ran** failed a check. A stage whose tool is missing is
+`unavailable` with the reason and contributes no count.
+
+### Defect vocabulary (9)
+
+`scenarios/defects.json`. The target is the k-th resource of a sorted, filtered list (no RNG); each defect names
+the rule that must fire, the mutation, its impact on each measure when applied alone, and the repair.
+
+| Defect | Rule | Mutation |
+|---|---|---|
+| `observation_status_missing` | Observation.status is 1..1 | remove `/status` |
+| `encounter_period_invalid` | period end before start | swap start and end |
+| `quantity_unit_absent` | a Quantity without a unit | remove `/valueQuantity/unit` |
+| `duplicate_event` | the same resource delivered twice | duplicate the entry |
+| `referral_unresolved` | an active referral with no consultant report | add a `ServiceRequest` (Synthea emits none) |
+| `coding_missing` | a CodeableConcept with no coding | remove `/code/coding` |
+| `system_mismatch` | a SNOMED CT code under another system | set the ICD-10-CM system |
+| `version_mismatch` | a coding naming an unknown release | set a non-existent version |
+| `resource_type_missing` | a required resource type absent | remove every `Encounter` |
+
+On the tutorial tier every impact is **none** (the initial populations are 0 before any defect), verified against
+the value-set expansions. `repaired` restores the clean content digest and each repair maps to one defect id.
+That proves the variant machinery is reversible; it does not show that a tool detects or repairs anything.
+
+### Deliveries → RT-B scenarios
+
+| Delivery variant | RT-B scenario |
+|---|---|
+| `delivery_1` | `first_delivery` |
+| `delivery_2` (same rows, reversed order) | `repeat_delivery` |
+| `delivery_retry` (`invalid/`, `retry/`) | `invalid_required_null` — refused for `claims.required-field-nulls`, retry accepted (the runner checks both through the CLI) |
+| `delivery_out_of_order` (contract tables as CSV: version 5, then version 3) | `out_of_order` |
+| `delivery_eligibility`, `delivery_missing_table` | none yet: recorded as gaps in `scenarios/deliveries.json` |
+
+### Gold populations on the tutorial tier
+
+| Measure | Initial population | Denominator | Numerator | Why |
+|---|---|---|---|---|
+| CMS125 Breast Cancer Screening | 0 | 0 | 0 | age 42–74 **and** female: all three patients are male (aged 30, 11, 13 at 2026-12-31) |
+| CMS50 Receipt of Specialist Report | 0 | 0 | 0 | needs a referral: a Synthea v4 export has no `ServiceRequest` |
+
+Both denominators are zero, as [RT-D found at 42 patients](#what-is-not-claimed). The engine agrees
+(`fhir4ds.evaluate_measure` answers 0/0/0 for both). Denominator exclusions are `null`: CMS125's need the Hospice,
+Palliative Care and Advanced Illness libraries and are not derived. The official CMS125 / CMS50 test cases stay
+the correctness referee; synthetic tiers only show that a pipeline runs and answers what the sources say.
+
+### Enrichment variants
+
+`scenarios/enrichment_policies.json` defines `enrichment_off` (the unchanged input), `enrichment_on` (only
+equivalence-justified answers are applied) and `enrichment_candidate_only` (nothing applied, every proposal a
+finding). The policies are validated by the public `fhir4ds.enrichment.validate_policy`. **A run needs
+medterm4ds 0.0.18+ (unpublished) and a terminology database**; without them the stage is `unavailable` with the
+reason. The runner looks the service up by file and never imports medterm4ds into the test process.
+
+### What a contributor must run in a fresh checkout
+
+The tutorial tier and every RT-A and RT-B test run **without any submodule**:
+
+```bash
+pip install -e ".[dev,measures]"
+python -m pytest examples/reference-workflows          # ~2.5 min; no skip, no error
+python run_reference_workflows.py --tier tutorial --out /tmp/rt-a
+```
+
+`git submodule update --init` is needed only for the **DQM conformance suites**
+(`python3 conformance/scripts/run_all.py`: the measure test cases in `tests/data/dqm-content-cms-2025` and
+`tests/data/dqm-content-qicore-2026`, which are gitlinks and empty after a plain clone). The measure libraries and
+value sets under `tests/data/ecqm-content-qicore-2025` are an ordinary committed tree. Check what your checkout
+actually has with `python -m rt_a.inventory`.
+
+### Known limits
+
+- **Regeneration is not day-stable.** Synthea's simulation end is the run date. The `dev42` cohort was generated
+  without a clock argument; Synthea v4.0.0 does accept `-r YYYYMMDD` and `-e YYYYMMDD` (checked with `--help` on
+  the pinned jar), so pinning is possible but would produce a different cohort than `dev42`. The committed
+  digests are the authority. `rt_a.generate` keeps the clock unset until that is decided.
+- **Whether `-p 100` reproduces the first patients of `-p 40` is not verified** (no generation was run for this
+  card yet). Until it is, each tier keeps the same seed and the prefix property is an open question.
+- Synthea's routine encounter types (`410620009` wellness, `185347001` ambulatory) are in **none** of the office-visit
+  value sets, so a synthetic cohort needs many patients before CMS125 or CMS50 has any member.
+- The workload stage's `fhir4ds workload assess` needs more address space than `scripts/capped.sh` allows on this
+  machine for CMS125; it is recorded `unavailable` with the reason, not as a result.
 
 ## How the expected results stay independent
 
@@ -178,9 +311,8 @@ own report says "Full CARIN profile validation was not performed".
 
 ## What is not claimed
 
-- The card's Acceptance section is **not** claimed as fully met: the shared manifest and cohort from
-  RT-A (AMUX-334) had not landed when this was written. `rt_b/synthea.py::slice_cohort` and the
-  `--dataset-root` argument are the seam; switching to the shared cohort is a path change.
+- The shared manifest and cohort from RT-A (AMUX-334) have landed (see the RT-A section); RT-B still runs on
+  the committed tutorial fixture by path. The 100- and 1,000-patient tiers are not generated yet.
 - Nothing is published publicly (owner decisions in plan §8 are unmade).
 - No cohort was generated with the rolling `master-branch-latest` build; everything is pinned to
   Synthea v4.0.0.
