@@ -194,6 +194,10 @@ LIMITATIONS = (
     "(the loader reports every URL it loaded); on the --suite path the loaded URLs are read from the "
     "valueset_codes table, so a loaded-empty set cannot be recorded there and is covered only by the "
     "suite fixture digest.",
+    "Optimizer and ordering settings (enable_optimizer, which only DuckDB 2.0 reports, "
+    "preserve_insertion_order, default_order, default_null_order, disabled_optimizers) and "
+    "expression depth are not recorded; only TimeZone is, among the settings that change what a "
+    "statement computes rather than how it is executed.",
 )
 
 
@@ -419,6 +423,9 @@ class Settings(_Record):
     memory_limit: Metric
     temp_directory: Metric
     scalar_subquery_error_on_multiple_rows: Metric
+    #: PR124-R2-008: the session ``TimeZone`` setting, as DuckDB spells it (it renders
+    #: ``CURRENT_TIMESTAMP``); compared as a cost-comparability setting.
+    TimeZone: Metric
     settings_changed_by_capture: list[SettingChange]
 
 

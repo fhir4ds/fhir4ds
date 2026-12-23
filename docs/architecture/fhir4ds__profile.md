@@ -101,7 +101,7 @@ change altered the answer. It is a diagnostic for fixtures and snapshots; it doe
    DuckDB version, native flags, bundles, fhir4ds version, mode, the loaded-extension list and
    the shadow-preference list as sets; settings: every `RECORDED_SETTINGS` field, the
    scalar-subquery mode included; run: repeats, warm-up, patient count). Each warning is
-   `cost_comparability` (settings threads, memory limit, temp directory, scalar-subquery mode;
+   `cost_comparability` (settings threads, memory limit, temp directory, scalar-subquery mode, TimeZone; optimizer and ordering settings are not recorded - `LIMITATIONS` says so;
    native flags; engine mode; a list name on one side only; repeats or warm-up, which also say
    the medians rest on different sample counts) and labels the timing table "settings differ",
    or `informational` (extension order, DuckDB version, platform, fhir4ds version, bundle

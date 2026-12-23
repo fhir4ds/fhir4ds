@@ -68,6 +68,7 @@ def _profile_document(version: str = PROFILE_SCHEMA_VERSION, **overrides: _t.Any
                 "memory_limit": _metric(UNAVAILABLE),
                 "temp_directory": _metric(UNAVAILABLE),
                 "scalar_subquery_error_on_multiple_rows": _metric(UNAVAILABLE),
+                "TimeZone": _metric(UNAVAILABLE),
                 "settings_changed_by_capture": [],
             },
             "sql": {

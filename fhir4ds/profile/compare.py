@@ -147,7 +147,7 @@ COST = "cost_comparability"
 INFORMATIONAL = "informational"
 #: Setting fields whose change makes the timings not comparable under the same conditions
 #: (every other recorded setting is informational).
-COST_SETTINGS: frozenset[str] = frozenset({"threads", "memory_limit", "temp_directory", "scalar_subquery_error_on_multiple_rows"})
+COST_SETTINGS: frozenset[str] = frozenset({"threads", "memory_limit", "temp_directory", "scalar_subquery_error_on_multiple_rows", "TimeZone"})
 #: Run fields compared as written in the artifact (``repeats`` / ``warmup`` are structural ints).
 COST_RUN_FIELDS: tuple[str, ...] = ("repeats", "warmup")
 INFORMATIONAL_RUN_FIELDS: tuple[str, ...] = ("patient_count",)

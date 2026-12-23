@@ -259,6 +259,15 @@ def test_the_settings_compared_are_the_settings_recorded() -> None:
     assert tuple(recorded) == tuple(sorted(capture_module.RECORDED_SETTINGS)), recorded
 
 
+def test_a_time_zone_difference_is_a_cost_comparability_warning(base: Profile) -> None:
+    """PR124-R2-008: ``TimeZone`` changes how CURRENT_TIMESTAMP renders, so a difference labels
+    the timing table; the capture records it and the bare engine reports it on 1.5.6 and 2.0.1."""
+    assert base.identity.settings.TimeZone.status == MEASURED
+    comparison = _compare(base, _setting(base, TimeZone=Metric("UTC", MEASURED, "duckdb_settings()")))
+    assert [d.field for d in comparison.warnings] == ["TimeZone"], comparison.warnings
+    assert comparison.settings_differ is True and SETTINGS_DIFFER in render_markdown(comparison)
+
+
 def _replace_run(profile: Profile, **changes: object) -> Profile:
     return _read(dataclasses.replace(profile, identity=dataclasses.replace(
         profile.identity, run=dataclasses.replace(profile.identity.run, **changes))))

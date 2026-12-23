@@ -187,6 +187,8 @@ RECORDED_SETTINGS = (
     "memory_limit",
     TEMP_DIRECTORY_SETTING,
     "scalar_subquery_error_on_multiple_rows",
+    # PR124-R2-008: changes how CURRENT_TIMESTAMP renders; on duckdb_settings() in 1.5.6 and 2.0.1.
+    "TimeZone",
 )
 
 #: Source text of ``execute_ms.first_run_ms``: the warm-up run before the timed samples.

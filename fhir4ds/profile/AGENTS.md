@@ -151,7 +151,7 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   on DuckDB 1.5.6 and 2.0.1 (same rows as the raw statement). Compare lists its median too.
 - PR124-R07: `compare` warns on EVERY recorded difference. `Difference.kind`:
   `cost_comparability` (settings `threads`, `memory_limit`, `temp_directory`,
-  `scalar_subquery_error_on_multiple_rows`; `native.*` flags; `mode`; a name in
+  `scalar_subquery_error_on_multiple_rows`, `TimeZone` - it renders `CURRENT_TIMESTAMP`, PR124-R2-008; `native.*` flags; `mode`; a name in
   `extensions_loaded` or `python_preferred_functions` present on one side only; `run.repeats`,
   `run.warmup` - they also say the medians rest on different sample counts) labels the timing
   table "settings differ" (`Comparison.settings_differ`); `informational` (another order of the
