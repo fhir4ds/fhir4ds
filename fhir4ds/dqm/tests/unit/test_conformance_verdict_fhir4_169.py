@@ -471,3 +471,49 @@ def test_a_measure_id_that_matches_nothing_is_an_error(tmp_path, monkeypatch, ca
     assert "ERROR: Measures not found: ['CMS999']" in out
     assert "BASELINE" not in out
     assert not (tmp_path / "all_measures_summary.json").exists()
+
+
+# --- R169-005: a run that stops on an error does not leave the previous OK on disk ---------
+
+
+def test_a_stopped_run_replaces_the_previous_ok_summary(tmp_path, monkeypatch, capfd) -> None:
+    out = tmp_path / "out"
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124", "CMS145"], errored=set())
+    _code, first = _run(monkeypatch, out, [*SUITE_ARGS, "--skip-errors"])
+    assert first["verdict"] == "OK"
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124", "CMS145"], errored={"CMS506"})
+
+    code, second = _run(monkeypatch, out, [*SUITE_ARGS])  # no flag: stops at the first error
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 1
+    assert second is not first
+    assert second["verdict"] == "NOT OK"
+    assert second["errored_ids"] == ["CMS506"]
+    assert second["stopped_at"] == "CMS506"
+    assert second["not_run_ids"] == ["CMS124", "CMS145"]
+    assert first["not_run_ids"] == [] and first["stopped_at"] is None
+    assert len(verdicts) == 1 and verdicts[0].startswith("BASELINE NOT OK")
+    assert "stopped at CMS506; 2 measure(s) not run" in verdicts[0]
+    digests = json.loads((out / "content_digests.json").read_text())
+    assert digests["measures"] == {} and sorted(digests["errored"]) == ["CMS506"]
+
+
+def test_without_a_flag_an_error_in_a_known_failure_measure_is_not_ok(tmp_path, monkeypatch, capfd) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS145"], errored={"CMS145"})
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+    assert code == 1
+    assert verdicts[0].startswith("BASELINE NOT OK") and "errored 1 [CMS145]" in verdicts[0]
+    assert summary["errored"] == 1
+
+
+# --- the file alone says whether errors were allowed --------------------------------------
+
+
+def test_the_summary_records_whether_errors_were_allowed(tmp_path, monkeypatch) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored={"CMS506"})
+    _, allowed = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--allow-errors"])
+    assert allowed["errors_allowed"] is True
+    _, strict = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    assert strict["errors_allowed"] is False

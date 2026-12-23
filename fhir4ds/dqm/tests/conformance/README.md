@@ -35,7 +35,7 @@ The verdict line, the SUMMARY block and `all_measures_summary.json` use one voca
 `errored_ids` (`regressions` / `regression_ids` are the older spelling of `failed`). Before
 FHIR4-169 the JSON key `failed` counted ERRORS; that meaning is kept for one release as
 `legacy_failed_errors`, then removed. `errors_allowed: true` means `--allow-errors` was given
-and the file is not a gate result.
+and the file is not a gate result. Without `--allow-errors` the run stops at the first error but still writes its artifacts: `verdict: "NOT OK"`, `stopped_at` and `not_run_ids` replace whatever the previous run left.
 A run of part of the suite (`--measure`, `--limit`) prints `(subset: N of M measures in <suite>)` in its verdict and records `subset` in the JSON; a `--measure` id that matches nothing exits 2. A measure that errored is recorded in `content_digests.json` under `errored`; `repeat_compare` refuses such a pair (exit 2) unless `--allow-errors` is given.
 | `--cell-digests` | | Also write the text rows a cell comparison uses (`results/<ID>.cells.json`) |
 

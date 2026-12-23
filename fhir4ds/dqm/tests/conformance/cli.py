@@ -272,6 +272,7 @@ def _run_main():
     # --skip-errors only decides whether the loop stops at the first error; --allow-errors
     # (which implies it) additionally decides whether an error keeps the verdict from being OK.
     skip_errors = args.skip_errors or args.allow_errors
+    stopped_at: str | None = None
 
     for config in configs:
         print(f"\n{'='*60}")
@@ -401,8 +402,11 @@ def _run_main():
                 print(err_info["traceback"], file=sys.stderr, end="")
                 errored_count += 1
                 if not skip_errors:
+                    # Stop the loop, not the process (FHIR4-169): the artifacts and the verdict
+                    # are still written, so a previous run's "OK" cannot stay on disk.
                     print("\nStopping due to error. Use --skip-errors to continue.")
-                    sys.exit(1)
+                    stopped_at = config.id
+                    break
         finally:
             if len(configs) > 1:
                 cleanup_warning = safe_unscope_resources(db)
@@ -431,6 +435,8 @@ def _run_main():
 
     # Classify every measure. For a one-measure run too: the verdict is the contract of the
     # command, and a run that only printed "failed, skipping" used to exit 0 (FHIR4-169).
+    answered = {r["id"] for r in results_summary}
+    not_run_ids = [c.id for c in configs if c.id not in answered]
     perfect = []
     known = []
     regressions = []
@@ -531,9 +537,13 @@ def _run_main():
               f"that are NOT in KNOWN_FAILURES ({', '.join(failed_ids)})! — {counts}")
     elif errored_ids and not args.allow_errors:
         verdict = "NOT OK"
+        stopped = (
+            f"; the run stopped at {stopped_at} and {len(not_run_ids)} measure(s) were not run "
+            f"({', '.join(not_run_ids)})" if not_run_ids else ""
+        )
         print(f"  BASELINE NOT OK{scope}: {len(errored_ids)} measure(s) errored "
               f"({', '.join(errored_ids)}); an error is never an OK verdict, whatever "
-              f"KNOWN_FAILURES declares — {counts}")
+              f"KNOWN_FAILURES declares{stopped} — {counts}")
     elif errored_ids:
         verdict = "OK WITH ERRORS"
         print(f"  BASELINE OK WITH ERRORS (allowed by --allow-errors){scope}: {head} — {counts}")
@@ -562,7 +572,12 @@ def _run_main():
             "errored": len(errored_ids),
             "errored_ids": errored_ids,
             "verdict": verdict,
+            # FHIR4-169: a reader of this file alone must see that errors were allowed (the
+            # verdict is then not a gate result) and, when the run stopped, what was not run.
+            "errors_allowed": bool(args.allow_errors),
             "subset": subset,
+            "stopped_at": stopped_at,
+            "not_run_ids": not_run_ids,
             "library_cache_entries": len(library_cache),
             "content_digest": suite_digest,
             "measures": results_summary
