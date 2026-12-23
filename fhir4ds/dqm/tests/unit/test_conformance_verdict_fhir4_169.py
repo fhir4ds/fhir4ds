@@ -495,7 +495,7 @@ def test_a_stopped_run_replaces_the_previous_ok_summary(tmp_path, monkeypatch, c
     assert second["not_run_ids"] == ["CMS124", "CMS145"]
     assert first["not_run_ids"] == [] and first["stopped_at"] is None
     assert len(verdicts) == 1 and verdicts[0].startswith("BASELINE NOT OK")
-    assert "stopped at CMS506; 2 measure(s) not run" in verdicts[0]
+    assert "; the run stopped at CMS506 and 2 measure(s) were not run (CMS124, CMS145)" in verdicts[0]
     digests = json.loads((out / "content_digests.json").read_text())
     assert digests["measures"] == {} and sorted(digests["errored"]) == ["CMS506"]
 
