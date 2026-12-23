@@ -355,8 +355,9 @@ def test_cli_preserves_original_exception_and_survives_unscope_failure(
 
     summary = json.loads((tmp_path / "all_measures_summary.json").read_text())
     assert summary["failed"] == 2
-    assert summary["errored"] == 1
-    assert summary["errored_ids"] == ["CMS165"]
+    # R169-001: CMS145 is in KNOWN_FAILURES and its error is still an error.
+    assert summary["errored"] == 2
+    assert summary["errored_ids"] == ["CMS145", "CMS165"]
     assert summary["verdict"] == "NOT OK"
     entry = summary["measures"][0]
     assert entry["id"] == "CMS145"

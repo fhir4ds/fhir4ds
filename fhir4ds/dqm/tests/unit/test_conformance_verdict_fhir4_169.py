@@ -132,8 +132,8 @@ def test_single_measure_run_with_an_error_also_gets_a_verdict(tmp_path, monkeypa
 
     assert code == 1
     assert verdicts == [
-        "BASELINE NOT OK: 1 measure(s) errored and are NOT in KNOWN_FAILURES (CMS506); "
-        "an error is never an OK verdict — passed 0 (0 perfect + 0 known), failed 0 [], "
+        "BASELINE NOT OK: 1 measure(s) errored (CMS506); "
+        "an error is never an OK verdict, whatever KNOWN_FAILURES declares — passed 0 (0 perfect + 0 known), failed 0 [], "
         "errored 1 [CMS506]"
     ]
 
@@ -220,8 +220,9 @@ def test_summary_line_states_the_three_counts_with_ids(tmp_path, monkeypatch, ca
 
     assert len(verdicts) == 1
     line = verdicts[0]
-    assert line.startswith("BASELINE NOT OK: 2 measure(s) errored and are NOT in KNOWN_FAILURES "
-                          "(CMS506, CMS117); an error is never an OK verdict — ")
+    assert line.startswith("BASELINE NOT OK: 2 measure(s) errored "
+                          "(CMS506, CMS117); an error is never an OK verdict, whatever "
+                          "KNOWN_FAILURES declares — ")
     counts = line.split(" — ", 1)[1]
     assert re.fullmatch(
         r"passed 2 \(1 perfect \+ 1 known\), failed 0 \[\], errored 2 \[CMS506, CMS117\]",
@@ -279,3 +280,43 @@ def test_repeat_compare_surfaces_a_non_ok_cli_verdict(tmp_path, monkeypatch, cap
     assert status == 0, "the digests decide movement; the verdict is reported beside them"
     assert out.count("notice: run") == 2
     assert "exited 1 — the CLI verdict was not OK" in out
+
+
+# --- R169-001: an errored measure is never a known failure, whatever its id ---------------
+
+
+def test_an_error_in_a_known_failure_measure_is_not_ok_under_skip_errors(
+    tmp_path, monkeypatch, capfd
+) -> None:
+    """CMS145 is in KNOWN_FAILURES for a declared RESULT difference, not for permission to crash."""
+    from fhir4ds.dqm.tests.conformance.config import KNOWN_FAILURES
+
+    assert "CMS145" in KNOWN_FAILURES
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS145"], errored={"CMS145"})
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
+    out = capfd.readouterr().out
+    verdicts = _verdict_lines(out)
+
+    assert code == 1
+    assert len(verdicts) == 1
+    assert verdicts[0].startswith("BASELINE NOT OK")
+    assert "CMS145" in verdicts[0]
+    assert "errored 1 [CMS145]" in verdicts[0]
+    assert "passed 1 (1 perfect + 0 known)" in verdicts[0]
+    assert summary["errored_ids"] == ["CMS145"]
+    assert summary["known_failures"] == 0
+    assert summary["verdict"] == "NOT OK"
+
+
+def test_an_error_in_a_known_failure_measure_is_ok_with_errors_only_when_allowed(
+    tmp_path, monkeypatch, capfd
+) -> None:
+    _install(monkeypatch, tmp_path, measures=["CMS506", "CMS145"], errored={"CMS145"})
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--allow-errors"])
+    verdicts = _verdict_lines(capfd.readouterr().out)
+
+    assert code == 0
+    assert verdicts[0].startswith("BASELINE OK WITH ERRORS (allowed by --allow-errors)")
+    assert "errored 1 [CMS145]" in verdicts[0]
+    assert summary["errored_ids"] == ["CMS145"]
+    assert summary["verdict"] == "OK WITH ERRORS"

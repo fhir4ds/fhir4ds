@@ -95,7 +95,7 @@ python3 conformance/scripts/run_dqm.py --help
 ```
 
 - The DQM conformance runner is `conformance/scripts/run_dqm.py` (`fhir4ds/dqm/tests/conformance/` is the harness it uses); `python3 conformance/scripts/run_all.py` runs every suite. The suite names carry the release year (`qi-core-2025`, `us-core-2025`).
-- The conformance CLI (`fhir4ds.dqm.tests.conformance.cli`): `--skip-errors` continues past an error; an error is never an OK verdict. `BASELINE OK` (exit 0) requires every measure to have passed or be in `KNOWN_FAILURES`; otherwise `BASELINE NOT OK` / `BASELINE REGRESSION` and exit 1. `--allow-errors` is the explicit exploratory opt-out and is not a gate verdict.
+- The conformance CLI (`fhir4ds.dqm.tests.conformance.cli`): `--skip-errors` continues past an error; an error is never an OK verdict. `BASELINE OK` (exit 0) requires every measure to have passed or be in `KNOWN_FAILURES` at a sub-100 % result (an errored measure is always `errored`, whatever its id: classification order is errored, then known failure, then regression); otherwise `BASELINE NOT OK` / `BASELINE REGRESSION` and exit 1. `--allow-errors` is the explicit exploratory opt-out and is not a gate verdict.
 - `--audit` enables audit-mode SQL emission in the runner; the default stays `audit=False` to preserve the 47/47 baseline (DQ005, DQ009).
 - The 2025 conformance suite uses measurement period 2026-01-01..2026-12-31 for all measures; look it up with `load_test_suite` (DQ008).
 

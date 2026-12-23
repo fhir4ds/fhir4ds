@@ -417,11 +417,10 @@ def _run_main():
 
     for r in results_summary:
         mid = r["id"]
+        # Order is the contract: an error is errored whatever its id. A KNOWN_FAILURES entry
+        # declares a difference in RESULTS (a sub-100% score), never permission to crash.
         if r["status"] == "error":
-            if mid in KNOWN_FAILURES:
-                known.append(r)
-            else:
-                errors.append(r)
+            errors.append(r)
         elif r.get("accuracy_pct", 0) == 100:
             perfect.append(r)
         elif mid in KNOWN_FAILURES:
@@ -508,9 +507,9 @@ def _run_main():
               f"that are NOT in KNOWN_FAILURES ({', '.join(failed_ids)})! — {counts}")
     elif errored_ids and not args.allow_errors:
         verdict = "NOT OK"
-        print(f"  BASELINE NOT OK: {len(errored_ids)} measure(s) errored and are NOT in "
-              f"KNOWN_FAILURES ({', '.join(errored_ids)}); an error is never an OK verdict "
-              f"— {counts}")
+        print(f"  BASELINE NOT OK: {len(errored_ids)} measure(s) errored "
+              f"({', '.join(errored_ids)}); an error is never an OK verdict, whatever "
+              f"KNOWN_FAILURES declares — {counts}")
     elif errored_ids:
         verdict = "OK WITH ERRORS"
         print(f"  BASELINE OK WITH ERRORS (allowed by --allow-errors): {head} — {counts}")

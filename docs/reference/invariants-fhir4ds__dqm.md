@@ -38,7 +38,10 @@ also exited 0. The contract now:
   means "an error is acceptable".
 - `BASELINE OK` (exit 0) requires every measure to have passed or to be a declared difference
   (`KNOWN_FAILURES`, or `SKIP_ON_FAILURE`, which is never run).
-- An unexpected error is `BASELINE NOT OK`, an unexpected sub-100% measure is `BASELINE
+- An error is `errored` whatever the measure's id: a `KNOWN_FAILURES` entry declares a difference
+  in RESULTS (a sub-100 % score), never permission to crash. Classification order: errored, then
+  known failure, then regression.
+- An error is `BASELINE NOT OK`, an unexpected sub-100% measure is `BASELINE
   REGRESSION`; both name the measures and exit 1. The verdict is printed for a one-measure run
   too, and the process always exits explicitly.
 - Every verdict line carries the three counts with ids: `passed P (p perfect + k known), failed N
