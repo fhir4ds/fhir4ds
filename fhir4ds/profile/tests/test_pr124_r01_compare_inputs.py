@@ -8,6 +8,7 @@ purpose (the same rows), so a refusal can only come from the input identity.
 from __future__ import annotations
 
 import dataclasses
+import functools
 
 import duckdb
 import pytest
@@ -37,7 +38,7 @@ def _capture(connection, **overrides) -> Profile:
         "input_sources": InputSources("resources", "terminology", [], None),
     }
     arguments.update(overrides)
-    return capture_profile(connection, **arguments)  # type: ignore
+    return functools.partial(capture_profile, connection, **arguments)()
 
 
 def _compare(before: Profile, after: Profile):
@@ -94,7 +95,8 @@ def test_the_relation_name_is_shown_not_compared_and_rows_may_come_in_any_order(
     connection.execute("CREATE VIEW v AS SELECT * FROM resources")
     table = _capture(connection)
     view = _capture(connection, input_sources=InputSources("v", "terminology", [], None))
-    assert view.identity.input_identity.source_relation.relation.value.startswith("view ")  # type: ignore[union-attr]
+    relation = view.identity.input_identity.source_relation.relation
+    assert relation.value is not None and relation.value.startswith("view ")
     comparison = _compare(table, view)
     assert comparison.exit_code == EXIT_OK and comparison.inputs_unverified is False
     connection.execute("INSERT INTO resources VALUES ('p2', 'Patient', '{}', 'p2')")
@@ -108,7 +110,12 @@ def test_the_input_refusal_comes_before_the_not_comparable_step(connection) -> N
     """A FAILED capture whose patient scope also differs: the input is answered (exit 2), not
     "not comparable" (exit 1) - the inputs are checked before anything about the captures."""
     first = _capture(connection)
-    failed = dataclasses.replace(_capture(connection, patient_ids=["p2"]), error=FailureInfo("execute", "IOException", "later"))
+    # a FAILED capture as the loader accepts it (PR124-R2-004: `complete` beside an execute error is refused)
+    document = _capture(connection, patient_ids=["p2"]).to_dict()
+    document["error"] = dataclasses.asdict(FailureInfo("execute", "IOException", "later"))
+    document["stages"]["execute_ms"]["completion"] = "incomplete"
+    document["stages"]["execute_prepared_ms"]["completion"] = "not run"
+    failed = Profile.from_dict(document)
     assert failed.error is not None
     assert _compare(first, first).exit_code == EXIT_OK
     comparison = _compare(first, failed)

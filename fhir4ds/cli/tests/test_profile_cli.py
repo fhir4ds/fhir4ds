@@ -97,7 +97,14 @@ def test_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     good, connection = _tiny(_TINY_IDENTITY)
     connection.close()
-    failed = dataclasses.replace(good, error=FailureInfo("execute", "BinderException", "nope"),
+    # what a capture that failed at execute produces: the raw stage `incomplete`, the prepared
+    # stage not run (PR124-R2-004: a `complete` stage beside that error is refused on construction)
+    stages = dataclasses.replace(
+        good.stages,
+        execute_ms=dataclasses.replace(good.stages.execute_ms, completion="incomplete"),
+        execute_prepared_ms=dataclasses.replace(good.stages.execute_prepared_ms, completion="not run"),
+    )
+    failed = dataclasses.replace(good, error=FailureInfo("execute", "BinderException", "nope"), stages=stages,
                                  sql=None, definitions=[], ctes=[])
     monkeypatch.setattr(capture_module, "capture_profile", lambda *a, **k: failed)
     assert cli_main.main([*base, "--population", "IP=IP", "--output", out]) == 1
