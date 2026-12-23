@@ -32,6 +32,8 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 5. **A refusal must be for its declared reason.** An exit code alone can be produced by a file lock.
 6. **A report that cannot be read is a failure**, not an empty findings list.
 7. **The sandbox is the only BCDA environment this code names.**
+8. **One product copy.** The spawned `fhir4ds` command must import the same package as the tests (`run.assert_same_product`).
+9. **Exit codes survive the invocation form.** `fhir4ds.cli.main.main` returns its code; the fallback wraps it in `sys.exit`.
 
 ## How to check
 
