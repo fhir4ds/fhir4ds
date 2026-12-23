@@ -29,7 +29,7 @@ with the engine by construction and could not detect that the engine is wrong.
   from DQM, converter or engine output; an engine's answer is compared to them. A criterion that depends on a
   value set the checkout does not carry makes the dependent count `null` with the patients and the reason.
 - Three-valued logic keeps decided cases decided: with no `ServiceRequest` in the cohort the referral leg of
-  CMS50 is false whatever the value sets say, so the tutorial's initial population is a decided `0`, not unknown.
+  CMS50 is false whatever the value sets say (the export has no top-level `ServiceRequest`; its contained ones carry no `code` or `authoredOn`), so the tutorial's initial population is a decided `0`, not unknown.
 - A zero denominator is an acceptable tutorial result and is stated with its derivation. The official CMS125 and
   CMS50 test cases remain the correctness referee for the measures themselves.
 - Defects, deliveries and enrichment policies are declarative files under `scenarios/`. A defect's target is the

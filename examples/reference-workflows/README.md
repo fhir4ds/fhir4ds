@@ -98,8 +98,10 @@ python run_reference_workflows.py --tier tutorial --out /tmp/rt-a
 python run_reference_workflows.py --tier smoke100 --out /tmp/rt-a-100 --stages ingest,quality,measures \
     --data-root ~/.cache/fhir4ds/reference-workflows [--terminology-db terminology.duckdb]
 
-# prepare a tier (slice -> closure -> crosswalk -> variants -> gold -> digests); deterministic
-python -m rt_a.prepare --dataset-root <dir with csv/ and fhir/> --tier smoke100 --count 100 --out <dir>
+# prepare a tier (slice -> closure -> crosswalk -> variants -> gold -> digests); deterministic.
+# The value-set expansions default to the checkout's own directory, so a fact the sources decide is a value, not a null.
+python -m rt_a.prepare --dataset-root <dir with csv/ and fhir/> --tier smoke100 --count 100 --out <dir> \
+    --valuesets tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external
 
 # regenerate the two data files (maintainers)
 python -m rt_a.inventory
@@ -112,19 +114,26 @@ The runner exits non-zero when a stage that **ran** failed a check. A stage whos
 ### Defect vocabulary (9)
 
 `scenarios/defects.json`. The target is the k-th resource of a sorted, filtered list (no RNG); each defect names
-the rule that must fire, the mutation, its impact on each measure when applied alone, and the repair.
+the rule that must fire, the mutation, its impact on each measure when applied alone, and the repair. Targets never
+overlap, so every defect is visible in the combined corrupted variant (a test runs them together).
+
+**Which rules exist.** Three are product checks (`fhir4ds/piqi/reporting.py`): `observation-status`,
+`encounter-period-order`, `duplicate-event`. The other six are **planned, with no product check yet (RT-C)**:
+`quantity-unit-absent`, `referral-unresolved`, `codeable-concept-without-coding`, `code-system-mismatch`,
+`code-version-unknown`, `resource-type-missing`. `rule_status` in `defects.json` and `defect_rules` in the
+manifest say so rule by rule; a test fails when a rule is neither a product check nor listed as planned.
 
 | Defect | Rule | Mutation |
 |---|---|---|
-| `observation_status_missing` | Observation.status is 1..1 | remove `/status` |
-| `encounter_period_invalid` | period end before start | swap start and end |
+| `observation_status_missing` | `observation-status` (product check) | remove `/status` |
+| `encounter_period_invalid` | `encounter-period-order` (product check) | swap start and end |
 | `quantity_unit_absent` | a Quantity without a unit | remove `/valueQuantity/unit` |
-| `duplicate_event` | the same resource delivered twice | duplicate the entry |
+| `duplicate_event` | `duplicate-event` (product check) | duplicate the entry |
 | `referral_unresolved` | an active referral with no consultant report | add a `ServiceRequest` (Synthea emits none) |
 | `coding_missing` | a CodeableConcept with no coding | remove `/code/coding` |
 | `system_mismatch` | a SNOMED CT code under another system | set the ICD-10-CM system |
 | `version_mismatch` | a coding naming an unknown release | set a non-existent version |
-| `resource_type_missing` | a required resource type absent | remove every `Encounter` |
+| `resource_type_missing` | a required resource type absent | remove every `AllergyIntolerance` (no other defect touches that type) |
 
 On the tutorial tier every impact is **none** (the initial populations are 0 before any defect), verified against
 the value-set expansions. `repaired` restores the clean content digest and each repair maps to one defect id.
@@ -138,17 +147,19 @@ That proves the variant machinery is reversible; it does not show that a tool de
 | `delivery_2` (same rows, reversed order) | `repeat_delivery` |
 | `delivery_retry` (`invalid/`, `retry/`) | `invalid_required_null` — refused for `claims.required-field-nulls`, retry accepted (the runner checks both through the CLI) |
 | `delivery_out_of_order` (contract tables as CSV: version 5, then version 3) | `out_of_order` |
-| `delivery_eligibility`, `delivery_missing_table` | none yet: recorded as gaps in `scenarios/deliveries.json` |
+| `delivery_eligibility` (no `payer_transitions` row with `START_DATE` before 2012-01-01: 57 → 41 rows), `delivery_missing_table` (no `medications.csv`) | none yet: recorded as gaps in `scenarios/deliveries.json` |
 
 ### Gold populations on the tutorial tier
 
 | Measure | Initial population | Denominator | Numerator | Why |
 |---|---|---|---|---|
 | CMS125 Breast Cancer Screening | 0 | 0 | 0 | age 42–74 **and** female: all three patients are male (aged 30, 11, 13 at 2026-12-31) |
-| CMS50 Receipt of Specialist Report | 0 | 0 | 0 | needs a referral: a Synthea v4 export has no `ServiceRequest` |
+| CMS50 Receipt of Specialist Report | 0 | 0 | 0 | needs a referral: a Synthea v4 export has no **top-level** `ServiceRequest` (it has 23 *contained* ones, without `code` or `authoredOn`, which cannot match) |
 
 Both denominators are zero, as [RT-D found at 42 patients](#what-is-not-claimed). The engine agrees
-(`fhir4ds.evaluate_measure` answers 0/0/0 for both). Denominator exclusions are `null`: CMS125's need the Hospice,
+(`fhir4ds.evaluate_measure` answers 0/0/0 for both). With the checkout's expansions, `qualifying_encounter` and `has_encounter_in_period` are decided `false` for the two
+patients with a 2026 encounter; `mammography_in_window` stays `null` (no Mammography expansion in the checkout).
+Denominator exclusions are `null`: CMS125's need the Hospice,
 Palliative Care and Advanced Illness libraries and are not derived. The official CMS125 / CMS50 test cases stay
 the correctness referee; synthetic tiers only show that a pipeline runs and answers what the sources say.
 
@@ -156,7 +167,9 @@ the correctness referee; synthetic tiers only show that a pipeline runs and answ
 
 `scenarios/enrichment_policies.json` defines `enrichment_off` (the unchanged input), `enrichment_on` (only
 equivalence-justified answers are applied) and `enrichment_candidate_only` (nothing applied, every proposal a
-finding). The policies are validated by the public `fhir4ds.enrichment.validate_policy`. **A run needs
+finding). The policies are validated by the public `fhir4ds.enrichment.validate_policy`; **the run path itself
+has never executed** (no medterm4ds with the service was available), so its checks — one output resource per input
+resource, source codings never removed — are written but untested. **A run needs
 medterm4ds 0.0.18+ (unpublished) and a terminology database**; without them the stage is `unavailable` with the
 reason. The runner looks the service up by file and never imports medterm4ds into the test process.
 
