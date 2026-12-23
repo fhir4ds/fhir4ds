@@ -144,9 +144,17 @@ def test_the_plugin_records_only_the_call_phase_of_tests_that_ran(tmp_path, monk
         "def test_setup_is_not_the_call(slow):\n    assert slow == 1\n"
     )
     out = tmp_path / "durations.json"
+    # The recorded key is pytest's node id, which is relative to the rootdir.
+    # Pin the rootdir and the config file to the temp directory so the ids do
+    # not depend on where this machine keeps its temp directory: with the
+    # repository as rootdir and a temp directory outside it, the same ids
+    # come back with a path prefix (seen on one machine, WP-70 review).
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
     monkeypatch.syspath_prepend(str(REPO_ROOT / "scripts"))
+    monkeypatch.chdir(tmp_path)
     code = real_pytest.main(
         [str(tmp_path / "test_recorded.py"), "-p", "shard_durations_plugin", f"--durations-out={out}",
+         "--rootdir", str(tmp_path), "-c", str(tmp_path / "pytest.ini"),
          "-q", "-p", "no:cacheprovider", "-o", "addopts="]
     )
     assert code == 0
