@@ -10,6 +10,7 @@ test_profile_cli_r01.py``. The compare RULES are in ``test_pr124_r01_compare_inp
 
 from __future__ import annotations
 
+import functools
 import json
 
 import duckdb
@@ -61,7 +62,7 @@ def _capture(connection, **overrides) -> Profile:
         "input_sources": InputSources("resources", None, None, None),
     }
     arguments.update(overrides)
-    return capture_profile(connection, **arguments)  # type: ignore
+    return functools.partial(capture_profile, connection, **arguments)()
 
 
 def _block(profile: Profile):
@@ -212,15 +213,22 @@ def test_a_changed_included_library_text_changes_its_entry(connection) -> None:
     def loader(text: str):
         return lambda alias, version=None: text if alias == "Other" else None
 
-    def capture(text: str) -> dict[str, object]:
+    def capture(text: str) -> list[dict[str, object]]:
         profile = _capture(connection, cql_text=MAIN_WITH_INCLUDE, populations={"IP": "IP"}, library_loader=loader(text))
-        return _block(profile).to_dict()["libraries"]  # type: ignore[return-value]
+        libraries = _block(profile).to_dict()["libraries"]
+        assert isinstance(libraries, list) and all(isinstance(lib, dict) for lib in libraries), libraries
+        return libraries
+
+    def sha256(library: dict[str, object]) -> object:
+        digest = library["sha256"]
+        assert isinstance(digest, dict), digest
+        return digest["value"]
 
     first = capture(OTHER_V1)
-    assert [lib["alias"] for lib in first] == ["Main", "Other"], first  # type: ignore[union-attr]
+    assert [lib["alias"] for lib in first] == ["Main", "Other"], first
     assert first == capture(OTHER_V1)
     changed = capture(OTHER_V2)
-    assert changed[0] == first[0] and changed[1]["sha256"]["value"] != first[1]["sha256"]["value"]  # type: ignore[union-attr]
+    assert changed[0] == first[0] and sha256(changed[1]) != sha256(first[1])
 
 
 def test_a_fixture_digest_covers_the_files_given(connection, tmp_path) -> None:

@@ -80,16 +80,47 @@ def _block(profile: Profile) -> dict[str, object]:
     return profile.identity.input_identity.to_dict()
 
 
+def _at(node: object, *keys: str) -> object:
+    """A field of a JSON-shaped document, narrowed at each step (PR124-R2-005: the test
+    files carry no suppression comment)."""
+    for key in keys:
+        assert isinstance(node, dict), (key, node)
+        node = node[key]
+    return node
+
+
+def _text(node: object) -> str:
+    assert isinstance(node, str), node
+    return node
+
+
+def _count(node: object) -> int:
+    assert isinstance(node, int) and not isinstance(node, bool), node
+    return node
+
+
+def _libraries(block: dict[str, object]) -> list[dict[str, object]]:
+    libraries = block["libraries"]
+    assert isinstance(libraries, list) and all(isinstance(lib, dict) for lib in libraries), libraries
+    return libraries
+
+
+def _digest(block: dict[str, object], name: str) -> dict[str, object]:
+    metric = _at(block, name, "content_sha256")
+    assert isinstance(metric, dict), metric
+    return metric
+
+
 def test_two_captures_of_unchanged_inputs_have_equal_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     snapshot, library = _snapshot(tmp_path / "snap.duckdb"), _library(tmp_path)
     first = _block(_run(snapshot, library, tmp_path / "a.json"))
     second = _block(_run(snapshot, library, tmp_path / "b.json"))
     assert first == second
-    assert first["source_relation"]["relation"]["value"].startswith(  # type: ignore[index,union-attr]
+    assert _text(_at(first, "source_relation", "relation", "value")).startswith(
         'table "profile_snapshot"."main"."resources"')
-    assert first["fixture"]["status"] == UNAVAILABLE  # type: ignore[index]
-    assert first["fixture"]["reason"].startswith("not a suite fixture")  # type: ignore[index]
+    assert _at(first, "fixture", "status") == UNAVAILABLE
+    assert _text(_at(first, "fixture", "reason")).startswith("not a suite fixture")
 
 
 def test_another_source_table_on_the_same_file_gives_another_relation_fingerprint(
@@ -100,11 +131,11 @@ def test_another_source_table_on_the_same_file_gives_another_relation_fingerprin
     snapshot, library = _snapshot(tmp_path / "snap.duckdb", alternate=True), _library(tmp_path)
     resources = _block(_run(snapshot, library, tmp_path / "resources.json"))
     alternate = _block(_run(snapshot, library, tmp_path / "alternate.json", "--source-table", "alternate"))
-    assert resources["source_relation"]["row_count"]["value"] == 1  # type: ignore[index]
-    assert alternate["source_relation"]["row_count"]["value"] == 2  # type: ignore[index]
-    assert alternate["source_relation"]["content_sha256"]["value"] \
-        != resources["source_relation"]["content_sha256"]["value"]  # type: ignore[index]
-    assert 'alternate"' in alternate["source_relation"]["relation"]["value"]  # type: ignore[index]
+    assert _at(resources, "source_relation", "row_count", "value") == 1
+    assert _at(alternate, "source_relation", "row_count", "value") == 2
+    assert _at(alternate, "source_relation", "content_sha256", "value") \
+        != _at(resources, "source_relation", "content_sha256", "value")
+    assert 'alternate"' in _text(_at(alternate, "source_relation", "relation", "value"))
 
 
 def test_a_changed_expansion_under_the_same_url_gives_another_terminology_digest(
@@ -119,8 +150,9 @@ def test_a_changed_expansion_under_the_same_url_gives_another_terminology_digest
     second = _run(snapshot, library, tmp_path / "three-profile.json", "--valuesets", str(three))
     assert first.identity.workload["terminology"] == second.identity.workload["terminology"]
     first_block, second_block = _block(first), _block(second)
-    assert second_block["terminology"]["member_count"]["value"] == 3  # type: ignore[index]
-    assert second_block["terminology"]["content_sha256"]["value"] != first_block["terminology"]["content_sha256"]["value"]  # type: ignore[index]
+    assert _at(second_block, "terminology", "member_count", "value") == 3
+    assert _at(second_block, "terminology", "content_sha256", "value") \
+        != _at(first_block, "terminology", "content_sha256", "value")
     assert second_block["source_relation"] == first_block["source_relation"]
 
 
@@ -133,10 +165,10 @@ def test_value_set_files_in_another_order_give_the_same_digest(tmp_path: Path, m
     forward = _run(snapshot, library, tmp_path / "f.json", "--valuesets", str(first), "--valuesets", str(second), "--valuesets", str(empty))
     backward = _run(snapshot, library, tmp_path / "b.json", "--valuesets", str(empty), "--valuesets", str(second), "--valuesets", str(first))
     assert _block(forward)["terminology"] == _block(backward)["terminology"]
-    assert _block(forward)["terminology"]["value_set_count"]["value"] == 3  # type: ignore[index]
+    assert _count(_at(_block(forward), "terminology", "value_set_count", "value")) == 3
     only_two = _run(snapshot, library, tmp_path / "t.json", "--valuesets", str(first), "--valuesets", str(second))
-    assert _block(only_two)["terminology"]["content_sha256"]["value"] \
-        != _block(forward)["terminology"]["content_sha256"]["value"]  # type: ignore[index]
+    assert _at(_block(only_two), "terminology", "content_sha256", "value") \
+        != _at(_block(forward), "terminology", "content_sha256", "value")
 
 
 def test_another_patient_scope_gives_another_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,7 +180,7 @@ def test_another_patient_scope_gives_another_digest(tmp_path: Path, monkeypatch:
     ])
     first = _block(_run(one, library, tmp_path / "one.json"))["patient_scope"]
     second = _block(_run(two, library, tmp_path / "two.json"))["patient_scope"]
-    assert first["status"] == second["status"] == MEASURED and first["value"] != second["value"]  # type: ignore[index]
+    assert _at(first, "status") == _at(second, "status") == MEASURED and _at(first, "value") != _at(second, "value")
 
 
 def test_a_changed_included_library_changes_its_libraries_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,12 +194,13 @@ def test_a_changed_included_library_changes_its_libraries_entry(tmp_path: Path, 
     first = _run(snapshot, main, tmp_path / "true.json", "--include-dir", str(includes))
     again = _run(snapshot, main, tmp_path / "again.json", "--include-dir", str(includes))
     assert _block(first)["libraries"] == _block(again)["libraries"]
-    aliases = [lib["alias"] for lib in _block(first)["libraries"]]  # type: ignore[index]
+    aliases = [_text(_at(lib, "alias")) for lib in _libraries(_block(first))]
     assert aliases == ["Main", "Other"]
     (includes / "Other.cql").write_text(OTHER_FALSE)
     changed = _run(snapshot, main, tmp_path / "false.json", "--include-dir", str(includes))
-    assert _block(changed)["libraries"][0] == _block(first)["libraries"][0]  # type: ignore[index]
-    assert _block(changed)["libraries"][1]["sha256"]["value"] != _block(first)["libraries"][1]["sha256"]["value"]  # type: ignore[index]
+    one, two = _libraries(_block(changed)), _libraries(_block(first))
+    assert one[0] == two[0]
+    assert _at(one[1], "sha256", "value") != _at(two[1], "sha256", "value")
 
 
 @pytest.mark.skipif(not FIXTURE.is_dir(), reason="tests/data/ecqm-content-qicore-2025 is absent")
@@ -182,12 +215,12 @@ def test_two_captures_of_a_suite_measure_have_equal_blocks(tmp_path: Path, monke
         profiles.append(Profile.from_dict(json.loads((tmp_path / name).read_text())))
     first, second = (_block(profile) for profile in profiles)
     assert first == second
-    assert first["fixture"]["status"] == MEASURED and first["fixture"]["value"]  # type: ignore[index]
-    relation = first["source_relation"]["relation"]["value"]  # type: ignore[index]
-    assert "resources" in relation and relation.startswith(("table ", "view "))  # type: ignore[union-attr]
-    assert first["terminology"]["value_set_count"]["value"] > 0  # type: ignore[index]
-    libraries = first["libraries"]
-    assert len(libraries) > 1  # type: ignore[arg-type]
-    aliases = [lib["alias"] for lib in libraries]  # type: ignore[index,union-attr]
-    assert aliases[1:] == sorted(aliases[1:]) and aliases[0] not in aliases[1:]  # type: ignore[index,union-attr]
-    assert first["terminology"]["content_sha256"]["value"] != second["terminology"]["content_sha256"].get("x")  # type: ignore[index]
+    assert _at(first, "fixture", "status") == MEASURED and _at(first, "fixture", "value")
+    relation = _text(_at(first, "source_relation", "relation", "value"))
+    assert "resources" in relation and relation.startswith(("table ", "view "))
+    assert _count(_at(first, "terminology", "value_set_count", "value")) > 0
+    libraries = _libraries(first)
+    assert len(libraries) > 1
+    aliases = [_text(_at(lib, "alias")) for lib in libraries]
+    assert aliases[1:] == sorted(aliases[1:]) and aliases[0] not in aliases[1:]
+    assert _at(first, "terminology", "content_sha256", "value") != _digest(second, "terminology").get("x")

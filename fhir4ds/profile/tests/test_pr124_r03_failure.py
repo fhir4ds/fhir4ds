@@ -10,6 +10,7 @@ for diagnosis, labelled incomplete; ``compare`` claims nothing about them.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import typing as _t
 from pathlib import Path
@@ -57,7 +58,7 @@ def _capture(connection, **overrides) -> Profile:
         "populations": {"IP": "IP"}, "patient_ids": [p for p, _ in PATIENTS], "repeats": REPEATS,
     }
     arguments.update(overrides)
-    return capture_profile(connection, **arguments)  # type: ignore
+    return functools.partial(capture_profile, connection, **arguments)()
 
 
 def _read(profile: Profile) -> Profile:

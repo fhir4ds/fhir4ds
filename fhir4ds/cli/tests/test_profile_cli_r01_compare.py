@@ -245,9 +245,8 @@ def test_f_the_same_table_through_a_view_and_directly_compare_as_equal(
         db.execute("CREATE VIEW other_columns AS SELECT id, resourceType, resource, patient_ref AS patient_id FROM resources")
     _run(snapshot, library, tmp_path / "table.json")
     view = _run(snapshot, library, tmp_path / "view.json", "--source-table", "resources_view")
-    assert view.identity.input_identity.source_relation.relation.value.startswith(  # type: ignore[union-attr]
-        'view "profile_snapshot"."main"."resources_view"'
-    )
+    relation = view.identity.input_identity.source_relation.relation
+    assert relation.value is not None and relation.value.startswith('view "profile_snapshot"."main"."resources_view"')
     assert _compare(tmp_path, tmp_path / "table.json", tmp_path / "view.json") == 0
     assert _document(tmp_path)[0]["inputs_unverified"] is False
     _run(snapshot, library, tmp_path / "columns.json", "--source-table", "other_columns")

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import json
 
 import duckdb
@@ -45,7 +46,7 @@ def _capture(connection, identity=IDENTITY, **overrides):
         "populations": {"IP": "IP"}, "patient_ids": ["p1"], "repeats": 1,
     }
     arguments.update(overrides)
-    return capture_profile(connection, **arguments)  # type: ignore
+    return functools.partial(capture_profile, connection, **arguments)()
 
 
 def test_an_identity_naming_another_definition_than_the_one_evaluated_is_refused(connection) -> None:
@@ -77,7 +78,11 @@ def test_an_identity_label_with_several_definitions_is_refused(connection) -> No
 
 def test_other_identity_definitions_of_the_same_label_are_refused(connection) -> None:
     """Equal after the workload identity's own normalisation (a list of one name)."""
-    identity = WorkloadIdentity("tiny", "1", "h", {"kind": "named", "name": "tiny"}, (), {"IP": ["IP"]}, None)  # type: ignore
+    identity = WorkloadIdentity.from_dict({
+        "workload_id": "tiny", "workload_version": "1", "contract_hash": "h",
+        "snapshot": {"kind": "named", "name": "tiny"}, "terminology": [],
+        "populations": {"IP": ["IP"]},
+    })
     profile = _capture(connection, identity=identity)
     assert profile.error is None
 
