@@ -64,8 +64,10 @@ also exited 0. The contract now:
   `same` and one errored in a single run is `missing`.
 
 `conformance/scripts/run_all.py` and `run_dqm.py` have their own loop and do not call this CLI;
-the only in-repo caller is `repeat_compare.py`, which prints the not-OK exit beside its digest
-comparison. Pinned by `fhir4ds/dqm/tests/unit/test_conformance_verdict_fhir4_169.py`.
+the in-repo callers of the CLI's `main` are `repeat_compare.py` (the only one that passes
+`--skip-errors`; it prints the not-OK exit beside its digest comparison), the legacy shim
+`benchmarks/runner/__main__.py` (inherits the exit code) and `conformance/scripts/run_dqm_bind.py`
+(`--bind-check` only, which returns before the verdict path). Pinned by `fhir4ds/dqm/tests/unit/test_conformance_verdict_fhir4_169.py`.
 
 <a id="S115"></a>
 
