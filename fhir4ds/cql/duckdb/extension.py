@@ -339,6 +339,54 @@ def _register_python_supplements(
         def _function_exists(self, name: str) -> bool:
             return name.lower() in self._catalog_names()
 
+        def _parameter_count(self, fn, args, kwargs) -> int | None:
+            parameters = kwargs.get("parameters")
+            if parameters is None and len(args) >= 2:
+                parameters = args[1]
+            if isinstance(parameters, (list, tuple)):
+                return len(parameters)
+            try:
+                signature = inspect.signature(fn)
+            except (TypeError, ValueError):
+                return None
+            count = 0
+            for param in signature.parameters.values():
+                if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
+                    count += 1
+                elif param.kind is param.VAR_POSITIONAL:
+                    return None
+            return count
+
+        def _register_python_shadow(self, name, *args, **kwargs):
+            if not args or not callable(args[0]):
+                return None
+            private_name = f"__fhir4ds_py_{name}"
+            try:
+                self._real.create_function(private_name, *args, **kwargs)
+            except (
+                duckdb.CatalogException,
+                duckdb.InvalidInputException,
+                duckdb.NotImplementedException,
+            ):
+                _logger.debug("Skipping private Python UDF %s (already registered)", private_name)
+            arity = self._parameter_count(args[0], args, kwargs)
+            if arity is None:
+                _logger.debug("Cannot shadow %s with Python macro: unknown arity", name)
+                return None
+            params = ", ".join(f"arg{i}" for i in range(arity))
+            call_args = ", ".join(f"arg{i}" for i in range(arity))
+            quoted_name = name.replace('"', '""')
+            quoted_private = private_name.replace('"', '""')
+            try:
+                self._real.execute(
+                    f'CREATE OR REPLACE TEMP MACRO "{quoted_name}"({params}) '
+                    f'AS "{quoted_private}"({call_args})'
+                )
+                _logger.debug("Shadowing C++ UDF %s with Python fallback macro", name)
+            except duckdb.Error as exc:
+                _logger.warning("Failed to shadow C++ UDF %s with Python fallback: %s", name, exc)
+            return None
+
         def create_function(self, name, *args, **kwargs):
             if self._function_exists(name):
                 if name in _PYTHON_PREFERRED_CPP_CONFLICTS:

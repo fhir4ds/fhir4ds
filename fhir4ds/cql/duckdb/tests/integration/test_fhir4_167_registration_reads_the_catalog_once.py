@@ -71,3 +71,36 @@ def test_the_public_registration_is_idempotent_and_registers_the_now_family() ->
     assert {"dateTimeNow", "dateTimeToday", "dateTimeTimeOfDay"} <= names_after
     extension.register_cql(con)
     assert _function_names(con) == names_after
+
+
+def test_preferred_python_names_are_shadowed_by_a_macro_on_a_native_connection() -> None:
+    """The names in ``_PYTHON_PREFERRED_CPP_CONFLICTS`` keep their shadow pair.
+
+    On a connection with the native extension, each preferred name is a macro that
+    calls a private ``__fhir4ds_py_<name>`` Python function, so the desktop runs the
+    Python implementation the conformance gates were taken on. The WASM Step 0 ledger
+    registers exactly these names as a known desktop-versus-browser gap; when the
+    pairs disappeared the gate reported the gaps as closed (PR #129, 8e82efbc82c).
+    This pins them on the Step 0 surface: ``fhir4ds.cql.duckdb.register``.
+    """
+    from fhir4ds.cql.duckdb import extension as cql_extension
+    from fhir4ds.cql.duckdb import register as register_cql_extension
+
+    con = duckdb.connect(config={"allow_unsigned_extensions": True})
+    verdict = register_cql_extension(con)
+    if not verdict.get("cql_cpp"):
+        pytest.skip("the native CQL bundle does not load in this environment")
+    rows = con.execute(
+        "SELECT lower(function_name), function_type FROM duckdb_functions()"
+    ).fetchall()
+    kinds: dict[str, set[str]] = {}
+    for name, kind in rows:
+        kinds.setdefault(name, set()).add(kind)
+    missing = [
+        name
+        for name in ("collapse_intervals", "intervalunion", "highboundary", "predecessorof")
+        if "macro" not in kinds.get(name, set())
+        or "scalar" not in kinds.get(f"__fhir4ds_py_{name}", set())
+    ]
+    assert missing == [], f"no shadow pair (macro + private Python function) for {missing}"
+    assert len(cql_extension._PYTHON_PREFERRED_CPP_CONFLICTS) >= 50
