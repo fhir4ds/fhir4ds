@@ -37,6 +37,9 @@ Each rule is the short form; the linked page is authoritative.
   only for a missing environment or fixture. ([S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
 - **Before every push:** run `python3 -m pytest --collect-only -q` from the repository root; two test
   files with the same basename break collection. ([S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
+- **Reference workflows** (`examples/reference-workflows/`) are unpackaged and are run only by the CI job
+  *Reference workflows (offline integration smoke)*, which fails on any skip; they call public API only and
+  derive expected facts from source files, never from engine output. ([architecture](docs/architecture/examples__reference-workflows.md), [ADR 0015](docs/adr/0015-reference-workflows-live-outside-the-package-behind-their-own-ci-job.md))
 - **ML tests** (torch, faiss, spaCy, …) carry `pytest.mark.ml` and run in a child pytest process; do
   not remove the marker. ([S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
 - **Run test lists through `scripts/capped.sh`** and pass `100` for more than a few dozen files: an

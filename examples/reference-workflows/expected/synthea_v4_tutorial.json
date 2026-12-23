@@ -1,0 +1,55 @@
+{
+  "derivation": "rt_b.derive_expected over the source CSV files only",
+  "beneficiaries": {
+    "value": 3,
+    "derivation": "rows in patients.csv"
+  },
+  "claims": {
+    "value": 23,
+    "derivation": "rows in claims.csv (one per claim id)"
+  },
+  "claim_types": {
+    "value": {
+      "pharmacy": 5,
+      "professional": 18
+    },
+    "derivation": "pharmacy when every CHARGE line matches medications.csv on (encounter, code); institutional when the earliest linked encounter class is inpatient/emergency/hospice/virtual; otherwise professional"
+  },
+  "lines": {
+    "value": 49,
+    "derivation": "claims_transactions rows with TYPE = CHARGE"
+  },
+  "diagnoses": {
+    "value": 27,
+    "derivation": "non-empty DIAGNOSIS1..8 cells across claims.csv"
+  },
+  "coverage_periods": {
+    "value": 57,
+    "derivation": "payer_transitions rows with a non-empty MEMBERID",
+    "coverage_rows_without_member_id": {
+      "value": 0,
+      "derivation": "payer_transitions rows with an empty MEMBERID (not mappable: plan_id is required)"
+    }
+  },
+  "distinct_coverage_periods": {
+    "value": 57,
+    "derivation": "distinct (patient, start date, end date) over mappable coverage rows"
+  },
+  "payers": {
+    "value": 10,
+    "derivation": "rows in payers.csv"
+  },
+  "amounts": {
+    "charges": 7257.17,
+    "transfers_in": 5642.37,
+    "transfers_out": 5642.37,
+    "payments": 7257.17,
+    "copays": 250.0,
+    "submitted": 7257.17,
+    "derivation": "CHARGE rows carry AMOUNT; PAYMENT rows carry PAYMENTS; transfer rows carry TRANSFERS; submitted = charges + transfers in - transfers out"
+  },
+  "lines_with_open_end": {
+    "value": 18,
+    "derivation": "CHARGE rows whose TODATE is the placeholder 1970-01-01"
+  }
+}
