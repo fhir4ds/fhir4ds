@@ -191,6 +191,9 @@ _CQL_DEFINITE_DURATION_DAYS = {
     if key not in {"year", "years", "a", "month", "months", "mo"}
 }
 
+# UCUM year/month codes (distinct from the calendar keywords year/month).
+_UCUM_YEAR_MONTH_UNITS = frozenset({"a", "mo"})
+
 _DURATION_NOT_APPLICABLE = object()
 
 # Sentinel for "this is not a cross-unit offset-temperature comparison".
@@ -524,9 +527,24 @@ def _apply_quantity_compare(
     return None
 
 
+def _quantity_unit(q_dict: dict) -> str:
+    """The unit of a parsed quantity, always a str (empty = dimensionless).
+
+    Same rule as native parse_quantity_json(): a non-string `code`/`unit`
+    is no unit. A parsed dict may also come straight from a caller, so the
+    type is enforced here and not only in `_parse_quantity`."""
+    code = q_dict.get("code")
+    if isinstance(code, str) and code:
+        return code
+    unit = q_dict.get("unit")
+    if isinstance(unit, str) and unit:
+        return unit
+    return ""
+
+
 def _compare_cql_duration_quantities(q1_dict: dict, q2_dict: dict, op: str):
-    unit1 = (q1_dict.get("code") or q1_dict.get("unit") or "1")
-    unit2 = (q2_dict.get("code") or q2_dict.get("unit") or "1")
+    unit1 = _quantity_unit(q1_dict) or "1"
+    unit2 = _quantity_unit(q2_dict) or "1"
     if unit1 not in _CQL_EQUIVALENT_DURATION_DAYS and unit2 not in _CQL_EQUIVALENT_DURATION_DAYS:
         return _DURATION_NOT_APPLICABLE
     if unit1 not in _CQL_EQUIVALENT_DURATION_DAYS or unit2 not in _CQL_EQUIVALENT_DURATION_DAYS:
@@ -595,6 +613,12 @@ def _compare_cql_duration_quantities(q1_dict: dict, q2_dict: dict, op: str):
         # both-sides case returned above). Calendar and definite durations are
         # not comparable for equality/ordering, so the result is null.
         return None
+    if unit1 in _UCUM_YEAR_MONTH_UNITS or unit2 in _UCUM_YEAR_MONTH_UNITS:
+        # UCUM 'a'/'mo' are neither definite nor calendar-keyword durations:
+        # native definite_duration_day_factor() refuses them, so ordering and
+        # equality of such pairs are null (`1 'mo' > 29 days` -> null). The
+        # fallback used to raise KeyError here (FHIR4-168).
+        return None
 
     left = _exact_days(value1, _CQL_DEFINITE_DURATION_DAYS, unit1)
     right = _exact_days(value2, _CQL_DEFINITE_DURATION_DAYS, unit2)
@@ -646,7 +670,22 @@ def _parse_quantity(value: str | None) -> dict | None:
             # of int; a Boolean `value` is invalid per spec.
             quantity_value = float(quantity_value)
 
-        code = data.get("code") or data.get("unit") or "1"
+        # Mirrors native parse_quantity_json(): only a STRING `code`, else a
+        # STRING `unit`, is a unit. Any other JSON type (an object, a number,
+        # a list) reads as "no unit" so the caller normalises it to "1".
+        # `CQLListElementEqual` routes any two JSON objects that contain the
+        # text "value" and "unit" through quantityCompare — including FHIR
+        # resources, whose `code` is a CodeableConcept object. Keeping that
+        # object in the unit slot raised `TypeError: unhashable type: 'dict'`
+        # in `_compare_cql_duration_quantities` (CMS832, FHIR4-168).
+        raw_code = data.get("code")
+        raw_unit = data.get("unit")
+        if isinstance(raw_code, str):
+            code = raw_code
+        elif isinstance(raw_unit, str):
+            code = raw_unit
+        else:
+            code = "1"
         result = {
             "value": quantity_value,
             "code": code,
@@ -655,9 +694,8 @@ def _parse_quantity(value: str | None) -> dict | None:
         if raw_precision is not None:
             result["_precision"] = raw_precision
         # Preserve the unit field for FHIRPath .unit access
-        unit = data.get("unit")
-        if unit is not None:
-            result["unit"] = unit
+        if isinstance(raw_unit, str):
+            result["unit"] = raw_unit
         return result
     except JSONDecodeError as e:
         _logger.warning("_parse_quantity failed: %s", e)
@@ -952,6 +990,8 @@ _UCUM_VALIDITY_SYMBOLS = frozenset({
     "second", "seconds", "uL", "ug/mL", "week", "weeks", "year", "years",
     "a", "'cm'", "'m'", "'mm'", "'km'", "'kg'", "'g'", "'[ft_i]'",
     "'[in_i]'", "'[lb_av]'", "'[oz_av]'", "/min", "l", "G",
+    # Quoted UCUM spellings the shared table lists as their own entries.
+    "'ms'", "'s'", "'min'", "'h'", "'d'", "'wk'", "'mg'", "'ug'", "'m2'", "'cm2'",
 })
 
 # UCUM case-sensitive metric prefixes (single-char, plus two-char 'da').
@@ -1000,6 +1040,13 @@ def _same_code_unit_valid_for_compare(unit: str | None) -> bool:
     quantity_compare() same-code fast path.
     """
     if unit is None or unit == "1" or unit in _CQL_CALENDAR_DURATION_UNITS:
+        return True
+    # A unit the conversion table lists WHOLE is valid before any component
+    # split — native checks is_valid_quantity_unit(unit) first. '/min' (heart
+    # rate) is a table unit that begins with a separator; the component walk
+    # below would reject its empty leading component and null every
+    # `Observation.value < 50 '/min'` (CMS145, FHIR4-168).
+    if unit in UCUM_TO_PINT or unit in _UCUM_VALIDITY_SYMBOLS:
         return True
     core = ""
     i = 0
