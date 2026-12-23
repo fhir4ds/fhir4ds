@@ -47,6 +47,15 @@ def running_version() -> DuckDBVersion | None:
     rather than cached, because the test suite switches it at runtime to force
     the Python engine.
     """
+    return parse_version(version_text())
+
+
+def version_text() -> str:
+    """The version string of the DuckDB that is running, verbatim and unparsed.
+
+    For a message, a recorded fact, or a hand-off to ``native_slots`` (which
+    matches the string itself). Read on every call, like ``running_version``.
+    """
     import duckdb
 
-    return parse_version(duckdb.__version__ or "")
+    return duckdb.__version__ or ""

@@ -155,7 +155,7 @@ __all__ = [
 ]
 
 import fhir4ds  # noqa: E402  (the one engine import of the package)
-from fhir4ds import native_slots  # noqa: E402
+from fhir4ds import duckdb_version, native_slots  # noqa: E402
 from fhir4ds.cql import CQLToSQLTranslator, parse_cql  # noqa: E402
 from fhir4ds.dqm.tests.conformance.content_digest import measure_content  # noqa: E402
 
@@ -599,7 +599,7 @@ def _native_catalogs(suffix: str | None) -> tuple[dict[str, set[str]], str | Non
     connection both bundles are already loaded and nothing could be attributed to the first.
     ``({}, reason)`` when no bundles-only connection can be built."""
     if suffix is None:
-        return {}, f"no bundled extension exists for DuckDB {duckdb.__version__}"
+        return {}, f"no bundled extension exists for DuckDB {duckdb_version.version_text()}"
     cached = _NATIVE_NAMES_CACHE.get(suffix)
     if cached is not None:
         return cached, None
@@ -886,6 +886,8 @@ class _Capture:
 
     def _register(self) -> None:
         if self.engine == ENGINE_FALLBACK:
+            # The one WRITE of the version string (FHIR4-184): no helper can own it, because
+            # `register` reads the attribute itself; it is restored in the `finally`.
             saved = duckdb.__version__
             duckdb.__version__ = native_slots.FORCED_PYTHON_FALLBACK_VERSION
             try:
@@ -1260,7 +1262,7 @@ class _Capture:
         (a fresh connection, closed again; its cost is ``catalogs.bare_read_ms``)."""
         catalog = _profiled_catalog(self.connection)
         bare, bare_ms, bare_why = _bare_catalog()
-        bundles, why = _native_catalogs(native_slots.suffix_for(duckdb.__version__ or ""))
+        bundles, why = _native_catalogs(native_slots.suffix_for(duckdb_version.version_text()))
         self.catalogs = _catalog_facts(bare, bare_ms, bare_why, bundles, why, catalog)
         return _backends.classify(
             self.sql,
@@ -1276,12 +1278,13 @@ class _Capture:
 
     # -- the artifact --------------------------------------------------------
     def _engine(self) -> EngineFacts:
-        suffix = native_slots.suffix_for(duckdb.__version__ or "")
+        suffix = native_slots.suffix_for(duckdb_version.version_text())
         bundles: dict[str, BundleInfo] = {}
         for name in BUNDLE_EXTENSIONS:
             if suffix is None:
                 slot = unavailable(
-                    f"no bundled {name} extension exists for DuckDB {duckdb.__version__}", "fhir4ds/native_slots.py"
+                    f"no bundled {name} extension exists for DuckDB {duckdb_version.version_text()}",
+                    "fhir4ds/native_slots.py",
                 )
                 sha: Metric = unavailable("no bundled file to hash", "sha256 of the bundled file")
             else:
@@ -1296,7 +1299,7 @@ class _Capture:
         native = NativeFlags(bool(self.native.get("fhirpath_cpp")), bool(self.native.get("cql_cpp")))
         mode = MODE_NATIVE if native.fhirpath_cpp and native.cql_cpp else MODE_FALLBACK
         return EngineFacts(
-            duckdb_version=duckdb.__version__,
+            duckdb_version=duckdb_version.version_text(),
             platform=platform.platform(),
             mode=mode,
             native=native,

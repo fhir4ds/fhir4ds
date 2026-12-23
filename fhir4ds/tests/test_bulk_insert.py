@@ -378,33 +378,74 @@ def test_every_executemany_outside_tests_is_known() -> None:
     assert gone == [], "a known executemany no longer exists; prune it"
 
 
+#: Every non-test line allowed to touch DuckDB's version string, verbatim. A line not
+#: listed here fails ``test_the_version_string_is_touched_only_by_known_lines``.
+ALLOWED_VERSION_LINES = {
+    # the one place the string is read; every other line asks this module
+    'return duckdb.__version__ or ""',
+    # the two engine loaders hand the text to native_slots (unchanged since before the guard)
+    'suffix = native_slots.suffix_for(duckdb.__version__ or "")',
+    "_duckdb_version = duckdb.__version__",
+    # the devserver shows the text to a user
+    "return str(duckdb.__version__)",
+    # the one WRITE (FHIR4-184): the profiler's fallback engine spoofs the version so register()
+    # loads no native bundle. No helper can own a write, because register() reads the attribute
+    # itself; the read beside it is what is restored in the finally.
+    "saved = duckdb.__version__",
+    "duckdb.__version__ = native_slots.FORCED_PYTHON_FALLBACK_VERSION",
+    "duckdb.__version__ = saved",
+}
+_VERSION_LINE = re.compile(r"\b\w*duckdb\w*\.__version__")
+
+
+def version_line_violations(
+    files: list[tuple[Path, str]], allowed: set[str] = ALLOWED_VERSION_LINES
+) -> tuple[list[str], list[str]]:
+    """(lines that touch the version string but are not allowed, allowed lines that exist nowhere)."""
+    seen: set[str] = set()
+    for _, code in files:
+        for line in code.splitlines():
+            if not line.lstrip().startswith("#") and _VERSION_LINE.search(line):
+                seen.add(line.strip())
+    unexpected = sorted(line for line in seen if line not in allowed)
+    gone = sorted(line for line in allowed if line not in seen)
+    return unexpected, gone
+
+
 def test_the_version_string_is_touched_only_by_known_lines() -> None:
     """Every non-test line that reads DuckDB's version string, verbatim.
 
-    ``duckdb_version`` parses it. The two engine loaders hand the string to
-    ``native_slots`` and into messages, and the devserver shows it to a user.
-    A new line that reads it fails here with that line shown, so a comparison
-    such as ``startswith("2.")`` cannot be added back beside them unnoticed;
-    ask ``fhir4ds.duckdb_version.running_version()`` instead.
+    ``duckdb_version`` parses it and hands the text on (``running_version``,
+    ``version_text``). The two engine loaders hand the string to
+    ``native_slots``, the devserver shows it to a user, and the profiler's
+    fallback engine writes it once. A new line that touches it fails here with
+    that line shown, so a comparison such as ``startswith("2.")`` cannot be
+    added back beside them unnoticed; ask ``fhir4ds.duckdb_version`` instead.
     """
-    allowed = {
-        'return parse_version(duckdb.__version__ or "")',
-        'suffix = native_slots.suffix_for(duckdb.__version__ or "")',
-        "_duckdb_version = duckdb.__version__",
-        "return str(duckdb.__version__)",
-    }
-    pattern = re.compile(r"\b\w*duckdb\w*\.__version__")
-    repo_root = Path(bulk_insert.__file__).parent.parent
-    seen: dict[str, str] = {}
-    for path in _source_files():
-        code = "\n".join(
-            line
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if not line.lstrip().startswith("#")
-        )
-        for line in code.splitlines():
-            if pattern.search(line):
-                seen.setdefault(line.strip(), path.relative_to(repo_root).as_posix())
-    unexpected = sorted(line for line in seen if line not in allowed)
-    assert unexpected == [], f"ask running_version() instead; new readers: {unexpected}"
-    assert set(seen) == allowed, "an allowed line no longer exists; prune it"
+    files = [
+        (path, path.read_text(encoding="utf-8"))
+        for path in _source_files()
+    ]
+    unexpected, gone = version_line_violations(files)
+    assert unexpected == [], f"ask fhir4ds.duckdb_version instead; new lines: {unexpected}"
+    assert gone == [], f"an allowed line no longer exists; prune it: {gone}"
+
+
+def test_the_version_guard_still_catches_a_planted_reader_and_writer() -> None:
+    """FHIR4-184: the guard is strict for everything not listed, on both sides."""
+    clean = "x = duckdb_version.version_text()\n"
+    assert version_line_violations([(Path("a.py"), clean)]) == ([], sorted(ALLOWED_VERSION_LINES))
+    planted = [
+        'if duckdb.__version__.startswith("2."):',
+        "v = duckdb.__version__",
+        "suffix = native_slots.suffix_for(duckdb.__version__)",
+        "duckdb.__version__ = X",
+    ]
+    for line in planted:
+        unexpected, _ = version_line_violations([(Path("a.py"), clean + line + "\n")])
+        assert line in unexpected, line
+    allowed_write = "            duckdb.__version__ = saved"
+    unexpected, _ = version_line_violations([(Path("a.py"), allowed_write)])
+    assert unexpected == []
+    commented = "# duckdb.__version__ = x"
+    assert version_line_violations([(Path("a.py"), commented)])[0] == []
