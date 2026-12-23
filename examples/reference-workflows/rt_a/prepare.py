@@ -68,9 +68,24 @@ def load_tier(source: Path) -> dict[str, Any]:
     }
 
 
+def resolve_dataset_root(dataset_root: Path) -> Path:
+    """The directory that holds ``csv/`` and ``fhir/``.
+
+    ``rt_a.generate`` writes the generator's layout ``<dataset-root>/output/{csv,fhir,metadata}``; a
+    prepared or committed tier holds ``csv/`` and ``fhir/`` directly. Both are accepted, and anything
+    else is refused by name instead of being read as an empty tier.
+    """
+    root = Path(dataset_root)
+    for candidate in (root, root / "output"):
+        if (candidate / "csv").is_dir() and (candidate / "fhir").is_dir():
+            return candidate
+    raise FileNotFoundError(f"{root} holds neither csv/ and fhir/ nor output/csv/ and output/fhir/")
+
+
 def slice_tier(dataset_root: Path, tier: str, out: Path, count: int | None, patient_ids: list[str] | None) -> tuple[Path, list[str]]:
     """The tier's source directory and its patient scope (sorted-id inclusion order)."""
-    rows = crosswalk.read_csv_dir(Path(dataset_root) / "csv")
+    dataset_root = resolve_dataset_root(dataset_root)
+    rows = crosswalk.read_csv_dir(dataset_root / "csv")
     ids = list(crosswalk.csv_patients(rows))
     scope = crosswalk.patient_scope(ids, count=count, patient_ids=patient_ids)
     if count is not None:
@@ -83,18 +98,19 @@ def slice_tier(dataset_root: Path, tier: str, out: Path, count: int | None, pati
 # --- claims patients for the crosswalk ---------------------------------------------------------
 
 
-def claims_patients(source: Path, work: Path, skip: bool) -> list[dict[str, Any]] | None:
-    """The Patients the public claims conversion derives from the tier's CSV.
+def claims_patients(source: Path, work: Path, skip: bool) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """The Patients the public claims conversion derives from the tier's CSV, and why it could not (if so).
 
-    ``None`` when skipped: the crosswalk then has no claims leg and says so.
+    A refused feed is a fact about the tier, not a reason to abandon its preparation: the gold
+    needs only the sources. ``(None, reason)`` records the refusal with the converter's own rules.
     """
     if skip:
-        return None
+        return None, "--skip-claims was given"
     report = rt_b_run.run_all(source, work, only=["first_delivery"])
     first = report["scenarios"][0]["deliveries"][0]
-    if first["accepted"] is not True:
-        raise RuntimeError(f"the first delivery of the tier was not accepted: exit {first['exit_code']}")
-    return _patients(rt_b_run.load_ndjson_dir(work / "work" / "first_delivery" / "delivery-1" / "out"))
+    if first["accepted"] is True:
+        return _patients(rt_b_run.load_ndjson_dir(work / "work" / "first_delivery" / "delivery-1" / "out")), None
+    return None, f"the public claims conversion refused this tier's feed (exit {first['exit_code']}); its findings: {first.get('findings') or 'report not captured'}"
 
 
 def _patients(resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -239,9 +255,9 @@ def prepare(dataset_root: Path, tier: str, out: Path, *, count: int | None = Non
     if unknown:
         raise ValueError(f"shared resource types the closure does not know: {unknown}")
 
-    claims = claims_patients(source, out / "work", skip_claims)
+    claims, claims_note = claims_patients(source, out / "work", skip_claims)
     if claims is None:
-        crosswalk_doc = {"rule": "claims Patient.identifier == clinical Patient.id == csv patients.Id", "linked": [], "skipped": "no claims leg: --skip-claims was given"}
+        crosswalk_doc = {"rule": "claims Patient.identifier == clinical Patient.id == csv patients.Id", "linked": [], "skipped": f"no claims leg: {claims_note}"}
     else:
         crosswalk_doc = crosswalk.build_crosswalk(scope, clinical, claims)
     demographics = crosswalk.demographic_agreement(rows, clinical)

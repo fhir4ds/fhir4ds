@@ -21,7 +21,7 @@ from .digest import read_csv_rows
 # record is about, not every participant).
 PATIENT_KEYS = ("subject", "patient", "beneficiary")
 # Resource types no patient owns in a Synthea v4 export.
-SHARED_TYPES = ("Location", "Organization", "Practitioner", "PractitionerRole")
+SHARED_TYPES = ("Location", "Organization", "Practitioner", "PractitionerRole", "Medication")  # Medication appears top-level in larger cohorts
 # Where a shared entity names another shared entity (transitive closure).
 SHARED_LINKS = {
     "PractitionerRole": ("practitioner", "location", "organization"),
@@ -189,7 +189,7 @@ def shared_entity_closure(resources: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "by_type": dict(sorted(by_type.items())),
         "referenced_ids": sorted(referenced),
-        "rule": "Location/Organization/Practitioner/PractitionerRole that an in-scope resource names by id, urn:uuid or Type?identifier=system|value (Synthea's form), transitively through managingOrganization, partOf, practitioner, location, organization",
+        "rule": "Location/Organization/Practitioner/PractitionerRole/Medication that an in-scope resource names by id, urn:uuid or Type?identifier=system|value (Synthea's form), transitively through managingOrganization, partOf, practitioner, location, organization",
     }
 
 

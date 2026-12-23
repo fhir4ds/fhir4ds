@@ -44,6 +44,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from rt_a import crosswalk, digest, gold, schema, variants  # noqa: E402
+from rt_a.prepare import resolve_dataset_root  # noqa: E402
 from rt_b import reconcile, reference_run, synthea  # noqa: E402
 
 ALL_STAGES = ("ingest", "identity", "quality", "measures", "workload", "enrichment")
@@ -130,18 +131,37 @@ def locate_tier(manifest: dict[str, Any], tier: str, data_root: Path) -> Path:
     """Where the tier's files are: committed (its inventory location) or under the data root.
 
     The manifest is data: this resolves the location at run time and never reads an
-    absolute path from it.
+    absolute path from it. A data-root tier is what
+    ``rt_a.prepare --dataset-root <data_root>/<tier>/source --out <data_root>/<tier>/prepared``
+    writes (``prepared/source``), or the generator's own layout (``source/output``).
     """
-    block = manifest["tiers"][tier]
-    if block["location"] == "committed":
+    if manifest["tiers"][tier]["location"] == "committed":
         inventory = json.loads((_repo_root() / manifest["inventory"]).read_text())
         location = next(d["location"] for d in inventory["datasets"] if d["name"] == f"synthea_v4_{tier}")
-        directory = _repo_root() / location
-    else:
-        directory = data_root / tier / "source"
-    if not (directory / "csv").is_dir() and not (directory / "fhir").is_dir():
-        raise SystemExit(f"tier {tier} is not at {directory} (no csv/ or fhir/); generate and prepare it first")
-    return directory
+        return _repo_root() / location
+    candidates = (data_root / tier / "prepared" / "source", data_root / tier / "source", data_root / tier / "source" / "output")
+    for candidate in candidates:
+        if (candidate / "csv").is_dir() or (candidate / "output" / "csv").is_dir():
+            return resolve_dataset_root(candidate)
+    raise SystemExit(f"tier {tier} is not under {data_root}: looked for {', '.join(str(c) for c in candidates)}; generate and prepare it first")
+
+
+def _variants_dir(root: Path) -> Path | None:
+    """A committed tier keeps its variants in ``<tier>/variants``, a prepared one in ``<prepared>/variants``."""
+    for candidate in (root / "variants", root.parent / "variants"):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _default_gold(root: Path, tier: str) -> Path:
+    committed = HERE / "expected" / "gold" / f"{tier}.json"
+    if committed.is_file():
+        return committed
+    beside = root.parent / "gold.json"  # written by rt_a.prepare next to source/ and variants/
+    if beside.is_file():
+        return beside
+    raise SystemExit(f"no gold for tier {tier}: neither {committed} nor {beside}; prepare the tier first")
 
 
 # --- stages ------------------------------------------------------------------------------------
@@ -157,7 +177,7 @@ def run_ingest(root: Path, out: Path, stage: Stage) -> dict[str, Any]:
     stage.counts["mapped_claims_resources"] = sum(r["emitted"] for r in first["reconciliation"])
     for path in (out / "ingest" / "lifecycle_report.json", out / "ingest" / "summary.json", out / "ingest" / "snapshot"):
         stage.output(path, out)
-    retry = root / "variants" / "delivery_retry"
+    retry = (_variants_dir(root) or root / "variants") / "delivery_retry"
     if retry.is_dir():
         _check_retry_delivery(retry, out / "ingest", stage)
     return summary
@@ -239,7 +259,9 @@ def run_quality(root: Path, tier: str, gold_path: Path, out: Path, stage: Stage)
         changed = reconcile.normalized_digest(digest.resources_of(one)) != clean_digest
         undone = reconcile.normalized_digest(digest.resources_of(variants.apply_repairs(one, one_log))) == clean_digest
         stage.check(f"defect {defect['id']} changes the content and its repair restores it", changed and undone)
-    variants_dir = root / "variants"
+    variants_dir = _variants_dir(root)
+    if variants_dir is None:
+        raise SystemExit(f"no variants directory beside {root}: prepare the tier first (rt_a.prepare)")
     if not (variants_dir / "corrupted").is_dir():
         return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corrupted_digest, repaired_count, defects, log)
     committed = json.loads((variants_dir / "corrupted" / "variant.json").read_text())
@@ -262,8 +284,8 @@ def _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corru
     stage.counts["gold_value_sets"] = gold.valueset_status(expansions)
     for measure in gold.MEASURE_IDS:
         stage.counts[f"gold_{measure}"] = derived["populations"][measure]["counts"]
-    variants_dir = root / "variants"
-    if not (variants_dir / "delivery_1").is_dir():
+    variants_dir = _variants_dir(root)
+    if variants_dir is None or not (variants_dir / "delivery_1").is_dir():
         return derived
     source = digest.csv_content_digest(root / "csv")
     one = digest.csv_content_digest(variants_dir / "delivery_1" / "csv")
@@ -281,7 +303,7 @@ def _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corru
     missing_dir = variants_dir / "delivery_missing_table" / "csv"
     stage.check("a missing table is a missing file, not an empty table", not (missing_dir / "medications.csv").exists() and len(list(missing_dir.glob("*.csv"))) == len(synthea.SYNTHEA_CSV_FILES) - 1)
     for name in sorted(p.name for p in variants_dir.iterdir() if p.is_dir() and p.name.startswith("delivery_")):
-        stage.output(variants_dir / name, root)
+        stage.output(variants_dir / name, variants_dir.parent)
     return derived
 
 
@@ -454,12 +476,15 @@ def run_enrichment(root: Path, out: Path, stage: Stage, terminology_db: Path | N
     source = out / "enrichment" / "input.ndjson"
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text("".join(reconcile.canonical_json(r) + "\n" for r in clean))
+    for name, definition in sorted(definitions.items()):  # the declared policy, wherever the tier lives
+        if definition["policy"] is not None:
+            _write_json(out / "enrichment" / f"{name}.policy.json", definition["policy"])
     input_digest = reconcile.content_digest(clean)
     for name in sorted(definitions):
         target = out / "enrichment" / name
         argv = [sys.executable, "-m", "fhir4ds.enrichment.cli", "run", "--input", str(source), "--terminology-db", str(terminology_db), "--out", str(target)]
         if definitions[name]["policy"] is not None:
-            argv += ["--policy", str(root / "variants" / name / "policy.json")]
+            argv += ["--policy", str(out / "enrichment" / f"{name}.policy.json")]
         proc = subprocess.run(argv, capture_output=True, text=True, check=False, env={**os.environ, "PYTHONPATH": str(_repo_root())})
         stage.check(f"{name}: `fhir4ds enrich run` exited 0", proc.returncode == 0, proc.stderr[-600:] if proc.returncode else None)
         if proc.returncode == 0:
@@ -530,7 +555,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
         raise SystemExit(f"the manifest names no tier {tier!r}")
     out.mkdir(parents=True, exist_ok=True)
     root = locate_tier(manifest, tier, data_root)
-    gold_path = gold_path or HERE / "expected" / "gold" / f"{tier}.json"
+    gold_path = gold_path or _default_gold(root, tier)
     started = _utc()
     records: dict[str, Stage] = {}
     for name in ALL_STAGES:
@@ -592,7 +617,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
         "input": {
             "csv": digest.csv_content_digest(root / "csv"),
             "fhir": digest.fhir_digests(root / "fhir"),
-            "gold": {"path": gold_path.name, "sha256": _sha256(gold_path)},
+            "gold": {"file": gold_path.name, "sha256": _sha256(gold_path), "committed": _repo_root() in gold_path.parents},
         },
         "environment": {
             "python": sys.version.split()[0],

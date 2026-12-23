@@ -121,6 +121,21 @@ def test_materialise_variant_refuses_to_touch_the_clean_tier(tmp_path):
     assert (tmp_path / "busy" / "mine.txt").is_file()
 
 
+def test_a_generator_layout_root_resolves_to_its_output_directory(tmp_path):
+    """`rt_a.generate` writes <root>/output/{csv,fhir}; prepare and the runner accept that and a direct layout."""
+    from rt_a.prepare import resolve_dataset_root
+
+    for layout in ((tmp_path / "generated", "output"), (tmp_path / "prepared" / "source", "")):
+        base = tmp_path / layout[0]
+        ((base / layout[1]) if layout[1] else base).mkdir(parents=True)
+        for name in ("csv", "fhir"):
+            ((base / layout[1]) / name if layout[1] else base / name).mkdir()
+        assert resolve_dataset_root(base) == (base / layout[1] if layout[1] else base)
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(FileNotFoundError, match="output/csv/"):
+        resolve_dataset_root(tmp_path / "empty")
+
+
 def test_a_planted_wrong_expected_fact_is_reported_not_absorbed():
     committed = json.loads((ROOT / "expected" / "gold" / "tutorial.json").read_text())
     planted = json.loads(json.dumps(committed))
