@@ -25,7 +25,9 @@ CI: the job **Reference workflows (offline integration smoke)** runs
 `python -m pytest examples/reference-workflows` on both supported stacks (Python 3.10 / DuckDB 1.5.6
 and Python 3.11 / DuckDB 2.0.1); a skip, an error or a failing test fails it. Before every run the harness
 checks that the `fhir4ds` command it spawns imports the same package copy as the tests; with several
-checkouts installed on a machine that is otherwise easy to get wrong silently.
+checkouts installed on a machine that is otherwise easy to get wrong silently. Run the tests with the
+repository root first on `PYTHONPATH` (as above); the entry-point tests and every spawned command put it
+there themselves, so a subprocess imports the checkout under test, not an installed copy.
 
 ## Commands
 
@@ -36,7 +38,8 @@ From a checkout with `fhir4ds` installed (`pip install -e ".[dev,measures]"`, Py
 PYTHONPATH=examples/reference-workflows python -m rt_b.reference_run \
     --dataset-root examples/reference-workflows/fixtures/synthea_v4_tutorial --out /tmp/rt-b
 
-# the lifecycle scenarios alone, optionally a subset
+# the lifecycle scenarios alone, optionally a subset (the first delivery is always run too:
+# the import gate and the snapshot are built from it)
 PYTHONPATH=examples/reference-workflows python -m rt_b.run \
     --dataset-root <dir with csv/> --out /tmp/rt-b-lifecycle --scenario cancellation
 
@@ -55,6 +58,30 @@ Reports: `lifecycle_report.json` (per delivery: exit code, reconciliation table,
 findings), `linkage/linkage_report.json` (crosswalk, matching and dedup metrics, misses and false
 posititives by seed kind), `snapshot/manifest.json` (counts, normalized digests, per-file sha256).
 `reference_run` exits non-zero and lists every `PROBLEM` when a check fails.
+
+## What the verdict covers, and how the snapshot is published
+
+- **One verdict.** `rt_b.run` and `rt_b.reference_run` exit on the same list (`run.lifecycle_problems`):
+  every failed scenario check **and** the NDJSON import gate. An absent NDJSON directory, no files or no
+  resources make the gate *unavailable* (never "equal"), and a refused first delivery is named.
+- **The snapshot is staged, then published.** `reference_run.build_snapshot` fills a staging directory
+  beside the destination, checks it (inventory, every file hashed, every `Linkage.item` reference resolved
+  against the typed resources in the snapshot) and only then replaces the destination with one rename. A
+  failed run leaves the previous complete snapshot untouched and no staging directory behind. A
+  destination that is a symlink or overlaps an input is refused. The manifest's `verified` tells a
+  verified snapshot from one that was merely produced.
+- **Two Linkage artifacts, two scopes.** `linkage/Linkage.ndjson` (the only one the snapshot carries)
+  holds one `Linkage` per crosswalk row, about this dataset's own patients. The matcher's `Linkage` over
+  seeded duplicates goes to `linkage/seeded_matcher_Linkage.test-only.ndjson`: benchmark evidence about
+  patients that exist only inside the test, never an input to RT-C or RT-E.
+- **When the identity stage fails**, its output directory is cleared and rewritten for the current run:
+  an empty `Linkage.ndjson` and a `crosswalk.json` that says `unavailable` and why. Nothing from an
+  earlier run is reused.
+- **Crosswalk policy** (`rt_b/identity.py::CROSSWALK_POLICY`). The key is the claims Patient's identifier
+  that names no system (the source beneficiary id), whatever its position; identifiers with a system (MBI,
+  HICN) are never the key. A link needs exactly one such identifier on the claims Patient and exactly one
+  clinical Patient with that id. Anything else is counted under `ambiguous`, gets no `Linkage`, and fails
+  the verdict. A clinical Patient without a claims Patient is listed, not a defect.
 
 ## How the expected results stay independent
 
@@ -104,10 +131,10 @@ The fixture's headers are pinned in `expected/synthea_v4_csv_headers.json` and c
 
 ## Identity
 
-- **Crosswalk.** `claims Patient.identifier == clinical Patient.id`. On the fixture and the cohort
-  every claims patient links to a clinical patient and none is unmatched; birth date and gender agree
-  between the two sources for every linked pair. One `Linkage` per crosswalk row is written through the
-  public `build_linkage_resource`.
+- **Crosswalk.** `claims Patient.identifier == clinical Patient.id` (see the policy above). On the
+  fixture and the cohort every claims patient links to a clinical patient and none is unmatched; birth
+  date and gender agree between the two sources for every linked pair. One `Linkage` per crosswalk row is
+  written through the public `build_linkage_resource`.
 - **Matching** (`fhir4ds.matching`, scored by its own `evaluate_golden`): one seeded duplicate per
   patient, kinds cycling (exact copy, given/family swapped, date of birth off by one, nickname).
 - **Dedup** (`fhir4ds.dedup`, scored by its own `evaluate_dedup_golden`): the clinical Conditions and

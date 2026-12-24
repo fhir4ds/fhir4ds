@@ -51,10 +51,33 @@ def claim_identity(resource: dict[str, Any]) -> tuple[str, str] | None:
     return claim_id, str(_provenance_value(resource, "claim-version") or "0")
 
 
+# The identifier system the crosswalk is defined on. The claims contract carries
+# the source beneficiary id as the Patient's ONE identifier that names no system
+# (``fhir4ds/claims/convert.py``); identifiers that name a system (MBI, HICN) are
+# other names for the patient and never the crosswalk key.
+BENEFICIARY_IDENTIFIER_SYSTEM = None
+
+
+def beneficiary_identifiers(patient: dict[str, Any]) -> list[str]:
+    """Every identifier value in the declared beneficiary system, without repeats."""
+    return sorted(
+        {
+            identifier["value"]
+            for identifier in patient.get("identifier") or []
+            if identifier.get("system", BENEFICIARY_IDENTIFIER_SYSTEM) == BENEFICIARY_IDENTIFIER_SYSTEM
+            and identifier.get("value")
+        }
+    )
+
+
 def beneficiary_id(patient: dict[str, Any]) -> str | None:
-    """The source beneficiary id a claims-derived Patient carries as its identifier."""
-    identifiers = patient.get("identifier") or []
-    return identifiers[0].get("value") if identifiers else None
+    """The source beneficiary id a claims-derived Patient carries as its identifier.
+
+    ``None`` when the Patient carries no such identifier, or more than one: an
+    ambiguous patient has no single source identity to test evidence against.
+    """
+    values = beneficiary_identifiers(patient)
+    return values[0] if len(values) == 1 else None
 
 
 def source_record_keys(resource: dict[str, Any]) -> list[tuple[str, str]]:
