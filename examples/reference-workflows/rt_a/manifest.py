@@ -21,7 +21,7 @@ import duckdb
 import fhir4ds
 from fhir4ds.native_slots import SUPPORTED_SLOTS
 
-from . import digest, generate, gold
+from . import digest, generate, gold, schema
 from .schema import validate_manifest
 
 WORKFLOWS = Path(__file__).resolve().parents[1]
@@ -49,12 +49,21 @@ def _measure_entry(repo: Path, measure: dict[str, str], valueset_dir: Path | Non
     expansions: dict[str, Any] = {}
     for criterion in measure["criteria"]:
         for oid in gold.VALUESETS[measure["id"]][criterion]:
-            found = [valueset_dir / f"valueset-{oid}.json"] if valueset_dir else []
-            version = None
-            for candidate in found:
-                if candidate.is_file():
-                    version = json.loads(candidate.read_text()).get("version")
-            expansions[oid] = {"criterion": criterion, "version": version, "version_reason": None if version else "expansion file not in this checkout"}
+            # the file is looked up in the checkout (the tier is measured here); --valuesets names another directory
+            candidate = (valueset_dir or repo / gold.VALUESET_DIR) / f"valueset-{oid}.json"
+            present = candidate.is_file()
+            version = json.loads(candidate.read_text()).get("version") if present else None
+            in_repo = present and repo in candidate.parents
+            expansions[oid] = {
+                "criterion": criterion,
+                "file": candidate.relative_to(repo).as_posix() if in_repo else None,
+                "file_reason": None if in_repo else "expansion file not in this checkout",
+                "version": version,
+                "version_reason": None if version else ("the ValueSet resource states no version" if present else "expansion file not in this checkout"),
+                # identity of what the gold and the measure engine actually read: the (system, code) pairs of the expansion
+                "expansion_sha256": gold.expansion_digest(candidate) if present else None,
+                "expansion_sha256_reason": None if present else "expansion file not in this checkout",
+            }
     return {
         "id": measure["id"],
         "version": json.loads(resource.read_text()).get("version") if resource.is_file() else None,
@@ -93,6 +102,8 @@ def _tier_entry(name: str, prepared: dict[str, Any] | None, generation: dict[str
                 "closure": {"shared_entity_counts": None},
                 "crosswalk_digest": None,
                 "digests": {"clean": None, "corrupted": None, "repaired": None},
+                "gold_digest": None,
+                "defects": None,
                 "reason": PENDING,
             }
         )
@@ -108,6 +119,8 @@ def _tier_entry(name: str, prepared: dict[str, Any] | None, generation: dict[str
             "closure": {"shared_entity_counts": prepared["closure"]["by_type"]},
             "crosswalk_digest": prepared["crosswalk_digest"],
             "digests": {variant: prepared["variants"][variant]["digest"] for variant in ("clean", "corrupted", "repaired")},
+            "gold_digest": prepared["gold_digest"],
+            "defects": list(prepared["variants"]["corrupted"]["defects"]),
         }
     )
     if prepared["crosswalk"].get("skipped"):
@@ -160,7 +173,7 @@ def build(prepared_by_tier: dict[str, dict[str, Any]], valueset_dir: Path | None
             "gold_reason": "expected enrichment output is not derivable without the terminology engine; the run is recorded unavailable until medterm4ds provides the service",
         }
     return _compact({
-        "format_version": 1,
+        "format_version": schema.FORMAT_VERSION,
         "generated_by": {
             "fhir4ds_version": fhir4ds.__version__,
             "python": platform.python_version(),
@@ -232,7 +245,7 @@ def _compact(value: Any) -> Any:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rt_a.manifest", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--prepared", action="append", required=True, metavar="TIER=DIR", help="a directory written by rt_a.prepare, per tier (tutorial is required; repeatable)")
+    parser.add_argument("--prepared", action="append", required=True, metavar="TIER=DIR", help="a directory written by rt_a.prepare, per tier (tutorial is required; repeatable); a data-root tier may name its committed sidecar datasets/prepared/<tier>.json instead")
     parser.add_argument("--valuesets", type=Path, help="directory holding valueset-<oid>.json expansions")
     parser.add_argument("--out", type=Path, default=WORKFLOWS / "datasets" / "manifest.json")
     args = parser.parse_args(argv)
@@ -241,7 +254,8 @@ def main(argv: list[str] | None = None) -> int:
         tier, _, directory = item.partition("=")
         if not directory:
             parser.error(f"--prepared expects TIER=DIR, got {item!r}")
-        document = json.loads((Path(directory) / "prepared.json").read_text())
+        # a prepared directory (its prepared.json) or that file itself (datasets/prepared/<tier>.json)
+        document = json.loads((Path(directory) if Path(directory).is_file() else Path(directory) / "prepared.json").read_text())
         if document["tier"] != tier:
             parser.error(f"{directory} was prepared as {document['tier']!r}, not {tier!r}")
         prepared_by_tier[tier] = document

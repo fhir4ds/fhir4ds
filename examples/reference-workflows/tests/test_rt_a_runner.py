@@ -110,7 +110,12 @@ def test_planted_bogus_detections_fail_the_gold_check(runner, tmp_path):
     for detection in wrong["defects"]["expected_detections"]:
         detection["resource_ids"] = ["bogus-id"]
     planted.write_text(json.dumps(wrong))
-    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted)])
+    # a planted gold is an intentionally alternate expectation: without the labelled exploratory mode it is
+    # refused at the identity gate (PR136-R01) and the quality check never sees it
+    refused = tmp_path / "refused"
+    assert runner.main(["--tier", "tutorial", "--out", str(refused), "--stages", "quality", "--gold", str(planted)]) == 1
+    assert "gold digest" in json.loads((refused / "run_manifest.json").read_text())["identity"]["failing"]
+    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted), "--allow-unverified-identity"])
     quality = next(s for s in json.loads((tmp_path / "out" / "run_manifest.json").read_text())["stages"] if s["name"] == "quality")
     assert code == 1 and quality["status"] == "failed"
     check = next(c for c in quality["checks"] if c["name"] == "the committed gold equals what the sources derive")
@@ -147,7 +152,8 @@ def test_a_measure_with_unknown_gold_is_never_reported_as_checked(runner, tmp_pa
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(document))
         out = tmp_path / f"out-{name}"
-        assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(path)]) == 0
+        # an altered gold file is an alternate expectation: exploratory mode, so the run is never green (PR136-R01)
+        assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(path), "--allow-unverified-identity"]) != 0
         return out, next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
 
     # one population unknown: the other two are still compared, so the measure counts as compared
@@ -205,7 +211,12 @@ def test_a_planted_wrong_expected_fact_fails_the_run(runner, tmp_path):
     wrong = json.loads(GOLD.read_text())
     wrong["facts"]["observations_with_status"] = 90  # the corrupted count written over the clean one
     planted.write_text(json.dumps(wrong))
-    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted)])
+    # a planted gold is an intentionally alternate expectation: without the labelled exploratory mode it is
+    # refused at the identity gate (PR136-R01) and the quality check never sees it
+    refused = tmp_path / "refused"
+    assert runner.main(["--tier", "tutorial", "--out", str(refused), "--stages", "quality", "--gold", str(planted)]) == 1
+    assert "gold digest" in json.loads((refused / "run_manifest.json").read_text())["identity"]["failing"]
+    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted), "--allow-unverified-identity"])
     manifest = json.loads((tmp_path / "out" / "run_manifest.json").read_text())
     quality = next(s for s in manifest["stages"] if s["name"] == "quality")
     assert code == 1 and manifest["ok"] is False and quality["status"] == "failed"
@@ -221,7 +232,12 @@ def test_a_planted_wrong_population_is_caught_too(runner, tmp_path):
     wrong["populations"]["CMS125"]["counts"]["initial_population"] = 1
     wrong["populations"]["CMS125"]["per_patient"][0]["initial_population"] = True
     planted.write_text(json.dumps(wrong))
-    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted)])
+    # a planted gold is an intentionally alternate expectation: without the labelled exploratory mode it is
+    # refused at the identity gate (PR136-R01) and the quality check never sees it
+    refused = tmp_path / "refused"
+    assert runner.main(["--tier", "tutorial", "--out", str(refused), "--stages", "quality", "--gold", str(planted)]) == 1
+    assert "gold digest" in json.loads((refused / "run_manifest.json").read_text())["identity"]["failing"]
+    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted), "--allow-unverified-identity"])
     assert code == 1
     quality = next(s for s in json.loads((tmp_path / "out" / "run_manifest.json").read_text())["stages"] if s["name"] == "quality")
     gold_check = next(c for c in quality["checks"] if c["name"] == "the committed gold equals what the sources derive")

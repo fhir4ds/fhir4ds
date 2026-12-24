@@ -29,6 +29,7 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 | `rt_a/gold.py` | RT-A (pure): expected facts and CMS125/CMS50 populations from the SOURCE files, three-valued (unknown is `null`, never `0`) |
 | `rt_a/digest.py` | RT-A: byte, CSV-row and FHIR content digests (reusing `rt_b.reconcile`) |
 | `rt_a/prepare.py` | RT-A: slice → closure → crosswalk → variants → gold → digests for one tier; deterministic |
+| `rt_a/binding.py` | RT-A (pure): binds a tier to its manifest entry before any stage — source digests, patient count and id set, clean digest, gold digest, defect list, library sha256, value-set expansion digests; each `verified` / `mismatch` / `unverified` |
 | `rt_a/schema.py` | RT-A: validates `datasets/manifest.json`, `datasets/inventory.json` and the gold files (no dependency) |
 | `rt_a/inventory.py`, `rt_a/manifest.py` | RT-A: write the inventory from `git ls-tree` and the files, and the manifest from a prepared tier |
 | `rt_a/generate.py` | RT-A, maintainer only, not collected by pytest: the pinned Synthea call, refusing any other jar |
@@ -58,6 +59,12 @@ RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-share
     `null`; `failed` is reserved for a check that ran and did not hold.
 13. **No random choice in the preparation.** A defect's target is the k-th resource of a sorted, filtered list;
     preparing a tier twice gives identical digests.
+14. **A tier is bound to its declared identity before anything consumes it** (PR136-R01; `rt_a/binding.py`,
+    `run_reference_workflows.run`). The manifest's source digests, patient count and id-set digest, clean digest,
+    gold digest, defect list, library sha256 and value-set expansion digests are each compared with a value measured
+    from the files. A `mismatch` refuses the tier; an `unverified` field (the manifest declares nothing) blocks it;
+    neither is skipped. `--allow-unverified-identity` is a labelled exploratory mode, stamped into
+    `run_manifest.json`, that can never be a complete verification. The sources are measured again after the stages.
 
 ## How to check
 

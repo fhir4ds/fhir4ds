@@ -34,6 +34,7 @@ the referral leg of CMS50 is false whatever the value sets say.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -148,6 +149,23 @@ def load_valuesets(directory: Path | None) -> dict[str, frozenset[tuple[str, str
                         out[oid] = frozenset((c.get("system"), c.get("code")) for c in contains)
                         break
     return out
+
+
+def expansion_pairs(path: Path) -> list[list[str | None]] | None:
+    """The ``(system, code)`` pairs of a ValueSet file's expansion, sorted; ``None`` when the file is absent.
+
+    The pairs are exactly what ``load_valuesets`` reads, so their digest identifies the expansion a
+    gold derivation and a measure run both saw (PR136-R01/R03).
+    """
+    if not Path(path).is_file():
+        return None
+    contains = json.loads(Path(path).read_text()).get("expansion", {}).get("contains", [])
+    return sorted([c.get("system"), c.get("code")] for c in contains)
+
+
+def expansion_digest(path: Path) -> str | None:
+    pairs = expansion_pairs(path)
+    return None if pairs is None else hashlib.sha256(reconcile.canonical_json(pairs).encode("utf-8")).hexdigest()
 
 
 class Membership:

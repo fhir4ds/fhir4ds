@@ -79,11 +79,11 @@ only the tutorial tier. The generator is pinned: Synthea v4.0.0, jar sha256
 
 | Path | Content |
 |---|---|
-| `datasets/manifest.json` | the shared contract (format 1): generator, tiers with digests, crosswalk, variants, measures. Data, not code: relative paths, every value measured or `null` with its reason |
+| `datasets/manifest.json` | the shared contract (**format 2**): generator, tiers with digests, the gold digest and defect list of each tier's corrupted variant, crosswalk, variants, measures with their library sha256 and value-set expansion digests. Data, not code: relative paths, every value measured or `null` with its reason |
 | `datasets/inventory.json` | every dataset and whether it is committed, a gitlink, local or **absent** in this checkout |
 | `expected/gold/<tier>.json` | facts, CMS125/CMS50 populations with the rule beside each number, expected detections, negative controls |
 | `fixtures/synthea_v4_tutorial/variants/` | the committed tutorial variants as **deltas** (1.7 MB): `corrupted/` the 3 bundle files a defect changed; `repaired/` the repair log; `delivery_*/` CSV; `enrichment_*/` the policy |
-| `<out>/run_manifest.json` | per stage: command, status `ran` / `failed` / `unavailable` (+ reason), elapsed time, outputs with hashes, checks, counts |
+| `<out>/run_manifest.json` | `identity`: the tier bound to its manifest entry before any stage (below); per stage: command, status, reason, elapsed time, outputs with hashes, checks, counts |
 | `<out>/summary.json` | row counts per variant; an unmeasured count is `null` with its reason |
 
 ### Commands
@@ -119,6 +119,23 @@ python -m rt_a.manifest --prepared tutorial=<dir> [--prepared smoke100=<dir> --p
 
 The runner exits non-zero when a stage that **ran** failed a check. A stage whose tool is missing is
 `unavailable` with the reason and contributes no count.
+
+**The tier is bound to its declared identity before any stage runs** (PR136-R01). `rt_a.binding` measures the
+tier's own files and compares each with what `datasets/manifest.json` declares: CSV content digest and row count,
+FHIR byte digest and resource count, the clean content digest, the patient count, the patient-id set (CSV against
+FHIR, then against the manifest's digest), the gold digest, the defect list, each measure library's sha256 and each
+value-set expansion's content digest. Every check is `verified`, `mismatch` or `unverified` (the manifest declares
+nothing for it) and is written under `identity` in `run_manifest.json`. A `mismatch` (a tampered file, a stale
+manifest, another cohort under a tier's name, an explicitly passed `--gold` that is not the declared one) or an
+`unverified` field stops every stage; nothing touches the tier. The sources are measured again after the stages, and
+a tier that changed while the run was in progress fails the run. The crosswalk digest is verified whenever the run
+regenerates the crosswalk (the ingest stage); otherwise it is reported `unverified` and, being the one
+as-available check, does not decide the tier's status.
+
+An intentionally alternate input is either a newly prepared manifest or a labelled exploratory run:
+`--allow-unverified-identity` runs the stages, stamps `identity.exploratory: true` in `run_manifest.json`, and the
+run is never a complete verification (its exit status is non-zero). Value-set files are recorded as the manifest
+finds them in this checkout (the earlier manifest said every expansion was absent; they are present, with versions).
 
 ### Defect vocabulary (9)
 

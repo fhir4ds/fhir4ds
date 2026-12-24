@@ -5,7 +5,14 @@
         [--stages ingest,identity,quality,measures,workload,enrichment] [--data-root DIR]
         [--terminology-db FILE] [--valuesets DIR]
 
-Writes ``run_manifest.json`` (input identity and digests; per stage the command, its status
+Before any stage runs the tier is bound to the identity its manifest entry declares
+(``rt_a.binding``): source digests, patient count and id set, clean digest, gold digest, measure
+library sha256 and value-set expansion digests, each ``verified``, ``mismatch`` or ``unverified``.
+A mismatch or an unverified field stops the stages unless ``--allow-unverified-identity`` is given
+(the run is then stamped ``exploratory`` and is never a complete verification). The sources are
+measured again after the stages.
+
+Writes ``run_manifest.json`` (identity binding, input identity and digests; per stage the command, its status
 ``ran | failed | unavailable`` with a reason, elapsed time, outputs with hashes, checks and
 independently counted rows) and ``summary.json`` (row counts per variant). A stage whose tool
 is not installed is ``unavailable``, never a zero; a count nobody measured is ``null`` with
@@ -43,7 +50,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from rt_a import crosswalk, digest, gold, schema, variants  # noqa: E402
+from rt_a import binding, crosswalk, digest, gold, schema, variants  # noqa: E402
 from rt_a.prepare import resolve_dataset_root  # noqa: E402
 from rt_b import reconcile, reference_run, synthea  # noqa: E402
 
@@ -217,6 +224,17 @@ def _check_retry_delivery(retry: Path, work: Path, stage: Stage) -> None:
     stage.check("delivery_retry/retry is not refused for the refusal rule", valid["report_read"] and reason not in valid["rules"], valid["rules"])
     stage.counts["delivery_retry_invalid_resources"] = 0 if not invalid["accepted"] else None
     stage.counts["delivery_retry_retry_resources"] = len(reference_run.runner.load_ndjson_dir(work / "delivery_retry_retry" / "out")) if valid["accepted"] else None
+
+
+def _verify_crosswalk_from_run(identity: binding.TierBinding, manifest: dict[str, Any], tier: str, root: Path, out: Path) -> None:
+    """The crosswalk is bound when this run regenerates it: the three-source document rebuilt from the
+    tier's Patients and the claims Patients of THIS run, against the manifest's declared digest."""
+    directory = out / "ingest" / "work" / "first_delivery" / "delivery-1" / "out"
+    patients = [r for r in reference_run.runner.load_ndjson_dir(directory) if r.get("resourceType") == "Patient"] if directory.is_dir() else []
+    if patients:
+        binding.verify_crosswalk(identity, manifest, tier, root, patients)
+    else:
+        identity._add("crosswalk digest", binding.UNVERIFIED, manifest["tiers"][tier]["crosswalk_digest"], None, "not regenerated: the public claims conversion produced no claims Patients for this tier", as_available=True)
 
 
 def run_identity(summary: dict[str, Any], stage: Stage, work: Path) -> None:
@@ -548,7 +566,7 @@ def _repo_root() -> Path:
 # --- the run -----------------------------------------------------------------------------------
 
 
-def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root: Path, terminology_db: Path | None, gold_path: Path | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root: Path, terminology_db: Path | None, gold_path: Path | None = None, allow_unverified_identity: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     manifest = json.loads(manifest_path.read_text())
     schema.validate_manifest(manifest)
     unknown = [s for s in stages if s not in ALL_STAGES]
@@ -567,13 +585,21 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
     summary: dict[str, Any] | None = None
     derived_gold: dict[str, Any] | None = None
     database: Path | None = None
+    # the tier must BE what the manifest declares before anything consumes it (PR136-R01)
+    identity = binding.bind_tier(manifest, tier, root, gold_path, _repo_root())
+    exploratory = identity.status != binding.VERIFIED and allow_unverified_identity
+    bound = identity.status == binding.VERIFIED or exploratory
     for name in stages:
         stage = records[name]
+        if not bound:
+            stage.unavailable(f"blocked: the tier's identity is {identity.status} ({'; '.join(identity.record()['failing'][:4])}); bind it to its manifest or pass --allow-unverified-identity for a labelled exploratory run")
+            continue
         stage.status, stage.reason, stage.started = "ran", "", time.perf_counter()
         try:
             if name in ("ingest", "identity"):
                 # identity is the linkage half of the one RT-B reference run
-                summary = summary or run_ingest(root, out, records["ingest"] if name == "identity" else stage)
+                summary = summary or run_ingest(root, out, records["ingest"])
+                _verify_crosswalk_from_run(identity, manifest, tier, root, out)
                 if name == "identity":
                     run_identity(summary, stage, out / "ingest")
             elif name == "quality":
@@ -590,6 +616,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
             _record_stage_error(stage, name, error)
         finally:
             stage.finish()
+    unchanged = bound and binding.recheck_sources(identity, root, gold_path, _repo_root())
     import duckdb
 
     import fhir4ds
@@ -617,6 +644,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
         "manifest": {"path": manifest_path.name, "sha256": _sha256(manifest_path)},
         "data_root": str(data_root),
         "tier_location": root.relative_to(_repo_root()).as_posix() if _repo_root() in root.parents else str(root),
+        "identity": {**identity.record(), "mode": "verified" if identity.status == binding.VERIFIED else "exploratory" if exploratory else "refused", "exploratory": exploratory, "sources_unchanged_after_the_stages": unchanged if bound else None},
         "input": {
             "csv": digest.csv_content_digest(root / "csv"),
             "fhir": digest.fhir_digests(root / "fhir"),
@@ -632,7 +660,8 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
             "medterm4ds_enrichment_service_reason": _medterm_available(),
         },
         "stages": [records[name].record() for name in ALL_STAGES],
-        "ok": all(s.status != "failed" for s in records.values()),
+        # a refused tier (identity mismatch) or a source that changed under the run is a failed run, never a green one
+        "ok": all(s.status != "failed" for s in records.values()) and identity.status != binding.MISMATCH and unchanged is not False,
     }
     summary_doc = {
         "tier": tier,
@@ -668,9 +697,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stages", default=",".join(ALL_STAGES), help="comma separated; default all")
     parser.add_argument("--data-root", type=Path, default=Path(os.environ.get("FHIR4DS_REFERENCE_DATA", Path.home() / ".cache/fhir4ds/reference-workflows")))
     parser.add_argument("--terminology-db", type=Path, help="medterm4ds terminology DuckDB file (enrichment stage)")
-    parser.add_argument("--gold", type=Path, help="expected gold of the tier (default: expected/gold/<tier>.json)")
+    parser.add_argument("--gold", type=Path, help="expected gold of the tier (default: expected/gold/<tier>.json); an explicit file is bound to the manifest's gold digest like the default one")
+    parser.add_argument("--allow-unverified-identity", action="store_true", help="exploratory mode: run the stages although the tier's identity is not verified; the run manifest is stamped 'exploratory' and the run is never a complete verification")
     args = parser.parse_args(argv)
-    manifest, _ = run(args.manifest, args.tier, args.out, [s for s in args.stages.split(",") if s], args.data_root, args.terminology_db, args.gold)
+    manifest, _ = run(args.manifest, args.tier, args.out, [s for s in args.stages.split(",") if s], args.data_root, args.terminology_db, args.gold, args.allow_unverified_identity)
     for stage in manifest["stages"]:
         print(f"{stage['name']:11} {stage['status']:11} {stage['reason']}")
     print(f"ok={manifest['ok']}")
