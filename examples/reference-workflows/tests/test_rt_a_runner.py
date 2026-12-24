@@ -101,7 +101,8 @@ def test_a_requested_stage_whose_service_is_absent_blocks_the_run_instead_of_pas
 
 def test_summary_row_counts_are_independently_counted(full_run):
     summary = full_run[3]
-    assert summary["row_counts"] == {"source": 301, "mapped": 170, "clean": 777, "corrupted": 771, "repaired": 777, "enriched": None}
+    # 777 clean - 8 AllergyIntolerance + 2 duplicates (same id, distinct id) + 1 added referral = 772 (11 defects, PR136-R06)
+    assert summary["row_counts"] == {"source": 301, "mapped": 170, "clean": 777, "corrupted": 772, "repaired": 777, "enriched": None}
     assert set(summary["row_count_reasons"]) == {"enriched"}
     assert summary["stage_status"]["quality"] == "ran"
 
