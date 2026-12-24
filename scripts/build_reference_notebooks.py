@@ -27,9 +27,9 @@ HELPER = OUT / "tutorial_data.py"
 PIN = "0.0.31"  # the released version every notebook installs (pyproject.toml on dev at the time of writing)
 
 SCAFFOLDS = {
-    "reference-aco": "waits on RT-A (PR #136) merged and re-verified, PR #140 and PR #141 merged, and CMS130 run "
-                     "through the engine against its derived gold (192 of 192 cells over 64 cases); nothing is "
-                     "asserted before that",
+    "reference-aco": "waits on RT-A (PR #136) merged and re-verified, PR #140 and PR #141 merged, CMS130 being run "
+                     "through the engine against its independently derived populations (it has not been yet), and "
+                     "the release; nothing is asserted before that",
     "terminology-enrichment": "waits on a compatible released medterm4ds (the terminology extra pins <0.0.18 while "
                               "the service is on 0.0.18) and authorized terminology; runs only where that is installed",
     "data-quality-workloads": "waits on RT-A: rt_c takes RT-A's clinical bundles, its prepared gold.json and RT-B's "
@@ -49,6 +49,7 @@ EXISTING = ["fhirpath", "cql", "viewdef", "dqm", "omop-mapping"]
 KNOWN_DEFECTS = [
     {"notebook": "clinical-test-generation", "card": "FHIR4-182", "duckdb_major": [2], "review_by": "2027-01-31",
      "signature": "TransactionContext Error: Current transaction is aborted",
+     "prefix": "fixture load failed:",
      "what": "fhir4ds testgen coverage: fixture load fails on DuckDB 2.x (passes on 1.5.x)"},
 ]
 
@@ -112,7 +113,9 @@ def claims_to_fhir() -> dict:
         "turn the tabular claims of a synthetic cohort into FHIR ExplanationOfBenefit resources with the public "
         "`fhir4ds claims` command, and see what a preflight refuses.",
         "about one minute after the install cell",
-        DATA_ORIGIN_SYNTH,
+        DATA_ORIGIN_SYNTH + " This notebook needs a CLONE of the fhir4ds repository next to the install cell: the "
+        "reference workflow's mapping, SQL and expected values are in `examples/reference-workflows/`, not in the "
+        "package, and the notebook uses that workflow's own `rt_b.synthea` module to prepare the contract tables.",
         "23 ExplanationOfBenefit resources for 3 patients, matching the counts derived from the source files; a "
         "delivery with a blank claim id is refused before anything is converted.")
     cells += [
@@ -168,11 +171,15 @@ def claims_to_fhir() -> dict:
            "The refusal is the point: an invalid delivery must not become resources."),
         code("bad = work / 'bad'\n"
              "bad.mkdir(exist_ok=True)\n"
-             "lines = (data / 'csv' / 'claims.csv').read_text(encoding='utf-8').splitlines(keepends=True)\n"
-             "claim_id_column = lines[0].split(',').index('Id')\n"
-             "first = lines[1].rstrip('\\n').split(',')\n"
-             "first[claim_id_column] = ''\n"
-             "(bad / 'claims.csv').write_text(lines[0] + ','.join(first) + '\\n' + ''.join(lines[2:]), encoding='utf-8')\n"
+             "import csv\n"
+             "with open(data / 'csv' / 'claims.csv', newline='', encoding='utf-8') as handle:\n"
+             "    source_rows = list(csv.DictReader(handle))\n"
+             "assert source_rows[0]['Id'] != ''\n"
+             "source_rows[0]['Id'] = ''   # a claim with no id: the contract's required key\n"
+             "with open(bad / 'claims.csv', 'w', newline='', encoding='utf-8') as handle:\n"
+             "    writer = csv.DictWriter(handle, fieldnames=list(source_rows[0]))\n"
+             "    writer.writeheader()\n"
+             "    writer.writerows(source_rows)\n"
              "for name in ('patients', 'claims_transactions', 'encounters', 'immunizations', 'medications',\n"
              "             'payer_transitions', 'payers'):\n"
              "    (bad / f'{name}.csv').write_bytes((data / 'csv' / f'{name}.csv').read_bytes())\n"
@@ -189,7 +196,8 @@ def claims_to_fhir() -> dict:
         md("## What this does not show\n\n"
            "* Claim versions, adjustments and cancellations (the reference workflow's lifecycle scenarios).\n"
            "* CARIN Blue Button conformance: the resources carry the target profile, but no IG validator ran.\n"
-           "* A real claims feed. The source is synthetic."),
+           "* A real claims feed. The source is synthetic.\n"
+           "* A pip-only install: the reference workflow lives in the repository, so this notebook runs from a clone."),
         PROVENANCE,
     ]
     return notebook(cells)
@@ -272,7 +280,7 @@ def build() -> dict[str, dict]:
             "run the reference workflow on the small shared cohort: clinical FHIR and tabular claims for the same "
             "synthetic patients, through ingestion, linkage, quality assessment and the CMS130 measure.",
             "to be measured", "the small shared reference cohort (RT-A), when it is on dev",
-            "CMS130 populations that agree with the independently derived gold",
+            "the CMS130 populations, compared with populations derived independently of the engine (to be measured)",
             ["The cohort and its manifest (RT-A)", "Claims ingestion and lifecycle (RT-B)",
              "Identity crosswalk and linkage (RT-B)", "Quality findings and terminology (RT-C)",
              "CMS130 through the engine against its gold (RT-D)"]),
@@ -298,7 +306,7 @@ def build() -> dict[str, dict]:
 def manifest() -> dict:
     paths = {name: f"docs/notebooks/{name}.ipynb" for name in EXISTING}
     paths.update({name: f"docs/notebooks/reference/{name}.ipynb" for name in list(RUNNABLE) + list(SCAFFOLDS)})
-    return {"existing": EXISTING, "runnable": list(RUNNABLE), "scaffolds": SCAFFOLDS, "paths": paths,
+    return {"existing": EXISTING, "runnable": list(RUNNABLE), "scaffolds": SCAFFOLDS, "paths": paths, "pin": PIN,
             "known_defects": KNOWN_DEFECTS}
 
 

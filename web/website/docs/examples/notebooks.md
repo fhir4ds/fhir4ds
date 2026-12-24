@@ -29,24 +29,12 @@ needed).
 New to the mapping? [FHIR → OMOP](/docs/examples/fhir-to-omop/)
 builds `person` and the concept map by hand first.
 
-## Reference workflow tutorials (in progress)
+## Reference workflow tutorials
 
-A second set of tutorials follows one synthetic cohort through the whole reference workflow: tabular
+Further tutorials that follow one synthetic cohort through the whole reference workflow — tabular
 claims to FHIR, terminology enrichment, data quality against a measure's requirements, clinical test
-generation and the measure itself. They are being written against the reference workflows and are
-**not linked yet**: each becomes available with the release that contains the APIs it demonstrates.
-
-| Tutorial | What it shows | Status |
-|----------|---------------|--------|
-| **Claims to FHIR** | The public `fhir4ds claims` command turns the cohort's tabular claims into ExplanationOfBenefit resources, and what a preflight refuses. | Runnable draft |
-| **Clinical test generation** | Which decisions of an official eCQM library the official test cases reach. It asserts no measure result. | Runnable draft |
-| **Terminology enrichment** | Adding derived codings with provenance, keeping the source codings. | Scaffold |
-| **Data quality against a workload** | What a measure requires, how a snapshot measures up, and the findings. | Scaffold |
-| **The reference ACO** | From source data to a measure result on the shared cohort (CMS130). | Scaffold |
-
-<!-- To publish with the release, add a column of Colab links with the existing convention, e.g.
-[![Open In Colab](https://img.shields.io/badge/Open%20In%20Colab-F9AB00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/claims-to-fhir.ipynb)
-The links stay out until that release is on main. -->
+generation and the measure itself — are being written. They are linked here with the release that
+contains the APIs they demonstrate.
 
 ## Local Usage
 

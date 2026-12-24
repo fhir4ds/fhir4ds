@@ -96,5 +96,5 @@ patients_flat = con.execute(sql).df()
 ## Where to go next
 
 The [notebooks](/docs/examples/notebooks) run FHIRPath, CQL, ViewDefinitions, DQM and OMOP mapping in
-your browser. A set of reference-workflow tutorials (claims to FHIR, terminology, data quality, test
-generation, a full measure) is in progress and is linked there when its release is available.
+your browser. Further tutorials for the reference workflows are on the way and are linked there with the
+release that contains the APIs they demonstrate.

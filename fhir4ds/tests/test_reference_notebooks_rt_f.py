@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -163,7 +164,8 @@ def test_without_a_checkout_the_helper_names_the_clone_command(monkeypatch):
 
 def test_repo_root_variable_names_the_checkout(helper, tmp_path, monkeypatch):
     monkeypatch.setenv("FHIR4DS_REPO_ROOT", str(tmp_path))
-    assert helper.checkout_root() is None  # not a checkout: the directory has no pyproject.toml
+    with pytest.raises(helper.TutorialDataError, match="not a fhir4ds checkout"):  # a wrong name is an error, not None
+        helper.checkout_root()
     (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
     (tmp_path / "examples" / "reference-workflows").mkdir(parents=True)
     assert helper.checkout_root() == tmp_path
@@ -196,12 +198,14 @@ def test_the_gate_needs_expected_executed_and_passed_to_be_equal():
 
 
 def test_a_registered_defect_blocks_a_notebook_on_its_versions_only():
-    entries = [{"notebook": "n", "card": "X-1", "duckdb_major": [2], "review_by": "2027-01-31", "signature": "aborted"}]
-    log = 'FHIR4DS_STACK_BEFORE {"duckdb": "2.0.1"}\n...TransactionContext Error: Current transaction is aborted'
+    entries = [{"notebook": "n", "card": "X-1", "duckdb_major": [2], "review_by": "2027-01-31", "signature": "aborted",
+                "prefix": "fixture load failed:"}]
+    log = 'FHIR4DS_STACK_BEFORE {"duckdb": "2.0.1"}\\nERROR: fixture load failed: TransactionContext Error: Current transaction is aborted'
     assert runner.registered_defect("n", log, "2.0.1", entries, "2026-12-24")["card"] == "X-1"
     assert runner.registered_defect("n", log, "1.5.6", entries, "2026-12-24") is None      # other DuckDB: not covered
     assert runner.registered_defect("other", log, "2.0.1", entries, "2026-12-24") is None   # other notebook
     assert runner.registered_defect("n", log.replace("aborted", "x"), "2.0.1", entries, "2026-12-24") is None  # other failure
+    assert runner.registered_defect("n", log.replace("fixture load failed:", "other:"), "2.0.1", entries, "2026-12-24") is None  # without the product's prefix
     assert runner.registered_defect("n", log, "2.0.1", entries, "2027-02-01") is None       # past the review date
 
 
@@ -226,16 +230,26 @@ def test_the_registered_defects_name_real_notebooks_and_future_review_dates():
         assert entry["review_by"] >= "2026-12-24" and entry["card"].startswith("FHIR4-")
 
 
-def _stdout(before="1.5.6", after="1.5.6", product=None):
+def _stdout(before="1.5.6", after="1.5.6", product=None, pip=True, version="0.0.31"):
     product = product or str(REPO / "fhir4ds/__init__.py")
-    return ('FHIR4DS_STACK_BEFORE {"duckdb": "' + before + '"}\n'
-            'FHIR4DS_PROVENANCE {"duckdb": "' + after + '", "fhir4ds_file": "' + product + '"}\n')
+    return ('FHIR4DS_STACK_BEFORE {"duckdb": "' + before + '", "pip": ' + str(pip).lower() + '}\n'
+            'FHIR4DS_PROVENANCE {"duckdb": "' + after + '", "fhir4ds": "' + version + '", "fhir4ds_file": "' + product + '"}\n')
+
+
+def test_the_install_cell_is_gated(tmp_path):
+    pin = generator.PIN
+    assert runner.classify(_stdout(), 0, REPO, pin)["status"] == "passed"
+    no_pip = runner.classify(_stdout(pip=False), 0, REPO, pin)
+    assert no_pip["status"] == "failed" and any("no pip" in p for p in no_pip["problems"])
+    other_version = runner.classify(_stdout(version="0.0.30"), 0, REPO, pin)
+    assert other_version["status"] == "failed" and any("not the version the notebook installs" in p for p in other_version["problems"])
 
 
 def test_a_notebook_is_passed_only_with_provenance_and_an_unchanged_stack(tmp_path):
     assert runner.classify(_stdout(), 0, REPO)["status"] == "passed"
     assert "exit 1" in runner.classify(_stdout(), 1, REPO)["problems"]
-    assert "did not finish" in runner.classify('FHIR4DS_STACK_BEFORE {"duckdb": "1.5.6"}\n', 1, REPO)["problems"][1]
+    problems = runner.classify('FHIR4DS_STACK_BEFORE {"duckdb": "1.5.6", "pip": true}\\n', 1, REPO)["problems"]
+    assert "exit 1" in problems and any("did not finish" in p for p in problems)
     other = runner.classify(_stdout(product=str(tmp_path / "site-packages/fhir4ds/__init__.py")), 0, REPO)
     assert any("not the checkout under test" in p for p in other["problems"])
     changed = runner.classify(_stdout(after="2.0.1"), 0, REPO)
@@ -258,7 +272,129 @@ def test_the_declared_set_is_what_the_runner_executes():
         assert (REPO / relative).is_file(), f"{name}: {relative} missing"
 
 
-def test_the_runner_puts_the_checkout_first_on_the_subprocess_path(tmp_path, monkeypatch):
-    monkeypatch.setenv("PYTHONPATH", "/somewhere/else")
-    env = {"PYTHONPATH": os.pathsep.join([str(REPO)] + [os.environ["PYTHONPATH"]])}
-    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(REPO)
+def test_the_kernel_environment_puts_the_checkout_first(tmp_path, monkeypatch):
+    env = runner.kernel_env(REPO, None, {"PYTHONPATH": "/somewhere/else", "TZ": "Pacific/Auckland", "KEEP": "x"})
+    assert env["PYTHONPATH"].split(os.pathsep) == [str(REPO), "/somewhere/else"]
+    assert env["TZ"] == "UTC" and env["FHIR4DS_REPO_ROOT"] == str(REPO) and env["KEEP"] == "x"
+    assert env["FHIR4DS_TUTORIAL_DATA_DIR"] == str(REPO / "examples" / "reference-workflows" / "fixtures")
+    assert runner.kernel_env(REPO, tmp_path, {})["FHIR4DS_TUTORIAL_DATA_DIR"] == str(tmp_path)
+
+
+# -- the second review round: partial data, checkout lookup, registry, selection, measure guard ----
+
+
+def _entries():
+    return [{"notebook": "n", "card": "X-1", "duckdb_major": [2], "review_by": "2027-01-31", "signature": "aborted",
+             "prefix": "fixture load failed:"}]
+
+
+def test_a_partial_dataset_is_refused_and_names_the_missing_file_and_the_fix(helper, tmp_path, monkeypatch):
+    import shutil
+
+    source = REPO / "examples/reference-workflows/fixtures/synthea_v4_tutorial"
+    shutil.copytree(source, tmp_path / "synthea_v4_tutorial")
+    (tmp_path / "synthea_v4_tutorial/csv/claims.csv").unlink()
+    monkeypatch.setenv("FHIR4DS_TUTORIAL_DATA_DIR", str(tmp_path))
+    with pytest.raises(helper.TutorialDataError) as caught:
+        helper.tutorial_data("synthea_v4_tutorial")
+    assert "csv/claims.csv: missing" in str(caught.value) and "git checkout --" in str(caught.value)
+
+
+def test_an_empty_dataset_directory_is_refused(helper, tmp_path, monkeypatch):
+    (tmp_path / "desynpuf_inpatient_tutorial").mkdir()
+    monkeypatch.setenv("FHIR4DS_TUTORIAL_DATA_DIR", str(tmp_path))
+    with pytest.raises(helper.TutorialDataError, match="missing"):
+        helper.tutorial_data("desynpuf_inpatient_tutorial")
+
+
+def test_the_inlined_helper_finds_a_checkout_from_the_working_directory(tmp_path, monkeypatch):
+    """A notebook cell has no __file__: the helper walks up from the current directory."""
+    bootstrap = next(_cell_text(c) for c in _notebook("claims-to-fhir")["cells"] if "def tutorial_data" in _cell_text(c))
+    namespace = {"__name__": "inlined_tutorial_data"}
+    monkeypatch.delenv("FHIR4DS_REPO_ROOT", raising=False)
+    monkeypatch.delenv("FHIR4DS_TUTORIAL_DATA_DIR", raising=False)
+    monkeypatch.chdir(REPO / "docs" / "notebooks" / "reference")
+    exec(compile(bootstrap, "bootstrap", "exec"), namespace)  # noqa: S102 - the test subject IS the inlined helper
+    assert namespace["checkout_root"]() == REPO.resolve()
+    assert namespace["repo_path"]("examples", "reference-workflows").is_dir()
+    monkeypatch.chdir(tmp_path)
+    assert namespace["checkout_root"]() is None
+    with pytest.raises(namespace["TutorialDataError"], match="git clone"):
+        namespace["repo_path"]("examples")
+
+
+def test_an_intact_cached_download_is_used_without_downloading(helper, tmp_path, monkeypatch):
+    import shutil
+
+    source = REPO / "examples/reference-workflows/fixtures/desynpuf_inpatient_tutorial"
+    cache = tmp_path / "cache"
+    (cache / "desynpuf_inpatient_tutorial").parent.mkdir(parents=True)
+    shutil.copytree(source, cache / "desynpuf_inpatient_tutorial")
+    monkeypatch.delenv("FHIR4DS_TUTORIAL_DATA_DIR", raising=False)
+    monkeypatch.setattr(helper, "checkout_root", lambda: None)
+
+    def no_download(*args, **kwargs):
+        raise AssertionError("the cache was intact; nothing should be downloaded")
+    monkeypatch.setattr(helper, "_download", no_download)
+    assert helper.tutorial_data("desynpuf_inpatient_tutorial", download_dir=cache) == cache / "desynpuf_inpatient_tutorial"
+    (cache / "desynpuf_inpatient_tutorial" / next(p.name for p in source.iterdir())).unlink()
+    with pytest.raises(AssertionError, match="nothing should be downloaded"):
+        helper.tutorial_data("desynpuf_inpatient_tutorial", download_dir=cache)  # a broken cache must fetch again
+
+
+def test_a_blocked_notebook_keeps_its_own_problems():
+    failed = {"status": "failed", "problems": ["exit 1", "no FHIR4DS_PROVENANCE line: the notebook did not finish"],
+              "provenance": None}
+    raw = 'FHIR4DS_STACK_BEFORE {"duckdb": "2.0.1"}\nERROR: fixture load failed: TransactionContext Error: Current transaction is aborted'
+    blocked = runner.apply_registry("n", failed, raw, _entries(), "2026-12-24")
+    assert blocked["status"] == "blocked" and blocked["blocked_by"] == "X-1"
+    assert blocked["problems"][:2] == failed["problems"] and "covered by registered defect X-1" in blocked["problems"][2]
+    other_failure = runner.apply_registry("n", failed, raw.replace("fixture load failed:", "other:"), _entries(), "2026-12-24")
+    assert other_failure["status"] == "failed" and other_failure["problems"] == failed["problems"]
+
+
+def test_a_reduced_selection_is_recorded_and_named(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "run", lambda *a, **k: {"fhirpath": {"status": "passed", "seconds": 1.0, "cells": 1, "assertions": 0}})
+    out = tmp_path / "results"
+    code = runner.main(["--only", "fhirpath", "--out", str(out)])
+    record = json.loads((out / "notebook_results.json").read_text(encoding="utf-8"))
+    assert code == 0 and record["selection"] == ["fhirpath"]
+    assert sorted(record["selection_reduced"]) == sorted(set(record["declared"]) - {"fhirpath"})
+
+
+def _assert_statements(text: str) -> list[str]:
+    statements, lines, i = [], text.splitlines(), 0
+    while i < len(lines):
+        if re.match(r"^\s*assert\b", lines[i]):
+            indent = len(lines[i]) - len(lines[i].lstrip())
+            statement = [lines[i].strip()]
+            i += 1
+            while i < len(lines) and lines[i].strip() and (len(lines[i]) - len(lines[i].lstrip())) > indent:
+                statement.append(lines[i].strip())
+                i += 1
+            statements.append(" ".join(statement))
+        else:
+            i += 1
+    return statements
+
+
+@pytest.mark.parametrize("name", list(generator.RUNNABLE) + list(generator.SCAFFOLDS))
+def test_no_assert_statement_touches_a_population_or_a_cms130_figure(name):
+    for cell in _notebook(name)["cells"]:
+        if cell["cell_type"] != "code":
+            continue
+        for statement in _assert_statements(_cell_text(cell)):
+            lowered = statement.lower()
+            for forbidden in ("cms130", "initial population", "numerator", "denominator", "population", "192 of 192"):
+                assert forbidden not in lowered, f"{name}: {statement!r}"
+    # the guard itself can fail: a continuation line is part of the statement
+    assert _assert_statements("assert (a\n        == 'Numerator')\nx = 1") == ["assert (a == 'Numerator')"]
+
+
+def test_no_reference_notebook_or_website_text_carries_a_live_tutorial_link():
+    for name in list(generator.RUNNABLE) + list(generator.SCAFFOLDS):
+        text = (REFERENCE / f"{name}.ipynb").read_text(encoding="utf-8")
+        assert "colab.research.google.com" not in text
+    page = (REPO / "web/website/docs/examples/notebooks.md").read_text(encoding="utf-8")
+    assert "colab.research.google.com" not in page.split("## Reference workflow tutorials")[1].split("## Local Usage")[0]
+    assert "Scaffold" not in page and "runnable draft" not in page.lower()

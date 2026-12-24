@@ -11,7 +11,7 @@
     "clinical-test-generation"
   ],
   "scaffolds": {
-    "reference-aco": "waits on RT-A (PR #136) merged and re-verified, PR #140 and PR #141 merged, and CMS130 run through the engine against its derived gold (192 of 192 cells over 64 cases); nothing is asserted before that",
+    "reference-aco": "waits on RT-A (PR #136) merged and re-verified, PR #140 and PR #141 merged, CMS130 being run through the engine against its independently derived populations (it has not been yet), and the release; nothing is asserted before that",
     "terminology-enrichment": "waits on a compatible released medterm4ds (the terminology extra pins <0.0.18 while the service is on 0.0.18) and authorized terminology; runs only where that is installed",
     "data-quality-workloads": "waits on RT-A: rt_c takes RT-A's clinical bundles, its prepared gold.json and RT-B's combined snapshot as input, none of which is on dev"
   },
@@ -27,6 +27,7 @@
     "terminology-enrichment": "docs/notebooks/reference/terminology-enrichment.ipynb",
     "data-quality-workloads": "docs/notebooks/reference/data-quality-workloads.ipynb"
   },
+  "pin": "0.0.31",
   "known_defects": [
     {
       "notebook": "clinical-test-generation",
@@ -36,6 +37,7 @@
       ],
       "review_by": "2027-01-31",
       "signature": "TransactionContext Error: Current transaction is aborted",
+      "prefix": "fixture load failed:",
       "what": "fhir4ds testgen coverage: fixture load fails on DuckDB 2.x (passes on 1.5.x)"
     }
   ]

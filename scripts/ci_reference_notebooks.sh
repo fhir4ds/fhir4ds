@@ -4,8 +4,9 @@
 #
 #   exit 0  expected == executed == passed           -> the step passes
 #   exit 3  a notebook is BLOCKED by a product defect registered under known_defects in
-#           docs/notebooks/reference/_notebooks.json -> the step passes and says so in the step
-#           summary (it is never reported as a pass)
+#           docs/notebooks/reference/_notebooks.json -> the step PASSES (the job is green) and is
+#           marked BLOCKED: a warning annotation, and the counts in the step summary. It is a green
+#           job that does not mean "every notebook passed" - read the counts.
 #   anything else                                      -> the step fails
 #
 # A shell script rather than inline YAML so the Python that writes the summary cannot break the
@@ -17,22 +18,31 @@ mkdir -p "$OUT"
 python scripts/run_notebooks.py --timeout 300 --out "$OUT" 2>&1 | tee "$OUT/notebook-run.log"
 code=${PIPESTATUS[0]}
 
-if [ "$code" -eq 3 ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  python - "$OUT/notebook_results.json" "$GITHUB_STEP_SUMMARY" <<'PY' >> "$OUT/notebook-run.log" 2>&1
+# The counts always go to the step summary; a BLOCKED run also leaves a warning annotation, so the
+# job's green check is never read as "every notebook passed".
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$OUT/notebook_results.json" ]; then
+  python - "$OUT/notebook_results.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY' >> "$OUT/notebook-run.log" 2>&1
 import json, sys
 gate = json.load(open(sys.argv[1]))["gate"]
+code = sys.argv[3]
 with open(sys.argv[2], "a") as summary:
-    summary.write("## Reference notebooks: BLOCKED by a registered product defect (exit 3)\n\n")
-    summary.write("expected %d, executed %d, passed %d, blocked %d. Blocked notebooks: %s. "
-                   "The defect is registered in docs/notebooks/reference/_notebooks.json with a review "
-                   "date; this is not a pass.\n" % (gate["counts"]["expected"], gate["counts"]["executed"],
-                                                   gate["counts"]["passed"], gate["counts"]["blocked"],
-                                                   ", ".join(gate["blocked"])))
+    summary.write("## Reference notebooks (runner exit %s)\n\n" % code)
+    summary.write("expected %d, executed %d, passed %d, blocked %d, failed %d.\n" % (
+        gate["counts"]["expected"], gate["counts"]["executed"], gate["counts"]["passed"],
+        gate["counts"]["blocked"], gate["counts"]["failed"]))
+    if gate["blocked"]:
+        summary.write("Blocked by registered product defects (docs/notebooks/reference/_notebooks.json, "
+                      "each with a review date): %s. This is not a pass.\n" % ", ".join(gate["blocked"]))
+    if gate["failed"]:
+        summary.write("Failed: %s\n" % ", ".join(gate["failed"]))
 PY
+fi
+if [ "$code" -eq 3 ]; then
+  echo "::warning::reference notebooks: $( [ -f "$OUT/notebook_results.json" ] && python -c 'import json,sys; g=json.load(open(sys.argv[1]))["gate"]; print("expected %d, passed %d, blocked %d: %s" % (g["counts"]["expected"], g["counts"]["passed"], g["counts"]["blocked"], ", ".join(g["blocked"])))' "$OUT/notebook_results.json" ) - BLOCKED by a registered defect, not a pass"
 fi
 
 case "$code" in
   0) echo "every declared notebook passed" ;;
-  3) echo "notebook run BLOCKED by a registered defect (exit 3): see the summary" ;;
+  3) echo "notebook run BLOCKED by a registered defect (exit 3): the step passes and is marked BLOCKED in the summary" ;;
   *) echo "the notebook run FAILED (exit $code)"; exit "$code" ;;
 esac

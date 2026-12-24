@@ -9,8 +9,9 @@ one file inside it. The lookup order:
 
 1. ``FHIR4DS_TUTORIAL_DATA_DIR`` is set: that directory must contain ``<name>/`` (offline).
    Any other layout is an error that names what was looked for.
-2. This file sits inside a fhir4ds checkout: the checkout's
-   ``examples/reference-workflows/fixtures/<name>``.
+2. Inside a fhir4ds checkout: the checkout's ``examples/reference-workflows/fixtures/<name>``.
+   The checkout is the one named by ``FHIR4DS_REPO_ROOT``, else the one this file sits in, else
+   (in a notebook cell, which has no ``__file__``) the one the current directory sits in.
 3. Otherwise every file of ``<name>`` listed in ``_checksums.json`` is downloaded from
    ``https://raw.githubusercontent.com/fhir4ds/fhir4ds/<PINNED_COMMIT>/examples/reference-workflows/fixtures/<name>/...``
    and verified against its sha256. A missing file or any mismatch raises ``TutorialDataError``.
@@ -45,14 +46,31 @@ def checkout_root() -> Path | None:
     """
     named = os.environ.get("FHIR4DS_REPO_ROOT")
     if named:
-        return _is_checkout(Path(named))
+        return _is_checkout(Path(named)) or _error_not_a_checkout(Path(named))
     module = globals().get("__file__")
-    if module:
-        for parent in Path(module).resolve().parents:
-            found = _is_checkout(parent)
-            if found is not None:
-                return found
+    start = Path(module).resolve().parent if module else None
+    if start is not None:
+        found = _walk_up(start)
+        if found is not None:
+            return found
+    # In a notebook cell this helper has no __file__: a user sitting in a clone is found from there.
+    try:
+        return _walk_up(Path.cwd())
+    except OSError:
+        return None
+
+
+def _walk_up(start: Path) -> Path | None:
+    for parent in (start, *start.resolve().parents):
+        found = _is_checkout(parent)
+        if found is not None:
+            return found
     return None
+
+
+def _error_not_a_checkout(directory: Path) -> None:
+    raise TutorialDataError(f"FHIR4DS_REPO_ROOT is {directory!r}, which is not a fhir4ds checkout "
+                            "(no pyproject.toml beside examples/reference-workflows)")
 
 
 def _is_checkout(directory: Path) -> Path | None:
@@ -86,11 +104,18 @@ def tutorial_data(name: str, *, download_dir: Path | None = None) -> Path:
             raise TutorialDataError(
                 f"FHIR4DS_TUTORIAL_DATA_DIR is {offline!r} but it has no {name!r} directory: the variable names the "
                 f"directory that CONTAINS the datasets ({', '.join(DATASETS)})")
-        return _verify(candidate, name, required=False)
+        return _verify(candidate, name)
     root = checkout_root()
     if root is not None:
-        return _verify(root / "examples" / "reference-workflows" / "fixtures" / name, name, required=False)
-    return _download(name, download_dir or Path.home() / ".cache" / "fhir4ds-tutorials")
+        return _verify(root / "examples" / "reference-workflows" / "fixtures" / name, name)
+    base = download_dir or Path.home() / ".cache" / "fhir4ds-tutorials"
+    cached = base / name
+    if cached.is_dir():
+        try:
+            return _verify(cached, name)  # already fetched and intact: no network
+        except TutorialDataError:
+            pass
+    return _download(name, base)
 
 
 def fixture(name: str, *parts: str, download_dir: Path | None = None) -> Path:
@@ -115,15 +140,17 @@ def repo_path(*parts: str) -> Path:
     return path
 
 
-def _verify(directory: Path, name: str, *, required: bool) -> Path:
-    """Check every listed file. ``required``: a listed file must be present (after a download)."""
+def _verify(directory: Path, name: str) -> Path:
+    """Check every listed file: present and matching its sha256; no file outside the list."""
     expected = _checksums().get(name, {})
+    if not directory.is_dir():
+        raise TutorialDataError(f"tutorial dataset {name!r}: no directory at {directory}")
     present = {str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file()}
     problems = []
     for relative, digest in sorted(expected.items()):
         if relative not in present:
-            if required:
-                problems.append(f"{relative}: missing")
+            # a listed file is required everywhere: a partial dataset is not the dataset
+            problems.append(f"{relative}: missing")
             continue
         actual = _sha256(directory / relative)
         if actual != digest:
@@ -133,7 +160,9 @@ def _verify(directory: Path, name: str, *, required: bool) -> Path:
         problems.append("not in the pinned list: " + ", ".join(extra[:5]))
     if problems:
         raise TutorialDataError(f"tutorial dataset {name!r} at {directory} does not match _checksums.json: "
-                                + "; ".join(problems))
+                                + "; ".join(problems[:8])
+                                + f". Fetch it again: git checkout -- examples/reference-workflows/fixtures/{name} "
+                                  "(in a checkout), or unset FHIR4DS_TUTORIAL_DATA_DIR to download the pinned copy")
     return directory
 
 
@@ -165,4 +194,4 @@ def _download(name: str, base: Path) -> Path:
 
             shutil.rmtree(destination)
         staging.rename(destination)
-    return _verify(destination, name, required=True)
+    return _verify(destination, name)

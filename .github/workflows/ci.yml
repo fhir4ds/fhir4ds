@@ -635,7 +635,9 @@ jobs:
   # fresh kernels with a wall bound, on both supported stacks. The gate is the runner's:
   #   exit 0  expected == executed == passed
   #   exit 3  at least one notebook is BLOCKED by a defect registered under known_defects in
-  #           docs/notebooks/reference/_notebooks.json (never a pass; stated in the step summary)
+  #           docs/notebooks/reference/_notebooks.json. The JOB IS THEN GREEN but does not mean
+  #           every notebook passed: the step leaves a warning annotation and the counts in the
+  #           step summary. Read the counts.
   #   exit 1  a failure, or an entry that outlived its fix: fails the job
   # The notebook tooling is installed here only (it is not a package dependency).
   reference-notebooks:

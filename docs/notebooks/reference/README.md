@@ -6,9 +6,9 @@ nothing here is public before the release that contains the demonstrated APIs.
 
 | Notebook | Shows | Status | Waits on |
 |---|---|---|---|
-| `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable draft | review only |
+| `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable draft | review only. Needs a CLONE: it uses the reference workflow's own `rt_b.synthea` module and reads the mapping, SQL and expected values from `examples/reference-workflows/`, none of which is in the package |
 | `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS125 official cases; asserts no measure result | runnable draft | the CMS130 case directory confirmed; FHIR4-182 on DuckDB 2.x |
-| `reference-aco` | the whole workflow and CMS130 on the shared cohort | scaffold | RT-A (PR #136) merged and re-verified; PR #140 and #141 merged; CMS130 through the engine against its gold; the release |
+| `reference-aco` | the whole workflow and CMS130 on the shared cohort | scaffold | RT-A (PR #136) merged and re-verified; PR #140 and #141 merged; CMS130 run through the engine against its independently derived populations (not done yet); the release |
 | `terminology-enrichment` | `fhir4ds enrich` on the synthetic terminology fixture | scaffold | a compatible released medterm4ds and authorized terminology |
 | `data-quality-workloads` | workload contract, assessment, findings | scaffold | RT-A: `rt_c` reads RT-A's bundles, its `gold.json` and RT-B's combined snapshot |
 
@@ -40,10 +40,16 @@ python scripts/run_notebooks.py --only claims-to-fhir
 
 The runner executes each notebook in a fresh kernel whose working directory is a fresh temporary
 directory, with `TZ=UTC`, the repository root first on `PYTHONPATH` and `FHIR4DS_REPO_ROOT` set, so
-the notebook imports the checkout under test. It fails a notebook whose install cell changed the
-DuckDB version, and one whose provenance is not inside the checkout. Exit codes: **0** every
-declared notebook passed · **3** at least one is BLOCKED by a registered product defect · **1** a
-failure, or a registry entry that outlived its fix.
+the notebook imports the checkout under test. The install cell is gated: the kernel must have
+`pip` (create the environment with one), and the `fhir4ds` version in the provenance must equal the
+pin the notebooks install. A notebook also fails when its install cell changed the DuckDB version,
+or when its provenance is not inside the checkout. Exit codes: **0** every declared notebook passed ·
+**3** at least one is BLOCKED by a registered product defect and none failed · **1** a failure, or a
+registry entry that outlived its fix.
+
+**Exit 3 is a green CI job that does not mean "every notebook passed".** The job's step passes, and
+it leaves a warning annotation and the counts in the step summary (`expected 7, executed 7, passed
+6, blocked 1`). Read the counts.
 
 Regenerate the five reference notebooks after changing the generator or the helper:
 
@@ -56,13 +62,14 @@ python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
 
 | Notebook | Python 3.10 / DuckDB 1.5.6 | Python 3.11 / DuckDB 2.0.1 | Notes |
 |---|---|---|---|
-| fhirpath | 4.0 s | 3.3 s | existing notebook |
-| cql | 4.3 s | 3.5 s | existing notebook |
-| viewdef | 4.2 s | 3.3 s | existing notebook |
-| dqm | 4.5 s | 3.6 s | existing notebook |
-| omop-mapping | 53.3 s | 41.9 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
-| claims-to-fhir | 3.2 s | 4.4 s | runnable draft |
-| clinical-test-generation | 47.2 s | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
+| fhirpath | 4.7 s | 3.6 s | existing notebook |
+| cql | 4.6 s | 3.4 s | existing notebook |
+| viewdef | 4.7 s | 3.3 s | existing notebook |
+| dqm | 4.7 s | 3.4 s | existing notebook |
+| omop-mapping | 50.5 s | 37.6 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
+| claims-to-fhir | 5.1 s | 2.8 s | runnable draft |
+| clinical-test-generation | 46.9 s | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
+| runner exit | 0 (expected 7, executed 7, passed 7) | 3 (passed 6, blocked 1) | |
 
 Every notebook is under the 5-minute target after dependencies. The CI runner figures go in this
 table when the job has run (`notebook-results-<python>` artifacts hold `notebook_results.json`).
@@ -74,4 +81,9 @@ Each notebook installs `fhir4ds-v2[measures]==0.0.31`.
 Current transaction is aborted` (FHIR4-182, the same defect RT-D registered). The runner reports it
 BLOCKED with the card, the CI job says so in its step summary, and the entry carries a review date
 (`review_by`) after which it covers nothing; once the notebook passes on that version the entry is a
-PROBLEM until it is removed.
+PROBLEM until it is removed. A blocked notebook keeps its own problems next to the card.
+
+## Not public
+
+Nothing here is linked from the website until the release that contains the demonstrated APIs.
+The website has one neutral sentence about tutorials being written.
