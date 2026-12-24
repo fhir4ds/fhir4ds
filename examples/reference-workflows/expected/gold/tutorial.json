@@ -35,6 +35,17 @@
         "rule": "quantity-unit-absent"
       },
       {
+        "defect_id": "quantity_usable_unit_absent",
+        "expected": "detected",
+        "patients": [
+          "e979ca69-2e85-004f-158d-668967396093"
+        ],
+        "resource_ids": [
+          "e979ca69-2e85-004f-14fc-ae18ce482954"
+        ],
+        "rule": "quantity-unit-absent"
+      },
+      {
         "defect_id": "duplicate_event",
         "expected": "detected",
         "patients": [
@@ -42,6 +53,17 @@
         ],
         "resource_ids": [
           "1c9e9871-0e53-ad22-0434-1444efa8a763"
+        ],
+        "rule": "duplicate-event"
+      },
+      {
+        "defect_id": "duplicate_event_distinct_id",
+        "expected": "detected",
+        "patients": [
+          "2153b6b7-d56d-5525-e894-8b6ba1b41720"
+        ],
+        "resource_ids": [
+          "2153b6b7-d56d-5525-001b-03ae00983ce3-rt-a-semantic-duplicate"
         ],
         "rule": "duplicate-event"
       },
@@ -109,91 +131,115 @@
         "rule": "resource-type-missing"
       }
     ],
+    "negative_control_model": "source-predicate",
     "negative_controls": [
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+        "reason": "which system a code belongs to needs the code system's content: not decidable from the clean source",
         "rule": "code-system-mismatch"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "reason": "which system a code belongs to needs the code system's content: not decidable from the clean source",
         "rule": "code-system-mismatch"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "reason": "which releases of a code system exist needs terminology metadata: not decidable from the clean source",
         "rule": "code-version-unknown"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "reason": "which releases of a code system exist needs terminology metadata: not decidable from the clean source",
         "rule": "code-version-unknown"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
+        "natural_occurrences": 21,
         "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
-        "rule": "codeable-concept-without-coding"
+        "reason": "the patient's clean resources already show 21 natural instance(s): the rule may fire without any seeded defect",
+        "rule": "codeable-concept-without-coding",
+        "source_predicate": "codeable_concept_without_coding"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
+        "natural_occurrences": 6,
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "codeable-concept-without-coding"
+        "reason": "the patient's clean resources already show 6 natural instance(s): the rule may fire without any seeded defect",
+        "rule": "codeable-concept-without-coding",
+        "source_predicate": "codeable_concept_without_coding"
       },
       {
-        "expected": "not detected",
-        "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "expected": "unknown",
+        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "reason": "whether two resources are the same event is what the detector decides; the clean source cannot say it",
         "rule": "duplicate-event"
       },
       {
-        "expected": "not detected",
-        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "duplicate-event"
-      },
-      {
+        "basis": "the patient's clean resources show no natural instance (source predicate encounter_period_reversed)",
         "expected": "not detected",
         "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
-        "rule": "encounter-period-order"
+        "rule": "encounter-period-order",
+        "source_predicate": "encounter_period_reversed"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate encounter_period_reversed)",
         "expected": "not detected",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "encounter-period-order"
+        "rule": "encounter-period-order",
+        "source_predicate": "encounter_period_reversed"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate observation_without_status)",
         "expected": "not detected",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
-        "rule": "observation-status"
+        "rule": "observation-status",
+        "source_predicate": "observation_without_status"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate observation_without_status)",
         "expected": "not detected",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "observation-status"
+        "rule": "observation-status",
+        "source_predicate": "observation_without_status"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate quantity_without_usable_unit)",
         "expected": "not detected",
         "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
-        "rule": "quantity-unit-absent"
+        "rule": "quantity-unit-absent",
+        "source_predicate": "quantity_without_usable_unit"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate quantity_without_usable_unit)",
         "expected": "not detected",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
-        "rule": "quantity-unit-absent"
+        "rule": "quantity-unit-absent",
+        "source_predicate": "quantity_without_usable_unit"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "reason": "an unresolved referral is a relation between a referral, its value set and a consultant report: not decidable from the clean source without terminology",
         "rule": "referral-unresolved"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "reason": "an unresolved referral is a relation between a referral, its value set and a consultant report: not decidable from the clean source without terminology",
         "rule": "referral-unresolved"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
+        "natural_occurrences": 1,
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "resource-type-missing"
+        "reason": "the patient's clean resources already show 1 natural instance(s): the rule may fire without any seeded defect",
+        "rule": "resource-type-missing",
+        "source_predicate": "patient_lacks_resource_type"
       }
     ]
   },

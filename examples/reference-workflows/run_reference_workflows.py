@@ -106,21 +106,27 @@ class Stage:
         self.elapsed_s: float | None = None
         self.implied_by: str | None = None
         self.checks: list[dict[str, Any]] = []
-        self._ran_reason = "every check passed"
+        self._notes: list[str] = []  # why a stage that ran was not "every check passed"
         self.outputs: list[dict[str, Any]] = []
         self.counts: dict[str, Any] = {}
 
     def unavailable(self, reason: str) -> None:
         self.status, self.reason = "unavailable", reason
 
+    def note(self, reason: str) -> None:
+        """The stage ran, but not every check it could have made, or a gap is known: say so in its reason."""
+        if reason not in self._notes:
+            self._notes.append(reason)
+
     def ran_with(self, reason: str) -> None:
         """The stage ran, but not every check it could have made: say so instead of 'every check passed'."""
-        self.status, self._ran_reason = "ran", reason
+        self.status = "ran"
+        self.note(reason)
 
     def finish(self) -> None:
         self.elapsed_s = round(time.perf_counter() - self.started, 3)
         if self.status == "ran":
-            self.reason = self._ran_reason
+            self.reason = "; ".join(self._notes) or "every check passed"
         elif self.status == "failed":
             self.reason = "; ".join(c["name"] for c in self.checks if not c["ok"]) or self.reason
 
@@ -311,6 +317,11 @@ def run_quality(root: Path, tier: str, gold_path: Path, out: Path, stage: Stage,
     stage.counts["resources_corrupted"] = len(digest.resources_of(corrupted))
     stage.counts["resources_repaired"] = repaired_count
     _verify_published_variants(root, tier, out, stage, bundles, clean, defects, corrupted, log, declared)
+    # what this tier's variant does NOT carry is said, never silently applied (PR136-R06)
+    carried = {d["id"] for d in defects}
+    newer = [d["id"] for d in variants.load_defects(HERE / "scenarios" / "defects.json") if d["id"] not in carried]
+    if newer:
+        stage.note(f"this tier's corrupted variant was built before {len(newer)} vocabulary defect(s) existed and does not carry them ({newer}); re-prepare the tier to carry them")
     return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corrupted_digest, repaired_count, defects, log)
 
 
@@ -382,9 +393,13 @@ def _require_delivery_variants(variants_dir: Path, stage: Stage) -> None:
 
 def _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corrupted_digest, repaired_count, defects, log):
     expected = json.loads(gold_path.read_text())
-    # detections come from what the defects DID to this tier, never from the committed file (review F-02)
+    # detections come from what the defects DID to this tier, never from the committed file (review F-02). The
+    # negative-control model is the one the committed gold states (an older file states none: the seed complement).
+    model = (expected.get("defects") or {}).get("negative_control_model", "seed-complement")
+    if model == "seed-complement":
+        stage.note("the gold's negative controls are the seed complement (every patient not targeted is a negative): natural data defects can be counted as false positives (AMUX-352); re-prepare the tier for source-predicate controls")
     expansions = gold.checkout_valuesets(_repo_root())
-    derived = gold.derive(rows, clean, scope, expansions, gold.detections(defects, log, clean, scope))
+    derived = gold.derive(rows, clean, scope, expansions, gold.detections(defects, log, clean, scope, model=model))
     differences = gold.differences(expected, derived)
     stage.check("the committed gold equals what the sources derive", differences == [], differences[:12])
     stage.counts["gold_digest"] = digest.digest_of(derived)

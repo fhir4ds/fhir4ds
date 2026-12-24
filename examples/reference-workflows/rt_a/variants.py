@@ -20,8 +20,10 @@ from typing import Any
 
 from .crosswalk import patient_id_of
 
-# Mutations of existing resources.
-RESOURCE_OPS = ("remove", "set", "swap", "duplicate")
+# Mutations of existing resources. ``duplicate`` repeats the entry with the SAME id (a raw delivery
+# collision); ``duplicate_distinct`` gives the copy its own id (a semantic duplicate); ``remove_each``
+# removes several paths of one resource (PR136-R06).
+RESOURCE_OPS = ("remove", "set", "swap", "duplicate", "duplicate_distinct", "remove_each")
 # Mutations that do not select resources by a filtered list.
 WHOLE_OPS = ("remove_type", "add")
 OPS = RESOURCE_OPS + WHOLE_OPS
@@ -125,6 +127,9 @@ def _mutate(resource: dict[str, Any], mutation: dict[str, Any]) -> None:
     op = mutation["op"]
     if op == "remove":
         pointer_remove(resource, mutation["path"])
+    elif op == "remove_each":
+        for path in mutation["paths"]:
+            pointer_remove(resource, path)
     elif op == "set":
         pointer_set(resource, mutation["path"], mutation["value"])
     elif op == "swap":
@@ -146,7 +151,13 @@ def apply_defect(bundles: list[dict[str, Any]], scope: list[str], defect: dict[s
             entries = bundles[index]["bundle"]["entry"]
             position = next(i for i, entry in enumerate(entries) if entry is item["entry"])
             before = copy.deepcopy(entries[position])
-            if op == "duplicate":
+            if op == "duplicate_distinct":
+                clone = copy.deepcopy(entries[position])
+                clone["resource"]["id"] = f"{clone['resource']['id']}{mutation['id_suffix']}"
+                clone["fullUrl"] = f"urn:uuid:{clone['resource']['id']}"
+                entries.insert(position + 1, clone)
+                changes.append({"file": item["file"], "index": position + 1, "before": None, "after": copy.deepcopy(entries[position + 1])})
+            elif op == "duplicate":
                 entries.insert(position + 1, copy.deepcopy(entries[position]))
                 changes.append({"file": item["file"], "index": position + 1, "before": None, "after": copy.deepcopy(entries[position + 1])})
             else:
@@ -218,7 +229,7 @@ def apply_repairs(corrupted: list[dict[str, Any]], log: list[dict[str, Any]]) ->
 
 def repair_operations(log: list[dict[str, Any]]) -> list[dict[str, str]]:
     """One line per defect: the repair is the inverse of its mutation."""
-    inverses = {"remove": "restore removed element", "set": "restore recorded original", "swap": "swap back", "duplicate": "remove the added copy", "remove_type": "restore the removed resources", "add": "remove the added resource"}
+    inverses = {"remove": "restore removed element", "remove_each": "restore each removed element", "set": "restore recorded original", "swap": "swap back", "duplicate": "remove the added copy", "duplicate_distinct": "remove the added copy", "remove_type": "restore the removed resources", "add": "remove the added resource"}
     return [{"defect_id": r["defect_id"], "mutation": r["op"], "repair": inverses[r["op"]], "changes": str(len(r["changes"]))} for r in log]
 
 

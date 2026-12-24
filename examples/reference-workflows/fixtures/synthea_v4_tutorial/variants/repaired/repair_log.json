@@ -23,8 +23,20 @@
     },
     {
       "changes": "1",
+      "defect_id": "quantity_usable_unit_absent",
+      "mutation": "remove_each",
+      "repair": "restore each removed element"
+    },
+    {
+      "changes": "1",
       "defect_id": "duplicate_event",
       "mutation": "duplicate",
+      "repair": "remove the added copy"
+    },
+    {
+      "changes": "1",
+      "defect_id": "duplicate_event_distinct_id",
+      "mutation": "duplicate_distinct",
       "repair": "remove the added copy"
     },
     {

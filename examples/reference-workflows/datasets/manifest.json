@@ -416,7 +416,9 @@
         "observation_status_missing",
         "encounter_period_invalid",
         "quantity_unit_absent",
+        "quantity_usable_unit_absent",
         "duplicate_event",
+        "duplicate_event_distinct_id",
         "referral_unresolved",
         "coding_missing",
         "system_mismatch",
@@ -425,7 +427,7 @@
       ],
       "digests": {
         "clean": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
-        "corrupted": "630f0409bbb7f6164f67a55ef3f41e8b944685a8c834494ac78f095a983369be",
+        "corrupted": "e19a535cf0e0af08401692c2b80d35904c11a49323539f4ed1cc13aef99ae219",
         "repaired": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459"
       },
       "generator": {
@@ -434,7 +436,7 @@
         "patients_requested": 40,
         "run_metadata": "2026_12_22T19_59_01Z_40_Massachusetts_4e530d37_35f5_4f92_9bc7_dcb6deee4846.json"
       },
-      "gold_digest": "1d527810babf780abe912e7a4d3e667d80dc89631eabf6a2fff2844f29f72ec6",
+      "gold_digest": "724ab2700a3d69bacd231791625b4fecfa0e13e16893f99e3cc3ffc191eaf994",
       "location": "committed",
       "patient_count": 3,
       "patient_ids_digest": "66b60e42077ec24b4f0d67c1755b5061e1998968a91431720e11bd2ac659e2bc",
@@ -468,7 +470,7 @@
     },
     "corrupted": {
       "definition": "clean plus the named defects of scenarios/defects.json",
-      "digest": "630f0409bbb7f6164f67a55ef3f41e8b944685a8c834494ac78f095a983369be",
+      "digest": "e19a535cf0e0af08401692c2b80d35904c11a49323539f4ed1cc13aef99ae219",
       "gold": "examples/reference-workflows/expected/gold/tutorial.json",
       "gold_holds": "facts, populations, detections",
       "of_tier": "tutorial"

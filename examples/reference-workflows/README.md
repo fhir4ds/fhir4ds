@@ -178,11 +178,26 @@ An intentionally alternate input is either a newly prepared manifest or a labell
 run is never a complete verification (its exit status is non-zero). Value-set files are recorded as the manifest
 finds them in this checkout (the earlier manifest said every expansion was absent; they are present, with versions).
 
-### Defect vocabulary (9)
+### Defect vocabulary (11)
 
 `scenarios/defects.json`. The target is the k-th resource of a sorted, filtered list (no RNG); each defect names
-the rule that must fire, the mutation, its impact on each measure when applied alone, and the repair. Targets never
-overlap, so every defect is visible in the combined corrupted variant (a test runs them together).
+the rule that must fire, the mutation, its impact on each measure when applied alone, the repair, and — since
+PR136-R06 — the `source_predicate` that says whether a patient's own clean resources already show the issue (or
+`source_predicate_reason` when the source cannot decide it). Targets never overlap, so every defect is visible in
+the combined corrupted variant (a test runs them together).
+
+**Two scenarios that were one are now two** (PR136-R06, [AMUX-352](#gold-controls-and-seeded-errors)):
+
+- `quantity_unit_absent` is **display-unit absence** (`unit` removed, UCUM `code` kept: the quantity stays usable
+  through its code, and a code-aware check accepts it); `quantity_usable_unit_absent` removes `unit` and `code`.
+- `duplicate_event` is the **raw delivery collision** (same `resourceType` and `id`: a loader that upserts shows
+  one resource); `duplicate_event_distinct_id` is the **semantic duplicate** (same content under its own id).
+
+The two newer defects were added on 2026-12-24. `datasets/manifest.json` records, per tier, the defect ids its
+corrupted variant was built with, and the runner verifies a tier on exactly those and says in the quality stage's
+reason which vocabulary defects the tier does not carry. `smoke100` and `scale1000` still carry the 9 original
+defects: re-prepare them (`rt_a.prepare`) to carry all 11; until then their gold's negative controls are the
+older seed complement (next paragraph).
 
 **Which rules exist.** Three are product checks (`fhir4ds/piqi/reporting.py`): `observation-status`,
 `encounter-period-order`, `duplicate-event`. The other six are **planned, with no product check yet (RT-C)**:
@@ -194,8 +209,10 @@ manifest say so rule by rule; a test fails when a rule is neither a product chec
 |---|---|---|
 | `observation_status_missing` | `observation-status` (product check) | remove `/status` |
 | `encounter_period_invalid` | `encounter-period-order` (product check) | swap start and end |
-| `quantity_unit_absent` | a Quantity without a unit | remove `/valueQuantity/unit` |
-| `duplicate_event` | `duplicate-event` (product check) | duplicate the entry |
+| `quantity_unit_absent` | a Quantity without a display unit | remove `/valueQuantity/unit` (the UCUM `code` stays) |
+| `quantity_usable_unit_absent` | a Quantity without any usable unit | remove `/valueQuantity/unit` and `/valueQuantity/code` |
+| `duplicate_event` | `duplicate-event` (product check), raw delivery collision | duplicate the entry with the same id |
+| `duplicate_event_distinct_id` | `duplicate-event` (product check), semantic duplicate | duplicate the entry under its own id (`…-rt-a-semantic-duplicate`) |
 | `referral_unresolved` | an active referral with no consultant report | add a `ServiceRequest` (Synthea emits none) |
 | `coding_missing` | a CodeableConcept with no coding | remove `/code/coding` |
 | `system_mismatch` | a SNOMED CT code under another system | set the ICD-10-CM system |
@@ -205,6 +222,25 @@ manifest say so rule by rule; a test fails when a rule is neither a product chec
 On the tutorial tier every impact is **none** (the initial populations are 0 before any defect), verified against
 the value-set expansions. `repaired` restores the clean content digest and each repair maps to one defect id.
 That proves the variant machinery is reversible; it does not show that a tool detects or repairs anything.
+
+### Gold controls and seeded errors
+
+Where a rule must fire is derived from what the seeded defects did. Where it must **not** fire — the negative
+controls — is derived from the **patient's own clean resources** (PR136-R06): for every rule and every patient the
+seed did not target, the rule's `source_predicate` counts natural instances of the same issue; the control is
+`not detected` only when it finds none, and otherwise `unknown`, with the count and the reason. Rules whose issue
+cannot be decided from the source (`duplicate-event`, `referral-unresolved`, `code-system-mismatch`,
+`code-version-unknown`) have no predicate and their controls are always `unknown`. Nothing is relabelled from a
+detector's output and no threshold is weakened.
+
+On the tutorial tier this turns 10 of the 16 controls to `unknown`: two patients carry CodeableConcepts with no
+coding of their own, one patient owns no `AllergyIntolerance` at all, and four rules have no predicate. Measured
+before this change (AMUX-352, kept as measured in `scenarios/defects.json` under `related_cards`): 3 TP, 0 FP,
+1 FN on the tutorial and smoke100 corrupted variants, and at scale1000 three negative controls counted as false
+positives where the clean source held nine Quantities with neither `unit` nor `code`.
+
+CMS125 and CMS50 populations and the facts are derived from the clean source and did not change: populations
+digest `14222e9897cc…c9544e`, facts digest `0c4dc68dfd7c…1dee8`, before and after.
 
 ### Deliveries → RT-B scenarios
 

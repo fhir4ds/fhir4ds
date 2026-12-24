@@ -38,7 +38,9 @@ def test_every_defect_of_the_plan_list_is_in_the_vocabulary(tier):
         "observation_status_missing",
         "encounter_period_invalid",
         "quantity_unit_absent",
+        "quantity_usable_unit_absent",
         "duplicate_event",
+        "duplicate_event_distinct_id",
         "referral_unresolved",
         "coding_missing",
         "system_mismatch",
@@ -75,14 +77,30 @@ def _no_version(r):
     return "version" not in r["code"]["coding"][0]
 
 
-# (defect index, predicate TRUE on the clean resource and FALSE on the corrupted one)
-CASES = [(0, _status), (1, _ordered), (2, _unit), (5, _coding), (6, _snomed), (7, _no_version)]
+def _usable_unit(r):
+    return _unit(r) and bool(r["valueQuantity"].get("code"))
 
 
-@pytest.mark.parametrize(("index", "holds_on_clean"), CASES)
-def test_a_single_resource_defect_changes_exactly_its_target_and_nothing_else(tier, index, holds_on_clean):
+# (defect id, predicate TRUE on the clean resource and FALSE on the corrupted one)
+CASES = [
+    ("observation_status_missing", _status),
+    ("encounter_period_invalid", _ordered),
+    ("quantity_unit_absent", _unit),
+    ("quantity_usable_unit_absent", _usable_unit),
+    ("coding_missing", _coding),
+    ("system_mismatch", _snomed),
+    ("version_mismatch", _no_version),
+]
+
+
+def _named(defects, defect_id):
+    return next(d for d in defects if d["id"] == defect_id)
+
+
+@pytest.mark.parametrize(("defect_id", "holds_on_clean"), CASES)
+def test_a_single_resource_defect_changes_exactly_its_target_and_nothing_else(tier, defect_id, holds_on_clean):
     bundles, scope, defects = tier
-    defect = defects[index]
+    defect = _named(defects, defect_id)
     corrupted, log = variants.apply_defects(bundles, scope, [defect])
     clean_resources = _by_id(digest.resources_of(bundles))
     bad_resources = _by_id(digest.resources_of(corrupted))
@@ -98,7 +116,7 @@ def test_a_single_resource_defect_changes_exactly_its_target_and_nothing_else(ti
 
 def test_duplicate_adds_one_copy_of_the_target_event(tier):
     bundles, scope, defects = tier
-    corrupted, log = variants.apply_defects(bundles, scope, [defects[3]])
+    corrupted, log = variants.apply_defects(bundles, scope, [_named(defects, "duplicate_event")])
     clean, bad = digest.resources_of(bundles), digest.resources_of(corrupted)
     assert len(bad) == len(clean) + 1
     target = log[0]["resource_ids"][0]
@@ -108,7 +126,7 @@ def test_duplicate_adds_one_copy_of_the_target_event(tier):
 
 def test_unresolved_referral_adds_an_active_order_with_no_report(tier):
     bundles, scope, defects = tier
-    corrupted, log = variants.apply_defects(bundles, scope, [defects[4]])
+    corrupted, log = variants.apply_defects(bundles, scope, [_named(defects, "referral_unresolved")])
     added = [r for r in digest.resources_of(corrupted) if r["resourceType"] == "ServiceRequest"]
     assert len(added) == 1
     request = added[0]
@@ -119,7 +137,7 @@ def test_unresolved_referral_adds_an_active_order_with_no_report(tier):
 
 def test_a_missing_resource_type_removes_every_resource_of_that_type(tier):
     bundles, scope, defects = tier
-    corrupted, log = variants.apply_defects(bundles, scope, [defects[8]])
+    corrupted, log = variants.apply_defects(bundles, scope, [_named(defects, "resource_type_missing")])
     assert not [r for r in digest.resources_of(corrupted) if r["resourceType"] == "AllergyIntolerance"]
     assert len(log[0]["changes"]) == 8 and len(log[0]["resource_ids"]) == 8
 
@@ -185,10 +203,13 @@ def test_every_defect_is_visible_in_the_combined_corrupted_variant(tier, tmp_pat
                 # the mutation is on the combined copy and absent on the clean one
                 assert predicates[defect["rule"]](clean[keys[0]])
                 assert not predicates[defect["rule"]](bad[keys[0]])
-    duplicate = log[3]["resource_ids"][0]
+    by_defect = {record["defect_id"]: record for record in log}
+    duplicate = by_defect["duplicate_event"]["resource_ids"][0]
     assert sum(1 for r in bad_list if r["resourceType"] == "Observation" and r["id"] == duplicate) == 2
+    semantic = by_defect["duplicate_event_distinct_id"]["resource_ids"][0]
+    assert bad[("Observation", semantic)] and ("Observation", semantic) not in clean  # its own id, kept by any loader
     assert bad[("ServiceRequest", f"rt-a-referral-unresolved-{sorted(scope)[0]}")]["status"] == "active"
-    assert ("Encounter", log[1]["resource_ids"][0]) in bad  # not swallowed by a whole-set defect
+    assert ("Encounter", by_defect["encounter_period_invalid"]["resource_ids"][0]) in bad  # not swallowed by a whole-set defect
 
 
 def test_repairs_restore_the_clean_digest_and_each_maps_to_one_defect(tier):

@@ -7058,6 +7058,53 @@
       }
     },
     {
+      "fullUrl": "urn:uuid:2153b6b7-d56d-5525-001b-03ae00983ce3-rt-a-semantic-duplicate",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "2153b6b7-d56d-5525-001b-03ae00983ce3-rt-a-semantic-duplicate",
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs",
+                "display": "Vital signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "72514-3",
+              "display": "Pain severity - 0-10 verbal numeric rating [Score] - Reported"
+            }
+          ],
+          "text": "Pain severity - 0-10 verbal numeric rating [Score] - Reported"
+        },
+        "subject": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-e894-8b6ba1b41720"
+        },
+        "encounter": {
+          "reference": "urn:uuid:2153b6b7-d56d-5525-425b-ce5c55ca437f"
+        },
+        "effectiveDateTime": "2026-03-16T09:48:21-05:00",
+        "issued": "2026-03-16T09:48:21.923-05:00",
+        "valueQuantity": {
+          "value": 3,
+          "unit": "{score}",
+          "system": "http://unitsofmeasure.org",
+          "code": "{score}"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "url": "Observation"
+      }
+    },
+    {
       "fullUrl": "urn:uuid:2153b6b7-d56d-5525-d1bb-85a9793b5483",
       "resource": {
         "resourceType": "Observation",

@@ -85,6 +85,11 @@ RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-share
     is `passed` (exit 0), `failed` (1) or `blocked` (2: a requested stage `unavailable`, an identity field
     unverified, or exploratory); `not_requested` stages do not count. Measures evaluate the committed,
     digest-verified gold only (PR136-R05; `unmet_prerequisites`, `aggregate_verdict`).
+19. **A negative control comes from the source, not from the seed.** `rt_a.gold.detections` asserts `not detected`
+    for a patient only when the rule's `source_predicate` finds no natural instance in the patient's own clean
+    resources; otherwise the control is `unknown` with its reason. Each tier's manifest entry lists the defect ids
+    its corrupted variant was built with; the runner verifies those and names the rest. An older gold file (no
+    `negative_control_model`) is re-derived with the seed complement and the run says so (PR136-R06, AMUX-352).
 
 ## How to check
 

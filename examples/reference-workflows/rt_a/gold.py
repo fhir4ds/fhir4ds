@@ -404,8 +404,89 @@ def facts(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]],
     }
 
 
-def detections(defects: list[dict[str, Any]], log: list[dict[str, Any]], resources: list[dict[str, Any]], scope: list[str]) -> dict[str, Any]:
-    """Which rule must fire where, and where no rule may fire (negative controls)."""
+# --- negative controls: what a patient's own clean resources already show (PR136-R06) --------------------
+# A negative control ("this rule must not fire for this patient") is asserted only when the patient's clean
+# resources carry no natural instance of the issue. Each predicate counts those instances; it reads the source
+# only, never a detector's answer.
+
+
+def _has_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def observation_without_status(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for r in owned if r.get("resourceType") == "Observation" and not _has_text(r.get("status")))
+
+
+def encounter_period_reversed(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for r in owned if r.get("resourceType") == "Encounter" and isinstance((r.get("period") or {}).get("start"), str) and isinstance((r.get("period") or {}).get("end"), str) and r["period"]["end"] < r["period"]["start"])
+
+
+def _quantities(owned: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r["valueQuantity"] for r in owned if r.get("resourceType") == "Observation" and isinstance(r.get("valueQuantity"), dict)]
+
+
+def quantity_without_display_unit(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for q in _quantities(owned) if not _has_text(q.get("unit")))
+
+
+def quantity_without_usable_unit(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for q in _quantities(owned) if not _has_text(q.get("unit")) and not _has_text(q.get("code")))
+
+
+#: element names whose object is a CodeableConcept in the resources Synthea writes
+_CONCEPT_KEYS = ("code", "class", "type", "category", "reasonCode", "outcomeCode", "valueCodeableConcept")
+
+
+def _concepts(node: Any) -> list[dict[str, Any]]:
+    """Every CodeableConcept-shaped object of ``node``: the value of a concept element, or any object
+    that carries ``coding`` or ``text``."""
+    found: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _CONCEPT_KEYS and isinstance(value, dict):
+                found.append(value)
+            found += _concepts(value)
+        if "coding" in node or "text" in node:
+            found.append(node)
+    elif isinstance(node, list):
+        for item in node:
+            found += _concepts(item)
+    return list({id(concept): concept for concept in found}.values())  # each concept once
+
+
+def codeable_concept_without_coding(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for c in _concepts(owned) if not any(isinstance(x, dict) and x.get("code") for x in (c.get("coding") or [])))
+
+
+def patient_lacks_resource_type(owned: list[dict[str, Any]], resource_type: str = "AllergyIntolerance") -> int:
+    """1 when the patient's clean resources hold no ``resource_type`` at all: the detector would fire naturally."""
+    return int(not any(r.get("resourceType") == resource_type for r in owned))
+
+
+SOURCE_PREDICATES: dict[str, Any] = {
+    "observation_without_status": observation_without_status,
+    "encounter_period_reversed": encounter_period_reversed,
+    "quantity_without_display_unit": quantity_without_display_unit,
+    "quantity_without_usable_unit": quantity_without_usable_unit,
+    "codeable_concept_without_coding": codeable_concept_without_coding,
+    "patient_lacks_resource_type": patient_lacks_resource_type,
+}
+#: how a gold file derived its negative controls: ``seed-complement`` (every patient a seeded defect did not
+#: target was a negative; gold files before 2026-12-24) or ``source-predicate`` (this module's default)
+NEGATIVE_CONTROL_MODELS = ("seed-complement", "source-predicate")
+NEGATIVE_CONTROL_MODEL = "source-predicate"
+
+
+def detections(defects: list[dict[str, Any]], log: list[dict[str, Any]], resources: list[dict[str, Any]], scope: list[str], model: str = NEGATIVE_CONTROL_MODEL) -> dict[str, Any]:
+    """Which rule must fire where, and where no rule may fire (negative controls).
+
+    Under ``source-predicate`` a negative control is asserted ("not detected") only when the patient's own
+    clean resources show no natural instance of the rule's issue; otherwise it is ``unknown``, with the count.
+    ``seed-complement`` is the earlier rule, kept to re-derive gold files that state it (PR136-R06).
+    """
+    if model not in NEGATIVE_CONTROL_MODELS:
+        raise ValueError(f"unknown negative-control model {model!r}; known: {NEGATIVE_CONTROL_MODELS}")
     owner_of = {str(r.get("id")): patient_id_of(r) for r in resources}
     for record in log:  # an added resource has no owner in the clean set
         for change in record["changes"]:
@@ -426,10 +507,30 @@ def detections(defects: list[dict[str, Any]], log: list[dict[str, Any]], resourc
             }
         )
     controls = []
+    predicate_of = {d["rule"]: (d.get("source_predicate"), d.get("source_predicate_reason")) for d in defects}
     for rule in sorted(targeted):
+        name, why_not = predicate_of.get(rule, (None, "the defect names no source predicate"))
         for pid in sorted(set(scope) - targeted[rule]):
-            controls.append({"rule": rule, "patient_id": pid, "expected": "not detected"})
-    return {"expected_detections": expected, "negative_controls": controls}
+            if model == "seed-complement":
+                controls.append({"rule": rule, "patient_id": pid, "expected": "not detected"})
+                continue
+            owned = [r for r in resources if patient_id_of(r) == pid]
+            predicate = SOURCE_PREDICATES.get(name) if name else None
+            if predicate is None:
+                controls.append({"rule": rule, "patient_id": pid, "expected": "unknown", "reason": why_not or f"no source predicate is defined for {name!r}"})
+                continue
+            natural = predicate(owned)
+            if natural:
+                controls.append({"rule": rule, "patient_id": pid, "expected": "unknown", "reason": f"the patient's clean resources already show {natural} natural instance(s): the rule may fire without any seeded defect", "natural_occurrences": natural, "source_predicate": name})
+            else:
+                controls.append({"rule": rule, "patient_id": pid, "expected": "not detected", "source_predicate": name, "basis": f"the patient's clean resources show no natural instance (source predicate {name})"})
+    if model == "seed-complement":
+        return {"expected_detections": expected, "negative_controls": controls}  # the shape of a gold file written before the model was named
+    if model == "seed-complement":
+        return {"expected_detections": expected, "negative_controls": controls}  # the shape of a gold file written before the model was named
+    if model == "seed-complement":
+        return {"expected_detections": expected, "negative_controls": controls}  # the shape of a gold file written before the model was named
+    return {"expected_detections": expected, "negative_controls": controls, "negative_control_model": model}
 
 
 def derive(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]], scope: list[str], expansions: dict[str, frozenset[tuple[str, str]] | None], detections_in: dict[str, Any] | None = None) -> dict[str, Any]:
