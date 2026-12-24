@@ -29,6 +29,8 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 | `rt_a/gold.py` | RT-A (pure): expected facts and CMS125/CMS50 populations from the SOURCE files, three-valued (unknown is `null`, never `0`) |
 | `rt_a/digest.py` | RT-A: byte, CSV-row and FHIR content digests (reusing `rt_b.reconcile`) |
 | `rt_a/prepare.py` | RT-A: slice → closure → crosswalk → variants → gold → digests for one tier; deterministic |
+| `rt_a/binding.py` | RT-A (pure): binds a tier to its manifest entry before any stage — source digests, patient count and id set, clean digest, gold digest, defect list, library sha256, value-set expansion digests; each `verified` / `mismatch` / `unverified` |
+| `rt_a/enrichment.py` | RT-A (pure): checks one enrichment run's output — originals preserved, candidate-only adds nothing, `on` adds only provenanced, policy-admitted codings |
 | `rt_a/schema.py` | RT-A: validates `datasets/manifest.json`, `datasets/inventory.json` and the gold files (no dependency) |
 | `rt_a/inventory.py`, `rt_a/manifest.py` | RT-A: write the inventory from `git ls-tree` and the files, and the manifest from a prepared tier |
 | `rt_a/generate.py` | RT-A, maintainer only, not collected by pytest: the pinned Synthea call, refusing any other jar |
@@ -58,6 +60,36 @@ RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-share
     `null`; `failed` is reserved for a check that ran and did not hold.
 13. **No random choice in the preparation.** A defect's target is the k-th resource of a sorted, filtered list;
     preparing a tier twice gives identical digests.
+14. **A tier is bound to its declared identity before anything consumes it** (PR136-R01; `rt_a/binding.py`,
+    `run_reference_workflows.run`). The manifest's source digests, patient count and id-set digest, clean digest,
+    gold digest, defect list, library sha256 and value-set expansion digests are each compared with a value measured
+    from the files. A `mismatch` refuses the tier; an `unverified` field (the manifest declares nothing) blocks it;
+    neither is skipped. `--allow-unverified-identity` is a labelled exploratory mode, stamped into
+    `run_manifest.json`, that can never be a complete verification. The sources are measured again after the stages.
+15. **A published variant is verified on its files.** The quality stage materialises the corrupted overlay with
+    `rt_a.prepare.materialise_variant` and compares the digest of the result with the defects applied here, with
+    `variant.json` and with the manifest; it checks the overlay inventory, the persisted repair log (digest and
+    operations) and the presence of every required variant. A missing one is a failed check (PR136-R02).
+16. **A measure is compared patient by patient over the tier's own patients.** The scope comes from the loaded tier, not
+    from the gold; the engine must answer one row per patient; every KNOWN per-patient flag is compared and an unknown
+    cell is counted, never judged and never hiding a known cell; counts are a reconciliation. The gold is bound to the
+    library, the manifest's period (full precision and offset) and the value-set files before the engine is asked
+    (PR136-R03; `compare_patients`, `parse_period`).
+17. **An enrichment run is the public command, into a fresh path, judged on its output.** The stage invokes
+    `python -m fhir4ds.cli enrich run`; `off` invokes nothing; an existing output directory is refused; every artifact
+    must be newer than the call; every original field and coding must be preserved and each added coding must be
+    provenanced and admitted by the policy. The service's version and source are recorded (PR136-R04).
+18. **Execution success is not complete acceptance.** Stages run in dependency order (`identity` implies
+    `ingest`; `measures` needs a passed `quality` when one was requested; `workload` needs the `measures`
+    database) and never on a failed or unavailable upstream. The aggregate `verdict` over the requested stages
+    is `passed` (exit 0), `failed` (1) or `blocked` (2: a requested stage `unavailable`, an identity field
+    unverified, or exploratory); `not_requested` stages do not count. Measures evaluate the committed,
+    digest-verified gold only (PR136-R05; `unmet_prerequisites`, `aggregate_verdict`).
+19. **A negative control comes from the source, not from the seed.** `rt_a.gold.detections` asserts `not detected`
+    for a patient only when the rule's `source_predicate` finds no natural instance in the patient's own clean
+    resources; otherwise the control is `unknown` with its reason. Each tier's manifest entry lists the defect ids
+    its corrupted variant was built with; the runner verifies those and names the rest. An older gold file (no
+    `negative_control_model`) is re-derived with the seed complement and the run says so (PR136-R06, AMUX-352).
 
 ## How to check
 

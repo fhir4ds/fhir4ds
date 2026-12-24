@@ -55,7 +55,7 @@
     }
   },
   "defect_rules_note": "rules whose status is 'planned, no product check yet (RT-C)' are names RT-C will implement; no product check exists for them",
-  "format_version": 1,
+  "format_version": 2,
   "generated_by": {
     "duckdb": "1.5.6",
     "fhir4ds_version": "0.0.31",
@@ -105,120 +105,668 @@
   "inventory": "examples/reference-workflows/datasets/inventory.json",
   "measures": [
     {
+      "evaluable": true,
       "file_sha256": "1bbc218970cbf9a4bf4d8aa6598e6664ee619452b1667265fc0ec7a4caa595b3",
       "id": "CMS125",
+      "includes": [
+        {
+          "alias": "FHIRHelpers",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
+          "file_sha256": "71ce8b051e176c0ccd0523d9d9436288caf49b6670f68522f89d155c94bbaf0e",
+          "library": "FHIRHelpers"
+        },
+        {
+          "alias": "SDE",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/SupplementalDataElements.cql",
+          "file_sha256": "cd23cf51baf0196aa8c5e50b848526f16e3807269ab81241ee1cc5881d843974",
+          "library": "SupplementalDataElements"
+        },
+        {
+          "alias": "QICoreCommon",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/QICoreCommon.cql",
+          "file_sha256": "eafb6147084778b361e4ccbbbf8bd0105462a5a6ce4a2a19c640475fef9043df",
+          "library": "QICoreCommon"
+        },
+        {
+          "alias": "AdultOutpatientEncounters",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/AdultOutpatientEncounters.cql",
+          "file_sha256": "b87ab9a6578f71fead98180d636e877868ec558fef473eff076602a434d3ac1d",
+          "library": "AdultOutpatientEncounters"
+        },
+        {
+          "alias": "Hospice",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/Hospice.cql",
+          "file_sha256": "b4a6e0ad767ba68d282e1a8acb326e413a4f8878e392ff7361c0d998ca3f4c77",
+          "library": "Hospice"
+        },
+        {
+          "alias": "Status",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/Status.cql",
+          "file_sha256": "fb172256c5c65138364f155571146991e0d2252b534d15abb1d665bd296672ee",
+          "library": "Status"
+        },
+        {
+          "alias": "PalliativeCare",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/PalliativeCare.cql",
+          "file_sha256": "fee78b111a2d85b5eb968517a97613ba56381ea2b588fa75d43b10b27f71332c",
+          "library": "PalliativeCare"
+        },
+        {
+          "alias": "AIFrailLTCF",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/AdvancedIllnessandFrailty.cql",
+          "file_sha256": "e8539d12bc5f304bba07e8da5c19a55bb076870e95be8f2f557330291ef60f3f",
+          "library": "AdvancedIllnessandFrailty"
+        }
+      ],
       "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS125FHIRBreastCancerScreening.cql",
       "measurement_period": {
         "end": "2026-12-31T00:00:00.0",
         "start": "2026-01-01T00:00:00.0"
       },
-      "terminology": "the repository's own ValueSet files (tests/data/ecqm-content-qicore-2025, NLM/AHIR expansions); no licensed terminology content is used",
+      "suite": "qi-core-2025",
+      "terminology": "the repository's own ValueSet files (/home/jmontavon/src/fhir4ds/.worktrees/amux-334/tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external); no licensed terminology content is used",
       "valueset_expansion_identity": {
         "2.16.840.1.113883.3.464.1003.101.12.1001": {
           "criterion": "qualifying_encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "e6c4b4c56feef48857bdcf93ed5132434a2bfb74d990767447310aab47a55445",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1001.json",
+          "version": "20180310"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1016": {
           "criterion": "qualifying_encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "a4f54a0b38ee9c3583e8f44df58d9128d3621c7a78572293086f72820dc47887",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1016.json",
+          "version": "20240110"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1023": {
           "criterion": "qualifying_encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "edd024f3437454e8bea74d4bde608de3144d1c1a7ac2aa3efb99af55100b0eea",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1023.json",
+          "version": "20170504"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1025": {
           "criterion": "qualifying_encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "697f12543808610d8e4652bb1b479c3fb91f90b1726395e25b5be6418cfbb081",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1025.json",
+          "version": "20170504"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1080": {
           "criterion": "qualifying_encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "ade4cd33ce017d3b7b70f641ad3824dcab9c5202280e85cdf6549b26df26eeae",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1080.json",
+          "version": "20210220"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1089": {
           "criterion": "qualifying_encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "a49a87ed888ebb843ad2b1026092b0c7e00a7b1dd1e56667d52475af7e234fb4",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1089.json",
+          "version": "20210224"
         },
         "2.16.840.1.113883.3.464.1003.108.12.1018": {
           "criterion": "mammography",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "92fc7d33c90e3240555d4925a4dd7d1f283c338f80cc0b16c8faf5a168418637",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.108.12.1018-20210304.json",
+          "version": "20210304"
         },
         "2.16.840.1.113883.3.526.3.1240": {
           "criterion": "qualifying_encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "8136033048ee9ca883a53e80c630b30c562fcfe299c83bec15a5a27d03b65372",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.526.3.1240.json",
+          "version": "20190315"
         }
       },
       "version": "0.4.000"
     },
     {
+      "evaluable": true,
       "file_sha256": "0c252d7771c48fb962886ad5f3484990d7987185f283c7c4417996c62ecb528e",
       "id": "CMS50",
+      "includes": [
+        {
+          "alias": "FHIRHelpers",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
+          "file_sha256": "71ce8b051e176c0ccd0523d9d9436288caf49b6670f68522f89d155c94bbaf0e",
+          "library": "FHIRHelpers"
+        },
+        {
+          "alias": "SDE",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/SupplementalDataElements.cql",
+          "file_sha256": "cd23cf51baf0196aa8c5e50b848526f16e3807269ab81241ee1cc5881d843974",
+          "library": "SupplementalDataElements"
+        },
+        {
+          "alias": "QICoreCommon",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/QICoreCommon.cql",
+          "file_sha256": "eafb6147084778b361e4ccbbbf8bd0105462a5a6ce4a2a19c640475fef9043df",
+          "library": "QICoreCommon"
+        },
+        {
+          "alias": "Status",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/Status.cql",
+          "file_sha256": "fb172256c5c65138364f155571146991e0d2252b534d15abb1d665bd296672ee",
+          "library": "Status"
+        }
+      ],
       "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS50FHIRCRLReceiptofSpecialistReport.cql",
       "measurement_period": {
         "end": "2026-12-31T00:00:00.0",
         "start": "2026-01-01T00:00:00.0"
       },
-      "terminology": "the repository's own ValueSet files (tests/data/ecqm-content-qicore-2025, NLM/AHIR expansions); no licensed terminology content is used",
+      "suite": "qi-core-2025",
+      "terminology": "the repository's own ValueSet files (/home/jmontavon/src/fhir4ds/.worktrees/amux-334/tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external); no licensed terminology content is used",
       "valueset_expansion_identity": {
         "2.16.840.1.113883.3.464.1003.101.12.1001": {
           "criterion": "encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "e6c4b4c56feef48857bdcf93ed5132434a2bfb74d990767447310aab47a55445",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1001.json",
+          "version": "20180310"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1022": {
           "criterion": "encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "a84883038a6ceea3eab8ada03fbcaa55090451d3f33554ed9d01ae22e41e2fdb",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1022.json",
+          "version": "20170504"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1023": {
           "criterion": "encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "edd024f3437454e8bea74d4bde608de3144d1c1a7ac2aa3efb99af55100b0eea",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1023.json",
+          "version": "20170504"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1024": {
           "criterion": "encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "6e52957b01b72c7d7cac31fa7f97cbf3f8641e0f47f7028f019cf864ded0dd1b",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1024.json",
+          "version": "20170504"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1025": {
           "criterion": "encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "697f12543808610d8e4652bb1b479c3fb91f90b1726395e25b5be6418cfbb081",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1025.json",
+          "version": "20170504"
         },
         "2.16.840.1.113883.3.464.1003.101.12.1046": {
           "criterion": "referral",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "58f27f0f89ed5923727c900941409bcaad0b9258f17342409b61e81305174f6f",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1046.json",
+          "version": "20170504"
         },
         "2.16.840.1.113883.3.464.1003.121.12.1006": {
           "criterion": "consultant_report",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "a88997f6b2594d38f1e11b84fca30b5200dcee13acba3dbdf72dadc305503c90",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.121.12.1006.json",
+          "version": "20190315"
         },
         "2.16.840.1.113883.3.526.3.1023": {
           "criterion": "intervention",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "6e90e7fdb97f9bffca4c8fc1df9ee71113880051b439d6cec4b81f7369b2d3e4",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.526.3.1023.json",
+          "version": "20190315"
         },
         "2.16.840.1.113883.3.526.3.1285": {
           "criterion": "encounter",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "20b34d0cdb332d8b5a4ac0629eb2cca68cbcd97b3543a0bd0970c1220f878124",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.526.3.1285.json",
+          "version": "20210209"
         },
         "2.16.840.1.113883.3.526.3.1492": {
           "criterion": "intervention",
-          "version": null,
-          "version_reason": "expansion file not in this checkout"
+          "expansion_sha256": "69c2fa89c897a243179f2a168a8c198213f31eba50807719ac3f2a73ad301c8b",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.526.3.1492.json",
+          "version": "20190315"
         }
       },
       "version": "0.4.000"
+    },
+    {
+      "evaluable": false,
+      "evaluable_note": "included libraries absent from this checkout: hl7.fhir.uv.cql.FHIRHelpers, hl7.fhir.uv.cql.FHIRCommon, hl7.fhir.us.cql.USCoreCommon, hl7.fhir.us.cql.USCoreElements",
+      "file_sha256": "bc563e7e6b54a0ae8255a2695a62ddb418276dc776dff56a8b4e27c46e200803",
+      "id": "CMS69",
+      "includes": [
+        {
+          "alias": "FHIRHelpers",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.uv.cql.FHIRHelpers"
+        },
+        {
+          "alias": "FHIRCommon",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.uv.cql.FHIRCommon"
+        },
+        {
+          "alias": "USCoreCommon",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.us.cql.USCoreCommon"
+        },
+        {
+          "alias": "USCoreElements",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.us.cql.USCoreElements"
+        },
+        {
+          "alias": "USQualityCoreCommon",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/USQualityCoreCommon.cql",
+          "file_sha256": "56be2c10c690391cef576f4152cdf11126e9eeee0d66932da0e127c805a35492",
+          "library": "USQualityCoreCommon"
+        },
+        {
+          "alias": "SDE",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/SupplementalDataElements.cql",
+          "file_sha256": "8014caec67873c17b35c0245eb350e493f2aefecf125a6c06a96bba608d8459c",
+          "library": "SupplementalDataElements"
+        },
+        {
+          "alias": "Status",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/Status.cql",
+          "file_sha256": "6a352ae96df130d00d342348bca79eb9ca7465c3d9cdd64f1f2cba8152157846",
+          "library": "Status"
+        },
+        {
+          "alias": "Hospice",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/Hospice.cql",
+          "file_sha256": "cf34d4652d08883f04af9628f283b9520b8bd674d87515628f75e46ba0e16787",
+          "library": "Hospice"
+        },
+        {
+          "alias": "PalliativeCare",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/PalliativeCare.cql",
+          "file_sha256": "b25aa481a142707b751d45bf07bc69a46fe1b39ef9bb8a9ce03d0afb8a787f55",
+          "library": "PalliativeCare"
+        }
+      ],
+      "library": "tests/data/dqm-content-cms-2025/input/cql/CMS69FHIRPCSBMIScreenAndFollowUp.cql",
+      "measurement_period": {
+        "end": "2026-12-31T00:00:00.0",
+        "start": "2026-01-01T00:00:00.0"
+      },
+      "suite": "us-core-2025",
+      "terminology": "the repository's own ValueSet files (/home/jmontavon/src/fhir4ds/.worktrees/amux-334/tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external); no licensed terminology content is used",
+      "valueset_expansion_identity": {
+        "2.16.840.1.113762.1.4.1047.502": {
+          "criterion": "overweight",
+          "expansion_sha256": "ea58e7719f66bf98336f3d60998fa59d355867f466fa1b69002476a2f6bb54dd",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113762.1.4.1047.502.json",
+          "version": "20180309"
+        },
+        "2.16.840.1.113883.3.526.3.1561": {
+          "criterion": "meds_high",
+          "expansion_sha256": "a998b44e92fc471b5d429bfec3c9fb186fcdc6b34b7aee8851a1a53d970744e4",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.526.3.1561.json",
+          "version": "20210220"
+        },
+        "2.16.840.1.113883.3.526.3.1562": {
+          "criterion": "meds_low",
+          "expansion_sha256": "b877c81878ae656fb56decd25bc6fbc4c1b7df007ac8a8f764c839d35908a400",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.526.3.1562.json",
+          "version": "20210220"
+        },
+        "2.16.840.1.113883.3.526.3.1563": {
+          "criterion": "underweight",
+          "expansion_sha256": "fbbd916d77d38e001ff0d5e5ac58e1a41427f30c35ccd0d523f3155344428785",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.526.3.1563.json",
+          "version": "20220302"
+        },
+        "2.16.840.1.113883.3.600.1.1525": {
+          "criterion": "followup_high",
+          "expansion_sha256": "2f82850e4ea807e50fb24270f906895289214b96956de36d6ad9ad1beaf0d3cb",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.600.1.1525.json",
+          "version": "20250201"
+        },
+        "2.16.840.1.113883.3.600.1.1527": {
+          "criterion": "referral_weight",
+          "expansion_sha256": "71e032163cc8360a58c01d1882c3764730c88424c3543d685b6db31a82b95e1c",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.600.1.1527.json",
+          "version": "20170504"
+        },
+        "2.16.840.1.113883.3.600.1.1528": {
+          "criterion": "followup_low",
+          "expansion_sha256": "0ba6354c5bc451b1de94bc755e63f05309a43d3fd367bdc5fa1475cdcf107c7c",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.600.1.1528.json",
+          "version": "20200307"
+        },
+        "2.16.840.1.113883.3.600.1.1623": {
+          "criterion": "pregnancy",
+          "expansion_sha256": "afdfa321c6126618b559431e0d7d4c62dab0e02091b7f0b1b4996730a237adaa",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.600.1.1623.json",
+          "version": "20210220"
+        },
+        "2.16.840.1.113883.3.600.1.1751": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "976fda0fda1906145e2553bba5cd26b8352f8a77293c2a588a16efee0dcb3eb4",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.600.1.1751.json",
+          "version": "20210220"
+        }
+      },
+      "version": "1.0.000"
+    },
+    {
+      "evaluable": false,
+      "evaluable_note": "included libraries absent from this checkout: hl7.fhir.uv.cql.FHIRHelpers, hl7.fhir.uv.cql.FHIRCommon, hl7.fhir.us.cql.USCoreCommon, hl7.fhir.us.cql.USCoreElements",
+      "file_sha256": "faf085eecc4d34675a79418c2d4ed3a0ac78d78a0e16ee95c5db227b91f9b465",
+      "id": "CMS130",
+      "includes": [
+        {
+          "alias": "FHIRHelpers",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.uv.cql.FHIRHelpers"
+        },
+        {
+          "alias": "FHIRCommon",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.uv.cql.FHIRCommon"
+        },
+        {
+          "alias": "USCoreCommon",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.us.cql.USCoreCommon"
+        },
+        {
+          "alias": "USCoreElements",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.us.cql.USCoreElements"
+        },
+        {
+          "alias": "USQualityCoreCommon",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/USQualityCoreCommon.cql",
+          "file_sha256": "56be2c10c690391cef576f4152cdf11126e9eeee0d66932da0e127c805a35492",
+          "library": "USQualityCoreCommon"
+        },
+        {
+          "alias": "SDE",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/SupplementalDataElements.cql",
+          "file_sha256": "8014caec67873c17b35c0245eb350e493f2aefecf125a6c06a96bba608d8459c",
+          "library": "SupplementalDataElements"
+        },
+        {
+          "alias": "Status",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/Status.cql",
+          "file_sha256": "6a352ae96df130d00d342348bca79eb9ca7465c3d9cdd64f1f2cba8152157846",
+          "library": "Status"
+        },
+        {
+          "alias": "AdultOutpatientEncounters",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/AdultOutpatientEncounters.cql",
+          "file_sha256": "699d30001cc98b42257590abb451a11334ea8a609937680c644aa6a7750cb1d5",
+          "library": "AdultOutpatientEncounters"
+        },
+        {
+          "alias": "AIFrailLTCF",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/AdvancedIllnessandFrailty.cql",
+          "file_sha256": "bad903926eb7ad135e0393eb7939f755994a2b6facd5eb6d0b567e21360415ed",
+          "library": "AdvancedIllnessandFrailty"
+        },
+        {
+          "alias": "Hospice",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/Hospice.cql",
+          "file_sha256": "cf34d4652d08883f04af9628f283b9520b8bd674d87515628f75e46ba0e16787",
+          "library": "Hospice"
+        },
+        {
+          "alias": "PalliativeCare",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/PalliativeCare.cql",
+          "file_sha256": "b25aa481a142707b751d45bf07bc69a46fe1b39ef9bb8a9ce03d0afb8a787f55",
+          "library": "PalliativeCare"
+        }
+      ],
+      "library": "tests/data/dqm-content-cms-2025/input/cql/CMS130FHIRColorectalCancerScrn.cql",
+      "measurement_period": {
+        "end": "2026-12-31T00:00:00.0",
+        "start": "2026-01-01T00:00:00.0"
+      },
+      "suite": "us-core-2025",
+      "terminology": "the repository's own ValueSet files (/home/jmontavon/src/fhir4ds/.worktrees/amux-334/tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external); no licensed terminology content is used",
+      "valueset_expansion_identity": {
+        "2.16.840.1.113883.3.464.1003.101.12.1001": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "e6c4b4c56feef48857bdcf93ed5132434a2bfb74d990767447310aab47a55445",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1001.json",
+          "version": "20180310"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1016": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "a4f54a0b38ee9c3583e8f44df58d9128d3621c7a78572293086f72820dc47887",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1016.json",
+          "version": "20240110"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1023": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "edd024f3437454e8bea74d4bde608de3144d1c1a7ac2aa3efb99af55100b0eea",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1023.json",
+          "version": "20170504"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1025": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "697f12543808610d8e4652bb1b479c3fb91f90b1726395e25b5be6418cfbb081",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1025.json",
+          "version": "20170504"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1080": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "ade4cd33ce017d3b7b70f641ad3824dcab9c5202280e85cdf6549b26df26eeae",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1080.json",
+          "version": "20210220"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1089": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "a49a87ed888ebb843ad2b1026092b0c7e00a7b1dd1e56667d52475af7e234fb4",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1089.json",
+          "version": "20210224"
+        },
+        "2.16.840.1.113883.3.464.1003.108.12.1001": {
+          "criterion": "malignant_neoplasm",
+          "expansion_sha256": "69735767c9a757df8eedceb98dfe11f2d5436811dea93e98d392f82c6dda4212",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.108.12.1001-20240112.json",
+          "version": "20240112"
+        },
+        "2.16.840.1.113883.3.464.1003.108.12.1020": {
+          "criterion": "colonoscopy",
+          "expansion_sha256": "8a75fedbf083ab2700abf2ff5794f27b54a80ddf5a3dcb02a133c2e360221192",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.108.12.1020-20171219.json",
+          "version": "20171219"
+        },
+        "2.16.840.1.113883.3.464.1003.108.12.1038": {
+          "criterion": "ct_colonography",
+          "expansion_sha256": "01b377644fded2a2081c547eaacbf84ee28474a54281ea05132d66747507c373",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.108.12.1038-20190315.json",
+          "version": "20190315"
+        },
+        "2.16.840.1.113883.3.464.1003.108.12.1039": {
+          "criterion": "sdna_fit",
+          "expansion_sha256": "8f3714049a0b48a1f2d98d0c4970fa0a379d9dc7a494b113641190b2a3b18b39",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.108.12.1039-20171219.json",
+          "version": "20171219"
+        },
+        "2.16.840.1.113883.3.464.1003.198.12.1010": {
+          "criterion": "flexible_sigmoidoscopy",
+          "expansion_sha256": "952429be105f5eb88a0df802cbefd608f4b85ca33a3f41cb420b8713a30db07b",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.198.12.1010-20171219.json",
+          "version": "20171219"
+        },
+        "2.16.840.1.113883.3.464.1003.198.12.1011": {
+          "criterion": "fobt",
+          "expansion_sha256": "1b583f1de065965c77026bf72d1ffde5a6176494574daf0b7bb1f3e494b60fd4",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.198.12.1011-20171219.json",
+          "version": "20171219"
+        },
+        "2.16.840.1.113883.3.464.1003.198.12.1019": {
+          "criterion": "total_colectomy",
+          "expansion_sha256": "16fde46e583b5edfc41a3a37c8313ddd290de79f114412f0e5cb58f54e66f1ce",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.198.12.1019-20240112.json",
+          "version": "20240112"
+        },
+        "2.16.840.1.113883.3.526.3.1240": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "8136033048ee9ca883a53e80c630b30c562fcfe299c83bec15a5a27d03b65372",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.526.3.1240.json",
+          "version": "20190315"
+        }
+      },
+      "version": "1.0.000"
+    },
+    {
+      "evaluable": false,
+      "evaluable_note": "included libraries absent from this checkout: hl7.fhir.uv.cql.FHIRHelpers, hl7.fhir.uv.cql.FHIRCommon, hl7.fhir.us.cql.USCoreCommon, hl7.fhir.us.cql.USCoreElements",
+      "file_sha256": "940be5e1947230d85e638d1d4750283e08294566c1e3f338a0059fe35a7ae4aa",
+      "id": "CMS124",
+      "includes": [
+        {
+          "alias": "FHIRHelpers",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.uv.cql.FHIRHelpers"
+        },
+        {
+          "alias": "FHIRCommon",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.uv.cql.FHIRCommon"
+        },
+        {
+          "alias": "USCoreCommon",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.us.cql.USCoreCommon"
+        },
+        {
+          "alias": "USCoreElements",
+          "file": null,
+          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
+          "file_sha256": null,
+          "file_sha256_reason": "not in this checkout",
+          "library": "hl7.fhir.us.cql.USCoreElements"
+        },
+        {
+          "alias": "USQualityCoreCommon",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/USQualityCoreCommon.cql",
+          "file_sha256": "56be2c10c690391cef576f4152cdf11126e9eeee0d66932da0e127c805a35492",
+          "library": "USQualityCoreCommon"
+        },
+        {
+          "alias": "SDE",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/SupplementalDataElements.cql",
+          "file_sha256": "8014caec67873c17b35c0245eb350e493f2aefecf125a6c06a96bba608d8459c",
+          "library": "SupplementalDataElements"
+        },
+        {
+          "alias": "Status",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/Status.cql",
+          "file_sha256": "6a352ae96df130d00d342348bca79eb9ca7465c3d9cdd64f1f2cba8152157846",
+          "library": "Status"
+        },
+        {
+          "alias": "Hospice",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/Hospice.cql",
+          "file_sha256": "cf34d4652d08883f04af9628f283b9520b8bd674d87515628f75e46ba0e16787",
+          "library": "Hospice"
+        },
+        {
+          "alias": "PalliativeCare",
+          "file": "tests/data/dqm-content-cms-2025/input/cql/PalliativeCare.cql",
+          "file_sha256": "b25aa481a142707b751d45bf07bc69a46fe1b39ef9bb8a9ce03d0afb8a787f55",
+          "library": "PalliativeCare"
+        }
+      ],
+      "library": "tests/data/dqm-content-cms-2025/input/cql/CMS124FHIRCervicalCancerScreen.cql",
+      "measurement_period": {
+        "end": "2026-12-31T00:00:00.0",
+        "start": "2026-01-01T00:00:00.0"
+      },
+      "suite": "us-core-2025",
+      "terminology": "the repository's own ValueSet files (/home/jmontavon/src/fhir4ds/.worktrees/amux-334/tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external); no licensed terminology content is used",
+      "valueset_expansion_identity": {
+        "2.16.840.1.113883.3.464.1003.101.12.1001": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "e6c4b4c56feef48857bdcf93ed5132434a2bfb74d990767447310aab47a55445",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1001.json",
+          "version": "20180310"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1016": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "a4f54a0b38ee9c3583e8f44df58d9128d3621c7a78572293086f72820dc47887",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1016.json",
+          "version": "20240110"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1023": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "edd024f3437454e8bea74d4bde608de3144d1c1a7ac2aa3efb99af55100b0eea",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1023.json",
+          "version": "20170504"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1025": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "697f12543808610d8e4652bb1b479c3fb91f90b1726395e25b5be6418cfbb081",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1025.json",
+          "version": "20170504"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1080": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "ade4cd33ce017d3b7b70f641ad3824dcab9c5202280e85cdf6549b26df26eeae",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1080.json",
+          "version": "20210220"
+        },
+        "2.16.840.1.113883.3.464.1003.101.12.1089": {
+          "criterion": "qualifying_encounter",
+          "expansion_sha256": "a49a87ed888ebb843ad2b1026092b0c7e00a7b1dd1e56667d52475af7e234fb4",
+          "file": "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external/valueset-2.16.840.1.113883.3.464.1003.101.12.1089.json",
+          "version": "20210224"
+        },
+        "2.16.840.1.113883.3.464.1003.108.12.1017": {
+          "criterion": "pap",
+          "expansion_sha256": "a515343f3dec35a149e3af696744a134b85c7e3e43093ecf2a34f334ddf7a1d4",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.108.12.1017-20170504.json",
+          "version": "20170504"
+        },
+        "2.16.840.1.113883.3.464.1003.110.12.1059": {
+          "criterion": "hpv",
+          "expansion_sha256": "4caef7b894d38a5b4a4a00345c0fcc842ead5b79759df5630732dd0fecd8f26f",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.110.12.1059-20170504.json",
+          "version": "20170504"
+        },
+        "2.16.840.1.113883.3.464.1003.111.12.1016": {
+          "criterion": "absence_of_cervix",
+          "expansion_sha256": "ec66b475debf2c8b42743f8177435b5f5546b2c64098058f7794f86eda49d09e",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.111.12.1016-20240106.json",
+          "version": "20240106"
+        },
+        "2.16.840.1.113883.3.464.1003.198.12.1014": {
+          "criterion": "hysterectomy",
+          "expansion_sha256": "a36b88ebc6731ec9c5a1c768fa3695c2107194cac34436a0a1cbe3ee55496396",
+          "file": "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external/ValueSet-2.16.840.1.113883.3.464.1003.198.12.1014-20240112.json",
+          "version": "20240112"
+        }
+      },
+      "version": "1.0.000"
     }
   ],
   "open_decisions": [
@@ -261,9 +809,22 @@
       "crosswalk_digest": "01d33c40dcce4d28ed48467b69d2e0df6d4336d6a374c79c6f877bbc573b952a",
       "crosswalk_note": "no claims leg: the public claims conversion refused this tier's feed (exit 1); its findings: {'findings': ['HIGH claims.reversed-period: 12 row(s) have a period ending before it starts'], 'ok': False}",
       "data_root_location": "<data_root>/scale1000/prepared (written by rt_a.prepare --dataset-root <data_root>/scale1000/source --count N --out <data_root>/scale1000/prepared; the generator's own output is <data_root>/scale1000/source/output)",
+      "defects": [
+        "observation_status_missing",
+        "encounter_period_invalid",
+        "quantity_unit_absent",
+        "quantity_usable_unit_absent",
+        "duplicate_event",
+        "duplicate_event_distinct_id",
+        "referral_unresolved",
+        "coding_missing",
+        "system_mismatch",
+        "version_mismatch",
+        "resource_type_missing"
+      ],
       "digests": {
         "clean": "37647b50cd70248fefe19cc4ca9cd95c0149cd44e3f34665e21ab2841a593fc1",
-        "corrupted": "2c70b39736eaccd9c4ab362820ed257a2bfde3568a67513f2a983ccbb988dd7f",
+        "corrupted": "947b303c55e8e4728a7f1623b5a003dea59ebea2f0b1c383689b7db04d06bee3",
         "repaired": "37647b50cd70248fefe19cc4ca9cd95c0149cd44e3f34665e21ab2841a593fc1"
       },
       "generator": {
@@ -273,6 +834,7 @@
         "run_metadata": "2026_12_23T19_18_02Z_1000_Massachusetts_e753117b_feaf_4655_8976_ec90c1905673.json"
       },
       "gold": null,
+      "gold_digest": "df9fd1c7cf3be2ebb5cd1376bbe8f3407c333b5ed155ce0411ae14fd60c8141f",
       "gold_reason": "the gold file is 2.5 MB; its digest is recorded in datasets/prepared/scale1000.json and the file stays under the data root (<data_root>/scale1000/prepared/gold.json)",
       "location": "data_root",
       "patient_count": 1000,
@@ -317,9 +879,22 @@
       },
       "crosswalk_digest": "ba6da9751b03662e3b70ec8f5c74b687ed28403b1f3f1295adc655c9e1cda764",
       "data_root_location": "<data_root>/smoke100/prepared (written by rt_a.prepare --dataset-root <data_root>/smoke100/source --count N --out <data_root>/smoke100/prepared; the generator's own output is <data_root>/smoke100/source/output)",
+      "defects": [
+        "observation_status_missing",
+        "encounter_period_invalid",
+        "quantity_unit_absent",
+        "quantity_usable_unit_absent",
+        "duplicate_event",
+        "duplicate_event_distinct_id",
+        "referral_unresolved",
+        "coding_missing",
+        "system_mismatch",
+        "version_mismatch",
+        "resource_type_missing"
+      ],
       "digests": {
         "clean": "8d03a1aae7b59fd5fe7f5a16c5e3e801f310d55ce03a8210eae1ccf3bdcb6caf",
-        "corrupted": "e79547f3813ec4eda2194b7a081c9200b4eb56d2dcd40112363474e70ef2367b",
+        "corrupted": "df10763fed4a70dfe10fd8c030f698db483d804259f5f44dd3f367ce3228f120",
         "repaired": "8d03a1aae7b59fd5fe7f5a16c5e3e801f310d55ce03a8210eae1ccf3bdcb6caf"
       },
       "generator": {
@@ -329,6 +904,7 @@
         "run_metadata": "the one 2026_*.json under <data_root>/smoke100/source/output/metadata (generation.json beside, in <data_root>/smoke100/source)"
       },
       "gold": "examples/reference-workflows/expected/gold/smoke100.json (committed, 259 KB)",
+      "gold_digest": "4f45d8e024d0f53739f01bfab64962e19941dc060e60bf2a6f2a052e34c5fcb0",
       "location": "data_root",
       "patient_count": 100,
       "patient_ids_digest": "e36c1fbbd3a30a53875f15a3b05c7a88a18ee795f17135cccdb05b0937898bdb",
@@ -367,9 +943,22 @@
         }
       },
       "crosswalk_digest": "7553643c22c9d51b2c6c45146d7c227d662906c749379e47c52d36333d3b1a69",
+      "defects": [
+        "observation_status_missing",
+        "encounter_period_invalid",
+        "quantity_unit_absent",
+        "quantity_usable_unit_absent",
+        "duplicate_event",
+        "duplicate_event_distinct_id",
+        "referral_unresolved",
+        "coding_missing",
+        "system_mismatch",
+        "version_mismatch",
+        "resource_type_missing"
+      ],
       "digests": {
         "clean": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
-        "corrupted": "630f0409bbb7f6164f67a55ef3f41e8b944685a8c834494ac78f095a983369be",
+        "corrupted": "e19a535cf0e0af08401692c2b80d35904c11a49323539f4ed1cc13aef99ae219",
         "repaired": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459"
       },
       "generator": {
@@ -378,6 +967,7 @@
         "patients_requested": 40,
         "run_metadata": "2026_12_22T19_59_01Z_40_Massachusetts_4e530d37_35f5_4f92_9bc7_dcb6deee4846.json"
       },
+      "gold_digest": "17b49556e61bfaf9b214f7baf2764ae41f04660e133511f1d69588e6faed1a1e",
       "location": "committed",
       "patient_count": 3,
       "patient_ids_digest": "66b60e42077ec24b4f0d67c1755b5061e1998968a91431720e11bd2ac659e2bc",
@@ -411,7 +1001,7 @@
     },
     "corrupted": {
       "definition": "clean plus the named defects of scenarios/defects.json",
-      "digest": "630f0409bbb7f6164f67a55ef3f41e8b944685a8c834494ac78f095a983369be",
+      "digest": "e19a535cf0e0af08401692c2b80d35904c11a49323539f4ed1cc13aef99ae219",
       "gold": "examples/reference-workflows/expected/gold/tutorial.json",
       "gold_holds": "facts, populations, detections",
       "of_tier": "tutorial"

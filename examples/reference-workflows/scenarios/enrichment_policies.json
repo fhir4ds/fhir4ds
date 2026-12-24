@@ -16,7 +16,14 @@
         "automatic_max_targets": 1,
         "resolve_mode": "historical",
         "catalogue": [
-          {"source": "SNOMEDCT_US", "target": "ICD10CM", "mode": "automatic", "automatic_relationships": ["equivalent"]}
+          {
+            "source": "SNOMEDCT_US",
+            "target": "ICD10CM",
+            "mode": "automatic",
+            "automatic_relationships": [
+              "equivalent"
+            ]
+          }
         ]
       },
       "derivation": "one coding appended per target only for an equivalence-justified answer; every other outcome is a finding; source codings never modified"
@@ -32,11 +39,25 @@
             "source": "SNOMEDCT_US",
             "target": "ICD10CM",
             "mode": "candidates_only",
-            "strategies": [{"kind": "umls_hierarchy", "when": "always", "directions": ["ancestors"], "max_depth": 2}]
+            "strategies": [
+              {
+                "kind": "umls_hierarchy",
+                "when": "always",
+                "directions": [
+                  "ancestors"
+                ],
+                "max_depth": 2
+              }
+            ]
           }
         ]
       },
       "derivation": "nothing is applied (mode candidates_only); every proposal is kept as a finding with its candidates and match grade"
     }
-  }
+  },
+  "vocabulary_systems": {
+    "SNOMEDCT_US": "http://snomed.info/sct",
+    "ICD10CM": "http://hl7.org/fhir/sid/icd-10-cm"
+  },
+  "vocabulary_systems_note": "The FHIR system URI of each system the policies name (a policy is validated strictly and cannot carry it). The output checks match an added coding's target system and its provenance's source system against these."
 }

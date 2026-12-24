@@ -8,6 +8,12 @@ type", two rules carry the contract of the design:
   mistaken for a measured value;
 * **a count is never a stand-in** — ``patient_count`` is a positive integer, and a
   location is relative (nothing reads a cohort's absolute path from the manifest).
+
+Format version 2 (2026-12-24, PR136-R01/R06) adds what a runner needs to BIND a tier to its
+declared identity before any stage consumes it: the gold digest and the defect ids of each
+tier's corrupted variant, and the content digest of every value-set expansion a measure
+reads. Nothing reads version 1 any more: a version 1 file lacks the gold digest and would
+be verified against nothing.
 """
 
 from __future__ import annotations
@@ -15,6 +21,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+FORMAT_VERSION = 2
 MANIFEST_FIELDS = {
     "format_version": int,
     "generated_by": dict,
@@ -29,10 +36,11 @@ MANIFEST_FIELDS = {
     "open_decisions": list,
 }
 GENERATOR_FIELDS = ("tool", "version", "artifact_url", "artifact_sha256", "seed", "flags", "reference_time", "java_version", "licence", "citation")
-TIER_FIELDS = ("patient_count", "patient_ids_digest", "location", "sources", "closure", "crosswalk_digest", "digests")
+TIER_FIELDS = ("patient_count", "patient_ids_digest", "location", "sources", "closure", "crosswalk_digest", "digests", "gold_digest", "defects")
+EXPANSION_FIELDS = ("criterion", "file", "version", "expansion_sha256")
 SOURCE_FIELDS = ("files", "sha256", "rows")
 VARIANT_FIELDS = ("of_tier", "definition", "digest", "gold")
-MEASURE_FIELDS = ("id", "version", "library", "file_sha256", "measurement_period", "valueset_expansion_identity", "terminology")
+MEASURE_FIELDS = ("id", "version", "suite", "library", "file_sha256", "measurement_period", "valueset_expansion_identity", "terminology", "includes", "evaluable")
 DIGEST_VARIANTS = ("clean", "corrupted", "repaired")
 
 INVENTORY_FIELDS = {"format_version": int, "datasets": list}
@@ -45,6 +53,23 @@ _RELATIVE_FIELDS = ("location", "file", "path", "inventory")
 
 class SchemaError(ValueError):
     """A data file does not follow its format; the message names the field."""
+
+
+class ManifestFormatError(SchemaError):
+    """The manifest file cannot be read as the format this code supports; nothing can be bound to it.
+
+    ``found`` is the file's ``format_version`` (``None`` when it has none or is not JSON) and ``message`` names
+    the file, the found version, the supported one and how to regenerate.
+    """
+
+    def __init__(self, path: str, found: Any, supported: int, detail: str | None = None) -> None:
+        self.path, self.found, self.supported = path, found, supported
+        self.message = (
+            f"{path} is a manifest of format version {found!r}; this code reads {supported}. "
+            + (detail + " " if detail else "")
+            + "Regenerate it: python -m rt_a.prepare --dataset-root DIR --tier TIER --out DIR, then python -m rt_a.manifest --prepared TIER=DIR"
+        )
+        super().__init__(self.message)
 
 
 def _check_fields(obj: Any, fields: dict[str, type] | tuple[str, ...], where: str) -> None:
@@ -94,10 +119,10 @@ def _check_relative(value: Any, where: str) -> None:
 
 
 def validate_manifest(manifest: Any) -> None:
-    """Raise ``SchemaError`` unless ``manifest`` follows format version 1."""
+    """Raise ``SchemaError`` unless ``manifest`` follows the current format version."""
     _check_fields(manifest, MANIFEST_FIELDS, "manifest")
-    if manifest["format_version"] != 1:
-        raise SchemaError(f"manifest.format_version is {manifest['format_version']!r}; this code reads 1")
+    if manifest["format_version"] != FORMAT_VERSION:
+        raise SchemaError(f"manifest.format_version is {manifest['format_version']!r}; this code reads {FORMAT_VERSION}")
     _check_fields(manifest["generated_by"], ("fhir4ds_version", "python", "duckdb", "native_engine_slot"), "manifest.generated_by")
     _check_fields(manifest["generator"], GENERATOR_FIELDS, "manifest.generator")
     _check_relative(manifest["inventory"], "manifest.inventory")
@@ -121,6 +146,9 @@ def validate_manifest(manifest: Any) -> None:
         for variant in DIGEST_VARIANTS:
             _check_digest(tier["digests"][variant], f"{where}.digests.{variant}")
         _check_digest(tier["crosswalk_digest"], f"{where}.crosswalk_digest")
+        _check_digest(tier["gold_digest"], f"{where}.gold_digest")
+        if tier["defects"] is not None and not (isinstance(tier["defects"], list) and all(isinstance(d, str) for d in tier["defects"])):
+            raise SchemaError(f"{where}.defects must be a list of defect ids or null with a reason")
     for name, variant in manifest["variants"].items():
         _check_fields(variant, VARIANT_FIELDS, f"manifest.variants.{name}")
         _check_digest(variant["digest"], f"manifest.variants.{name}.digest")
@@ -128,6 +156,11 @@ def validate_manifest(manifest: Any) -> None:
         _check_fields(measure, MEASURE_FIELDS, f"manifest.measures[{index}]")
         _check_digest(measure["file_sha256"], f"manifest.measures[{index}].file_sha256")
         _check_relative(measure["library"], f"manifest.measures[{index}].library")
+        for oid, expansion in measure["valueset_expansion_identity"].items():
+            where = f"manifest.measures[{index}].valueset_expansion_identity.{oid}"
+            _check_fields(expansion, EXPANSION_FIELDS, where)
+            _check_relative(expansion["file"], f"{where}.file")
+            _check_digest(expansion["expansion_sha256"], f"{where}.expansion_sha256")
     _check_one_base(manifest, "manifest")
     check_nulls(manifest, "manifest")
 
@@ -171,11 +204,16 @@ def validate_inventory(inventory: Any) -> None:
 
 
 def validate_gold(document: Any) -> None:
-    """The gold document of a tier: facts, both measures with their rules, detections."""
-    _check_fields(document, ("format_version", "derivation", "facts", "populations", "defects"), "gold")
+    """The gold document of a tier: derivation inputs, facts, every measure it derives with its rule, detections.
+
+    Every key of ``populations`` is a measure (its library name, rule, per-patient flags, counts, unknowns);
+    the measurement period and the value sets the derivation read live under ``inputs``.
+    """
+    _check_fields(document, ("format_version", "derivation", "inputs", "facts", "populations", "defects"), "gold")
+    _check_fields(document["inputs"], ("measurement_period", "value_sets"), "gold.inputs")
     if document["format_version"] != 1:
         raise SchemaError(f"gold.format_version is {document['format_version']!r}; this code reads 1")
-    for measure in ("CMS125", "CMS50"):
+    for measure in document["populations"]:
         block = document["populations"][measure]
         _check_fields(block, ("library", "rule", "per_patient", "counts", "unknown"), f"gold.populations.{measure}")
         if not block["rule"] or not block["per_patient"]:

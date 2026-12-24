@@ -79,12 +79,12 @@ only the tutorial tier. The generator is pinned: Synthea v4.0.0, jar sha256
 
 | Path | Content |
 |---|---|
-| `datasets/manifest.json` | the shared contract (format 1): generator, tiers with digests, crosswalk, variants, measures. Data, not code: relative paths, every value measured or `null` with its reason |
+| `datasets/manifest.json` | the shared contract (**format 2**): generator, tiers with digests, the gold digest and defect list of each tier's corrupted variant, crosswalk, variants, measures with their library sha256 and value-set expansion digests. Data, not code: relative paths, every value measured or `null` with its reason |
 | `datasets/inventory.json` | every dataset and whether it is committed, a gitlink, local or **absent** in this checkout |
-| `expected/gold/<tier>.json` | facts, CMS125/CMS50 populations with the rule beside each number, expected detections, negative controls |
+| `expected/gold/<tier>.json` | facts, populations of every derived measure (CMS125, CMS50, CMS69, CMS130, CMS124) with the rule beside each number, expected detections, negative controls |
 | `fixtures/synthea_v4_tutorial/variants/` | the committed tutorial variants as **deltas** (1.7 MB): `corrupted/` the 3 bundle files a defect changed; `repaired/` the repair log; `delivery_*/` CSV; `enrichment_*/` the policy |
-| `<out>/run_manifest.json` | per stage: command, status `ran` / `failed` / `unavailable` (+ reason), elapsed time, outputs with hashes, checks, counts |
-| `<out>/summary.json` | row counts per variant; an unmeasured count is `null` with its reason |
+| `<out>/run_manifest.json` | `identity`: the tier bound to its manifest entry before any stage (below); per stage: command, status, reason, elapsed time, outputs with hashes, checks, counts |
+| `<out>/summary.json` | the aggregate `verdict` (`passed` / `failed` / `blocked`), `complete`, stages not requested / blocked / failed; row counts per variant; an unmeasured count is `null` with its reason |
 
 ### Commands
 
@@ -94,8 +94,12 @@ cd examples/reference-workflows
 # The runner uses the INSTALLED fhir4ds. With several checkouts on one machine, install this one
 # (pip install -e ".[dev,measures]" at the repository root) or a stage that fails names the copy that answered.
 
-# the whole reference run on the committed tier (~30 s): ingest, identity, quality, measures, workload, enrichment
+# every stage on the committed tier (~30 s): ingest, identity, quality, measures, workload, enrichment.
+# Ends `blocked` (exit 2) where the enrichment service is not installed: see "Executing is not being accepted".
 python run_reference_workflows.py --tier tutorial --out /tmp/rt-a
+
+# the core workflow, complete on a fresh checkout (exit 0, verdict passed)
+python run_reference_workflows.py --tier tutorial --out /tmp/rt-a-core --stages ingest,identity,quality,measures
 
 # a subset; a tier under the data root; a terminology database for the enrichment stage
 python run_reference_workflows.py --tier smoke100 --out /tmp/rt-a-100 --stages ingest,quality,measures \
@@ -117,14 +121,91 @@ python -m rt_a.inventory
 python -m rt_a.manifest --prepared tutorial=<dir> [--prepared smoke100=<dir> --prepared scale1000=<dir>]
 ```
 
-The runner exits non-zero when a stage that **ran** failed a check. A stage whose tool is missing is
-`unavailable` with the reason and contributes no count.
+**Executing is not being accepted** (PR136-R05). Every stage is `not_requested`, `ran`, `failed` or
+`unavailable` (its tool, data or upstream is missing; the reason says which). Stages run in dependency order:
+asking for `identity` also runs `ingest` (and says so); `measures` needs a *passed* `quality` when quality was
+requested — otherwise it uses the committed gold, whose digest the identity binding verified — and `workload`
+needs the `measures` database. A consumer never runs on an upstream that failed or could not run. The aggregate
+`verdict` over the **requested** stages is:
 
-### Defect vocabulary (9)
+| Verdict | Exit | Meaning |
+|---|---|---|
+| `passed` | 0 | identity verified, every requested stage ran, every check held, sources unchanged |
+| `failed` | 1 | a check did not hold, the identity is a mismatch, or a source changed under the run |
+| `blocked` | 2 | nothing failed, but a requested stage was `unavailable`, an identity field is unverified, or the run is exploratory |
+
+A stage you did not ask for does not count against the run. `ok` keeps its meaning ("no check failed"), so it can be
+true while the run is not complete: read `verdict`. On a machine without the enrichment service the default
+all-stages command therefore ends `blocked`, exit 2; the core workflow is
+`--stages ingest,identity,quality,measures`.
+
+**The tier is bound to its declared identity before any stage runs** (PR136-R01). `rt_a.binding` measures the
+tier's own files and compares each with what `datasets/manifest.json` declares: CSV content digest and row count,
+FHIR byte digest and resource count, the clean content digest, the patient count, the patient-id set (CSV against
+FHIR, then against the manifest's digest), the gold digest, the defect list, each measure library's sha256 and each
+value-set expansion's content digest. Every check is `verified`, `mismatch` or `unverified` (the manifest declares
+nothing for it) and is written under `identity` in `run_manifest.json`. A `mismatch` (a tampered file, a stale
+manifest, another cohort under a tier's name, an explicitly passed `--gold` that is not the declared one) or an
+`unverified` field stops every stage; nothing touches the tier. The sources are measured again after the stages, and
+a tier that changed while the run was in progress fails the run. The crosswalk digest is verified whenever the run
+regenerates the crosswalk (the ingest stage); otherwise it is reported `unverified` and, being the one
+as-available check, does not decide the tier's status.
+
+**The measures stage compares patient flags, not counts** (PR136-R03). The patient scope is the tier's own Patients, read
+from the database the stage loaded (never the gold's list). For each measure the stage requires that the gold names exactly
+those patients, each once, and that the engine returns one row per patient — none omitted, none duplicated, none unexpected —
+and then compares every population flag of every patient: a cell whose gold is `null` (or that the gold's `unknown` list
+names) stays unknown, is counted under `<measure>_not_compared` and is never judged, and never hides a known cell. Counts
+are a reconciliation only (each known gold count is the sum of its own flags; where no cell is unknown the measured count
+equals the gold count). Before the engine is asked, the gold is bound to what the stage uses: its library must be the one
+the manifest names, the manifest's measurement period — parsed at full precision and offset (`parse_period`) — must be the
+period `rt_a.gold` derived the populations for, and the value sets loaded must be the files the manifest identifies. A
+measure whose gold is not bound is not evaluated. The per-patient answer is written to `measures/<measure>.rows.json`.
+
+**Five measures are declared; the engine evaluates two of them on this checkout.** `datasets/manifest.json` carries,
+for CMS125, CMS50, CMS69, CMS130 and CMS124, the library, its sha256, the measurement period, the identity of every
+value-set expansion and the direct includes with their files. CMS69, CMS130 and CMS124 belong to the us-core-2025
+suite, whose content submodule ships the measure libraries but not their helpers (`FHIRHelpers`, `FHIRCommon`,
+`USCoreCommon`, `USCoreElements`), so the public `evaluate_measure` cannot load them here: the manifest records
+`evaluable: false` with the missing names, their gold is still bound and re-derived from the sources by the quality
+stage, and the measures stage lists them as not compared in its reason. When the helper libraries are committed the
+manifest regeneration turns `evaluable` to true and the stage evaluates them with no code change.
+
+**The quality stage verifies the published variants, not their description** (PR136-R02). It materialises the
+committed (or prepared) `corrupted/` overlay onto the clean FHIR files with `rt_a.prepare.materialise_variant`,
+hashes every resource of the result and requires that digest to equal both what the defects produce when applied
+here and what `variant.json` (and the manifest) declares. It then checks that the overlay holds exactly the files
+`variant.json` lists and exactly the files the defects change, that each differs from the clean file it replaces and
+that nothing else is in the overlay; that the persisted `repair_log.json` names the clean digest, belongs to the tier
+and carries exactly the inverse operation of each defect; that applying those repairs to the *published* overlay
+restores the clean content; and that every required variant directory is present (`corrupted`, `repaired` and every
+delivery of `scenarios/deliveries.json`). A missing overlay, repair log or delivery is a failed check; the checks
+that depend on it do not run.
+
+An intentionally alternate input is either a newly prepared manifest or a labelled exploratory run:
+`--allow-unverified-identity` runs the stages, stamps `identity.exploratory: true` in `run_manifest.json`, and the
+run is never a complete verification (its exit status is non-zero). Value-set files are recorded as the manifest
+finds them in this checkout (the earlier manifest said every expansion was absent; they are present, with versions).
+
+### Defect vocabulary (11)
 
 `scenarios/defects.json`. The target is the k-th resource of a sorted, filtered list (no RNG); each defect names
-the rule that must fire, the mutation, its impact on each measure when applied alone, and the repair. Targets never
-overlap, so every defect is visible in the combined corrupted variant (a test runs them together).
+the rule that must fire, the mutation, its impact on each measure when applied alone, the repair, and — since
+PR136-R06 — the `source_predicate` that says whether a patient's own clean resources already show the issue (or
+`source_predicate_reason` when the source cannot decide it). Targets never overlap, so every defect is visible in
+the combined corrupted variant (a test runs them together).
+
+**Two scenarios that were one are now two** (PR136-R06, [AMUX-352](#gold-controls-and-seeded-errors)):
+
+- `quantity_unit_absent` is **display-unit absence** (`unit` removed, UCUM `code` kept: the quantity stays usable
+  through its code, and a code-aware check accepts it); `quantity_usable_unit_absent` removes `unit` and `code`.
+- `duplicate_event` is the **raw delivery collision** (same `resourceType` and `id`: a loader that upserts shows
+  one resource); `duplicate_event_distinct_id` is the **semantic duplicate** (same content under its own id).
+
+The two newer defects were added on 2026-12-24. `datasets/manifest.json` records, per tier, the defect ids its
+corrupted variant was built with, and the runner verifies a tier on exactly those and says in the quality stage's
+reason which vocabulary defects the tier does not carry. All three tiers were re-prepared on 2026-12-24 and carry
+all 11 (tutorial, smoke100, scale1000), each prepared twice with identical digests.
 
 **Which rules exist.** Three are product checks (`fhir4ds/piqi/reporting.py`): `observation-status`,
 `encounter-period-order`, `duplicate-event`. The other six are **planned, with no product check yet (RT-C)**:
@@ -136,8 +217,10 @@ manifest say so rule by rule; a test fails when a rule is neither a product chec
 |---|---|---|
 | `observation_status_missing` | `observation-status` (product check) | remove `/status` |
 | `encounter_period_invalid` | `encounter-period-order` (product check) | swap start and end |
-| `quantity_unit_absent` | a Quantity without a unit | remove `/valueQuantity/unit` |
-| `duplicate_event` | `duplicate-event` (product check) | duplicate the entry |
+| `quantity_unit_absent` | a Quantity without a display unit | remove `/valueQuantity/unit` (the UCUM `code` stays) |
+| `quantity_usable_unit_absent` | a Quantity without any usable unit | remove `/valueQuantity/unit` and `/valueQuantity/code` |
+| `duplicate_event` | `duplicate-event` (product check), raw delivery collision | duplicate the entry with the same id |
+| `duplicate_event_distinct_id` | `duplicate-event` (product check), semantic duplicate | duplicate the entry under its own id (`…-rt-a-semantic-duplicate`) |
 | `referral_unresolved` | an active referral with no consultant report | add a `ServiceRequest` (Synthea emits none) |
 | `coding_missing` | a CodeableConcept with no coding | remove `/code/coding` |
 | `system_mismatch` | a SNOMED CT code under another system | set the ICD-10-CM system |
@@ -147,6 +230,27 @@ manifest say so rule by rule; a test fails when a rule is neither a product chec
 On the tutorial tier every impact is **none** (the initial populations are 0 before any defect), verified against
 the value-set expansions. `repaired` restores the clean content digest and each repair maps to one defect id.
 That proves the variant machinery is reversible; it does not show that a tool detects or repairs anything.
+
+### Gold controls and seeded errors
+
+Where a rule must fire is derived from what the seeded defects did. Where it must **not** fire — the negative
+controls — is derived from the **patient's own clean resources** (PR136-R06): for every rule and every patient the
+seed did not target, the rule's `source_predicate` counts natural instances of the same issue; the control is
+`not detected` only when it finds none, and otherwise `unknown`, with the count and the reason. Rules whose issue
+cannot be decided from the source (`duplicate-event`, `referral-unresolved`, `code-system-mismatch`,
+`code-version-unknown`) have no predicate and their controls are always `unknown`. Nothing is relabelled from a
+detector's output and no threshold is weakened.
+
+On the tutorial tier this turns 10 of the 16 controls to `unknown`: two patients carry CodeableConcepts with no
+coding of their own, one patient owns no `AllergyIntolerance` at all, and four rules have no predicate. Measured
+before this change (AMUX-352, kept as measured in `scenarios/defects.json` under `related_cards`): 3 TP, 0 FP,
+1 FN on the tutorial and smoke100 corrupted variants, and at scale1000 three negative controls counted as false
+positives where the clean source held nine Quantities with neither `unit` nor `code`.
+
+CMS125 and CMS50 populations and the facts are derived from the clean source and did not change: the two measures'
+blocks digest `ceb49b57a11f…68af` (the same on both sides of the merge with the measure derivation), facts digest
+`0c4dc68dfd7c…1dee8`. The remediation branch alone had `14222e9897cc…c9544e`: the same flags except two
+mammography cells that the us-core Mammography expansion turned from unknown to false, and other note wording.
 
 ### Deliveries → RT-B scenarios
 
@@ -209,13 +313,31 @@ derived from another.
 
 ### Enrichment variants
 
-`scenarios/enrichment_policies.json` defines `enrichment_off` (the unchanged input), `enrichment_on` (only
-equivalence-justified answers are applied) and `enrichment_candidate_only` (nothing applied, every proposal a
-finding). The policies are validated by the public `fhir4ds.enrichment.validate_policy`; **the run path itself
-has never executed** (no medterm4ds with the service was available), so its checks — one output resource per input
-resource, source codings never removed — are written but untested. **A run needs
-medterm4ds 0.0.18+ (unpublished) and a terminology database**; without them the stage is `unavailable` with the
-reason. The runner looks the service up by file and never imports medterm4ds into the test process.
+`scenarios/enrichment_policies.json` defines `enrichment_off`, `enrichment_on` and `enrichment_candidate_only`; their
+policies are validated by the public `fhir4ds.enrichment.validate_policy`, and `vocabulary_systems` in the same file
+gives each policy system its FHIR URI (a policy cannot carry it). **A run needs medterm4ds 0.0.18+ (unpublished) with
+`services/enrichment.py` and a terminology database**; without them the stage is `unavailable` with the reason. That is
+the case in this checkout, so the run path has still never executed against the real service; its checks are proven by
+`tests/test_pr136_enrichment.py` with a stub behind the stage's own command-runner seam (nothing is skipped).
+
+What the stage does when the service is there (PR136-R04):
+
+- it runs the **public command**, `python -m fhir4ds.cli enrich run` (`fhir4ds.enrichment.cli` only defines the
+  sub-command and has no entry point: `python -m fhir4ds.enrichment.cli run` exits 0 and writes nothing);
+- it records the service's version and source, read in a subprocess under the same environment (the caller's
+  `PYTHONPATH` is kept after this checkout's path, so an authorized local terminology output stays visible);
+- `enrichment_off` is the unchanged source and invokes nothing;
+- each other variant runs into a fresh private directory: one that already exists is refused, never read; every
+  artifact of a run (`enriched.ndjson`, `enrichment_run.json`, `conceptmap.json`, `findings.json`) must be present and
+  newer than the call;
+- the OUTPUT is checked resource by resource (`rt_a/enrichment.py`): one output per input in order; every original
+  field and coding preserved, with additions allowed only as elements appended to a `coding` list; candidate-only adds
+  nothing; `on` adds only codings that carry the enrichment provenance (`auto_enriched`, the terminology release and
+  policy digest of this run, the source coding), whose relationship the catalogue admits as automatic for that
+  vocabulary pair, at most `automatic_max_targets` per source coding, and as many as the run record says it applied.
+
+Product defects found by this stage belong to their own cards (AMUX-347/348/349); this workflow reports them, it does
+not work around them.
 
 ### What a contributor must run in a fresh checkout
 

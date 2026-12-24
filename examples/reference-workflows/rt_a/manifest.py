@@ -1,6 +1,6 @@
 """``datasets/manifest.json``: the shared contract between the reference workstreams.
 
-    python -m rt_a.manifest --prepared <dir from rt_a.prepare> --out datasets/manifest.json
+    python -m rt_a.manifest --prepared tutorial=<dir> [--prepared smoke100=<dir> ...] --out datasets/manifest.json
 
 The manifest is DATA, not code: nothing reads a cohort's absolute path from it, and every
 path in it is relative to the REPOSITORY ROOT (one base; review F-16). Each field is measured or ``null`` with its
@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -21,16 +22,12 @@ import duckdb
 import fhir4ds
 from fhir4ds.native_slots import SUPPORTED_SLOTS
 
-from . import digest, generate, gold
+from . import digest, generate, gold, schema
 from .schema import validate_manifest
 
 WORKFLOWS = Path(__file__).resolve().parents[1]
 REPO = WORKFLOWS.parents[1]
 TUTORIAL = Path("examples/reference-workflows/fixtures/synthea_v4_tutorial")
-MEASURES = (
-    {"id": "CMS125", "library": "CMS125FHIRBreastCancerScreening", "criteria": ("qualifying_encounter", "mammography")},
-    {"id": "CMS50", "library": "CMS50FHIRCRLReceiptofSpecialistReport", "criteria": ("encounter", "intervention", "referral", "consultant_report")},
-)
 OPEN_DECISIONS = (
     "1. Where the tiny public bundle is distributed (repo, as now, or the Hugging Face dataset convention) and cadence.",
     "2. Whether 100 / 1,000 are the right tier sizes and whether smoke100 should be committed.",
@@ -43,28 +40,68 @@ PENDING = "not prepared in this checkout; see examples/reference-workflows/READM
 EXAMPLE = "examples/reference-workflows/"
 
 
-def _measure_entry(repo: Path, measure: dict[str, str], valueset_dir: Path | None) -> dict[str, Any]:
-    cql = repo / "tests/data/ecqm-content-qicore-2025/input/cql" / f"{measure['library']}.cql"
-    resource = repo / "tests/data/ecqm-content-qicore-2025/input/resources/measure" / f"{measure['library']}.json"
+_INCLUDE = re.compile(r"(?m)^\s*include\s+([\w.]+)(?:\s+version\s+'[^']*')?\s+called\s+(\w+)")
+
+
+def _includes(cql: Path, repo: Path) -> list[dict[str, Any]]:
+    """The library's direct includes and whether the public ``evaluate_measure`` loader can find each.
+
+    That loader looks for ``<include dir>/<name>.cql``, then for the short name after the last dot. On this checkout
+    the us-core-2025 content carries the measure libraries but not their helpers (FHIRHelpers, FHIRCommon, ...), so
+    CMS69, CMS130 and CMS124 can be bound and derived from source but not evaluated by the engine.
+    """
+    out: list[dict[str, Any]] = []
+    for name, alias in _INCLUDE.findall(cql.read_text()) if cql.is_file() else []:
+        found = next((candidate for candidate in (cql.parent / f"{name}.cql", cql.parent / f"{name.rsplit('.', 1)[-1]}.cql") if candidate.is_file()), None)
+        out.append({"library": name, "alias": alias, "file": found.relative_to(repo).as_posix() if found else None, "file_reason": None if found else "not in this checkout (the public loader looks beside the measure library)", "file_sha256": digest.sha256_file(found) if found else None, "file_sha256_reason": None if found else "not in this checkout"})
+    return out
+
+
+def _measure_entry(repo: Path, measure: str, valueset_dir: Path | None) -> dict[str, Any]:
+    """One measure of ``gold.MEASURES``: its library, period and the identity of every expansion its criteria read.
+
+    The files come from the measure's own suite (``gold.SUITES``): qi-core-2025 for CMS125 and CMS50, us-core-2025
+    for CMS69, CMS130 and CMS124. ``--valuesets`` names another directory for the qi-core suite only.
+    """
+    sources = gold.measure_sources(repo)[measure]
+    cql, resource = sources["library"], sources["measure"]
+    directory = valueset_dir or sources["valuesets"]
     expansions: dict[str, Any] = {}
-    for criterion in measure["criteria"]:
-        for oid in gold.VALUESETS[measure["id"]][criterion]:
-            found = [valueset_dir / f"valueset-{oid}.json"] if valueset_dir else []
-            version = None
-            for candidate in found:
-                if candidate.is_file():
-                    version = json.loads(candidate.read_text()).get("version")
-            expansions[oid] = {"criterion": criterion, "version": version, "version_reason": None if version else "expansion file not in this checkout"}
+    for criterion, oids in gold.VALUESETS[measure].items():
+        for oid in oids:
+            # the file is looked up exactly where the gold's loader finds it: every suite directory, in its order
+            found = gold.valueset_file(oid, [directory] if valueset_dir is not None else [repo / d for d in gold.VALUESET_DIRS])
+            present = found is not None
+            version = json.loads(found.read_text()).get("version") if present else None
+            in_repo = present and repo in found.parents
+            expansions[oid] = {
+                "criterion": criterion,
+                "file": found.relative_to(repo).as_posix() if in_repo else None,
+                "file_reason": None if in_repo else "expansion file not in this checkout",
+                "version": version,
+                "version_reason": None if version else ("the ValueSet resource states no version" if present else "expansion file not in this checkout"),
+                # identity of what the gold and the measure engine actually read: the (system, code) pairs of the expansion
+                "expansion_sha256": gold.expansion_digest(found) if present else None,
+                "expansion_sha256_reason": None if present else "expansion file not in this checkout",
+            }
+    includes = _includes(cql, repo)
+    evaluable = cql.is_file() and all(item["file"] is not None for item in includes)
     return {
-        "id": measure["id"],
+        "id": measure,
         "version": json.loads(resource.read_text()).get("version") if resource.is_file() else None,
         "version_reason": None if resource.is_file() else "Measure resource not in this checkout",
+        "suite": gold.MEASURE_SUITE[measure],
         "library": cql.relative_to(repo).as_posix(),
         "file_sha256": digest.sha256_file(cql) if cql.is_file() else None,
         "file_sha256_reason": None if cql.is_file() else "library file not in this checkout",
         "measurement_period": {"start": gold.PERIOD["start"], "end": gold.PERIOD["end"]},
         "valueset_expansion_identity": expansions,
-        "terminology": "the repository's own ValueSet files (tests/data/ecqm-content-qicore-2025, NLM/AHIR expansions); no licensed terminology content is used",
+        "terminology": "the repository's own ValueSet files (" + sources["valuesets"].as_posix() + "); no licensed terminology content is used",
+        "includes": includes,
+        # whether the public evaluate_measure can load the library on this checkout; the gold is derived regardless
+        "evaluable": evaluable,
+        # written only when the measure is not evaluable (a note belongs beside the fact it explains)
+        **({} if evaluable else {"evaluable_note": "included libraries absent from this checkout: " + ", ".join(item["library"] for item in includes if item["file"] is None)}),
     }
 
 
@@ -93,6 +130,8 @@ def _tier_entry(name: str, prepared: dict[str, Any] | None, generation: dict[str
                 "closure": {"shared_entity_counts": None},
                 "crosswalk_digest": None,
                 "digests": {"clean": None, "corrupted": None, "repaired": None},
+                "gold_digest": None,
+                "defects": None,
                 "reason": PENDING,
             }
         )
@@ -108,6 +147,8 @@ def _tier_entry(name: str, prepared: dict[str, Any] | None, generation: dict[str
             "closure": {"shared_entity_counts": prepared["closure"]["by_type"]},
             "crosswalk_digest": prepared["crosswalk_digest"],
             "digests": {variant: prepared["variants"][variant]["digest"] for variant in ("clean", "corrupted", "repaired")},
+            "gold_digest": prepared["gold_digest"],
+            "defects": list(prepared["variants"]["corrupted"]["defects"]),
         }
     )
     if prepared["crosswalk"].get("skipped"):
@@ -160,7 +201,7 @@ def build(prepared_by_tier: dict[str, dict[str, Any]], valueset_dir: Path | None
             "gold_reason": "expected enrichment output is not derivable without the terminology engine; the run is recorded unavailable until medterm4ds provides the service",
         }
     return _compact({
-        "format_version": 1,
+        "format_version": schema.FORMAT_VERSION,
         "generated_by": {
             "fhir4ds_version": fhir4ds.__version__,
             "python": platform.python_version(),
@@ -207,7 +248,7 @@ def build(prepared_by_tier: dict[str, dict[str, Any]], valueset_dir: Path | None
             },
         },
         "variants": variants,
-        "measures": [_measure_entry(repo, measure, valueset_dir) for measure in MEASURES],
+        "measures": [_measure_entry(repo, measure, valueset_dir) for measure in gold.MEASURE_IDS],
         "terminology": {
             "fixture": "tests/data/ecqm-content-qicore-2025 (committed tree at HEAD)",
             "licensed_content": "not used",
@@ -232,7 +273,7 @@ def _compact(value: Any) -> Any:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rt_a.manifest", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--prepared", action="append", required=True, metavar="TIER=DIR", help="a directory written by rt_a.prepare, per tier (tutorial is required; repeatable)")
+    parser.add_argument("--prepared", action="append", required=True, metavar="TIER=DIR", help="a directory written by rt_a.prepare, per tier (tutorial is required; repeatable); a data-root tier may name its committed sidecar datasets/prepared/<tier>.json instead")
     parser.add_argument("--valuesets", type=Path, help="directory holding valueset-<oid>.json expansions")
     parser.add_argument("--out", type=Path, default=WORKFLOWS / "datasets" / "manifest.json")
     args = parser.parse_args(argv)
@@ -241,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
         tier, _, directory = item.partition("=")
         if not directory:
             parser.error(f"--prepared expects TIER=DIR, got {item!r}")
-        document = json.loads((Path(directory) / "prepared.json").read_text())
+        # a prepared directory (its prepared.json) or that file itself (datasets/prepared/<tier>.json)
+        document = json.loads((Path(directory) if Path(directory).is_file() else Path(directory) / "prepared.json").read_text())
         if document["tier"] != tier:
             parser.error(f"{directory} was prepared as {document['tier']!r}, not {tier!r}")
         prepared_by_tier[tier] = document

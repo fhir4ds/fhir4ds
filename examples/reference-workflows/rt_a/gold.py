@@ -34,6 +34,7 @@ the referral leg of CMS50 is false whatever the value sets say.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -149,6 +150,27 @@ VALUESET_DIRS = (
     Path("tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external"),
 )
 VALUESET_DIR = VALUESET_DIRS[0]
+# Where each measure's own files live in the checkout (relative to the repository root): the library, the
+# Measure resource and the value-set expansions. One entry per measure; the manifest and the runner read it.
+SUITES = {
+    "qi-core-2025": {
+        "cql": Path("tests/data/ecqm-content-qicore-2025/input/cql"),
+        "measure": Path("tests/data/ecqm-content-qicore-2025/input/resources/measure"),
+        "valuesets": VALUESET_DIRS[0],
+    },
+    "us-core-2025": {
+        "cql": Path("tests/data/dqm-content-cms-2025/input/cql"),
+        "measure": Path("tests/data/dqm-content-cms-2025/input/resources/measure"),
+        "valuesets": VALUESET_DIRS[1],
+    },
+}
+MEASURE_SUITE = {"CMS125": "qi-core-2025", "CMS50": "qi-core-2025", "CMS69": "us-core-2025", "CMS130": "us-core-2025", "CMS124": "us-core-2025"}
+# The order the runner evaluates suites in, each suite's measures consecutively. Measured 2026-12-24: after a
+# qi-core measure has been translated in a process, a us-core one fails with
+# "Included library 'hl7.fhir.uv.cql.FHIRHelpers' (alias 'FHIRHelpers') could not be loaded" (both suites ship a
+# FHIRHelpers.cql in their own directory; the us-core one is included under its qualified name); the reverse order
+# translates every measure. A product-side include-resolution observation, reported on AMUX-334, not patched here.
+SUITE_EVALUATION_ORDER = ("us-core-2025", "qi-core-2025")
 POPULATIONS = ("initial_population", "denominator", "numerator", "denominator_exclusions")
 
 
@@ -196,14 +218,50 @@ def load_valuesets(directory: Path | Sequence[Path] | None) -> dict[str, frozens
     for groups in VALUESETS.values():
         for oids in groups.values():
             for oid in oids:
-                out[oid] = None
-                for root in directories:
-                    found = sorted(Path(root).glob(f"*{oid}*.json"))
-                    if found:
-                        contains = json.loads(found[0].read_text()).get("expansion", {}).get("contains") or []
-                        out[oid] = frozenset((c.get("system"), c.get("code")) for c in contains)
-                        break
+                found = valueset_file(oid, directories)
+                pairs = None if found is None else expansion_pairs(found)
+                out[oid] = None if pairs is None else frozenset((system, code) for system, code, *_ in pairs)
     return out
+
+
+def valueset_file(oid: str, directories: Sequence[Path]) -> Path | None:
+    """The expansion file of a value set: the first directory (in order) holding a file whose name contains the oid.
+
+    ``valueset-<oid>.json`` in the qi-core suite, ``ValueSet-<oid>-<version>.json`` in the us-core suite.
+    ``None`` when no directory carries it. The one lookup the loader, the manifest and the binding share.
+    """
+    for root in directories:
+        found = sorted(Path(root).glob(f"*{oid}*.json"))
+        if found:
+            return found[0]
+    return None
+
+
+def measure_sources(repo_root: Path) -> dict[str, dict[str, Path]]:
+    """Per measure: its library file, its Measure resource and the value-set directory of its suite."""
+    out: dict[str, dict[str, Path]] = {}
+    for measure in MEASURE_IDS:
+        suite = SUITES[MEASURE_SUITE[measure]]
+        name = MEASURES[measure]["library"]
+        out[measure] = {"library": repo_root / suite["cql"] / f"{name}.cql", "measure": repo_root / suite["measure"] / f"{name}.json", "valuesets": repo_root / suite["valuesets"], "cql_dir": repo_root / suite["cql"]}
+    return out
+
+
+def expansion_pairs(path: Path) -> list[list[str | None]] | None:
+    """The ``(system, code)`` pairs of a ValueSet file's expansion, sorted; ``None`` when the file is absent.
+
+    The pairs are exactly what ``load_valuesets`` reads, so their digest identifies the expansion a
+    gold derivation and a measure run both saw (PR136-R01/R03).
+    """
+    if not Path(path).is_file():
+        return None
+    contains = json.loads(Path(path).read_text()).get("expansion", {}).get("contains", [])
+    return sorted([c.get("system"), c.get("code")] for c in contains)
+
+
+def expansion_digest(path: Path) -> str | None:
+    pairs = expansion_pairs(path)
+    return None if pairs is None else hashlib.sha256(reconcile.canonical_json(pairs).encode("utf-8")).hexdigest()
 
 
 class Membership:
@@ -362,6 +420,11 @@ def cms50(owned: list[dict[str, Any]], membership: Membership) -> dict[str, Any]
     }
 
 
+def populations_inputs() -> dict[str, Any]:
+    """What the populations are derived with: the measurement period and, per measure, the value sets by criterion."""
+    return {"measurement_period": PERIOD, "value_sets": {m: {c: list(o) for c, o in g.items()} for m, g in VALUESETS.items()}}
+
+
 def populations(resources: list[dict[str, Any]], scope: list[str], expansions: dict[str, frozenset[tuple[str, str]] | None]) -> dict[str, Any]:
     """Per-patient facts and population counts for both measures, with the rules."""
     membership = Membership(expansions)
@@ -374,7 +437,7 @@ def populations(resources: list[dict[str, Any]], scope: list[str], expansions: d
             owner = patient_id_of(resource)
             if owner in by_patient:
                 by_patient[owner].append(resource)
-    out: dict[str, Any] = {"measurement_period": PERIOD, "value_sets": {m: {c: list(o) for c, o in g.items()} for m, g in VALUESETS.items()}}
+    out: dict[str, Any] = {}  # measure id -> its block; the derivation inputs are written by ``derive``
     for measure in MEASURE_IDS:
         definition = MEASURES[measure]
         rows = []
@@ -751,8 +814,89 @@ def facts(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]],
     }
 
 
-def detections(defects: list[dict[str, Any]], log: list[dict[str, Any]], resources: list[dict[str, Any]], scope: list[str]) -> dict[str, Any]:
-    """Which rule must fire where, and where no rule may fire (negative controls)."""
+# --- negative controls: what a patient's own clean resources already show (PR136-R06) --------------------
+# A negative control ("this rule must not fire for this patient") is asserted only when the patient's clean
+# resources carry no natural instance of the issue. Each predicate counts those instances; it reads the source
+# only, never a detector's answer.
+
+
+def _has_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def observation_without_status(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for r in owned if r.get("resourceType") == "Observation" and not _has_text(r.get("status")))
+
+
+def encounter_period_reversed(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for r in owned if r.get("resourceType") == "Encounter" and isinstance((r.get("period") or {}).get("start"), str) and isinstance((r.get("period") or {}).get("end"), str) and r["period"]["end"] < r["period"]["start"])
+
+
+def _quantities(owned: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r["valueQuantity"] for r in owned if r.get("resourceType") == "Observation" and isinstance(r.get("valueQuantity"), dict)]
+
+
+def quantity_without_display_unit(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for q in _quantities(owned) if not _has_text(q.get("unit")))
+
+
+def quantity_without_usable_unit(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for q in _quantities(owned) if not _has_text(q.get("unit")) and not _has_text(q.get("code")))
+
+
+#: element names whose object is a CodeableConcept in the resources Synthea writes
+_CONCEPT_KEYS = ("code", "class", "type", "category", "reasonCode", "outcomeCode", "valueCodeableConcept")
+
+
+def _concepts(node: Any) -> list[dict[str, Any]]:
+    """Every CodeableConcept-shaped object of ``node``: the value of a concept element, or any object
+    that carries ``coding`` or ``text``."""
+    found: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _CONCEPT_KEYS and isinstance(value, dict):
+                found.append(value)
+            found += _concepts(value)
+        if "coding" in node or "text" in node:
+            found.append(node)
+    elif isinstance(node, list):
+        for item in node:
+            found += _concepts(item)
+    return list({id(concept): concept for concept in found}.values())  # each concept once
+
+
+def codeable_concept_without_coding(owned: list[dict[str, Any]]) -> int:
+    return sum(1 for c in _concepts(owned) if not any(isinstance(x, dict) and x.get("code") for x in (c.get("coding") or [])))
+
+
+def patient_lacks_resource_type(owned: list[dict[str, Any]], resource_type: str = "AllergyIntolerance") -> int:
+    """1 when the patient's clean resources hold no ``resource_type`` at all: the detector would fire naturally."""
+    return int(not any(r.get("resourceType") == resource_type for r in owned))
+
+
+SOURCE_PREDICATES: dict[str, Any] = {
+    "observation_without_status": observation_without_status,
+    "encounter_period_reversed": encounter_period_reversed,
+    "quantity_without_display_unit": quantity_without_display_unit,
+    "quantity_without_usable_unit": quantity_without_usable_unit,
+    "codeable_concept_without_coding": codeable_concept_without_coding,
+    "patient_lacks_resource_type": patient_lacks_resource_type,
+}
+#: how a gold file derived its negative controls: ``seed-complement`` (every patient a seeded defect did not
+#: target was a negative; gold files before 2026-12-24) or ``source-predicate`` (this module's default)
+NEGATIVE_CONTROL_MODELS = ("seed-complement", "source-predicate")
+NEGATIVE_CONTROL_MODEL = "source-predicate"
+
+
+def detections(defects: list[dict[str, Any]], log: list[dict[str, Any]], resources: list[dict[str, Any]], scope: list[str], model: str = NEGATIVE_CONTROL_MODEL) -> dict[str, Any]:
+    """Which rule must fire where, and where no rule may fire (negative controls).
+
+    Under ``source-predicate`` a negative control is asserted ("not detected") only when the patient's own
+    clean resources show no natural instance of the rule's issue; otherwise it is ``unknown``, with the count.
+    ``seed-complement`` is the earlier rule, kept to re-derive gold files that state it (PR136-R06).
+    """
+    if model not in NEGATIVE_CONTROL_MODELS:
+        raise ValueError(f"unknown negative-control model {model!r}; known: {NEGATIVE_CONTROL_MODELS}")
     owner_of = {str(r.get("id")): patient_id_of(r) for r in resources}
     for record in log:  # an added resource has no owner in the clean set
         for change in record["changes"]:
@@ -773,10 +917,26 @@ def detections(defects: list[dict[str, Any]], log: list[dict[str, Any]], resourc
             }
         )
     controls = []
+    predicate_of = {d["rule"]: (d.get("source_predicate"), d.get("source_predicate_reason")) for d in defects}
     for rule in sorted(targeted):
+        name, why_not = predicate_of.get(rule, (None, "the defect names no source predicate"))
         for pid in sorted(set(scope) - targeted[rule]):
-            controls.append({"rule": rule, "patient_id": pid, "expected": "not detected"})
-    return {"expected_detections": expected, "negative_controls": controls}
+            if model == "seed-complement":
+                controls.append({"rule": rule, "patient_id": pid, "expected": "not detected"})
+                continue
+            owned = [r for r in resources if patient_id_of(r) == pid]
+            predicate = SOURCE_PREDICATES.get(name) if name else None
+            if predicate is None:
+                controls.append({"rule": rule, "patient_id": pid, "expected": "unknown", "reason": why_not or f"no source predicate is defined for {name!r}"})
+                continue
+            natural = predicate(owned)
+            if natural:
+                controls.append({"rule": rule, "patient_id": pid, "expected": "unknown", "reason": f"the patient's clean resources already show {natural} natural instance(s): the rule may fire without any seeded defect", "natural_occurrences": natural, "source_predicate": name})
+            else:
+                controls.append({"rule": rule, "patient_id": pid, "expected": "not detected", "source_predicate": name, "basis": f"the patient's clean resources show no natural instance (source predicate {name})"})
+    if model == "seed-complement":
+        return {"expected_detections": expected, "negative_controls": controls}  # the shape of a gold file written before the model was named
+    return {"expected_detections": expected, "negative_controls": controls, "negative_control_model": model}
 
 
 def derive(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]], scope: list[str], expansions: dict[str, frozenset[tuple[str, str]] | None], detections_in: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -784,6 +944,7 @@ def derive(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]]
     gold: dict[str, Any] = {
         "format_version": 1,
         "derivation": "rt_a.gold over the SOURCE files only (raw CSV and the generator's FHIR); never DQM or converter output",
+        "inputs": populations_inputs(),
         "facts": facts(csv_rows, resources, scope),
         "populations": populations(resources, scope, expansions),
     }

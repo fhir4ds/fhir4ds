@@ -291,7 +291,7 @@ def prepare(dataset_root: Path, tier: str, out: Path, *, count: int | None = Non
     changed = sorted({c["file"] for record in log for c in record["changes"]})
     for name in changed:
         write_bundle(out / "variants" / "corrupted" / "fhir" / name, next(b["bundle"] for b in corrupted if b["file"] == name))
-    dump(out / "variants" / "corrupted" / "variant.json", {"of_tier": tier, "changed_files": changed, "unchanged_files": sorted(b["file"] for b in loaded["bundles"] if b["file"] not in changed), "digests": {"clean": clean_digest, "corrupted": corrupted_digest, "repaired": repaired_digest}, "materialise": "rt_a.prepare.materialise_variant(clean_fhir_dir, this_dir, dest)"})
+    dump(out / "variants" / "corrupted" / "variant.json", {"of_tier": tier, "defects": [d["id"] for d in defects], "changed_files": changed, "unchanged_files": sorted(b["file"] for b in loaded["bundles"] if b["file"] not in changed), "digests": {"clean": clean_digest, "corrupted": corrupted_digest, "repaired": repaired_digest}, "materialise": "rt_a.prepare.materialise_variant(clean_fhir_dir, this_dir, dest)"})
     dump(out / "variants" / "repaired" / "repair_log.json", {"of_tier": tier, "digest": repaired_digest, "equals_clean": repaired_digest == clean_digest, "operations": variants.repair_operations(log)})
 
     # the checkout's own expansions unless told otherwise: a fact the sources decide is never left null (review F-05)

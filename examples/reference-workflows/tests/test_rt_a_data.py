@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from rt_a import digest, generate, inventory, schema, variants
+from rt_a import digest, generate, gold, inventory, schema, variants
 from rt_b import reconcile, synthea
 
 from fhir4ds.enrichment.normalize import PolicyError, validate_policy
@@ -58,7 +58,18 @@ def test_the_manifest_states_the_tutorial_tier_from_its_files(committed, tmp_pat
             assert variant["digest"] == digest.tree_digest(FIXTURE / "variants" / name)["sha256"], name
     assert committed["manifest"]["variants"]["corrupted"]["digest"] == tier["digests"]["corrupted"]
     assert committed["manifest"]["crosswalk"]["verification"] == {"linked": 3, "unmatched": 0, "demographic_disagreements": 0}
-    assert {m["id"] for m in committed["manifest"]["measures"]} == {"CMS125", "CMS50"}
+    measures = {m["id"]: m for m in committed["manifest"]["measures"]}
+    # every measure the gold derives is declared with the identity of what it reads (PR136-R01/R03)
+    assert set(measures) == set(gold.MEASURE_IDS) == {"CMS125", "CMS50", "CMS69", "CMS130", "CMS124"}
+    assert {k: v["suite"] for k, v in measures.items()} == gold.MEASURE_SUITE
+    for measure in measures.values():
+        assert measure["file_sha256"] and all(v["expansion_sha256"] for v in measure["valueset_expansion_identity"].values()), measure["id"]
+        assert all((ROOT.parents[1] / v["file"]).is_file() for v in measure["valueset_expansion_identity"].values())
+    # evaluable by the public engine on this checkout: yes for qi-core (its helper libraries are committed), no for
+    # us-core (the content submodule carries the measure libraries, not FHIRHelpers & co.) — stated, with the names
+    assert {k: v["evaluable"] for k, v in measures.items()} == {"CMS125": True, "CMS50": True, "CMS69": False, "CMS130": False, "CMS124": False}
+    assert "evaluable_note" not in measures["CMS125"] and "hl7.fhir.uv.cql.FHIRHelpers" in measures["CMS69"]["evaluable_note"]
+    assert all(i["file"] for i in measures["CMS125"]["includes"]) and all(i["file"] is None and i["file_reason"] for i in measures["CMS69"]["includes"] if i["alias"] in ("FHIRHelpers", "FHIRCommon"))
     assert len(committed["manifest"]["open_decisions"]) == 5
 
 

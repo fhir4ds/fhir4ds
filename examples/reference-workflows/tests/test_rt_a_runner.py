@@ -46,7 +46,16 @@ def full_run(runner, tmp_path_factory):
 
 def test_the_full_run_exits_zero_and_every_requested_stage_has_a_status(full_run):
     code, out, manifest, _ = full_run
-    assert code == 0 and manifest["ok"] is True
+    assert manifest["ok"] is True  # nothing failed...
+    verdict = manifest["verdict"]
+    if verdict["verdict"] == "passed":  # ...and every requested stage ran: a complete verification
+        assert code == 0 and verdict["complete"] is True and verdict["failed"] == [] and verdict["blocked"] == {}
+    else:  # a requested stage could not run (no enrichment service here; the sandbox's address-space cap): executed, NOT accepted (PR136-R05)
+        assert verdict["verdict"] == "blocked" and code == 2 and verdict["complete"] is False and verdict["failed"] == []
+        assert set(verdict["blocked"]) <= {"workload", "enrichment"}  # the only stages whose tool can be absent here
+        assert verdict["not_requested"] == [] and verdict["requested"] == [s["name"] for s in manifest["stages"]]
+    summary = full_run[3]
+    assert summary["verdict"] == verdict["verdict"] and summary["complete"] == verdict["complete"]
     assert [s["name"] for s in manifest["stages"]] == ["ingest", "identity", "quality", "measures", "workload", "enrichment"]
     assert {s["name"]: s["status"] for s in manifest["stages"]}.items() >= {"ingest": "ran", "identity": "ran", "quality": "ran", "measures": "ran"}.items()
     for stage in manifest["stages"]:
@@ -82,9 +91,18 @@ def test_a_stage_whose_tool_is_missing_is_unavailable_and_its_count_is_unknown(f
         assert workload["counts"].get("CMS125_requirements", 0) > 0
 
 
+def test_a_requested_stage_whose_service_is_absent_blocks_the_run_instead_of_passing_it(full_run):
+    """PR136-R05: the enrichment service is not installed here; asking for the stage and getting `unavailable` is not a complete run."""
+    code, _, manifest, summary = full_run
+    enrichment = next(s for s in manifest["stages"] if s["name"] == "enrichment")
+    assert enrichment["status"] == "unavailable" and "enrichment" in manifest["verdict"]["blocked"]
+    assert code != 0 and manifest["verdict"]["verdict"] == "blocked" and summary["complete"] is False
+
+
 def test_summary_row_counts_are_independently_counted(full_run):
     summary = full_run[3]
-    assert summary["row_counts"] == {"source": 301, "mapped": 170, "clean": 777, "corrupted": 771, "repaired": 777, "enriched": None}
+    # 777 clean - 8 AllergyIntolerance + 2 duplicates (same id, distinct id) + 1 added referral = 772 (11 defects, PR136-R06)
+    assert summary["row_counts"] == {"source": 301, "mapped": 170, "clean": 777, "corrupted": 772, "repaired": 777, "enriched": None}
     assert set(summary["row_count_reasons"]) == {"enriched"}
     assert summary["stage_status"]["quality"] == "ran"
 
@@ -110,7 +128,12 @@ def test_planted_bogus_detections_fail_the_gold_check(runner, tmp_path):
     for detection in wrong["defects"]["expected_detections"]:
         detection["resource_ids"] = ["bogus-id"]
     planted.write_text(json.dumps(wrong))
-    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted)])
+    # a planted gold is an intentionally alternate expectation: without the labelled exploratory mode it is
+    # refused at the identity gate (PR136-R01) and the quality check never sees it
+    refused = tmp_path / "refused"
+    assert runner.main(["--tier", "tutorial", "--out", str(refused), "--stages", "quality", "--gold", str(planted)]) == 1
+    assert "gold digest" in json.loads((refused / "run_manifest.json").read_text())["identity"]["failing"]
+    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted), "--allow-unverified-identity"])
     quality = next(s for s in json.loads((tmp_path / "out" / "run_manifest.json").read_text())["stages"] if s["name"] == "quality")
     assert code == 1 and quality["status"] == "failed"
     check = next(c for c in quality["checks"] if c["name"] == "the committed gold equals what the sources derive")
@@ -137,38 +160,43 @@ def test_a_measure_with_unknown_gold_is_never_reported_as_checked(runner, tmp_pa
     """Review F-09: a population whose gold is unknown is not compared and is named; a measure with
     no known population makes the reason say 'compared n of m'; none at all is unavailable."""
     def unknown(measure, populations):
+        """A gold whose ``populations`` of ``measure`` are unknown: the count is null, the unknown list names it, and no per-patient flag remains."""
         wrong = json.loads(GOLD.read_text())
         for name in populations:
             wrong["populations"][measure]["counts"][name] = None
-        wrong["populations"][measure]["unknown"] = [{"population": name, "patients": ["x"]} for name in populations]
+            wrong["populations"][measure]["unknown"] = [{"population": name, "patients": [row["patient_id"] for row in wrong["populations"][measure]["per_patient"]]} for name in populations]
+            for row in wrong["populations"][measure]["per_patient"]:
+                row[name] = None
         return wrong
 
     def run_with(document, name):
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(document))
         out = tmp_path / f"out-{name}"
-        assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(path)]) == 0
+        # an altered gold file is an alternate expectation: exploratory mode, so the run is never green (PR136-R01)
+        assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(path), "--allow-unverified-identity"]) != 0
         return out, next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
 
-    # one population unknown: the other two are still compared, so the measure counts as compared
+    # one population unknown: its three cells are not judged, the other six still are (PR136-R03: cell by cell)
     out, stage = run_with(unknown("CMS50", ["initial_population"]), "one")
-    assert stage["status"] == "ran" and stage["reason"] == "every check passed"
+    assert stage["status"] == "ran" and stage["counts"]["CMS50_compared_cells"] == 6 and stage["counts"]["CMS50_per_patient"]["unknown_gold_cells"] == {"initial_population": 3}
     assert stage["counts"]["CMS50_not_compared"]["populations"] == ["initial_population"]
-    check = next(c for c in stage["checks"] if c["name"] == "CMS50: measured populations equal the gold populations")
-    assert check["detail"]["compared"] == ["denominator", "numerator"] and check["ok"]
+    assert not [c for c in stage["checks"] if not c["ok"]] and "some gold cells are unknown" in stage["reason"]
     assert stage["counts"]["CMS50_measured"]["initial_population"] == 0  # recorded, not judged
-    # every population of one measure unknown: compared 1 of 2, said in the reason
+    # every population of one measure unknown: nothing of it is compared; the other measure is
     all_three = ["initial_population", "denominator", "numerator"]
     out, stage = run_with(unknown("CMS50", all_three), "measure")
-    assert stage["status"] == "ran" and stage["reason"].startswith("compared 1 of 2 measures; not compared (gold unknown): ['CMS50']")
-    assert not [c for c in stage["checks"] if c["name"].startswith("CMS50:")]
+    assert stage["status"] == "ran" and stage["counts"]["CMS50_compared_cells"] == 0 and stage["counts"]["CMS125_compared_cells"] == 9
+    assert "some gold cells are unknown" in stage["reason"]
     # nothing can be compared: unavailable, never 'every check passed'
     both = unknown("CMS50", all_three)
     for name in all_three:
         both["populations"]["CMS125"]["counts"][name] = None
-    both["populations"]["CMS125"]["unknown"] = [{"population": name, "patients": ["x"]} for name in all_three]
+        both["populations"]["CMS125"]["unknown"] = [{"population": name, "patients": ["x"]} for name in all_three]
+        for row in both["populations"]["CMS125"]["per_patient"]:
+            row[name] = None
     out, stage = run_with(both, "both")
-    assert stage["status"] == "unavailable" and "no measure was compared" in stage["reason"] and not stage["checks"]
+    assert stage["status"] == "unavailable" and "no measure was compared" in stage["reason"] and not [c for c in stage["checks"] if not c["ok"]]
 
 
 def test_a_stage_that_fails_under_another_product_copy_names_that_copy(runner, tmp_path, monkeypatch):
@@ -205,7 +233,12 @@ def test_a_planted_wrong_expected_fact_fails_the_run(runner, tmp_path):
     wrong = json.loads(GOLD.read_text())
     wrong["facts"]["observations_with_status"] = 90  # the corrupted count written over the clean one
     planted.write_text(json.dumps(wrong))
-    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted)])
+    # a planted gold is an intentionally alternate expectation: without the labelled exploratory mode it is
+    # refused at the identity gate (PR136-R01) and the quality check never sees it
+    refused = tmp_path / "refused"
+    assert runner.main(["--tier", "tutorial", "--out", str(refused), "--stages", "quality", "--gold", str(planted)]) == 1
+    assert "gold digest" in json.loads((refused / "run_manifest.json").read_text())["identity"]["failing"]
+    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted), "--allow-unverified-identity"])
     manifest = json.loads((tmp_path / "out" / "run_manifest.json").read_text())
     quality = next(s for s in manifest["stages"] if s["name"] == "quality")
     assert code == 1 and manifest["ok"] is False and quality["status"] == "failed"
@@ -221,7 +254,12 @@ def test_a_planted_wrong_population_is_caught_too(runner, tmp_path):
     wrong["populations"]["CMS125"]["counts"]["initial_population"] = 1
     wrong["populations"]["CMS125"]["per_patient"][0]["initial_population"] = True
     planted.write_text(json.dumps(wrong))
-    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted)])
+    # a planted gold is an intentionally alternate expectation: without the labelled exploratory mode it is
+    # refused at the identity gate (PR136-R01) and the quality check never sees it
+    refused = tmp_path / "refused"
+    assert runner.main(["--tier", "tutorial", "--out", str(refused), "--stages", "quality", "--gold", str(planted)]) == 1
+    assert "gold digest" in json.loads((refused / "run_manifest.json").read_text())["identity"]["failing"]
+    code = runner.main(["--tier", "tutorial", "--out", str(tmp_path / "out"), "--stages", "quality", "--gold", str(planted), "--allow-unverified-identity"])
     assert code == 1
     quality = next(s for s in json.loads((tmp_path / "out" / "run_manifest.json").read_text())["stages"] if s["name"] == "quality")
     gold_check = next(c for c in quality["checks"] if c["name"] == "the committed gold equals what the sources derive")

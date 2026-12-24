@@ -35,6 +35,17 @@
         "rule": "quantity-unit-absent"
       },
       {
+        "defect_id": "quantity_usable_unit_absent",
+        "expected": "detected",
+        "patients": [
+          "e979ca69-2e85-004f-158d-668967396093"
+        ],
+        "resource_ids": [
+          "e979ca69-2e85-004f-14fc-ae18ce482954"
+        ],
+        "rule": "quantity-unit-absent"
+      },
+      {
         "defect_id": "duplicate_event",
         "expected": "detected",
         "patients": [
@@ -42,6 +53,17 @@
         ],
         "resource_ids": [
           "1c9e9871-0e53-ad22-0434-1444efa8a763"
+        ],
+        "rule": "duplicate-event"
+      },
+      {
+        "defect_id": "duplicate_event_distinct_id",
+        "expected": "detected",
+        "patients": [
+          "2153b6b7-d56d-5525-e894-8b6ba1b41720"
+        ],
+        "resource_ids": [
+          "2153b6b7-d56d-5525-001b-03ae00983ce3-rt-a-semantic-duplicate"
         ],
         "rule": "duplicate-event"
       },
@@ -109,91 +131,115 @@
         "rule": "resource-type-missing"
       }
     ],
+    "negative_control_model": "source-predicate",
     "negative_controls": [
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+        "reason": "which system a code belongs to needs the code system's content: not decidable from the clean source",
         "rule": "code-system-mismatch"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "reason": "which system a code belongs to needs the code system's content: not decidable from the clean source",
         "rule": "code-system-mismatch"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "reason": "which releases of a code system exist needs terminology metadata: not decidable from the clean source",
         "rule": "code-version-unknown"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "reason": "which releases of a code system exist needs terminology metadata: not decidable from the clean source",
         "rule": "code-version-unknown"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
+        "natural_occurrences": 21,
         "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
-        "rule": "codeable-concept-without-coding"
+        "reason": "the patient's clean resources already show 21 natural instance(s): the rule may fire without any seeded defect",
+        "rule": "codeable-concept-without-coding",
+        "source_predicate": "codeable_concept_without_coding"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
+        "natural_occurrences": 6,
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "codeable-concept-without-coding"
+        "reason": "the patient's clean resources already show 6 natural instance(s): the rule may fire without any seeded defect",
+        "rule": "codeable-concept-without-coding",
+        "source_predicate": "codeable_concept_without_coding"
       },
       {
-        "expected": "not detected",
-        "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "expected": "unknown",
+        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "reason": "whether two resources are the same event is what the detector decides; the clean source cannot say it",
         "rule": "duplicate-event"
       },
       {
-        "expected": "not detected",
-        "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "duplicate-event"
-      },
-      {
+        "basis": "the patient's clean resources show no natural instance (source predicate encounter_period_reversed)",
         "expected": "not detected",
         "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
-        "rule": "encounter-period-order"
+        "rule": "encounter-period-order",
+        "source_predicate": "encounter_period_reversed"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate encounter_period_reversed)",
         "expected": "not detected",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "encounter-period-order"
+        "rule": "encounter-period-order",
+        "source_predicate": "encounter_period_reversed"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate observation_without_status)",
         "expected": "not detected",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
-        "rule": "observation-status"
+        "rule": "observation-status",
+        "source_predicate": "observation_without_status"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate observation_without_status)",
         "expected": "not detected",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "observation-status"
+        "rule": "observation-status",
+        "source_predicate": "observation_without_status"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate quantity_without_usable_unit)",
         "expected": "not detected",
         "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
-        "rule": "quantity-unit-absent"
+        "rule": "quantity-unit-absent",
+        "source_predicate": "quantity_without_usable_unit"
       },
       {
+        "basis": "the patient's clean resources show no natural instance (source predicate quantity_without_usable_unit)",
         "expected": "not detected",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
-        "rule": "quantity-unit-absent"
+        "rule": "quantity-unit-absent",
+        "source_predicate": "quantity_without_usable_unit"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "reason": "an unresolved referral is a relation between a referral, its value set and a consultant report: not decidable from the clean source without terminology",
         "rule": "referral-unresolved"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "reason": "an unresolved referral is a relation between a referral, its value set and a consultant report: not decidable from the clean source without terminology",
         "rule": "referral-unresolved"
       },
       {
-        "expected": "not detected",
+        "expected": "unknown",
+        "natural_occurrences": 1,
         "patient_id": "e979ca69-2e85-004f-158d-668967396093",
-        "rule": "resource-type-missing"
+        "reason": "the patient's clean resources already show 1 natural instance(s): the rule may fire without any seeded defect",
+        "rule": "resource-type-missing",
+        "source_predicate": "patient_lacks_resource_type"
       }
     ]
   },
@@ -257,6 +303,132 @@
     "top_level_service_requests": 0
   },
   "format_version": 1,
+  "inputs": {
+    "measurement_period": {
+      "end": "2026-12-31T00:00:00.0",
+      "rule": "Measurement Period parameter given to every run of this tier",
+      "start": "2026-01-01T00:00:00.0"
+    },
+    "value_sets": {
+      "CMS124": {
+        "absence_of_cervix": [
+          "2.16.840.1.113883.3.464.1003.111.12.1016"
+        ],
+        "hpv": [
+          "2.16.840.1.113883.3.464.1003.110.12.1059"
+        ],
+        "hysterectomy": [
+          "2.16.840.1.113883.3.464.1003.198.12.1014"
+        ],
+        "pap": [
+          "2.16.840.1.113883.3.464.1003.108.12.1017"
+        ],
+        "qualifying_encounter": [
+          "2.16.840.1.113883.3.464.1003.101.12.1001",
+          "2.16.840.1.113883.3.464.1003.101.12.1025",
+          "2.16.840.1.113883.3.464.1003.101.12.1023",
+          "2.16.840.1.113883.3.464.1003.101.12.1016",
+          "2.16.840.1.113883.3.464.1003.101.12.1080",
+          "2.16.840.1.113883.3.464.1003.101.12.1089"
+        ]
+      },
+      "CMS125": {
+        "mammography": [
+          "2.16.840.1.113883.3.464.1003.108.12.1018"
+        ],
+        "qualifying_encounter": [
+          "2.16.840.1.113883.3.464.1003.101.12.1001",
+          "2.16.840.1.113883.3.526.3.1240",
+          "2.16.840.1.113883.3.464.1003.101.12.1025",
+          "2.16.840.1.113883.3.464.1003.101.12.1023",
+          "2.16.840.1.113883.3.464.1003.101.12.1016",
+          "2.16.840.1.113883.3.464.1003.101.12.1089",
+          "2.16.840.1.113883.3.464.1003.101.12.1080"
+        ]
+      },
+      "CMS130": {
+        "colonoscopy": [
+          "2.16.840.1.113883.3.464.1003.108.12.1020"
+        ],
+        "ct_colonography": [
+          "2.16.840.1.113883.3.464.1003.108.12.1038"
+        ],
+        "flexible_sigmoidoscopy": [
+          "2.16.840.1.113883.3.464.1003.198.12.1010"
+        ],
+        "fobt": [
+          "2.16.840.1.113883.3.464.1003.198.12.1011"
+        ],
+        "malignant_neoplasm": [
+          "2.16.840.1.113883.3.464.1003.108.12.1001"
+        ],
+        "qualifying_encounter": [
+          "2.16.840.1.113883.3.464.1003.101.12.1001",
+          "2.16.840.1.113883.3.526.3.1240",
+          "2.16.840.1.113883.3.464.1003.101.12.1025",
+          "2.16.840.1.113883.3.464.1003.101.12.1023",
+          "2.16.840.1.113883.3.464.1003.101.12.1016",
+          "2.16.840.1.113883.3.464.1003.101.12.1089",
+          "2.16.840.1.113883.3.464.1003.101.12.1080"
+        ],
+        "sdna_fit": [
+          "2.16.840.1.113883.3.464.1003.108.12.1039"
+        ],
+        "total_colectomy": [
+          "2.16.840.1.113883.3.464.1003.198.12.1019"
+        ]
+      },
+      "CMS50": {
+        "consultant_report": [
+          "2.16.840.1.113883.3.464.1003.121.12.1006"
+        ],
+        "encounter": [
+          "2.16.840.1.113883.3.464.1003.101.12.1001",
+          "2.16.840.1.113883.3.526.3.1285",
+          "2.16.840.1.113883.3.464.1003.101.12.1025",
+          "2.16.840.1.113883.3.464.1003.101.12.1022",
+          "2.16.840.1.113883.3.464.1003.101.12.1023",
+          "2.16.840.1.113883.3.464.1003.101.12.1024"
+        ],
+        "intervention": [
+          "2.16.840.1.113883.3.526.3.1023",
+          "2.16.840.1.113883.3.526.3.1492"
+        ],
+        "referral": [
+          "2.16.840.1.113883.3.464.1003.101.12.1046"
+        ]
+      },
+      "CMS69": {
+        "followup_high": [
+          "2.16.840.1.113883.3.600.1.1525"
+        ],
+        "followup_low": [
+          "2.16.840.1.113883.3.600.1.1528"
+        ],
+        "meds_high": [
+          "2.16.840.1.113883.3.526.3.1561"
+        ],
+        "meds_low": [
+          "2.16.840.1.113883.3.526.3.1562"
+        ],
+        "overweight": [
+          "2.16.840.1.113762.1.4.1047.502"
+        ],
+        "pregnancy": [
+          "2.16.840.1.113883.3.600.1.1623"
+        ],
+        "qualifying_encounter": [
+          "2.16.840.1.113883.3.600.1.1751"
+        ],
+        "referral_weight": [
+          "2.16.840.1.113883.3.600.1.1527"
+        ],
+        "underweight": [
+          "2.16.840.1.113883.3.526.3.1563"
+        ]
+      }
+    }
+  },
   "populations": {
     "CMS124": {
       "counts": {
@@ -628,130 +800,6 @@
           "population": "denominator_exclusions"
         }
       ]
-    },
-    "measurement_period": {
-      "end": "2026-12-31T00:00:00.0",
-      "rule": "Measurement Period parameter given to every run of this tier",
-      "start": "2026-01-01T00:00:00.0"
-    },
-    "value_sets": {
-      "CMS124": {
-        "absence_of_cervix": [
-          "2.16.840.1.113883.3.464.1003.111.12.1016"
-        ],
-        "hpv": [
-          "2.16.840.1.113883.3.464.1003.110.12.1059"
-        ],
-        "hysterectomy": [
-          "2.16.840.1.113883.3.464.1003.198.12.1014"
-        ],
-        "pap": [
-          "2.16.840.1.113883.3.464.1003.108.12.1017"
-        ],
-        "qualifying_encounter": [
-          "2.16.840.1.113883.3.464.1003.101.12.1001",
-          "2.16.840.1.113883.3.464.1003.101.12.1025",
-          "2.16.840.1.113883.3.464.1003.101.12.1023",
-          "2.16.840.1.113883.3.464.1003.101.12.1016",
-          "2.16.840.1.113883.3.464.1003.101.12.1080",
-          "2.16.840.1.113883.3.464.1003.101.12.1089"
-        ]
-      },
-      "CMS125": {
-        "mammography": [
-          "2.16.840.1.113883.3.464.1003.108.12.1018"
-        ],
-        "qualifying_encounter": [
-          "2.16.840.1.113883.3.464.1003.101.12.1001",
-          "2.16.840.1.113883.3.526.3.1240",
-          "2.16.840.1.113883.3.464.1003.101.12.1025",
-          "2.16.840.1.113883.3.464.1003.101.12.1023",
-          "2.16.840.1.113883.3.464.1003.101.12.1016",
-          "2.16.840.1.113883.3.464.1003.101.12.1089",
-          "2.16.840.1.113883.3.464.1003.101.12.1080"
-        ]
-      },
-      "CMS130": {
-        "colonoscopy": [
-          "2.16.840.1.113883.3.464.1003.108.12.1020"
-        ],
-        "ct_colonography": [
-          "2.16.840.1.113883.3.464.1003.108.12.1038"
-        ],
-        "flexible_sigmoidoscopy": [
-          "2.16.840.1.113883.3.464.1003.198.12.1010"
-        ],
-        "fobt": [
-          "2.16.840.1.113883.3.464.1003.198.12.1011"
-        ],
-        "malignant_neoplasm": [
-          "2.16.840.1.113883.3.464.1003.108.12.1001"
-        ],
-        "qualifying_encounter": [
-          "2.16.840.1.113883.3.464.1003.101.12.1001",
-          "2.16.840.1.113883.3.526.3.1240",
-          "2.16.840.1.113883.3.464.1003.101.12.1025",
-          "2.16.840.1.113883.3.464.1003.101.12.1023",
-          "2.16.840.1.113883.3.464.1003.101.12.1016",
-          "2.16.840.1.113883.3.464.1003.101.12.1089",
-          "2.16.840.1.113883.3.464.1003.101.12.1080"
-        ],
-        "sdna_fit": [
-          "2.16.840.1.113883.3.464.1003.108.12.1039"
-        ],
-        "total_colectomy": [
-          "2.16.840.1.113883.3.464.1003.198.12.1019"
-        ]
-      },
-      "CMS50": {
-        "consultant_report": [
-          "2.16.840.1.113883.3.464.1003.121.12.1006"
-        ],
-        "encounter": [
-          "2.16.840.1.113883.3.464.1003.101.12.1001",
-          "2.16.840.1.113883.3.526.3.1285",
-          "2.16.840.1.113883.3.464.1003.101.12.1025",
-          "2.16.840.1.113883.3.464.1003.101.12.1022",
-          "2.16.840.1.113883.3.464.1003.101.12.1023",
-          "2.16.840.1.113883.3.464.1003.101.12.1024"
-        ],
-        "intervention": [
-          "2.16.840.1.113883.3.526.3.1023",
-          "2.16.840.1.113883.3.526.3.1492"
-        ],
-        "referral": [
-          "2.16.840.1.113883.3.464.1003.101.12.1046"
-        ]
-      },
-      "CMS69": {
-        "followup_high": [
-          "2.16.840.1.113883.3.600.1.1525"
-        ],
-        "followup_low": [
-          "2.16.840.1.113883.3.600.1.1528"
-        ],
-        "meds_high": [
-          "2.16.840.1.113883.3.526.3.1561"
-        ],
-        "meds_low": [
-          "2.16.840.1.113883.3.526.3.1562"
-        ],
-        "overweight": [
-          "2.16.840.1.113762.1.4.1047.502"
-        ],
-        "pregnancy": [
-          "2.16.840.1.113883.3.600.1.1623"
-        ],
-        "qualifying_encounter": [
-          "2.16.840.1.113883.3.600.1.1751"
-        ],
-        "referral_weight": [
-          "2.16.840.1.113883.3.600.1.1527"
-        ],
-        "underweight": [
-          "2.16.840.1.113883.3.526.3.1563"
-        ]
-      }
     }
   }
 }

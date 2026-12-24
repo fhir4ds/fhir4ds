@@ -16,8 +16,12 @@ with the engine by construction and could not detect that the engine is wrong.
 
 ## Decision
 
-- `examples/reference-workflows/datasets/manifest.json` (format version 1) describes the generator, the tiers,
-  the crosswalk, the variants and the measures. It is **data, not code**: every path in it is relative to the
+- `examples/reference-workflows/datasets/manifest.json` (format version 2 since 2026-12-24; it was version 1 at
+  this decision's date) describes the generator, the tiers, the crosswalk, the variants and the measures. The bump
+  was forced by the fields a runner needs to bind a tier to its declared identity before any stage runs
+  (PR136-R01): each tier's `gold_digest` and its `defects` (the ids its corrupted variant was built with), and
+  per measure the `file` and `expansion_sha256` of every value-set expansion. A version 1 file is refused with a
+  message naming both versions; regenerate with `python -m rt_a.prepare` then `python -m rt_a.manifest`. It is **data, not code**: every path in it is relative to the
   repository root, the data root (`FHIR4DS_REFERENCE_DATA`) is resolved at run time by the runner, and nothing
   imports the manifest or reads a cohort's location from anything but its `location` kind.
 - Every value in the manifest and the inventory is either measured or `null` with a reason. A tier that was

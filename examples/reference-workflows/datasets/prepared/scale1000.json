@@ -2021,7 +2021,7 @@
   },
   "fhir_bytes": "92babf160a1cf4d6bd3489fb20344fc04a9d8f3abe4b608bff454a83417b4c3a",
   "format_version": 1,
-  "gold_digest": "d5f667e83fc1c00d735deb08412f4e35fe0c55d134873763e34e782a0358e0ee",
+  "gold_digest": "df9fd1c7cf3be2ebb5cd1376bbe8f3407c333b5ed155ce0411ae14fd60c8141f",
   "patient_ids_digest": "701c35ed32f8eaa0754b13c283754b1c73849d218c5f6c928356cdf1fef28441",
   "patients": 1000,
   "scope_rule": "first 1000 of the sorted patient ids",
@@ -2081,15 +2081,17 @@
         "observation_status_missing",
         "encounter_period_invalid",
         "quantity_unit_absent",
+        "quantity_usable_unit_absent",
         "duplicate_event",
+        "duplicate_event_distinct_id",
         "referral_unresolved",
         "coding_missing",
         "system_mismatch",
         "version_mismatch",
         "resource_type_missing"
       ],
-      "digest": "2c70b39736eaccd9c4ab362820ed257a2bfde3568a67513f2a983ccbb988dd7f",
-      "resources": 448769
+      "digest": "947b303c55e8e4728a7f1623b5a003dea59ebea2f0b1c383689b7db04d06bee3",
+      "resources": 448770
     },
     "repaired": {
       "digest": "37647b50cd70248fefe19cc4ca9cd95c0149cd44e3f34665e21ab2841a593fc1",
