@@ -624,7 +624,8 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
             con,
             output_columns=POPULATION_COLUMNS,
             parameters={"Measurement Period": (start, end)},
-            include_paths=[str(library.parent)],
+            # the harness's include paths for the suite, as the manifest records them for this measure
+            include_paths=[str(repo / path) for path in entry["include_paths"]],
             membership_columns=list(POPULATION_COLUMNS),
             # patient_ids is left to the API ("derive all patients from resources.patient_ref"): the database holds
             # exactly the verified tier. Passing the ids explicitly takes another translation path in the product in

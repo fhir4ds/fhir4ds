@@ -65,12 +65,18 @@ def test_the_manifest_states_the_tutorial_tier_from_its_files(committed, tmp_pat
     for measure in measures.values():
         assert measure["file_sha256"] and all(v["expansion_sha256"] for v in measure["valueset_expansion_identity"].values()), measure["id"]
         assert all((ROOT.parents[1] / v["file"]).is_file() for v in measure["valueset_expansion_identity"].values())
-    # evaluable by the public engine on this checkout: yes for qi-core (its helper libraries are committed), no for
-    # us-core (the content submodule carries the measure libraries, not FHIRHelpers & co.) — stated, with the names
-    assert {k: v["evaluable"] for k, v in measures.items()} == {"CMS125": True, "CMS50": True, "CMS69": False, "CMS130": False, "CMS124": False}
-    assert "evaluable_note" not in measures["CMS125"] and "hl7.fhir.uv.cql.FHIRHelpers" in measures["CMS69"]["evaluable_note"]
-    assert all(i["file"] for i in measures["CMS125"]["includes"]) and all(i["file"] is None and i["file_reason"] for i in measures["CMS69"]["includes"] if i["alias"] in ("FHIRHelpers", "FHIRCommon"))
-    assert len(committed["manifest"]["open_decisions"]) == 5
+    # evaluable by the public engine on this checkout: every include of every measure resolves over the suite's
+    # include paths and parses. For us-core that needs the supplemental directory (see gold.SUITES).
+    assert {k: v["evaluable"] for k, v in measures.items()} == dict.fromkeys(measures, True)
+    assert all("evaluable_note" not in v for v in measures.values())
+    assert all(i["file"] and i["loaded"] for v in measures.values() for i in v["includes"])
+    supplemental = "tests/data/cql/dqm-content-cms-2025/"
+    by_alias = {i["alias"]: i["file"] for i in measures["CMS130"]["includes"]}
+    assert {alias: by_alias[alias].startswith(supplemental) for alias in ("FHIRCommon", "USCoreCommon", "USCoreElements")} == dict.fromkeys(("FHIRCommon", "USCoreCommon", "USCoreElements"), True)
+    assert by_alias["FHIRHelpers"].startswith("tests/data/ecqm-content-qicore-2025/") and by_alias["USQualityCoreCommon"].startswith("tests/data/dqm-content-cms-2025/")
+    # the same directories the DQM conformance harness passes for the suite, in the same order
+    assert measures["CMS130"]["include_paths"] == ["tests/data/dqm-content-cms-2025/input/cql", "tests/data/ecqm-content-qicore-2025/input/cql", "tests/data/cql/dqm-content-cms-2025"]
+    assert measures["CMS125"]["include_paths"] == ["tests/data/ecqm-content-qicore-2025/input/cql"]
 
 
 def test_the_data_root_tiers_are_recorded_from_their_prepared_files(committed):

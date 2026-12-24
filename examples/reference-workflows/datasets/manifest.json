@@ -108,54 +108,72 @@
       "evaluable": true,
       "file_sha256": "1bbc218970cbf9a4bf4d8aa6598e6664ee619452b1667265fc0ec7a4caa595b3",
       "id": "CMS125",
+      "include_paths": [
+        "tests/data/ecqm-content-qicore-2025/input/cql"
+      ],
       "includes": [
         {
           "alias": "FHIRHelpers",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
           "file_sha256": "71ce8b051e176c0ccd0523d9d9436288caf49b6670f68522f89d155c94bbaf0e",
-          "library": "FHIRHelpers"
+          "library": "FHIRHelpers",
+          "loaded": true
         },
         {
           "alias": "SDE",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/SupplementalDataElements.cql",
           "file_sha256": "cd23cf51baf0196aa8c5e50b848526f16e3807269ab81241ee1cc5881d843974",
-          "library": "SupplementalDataElements"
+          "library": "SupplementalDataElements",
+          "loaded": true
         },
         {
           "alias": "QICoreCommon",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/QICoreCommon.cql",
           "file_sha256": "eafb6147084778b361e4ccbbbf8bd0105462a5a6ce4a2a19c640475fef9043df",
-          "library": "QICoreCommon"
+          "library": "QICoreCommon",
+          "loaded": true
         },
         {
           "alias": "AdultOutpatientEncounters",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/AdultOutpatientEncounters.cql",
           "file_sha256": "b87ab9a6578f71fead98180d636e877868ec558fef473eff076602a434d3ac1d",
-          "library": "AdultOutpatientEncounters"
-        },
-        {
-          "alias": "Hospice",
-          "file": "tests/data/ecqm-content-qicore-2025/input/cql/Hospice.cql",
-          "file_sha256": "b4a6e0ad767ba68d282e1a8acb326e413a4f8878e392ff7361c0d998ca3f4c77",
-          "library": "Hospice"
+          "library": "AdultOutpatientEncounters",
+          "loaded": true
         },
         {
           "alias": "Status",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/Status.cql",
           "file_sha256": "fb172256c5c65138364f155571146991e0d2252b534d15abb1d665bd296672ee",
-          "library": "Status"
+          "library": "Status",
+          "loaded": true
+        },
+        {
+          "alias": "Hospice",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/Hospice.cql",
+          "file_sha256": "b4a6e0ad767ba68d282e1a8acb326e413a4f8878e392ff7361c0d998ca3f4c77",
+          "library": "Hospice",
+          "loaded": true
         },
         {
           "alias": "PalliativeCare",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/PalliativeCare.cql",
           "file_sha256": "fee78b111a2d85b5eb968517a97613ba56381ea2b588fa75d43b10b27f71332c",
-          "library": "PalliativeCare"
+          "library": "PalliativeCare",
+          "loaded": true
         },
         {
           "alias": "AIFrailLTCF",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/AdvancedIllnessandFrailty.cql",
           "file_sha256": "e8539d12bc5f304bba07e8da5c19a55bb076870e95be8f2f557330291ef60f3f",
-          "library": "AdvancedIllnessandFrailty"
+          "library": "AdvancedIllnessandFrailty",
+          "loaded": true
+        },
+        {
+          "alias": "CMD",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/CumulativeMedicationDuration.cql",
+          "file_sha256": "06de9c1798388c7e15d654404f87f3db84b805b23012cc078dff32a2fc1d4072",
+          "library": "CumulativeMedicationDuration",
+          "loaded": true
         }
       ],
       "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS125FHIRBreastCancerScreening.cql",
@@ -221,30 +239,37 @@
       "evaluable": true,
       "file_sha256": "0c252d7771c48fb962886ad5f3484990d7987185f283c7c4417996c62ecb528e",
       "id": "CMS50",
+      "include_paths": [
+        "tests/data/ecqm-content-qicore-2025/input/cql"
+      ],
       "includes": [
         {
           "alias": "FHIRHelpers",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
           "file_sha256": "71ce8b051e176c0ccd0523d9d9436288caf49b6670f68522f89d155c94bbaf0e",
-          "library": "FHIRHelpers"
+          "library": "FHIRHelpers",
+          "loaded": true
         },
         {
           "alias": "SDE",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/SupplementalDataElements.cql",
           "file_sha256": "cd23cf51baf0196aa8c5e50b848526f16e3807269ab81241ee1cc5881d843974",
-          "library": "SupplementalDataElements"
+          "library": "SupplementalDataElements",
+          "loaded": true
         },
         {
           "alias": "QICoreCommon",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/QICoreCommon.cql",
           "file_sha256": "eafb6147084778b361e4ccbbbf8bd0105462a5a6ce4a2a19c640475fef9043df",
-          "library": "QICoreCommon"
+          "library": "QICoreCommon",
+          "loaded": true
         },
         {
           "alias": "Status",
           "file": "tests/data/ecqm-content-qicore-2025/input/cql/Status.cql",
           "file_sha256": "fb172256c5c65138364f155571146991e0d2252b534d15abb1d665bd296672ee",
-          "library": "Status"
+          "library": "Status",
+          "loaded": true
         }
       ],
       "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS50FHIRCRLReceiptofSpecialistReport.cql",
@@ -319,72 +344,91 @@
       "version": "0.4.000"
     },
     {
-      "evaluable": false,
-      "evaluable_note": "included libraries absent from this checkout: hl7.fhir.uv.cql.FHIRHelpers, hl7.fhir.uv.cql.FHIRCommon, hl7.fhir.us.cql.USCoreCommon, hl7.fhir.us.cql.USCoreElements",
+      "evaluable": true,
       "file_sha256": "bc563e7e6b54a0ae8255a2695a62ddb418276dc776dff56a8b4e27c46e200803",
       "id": "CMS69",
+      "include_paths": [
+        "tests/data/dqm-content-cms-2025/input/cql",
+        "tests/data/ecqm-content-qicore-2025/input/cql",
+        "tests/data/cql/dqm-content-cms-2025"
+      ],
       "includes": [
         {
           "alias": "FHIRHelpers",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.uv.cql.FHIRHelpers"
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
+          "file_sha256": "71ce8b051e176c0ccd0523d9d9436288caf49b6670f68522f89d155c94bbaf0e",
+          "library": "hl7.fhir.uv.cql.FHIRHelpers",
+          "loaded": true
         },
         {
           "alias": "FHIRCommon",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.uv.cql.FHIRCommon"
+          "file": "tests/data/cql/dqm-content-cms-2025/FHIRCommon.cql",
+          "file_sha256": "b1230daa7550f9e5449242868e4a7edc9d8d09ae429953fed37afa2631bfe52c",
+          "library": "hl7.fhir.uv.cql.FHIRCommon",
+          "loaded": true
         },
         {
           "alias": "USCoreCommon",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.us.cql.USCoreCommon"
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreCommon.cql",
+          "file_sha256": "9bf9ff17664a5259dad38c4f97ebd8585b437187ade7758ee87acb63cf725f06",
+          "library": "hl7.fhir.us.cql.USCoreCommon",
+          "loaded": true
         },
         {
           "alias": "USCoreElements",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.us.cql.USCoreElements"
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreElements.cql",
+          "file_sha256": "cfb6790c3960fff64aefe9187ef753586da49984e70b03cb6739aed482196e6c",
+          "library": "hl7.fhir.us.cql.USCoreElements",
+          "loaded": true
+        },
+        {
+          "alias": "UC",
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreCommon.cql",
+          "file_sha256": "9bf9ff17664a5259dad38c4f97ebd8585b437187ade7758ee87acb63cf725f06",
+          "library": "USCoreCommon",
+          "loaded": true
         },
         {
           "alias": "USQualityCoreCommon",
           "file": "tests/data/dqm-content-cms-2025/input/cql/USQualityCoreCommon.cql",
           "file_sha256": "56be2c10c690391cef576f4152cdf11126e9eeee0d66932da0e127c805a35492",
-          "library": "USQualityCoreCommon"
+          "library": "USQualityCoreCommon",
+          "loaded": true
         },
         {
           "alias": "SDE",
           "file": "tests/data/dqm-content-cms-2025/input/cql/SupplementalDataElements.cql",
           "file_sha256": "8014caec67873c17b35c0245eb350e493f2aefecf125a6c06a96bba608d8459c",
-          "library": "SupplementalDataElements"
+          "library": "SupplementalDataElements",
+          "loaded": true
+        },
+        {
+          "alias": "USCommon",
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreCommon.cql",
+          "file_sha256": "9bf9ff17664a5259dad38c4f97ebd8585b437187ade7758ee87acb63cf725f06",
+          "library": "hl7.fhir.us.cql.USCoreCommon",
+          "loaded": true
         },
         {
           "alias": "Status",
           "file": "tests/data/dqm-content-cms-2025/input/cql/Status.cql",
           "file_sha256": "6a352ae96df130d00d342348bca79eb9ca7465c3d9cdd64f1f2cba8152157846",
-          "library": "Status"
+          "library": "Status",
+          "loaded": true
         },
         {
           "alias": "Hospice",
           "file": "tests/data/dqm-content-cms-2025/input/cql/Hospice.cql",
           "file_sha256": "cf34d4652d08883f04af9628f283b9520b8bd674d87515628f75e46ba0e16787",
-          "library": "Hospice"
+          "library": "Hospice",
+          "loaded": true
         },
         {
           "alias": "PalliativeCare",
           "file": "tests/data/dqm-content-cms-2025/input/cql/PalliativeCare.cql",
           "file_sha256": "b25aa481a142707b751d45bf07bc69a46fe1b39ef9bb8a9ce03d0afb8a787f55",
-          "library": "PalliativeCare"
+          "library": "PalliativeCare",
+          "loaded": true
         }
       ],
       "library": "tests/data/dqm-content-cms-2025/input/cql/CMS69FHIRPCSBMIScreenAndFollowUp.cql",
@@ -453,84 +497,119 @@
       "version": "1.0.000"
     },
     {
-      "evaluable": false,
-      "evaluable_note": "included libraries absent from this checkout: hl7.fhir.uv.cql.FHIRHelpers, hl7.fhir.uv.cql.FHIRCommon, hl7.fhir.us.cql.USCoreCommon, hl7.fhir.us.cql.USCoreElements",
+      "evaluable": true,
       "file_sha256": "faf085eecc4d34675a79418c2d4ed3a0ac78d78a0e16ee95c5db227b91f9b465",
       "id": "CMS130",
+      "include_paths": [
+        "tests/data/dqm-content-cms-2025/input/cql",
+        "tests/data/ecqm-content-qicore-2025/input/cql",
+        "tests/data/cql/dqm-content-cms-2025"
+      ],
       "includes": [
         {
           "alias": "FHIRHelpers",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.uv.cql.FHIRHelpers"
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
+          "file_sha256": "71ce8b051e176c0ccd0523d9d9436288caf49b6670f68522f89d155c94bbaf0e",
+          "library": "hl7.fhir.uv.cql.FHIRHelpers",
+          "loaded": true
         },
         {
           "alias": "FHIRCommon",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.uv.cql.FHIRCommon"
+          "file": "tests/data/cql/dqm-content-cms-2025/FHIRCommon.cql",
+          "file_sha256": "b1230daa7550f9e5449242868e4a7edc9d8d09ae429953fed37afa2631bfe52c",
+          "library": "hl7.fhir.uv.cql.FHIRCommon",
+          "loaded": true
         },
         {
           "alias": "USCoreCommon",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.us.cql.USCoreCommon"
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreCommon.cql",
+          "file_sha256": "9bf9ff17664a5259dad38c4f97ebd8585b437187ade7758ee87acb63cf725f06",
+          "library": "hl7.fhir.us.cql.USCoreCommon",
+          "loaded": true
         },
         {
           "alias": "USCoreElements",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.us.cql.USCoreElements"
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreElements.cql",
+          "file_sha256": "cfb6790c3960fff64aefe9187ef753586da49984e70b03cb6739aed482196e6c",
+          "library": "hl7.fhir.us.cql.USCoreElements",
+          "loaded": true
+        },
+        {
+          "alias": "UC",
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreCommon.cql",
+          "file_sha256": "9bf9ff17664a5259dad38c4f97ebd8585b437187ade7758ee87acb63cf725f06",
+          "library": "USCoreCommon",
+          "loaded": true
         },
         {
           "alias": "USQualityCoreCommon",
           "file": "tests/data/dqm-content-cms-2025/input/cql/USQualityCoreCommon.cql",
           "file_sha256": "56be2c10c690391cef576f4152cdf11126e9eeee0d66932da0e127c805a35492",
-          "library": "USQualityCoreCommon"
+          "library": "USQualityCoreCommon",
+          "loaded": true
         },
         {
           "alias": "SDE",
           "file": "tests/data/dqm-content-cms-2025/input/cql/SupplementalDataElements.cql",
           "file_sha256": "8014caec67873c17b35c0245eb350e493f2aefecf125a6c06a96bba608d8459c",
-          "library": "SupplementalDataElements"
+          "library": "SupplementalDataElements",
+          "loaded": true
+        },
+        {
+          "alias": "USCommon",
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreCommon.cql",
+          "file_sha256": "9bf9ff17664a5259dad38c4f97ebd8585b437187ade7758ee87acb63cf725f06",
+          "library": "hl7.fhir.us.cql.USCoreCommon",
+          "loaded": true
         },
         {
           "alias": "Status",
           "file": "tests/data/dqm-content-cms-2025/input/cql/Status.cql",
           "file_sha256": "6a352ae96df130d00d342348bca79eb9ca7465c3d9cdd64f1f2cba8152157846",
-          "library": "Status"
+          "library": "Status",
+          "loaded": true
         },
         {
           "alias": "AdultOutpatientEncounters",
           "file": "tests/data/dqm-content-cms-2025/input/cql/AdultOutpatientEncounters.cql",
           "file_sha256": "699d30001cc98b42257590abb451a11334ea8a609937680c644aa6a7750cb1d5",
-          "library": "AdultOutpatientEncounters"
+          "library": "AdultOutpatientEncounters",
+          "loaded": true
         },
         {
           "alias": "AIFrailLTCF",
           "file": "tests/data/dqm-content-cms-2025/input/cql/AdvancedIllnessandFrailty.cql",
           "file_sha256": "bad903926eb7ad135e0393eb7939f755994a2b6facd5eb6d0b567e21360415ed",
-          "library": "AdvancedIllnessandFrailty"
+          "library": "AdvancedIllnessandFrailty",
+          "loaded": true
+        },
+        {
+          "alias": "CMD",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/CumulativeMedicationDuration.cql",
+          "file_sha256": "06de9c1798388c7e15d654404f87f3db84b805b23012cc078dff32a2fc1d4072",
+          "library": "hl7.fhir.us.cql.CumulativeMedicationDuration",
+          "loaded": true
+        },
+        {
+          "alias": "FHIRHelpers",
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
+          "file_sha256": "71ce8b051e176c0ccd0523d9d9436288caf49b6670f68522f89d155c94bbaf0e",
+          "library": "FHIRHelpers",
+          "loaded": true
         },
         {
           "alias": "Hospice",
           "file": "tests/data/dqm-content-cms-2025/input/cql/Hospice.cql",
           "file_sha256": "cf34d4652d08883f04af9628f283b9520b8bd674d87515628f75e46ba0e16787",
-          "library": "Hospice"
+          "library": "Hospice",
+          "loaded": true
         },
         {
           "alias": "PalliativeCare",
           "file": "tests/data/dqm-content-cms-2025/input/cql/PalliativeCare.cql",
           "file_sha256": "b25aa481a142707b751d45bf07bc69a46fe1b39ef9bb8a9ce03d0afb8a787f55",
-          "library": "PalliativeCare"
+          "library": "PalliativeCare",
+          "loaded": true
         }
       ],
       "library": "tests/data/dqm-content-cms-2025/input/cql/CMS130FHIRColorectalCancerScrn.cql",
@@ -629,72 +708,91 @@
       "version": "1.0.000"
     },
     {
-      "evaluable": false,
-      "evaluable_note": "included libraries absent from this checkout: hl7.fhir.uv.cql.FHIRHelpers, hl7.fhir.uv.cql.FHIRCommon, hl7.fhir.us.cql.USCoreCommon, hl7.fhir.us.cql.USCoreElements",
+      "evaluable": true,
       "file_sha256": "940be5e1947230d85e638d1d4750283e08294566c1e3f338a0059fe35a7ae4aa",
       "id": "CMS124",
+      "include_paths": [
+        "tests/data/dqm-content-cms-2025/input/cql",
+        "tests/data/ecqm-content-qicore-2025/input/cql",
+        "tests/data/cql/dqm-content-cms-2025"
+      ],
       "includes": [
         {
           "alias": "FHIRHelpers",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.uv.cql.FHIRHelpers"
+          "file": "tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
+          "file_sha256": "71ce8b051e176c0ccd0523d9d9436288caf49b6670f68522f89d155c94bbaf0e",
+          "library": "hl7.fhir.uv.cql.FHIRHelpers",
+          "loaded": true
         },
         {
           "alias": "FHIRCommon",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.uv.cql.FHIRCommon"
+          "file": "tests/data/cql/dqm-content-cms-2025/FHIRCommon.cql",
+          "file_sha256": "b1230daa7550f9e5449242868e4a7edc9d8d09ae429953fed37afa2631bfe52c",
+          "library": "hl7.fhir.uv.cql.FHIRCommon",
+          "loaded": true
         },
         {
           "alias": "USCoreCommon",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.us.cql.USCoreCommon"
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreCommon.cql",
+          "file_sha256": "9bf9ff17664a5259dad38c4f97ebd8585b437187ade7758ee87acb63cf725f06",
+          "library": "hl7.fhir.us.cql.USCoreCommon",
+          "loaded": true
         },
         {
           "alias": "USCoreElements",
-          "file": null,
-          "file_reason": "not in this checkout (the public loader looks beside the measure library)",
-          "file_sha256": null,
-          "file_sha256_reason": "not in this checkout",
-          "library": "hl7.fhir.us.cql.USCoreElements"
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreElements.cql",
+          "file_sha256": "cfb6790c3960fff64aefe9187ef753586da49984e70b03cb6739aed482196e6c",
+          "library": "hl7.fhir.us.cql.USCoreElements",
+          "loaded": true
+        },
+        {
+          "alias": "UC",
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreCommon.cql",
+          "file_sha256": "9bf9ff17664a5259dad38c4f97ebd8585b437187ade7758ee87acb63cf725f06",
+          "library": "USCoreCommon",
+          "loaded": true
         },
         {
           "alias": "USQualityCoreCommon",
           "file": "tests/data/dqm-content-cms-2025/input/cql/USQualityCoreCommon.cql",
           "file_sha256": "56be2c10c690391cef576f4152cdf11126e9eeee0d66932da0e127c805a35492",
-          "library": "USQualityCoreCommon"
+          "library": "USQualityCoreCommon",
+          "loaded": true
         },
         {
           "alias": "SDE",
           "file": "tests/data/dqm-content-cms-2025/input/cql/SupplementalDataElements.cql",
           "file_sha256": "8014caec67873c17b35c0245eb350e493f2aefecf125a6c06a96bba608d8459c",
-          "library": "SupplementalDataElements"
+          "library": "SupplementalDataElements",
+          "loaded": true
+        },
+        {
+          "alias": "USCommon",
+          "file": "tests/data/cql/dqm-content-cms-2025/USCoreCommon.cql",
+          "file_sha256": "9bf9ff17664a5259dad38c4f97ebd8585b437187ade7758ee87acb63cf725f06",
+          "library": "hl7.fhir.us.cql.USCoreCommon",
+          "loaded": true
         },
         {
           "alias": "Status",
           "file": "tests/data/dqm-content-cms-2025/input/cql/Status.cql",
           "file_sha256": "6a352ae96df130d00d342348bca79eb9ca7465c3d9cdd64f1f2cba8152157846",
-          "library": "Status"
+          "library": "Status",
+          "loaded": true
         },
         {
           "alias": "Hospice",
           "file": "tests/data/dqm-content-cms-2025/input/cql/Hospice.cql",
           "file_sha256": "cf34d4652d08883f04af9628f283b9520b8bd674d87515628f75e46ba0e16787",
-          "library": "Hospice"
+          "library": "Hospice",
+          "loaded": true
         },
         {
           "alias": "PalliativeCare",
           "file": "tests/data/dqm-content-cms-2025/input/cql/PalliativeCare.cql",
           "file_sha256": "b25aa481a142707b751d45bf07bc69a46fe1b39ef9bb8a9ce03d0afb8a787f55",
-          "library": "PalliativeCare"
+          "library": "PalliativeCare",
+          "loaded": true
         }
       ],
       "library": "tests/data/dqm-content-cms-2025/input/cql/CMS124FHIRCervicalCancerScreen.cql",

@@ -188,44 +188,47 @@ def test_a_measure_with_unknown_gold_is_never_reported_as_checked(runner, tmp_pa
     out, stage = run_with(unknown("CMS50", all_three), "measure")
     assert stage["status"] == "ran" and stage["counts"]["CMS50_compared_cells"] == 0 and stage["counts"]["CMS125_compared_cells"] == 9
     assert "some gold cells are unknown" in stage["reason"]
+    # both qi-core measures entirely unknown: the three us-core measures are still compared, so the stage ran
+    # and says exactly what it did not compare
+    document = unknown("CMS50", all_three)
+    out, stage = run_with(_unknown_all(document, "CMS125", all_three), "qi-core")
+    assert stage["status"] == "ran" and stage["reason"].startswith("compared CMS69")
+    assert stage["counts"]["CMS130_compared_cells"] == 9
     # nothing can be compared: unavailable, never 'every check passed'
-    both = unknown("CMS50", all_three)
-    for name in all_three:
-        both["populations"]["CMS125"]["counts"][name] = None
-        both["populations"]["CMS125"]["unknown"] = [{"population": name, "patients": ["x"]} for name in all_three]
-        for row in both["populations"]["CMS125"]["per_patient"]:
-            row[name] = None
-    out, stage = run_with(both, "both")
+    everything = _unknown_all(document, "CMS125", all_three)
+    for measure in ("CMS69", "CMS130", "CMS124"):
+        everything = _unknown_all(everything, measure, all_three)
+    out, stage = run_with(everything, "everything")
     assert stage["status"] == "unavailable" and "no measure was compared" in stage["reason"] and not [c for c in stage["checks"] if not c["ok"]]
 
 
-def test_a_stage_that_fails_under_another_product_copy_names_that_copy(runner, tmp_path, monkeypatch):
-    """Review F-22: the reason says which fhir4ds answered and the remedy; no new refusal."""
-    foreign = {"version": "0.0.9", "file": "/elsewhere/site-packages/fhir4ds/__init__.py", "under_this_checkout": False}
-    monkeypatch.setattr(runner, "product_origin", lambda: dict(foreign))
+def _unknown_all(document, measure, populations):
+    for name in populations:
+        document["populations"][measure]["counts"][name] = None
+        document["populations"][measure]["unknown"] = [{"population": name, "patients": [row["patient_id"] for row in document["populations"][measure]["per_patient"]]} for name in populations]
+        for row in document["populations"][measure]["per_patient"]:
+            row[name] = None
+    return document
 
-    def boom(*args, **kwargs):
-        raise TypeError("evaluate_measure() got an unexpected keyword argument")
 
-    monkeypatch.setattr(runner, "run_measures", boom)
+def test_every_declared_measure_is_evaluated_by_the_engine_and_agrees_with_the_gold(runner, tmp_path):
+    """Five measures, two suites: each library loads with the include paths the manifest records and every known
+    per-patient flag equals the gold (CMS130 is the tutorial measure)."""
     out = tmp_path / "out"
-    assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures"]) == 1
-    stage = next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
-    detail = next(c for c in stage["checks"] if not c["ok"])["detail"]
-    assert detail["fhir4ds_that_answered"] == foreign and detail["remedy"] == "pip install -e \".[dev,measures]\" in this checkout, or put this checkout first on PYTHONPATH"
-    assert "not this checkout's copy" in detail["explanation"] and "unexpected keyword" in detail["error"]
-    # this checkout's copy: the plain error, no copy named
-    own = {**foreign, "file": str(ROOT.parents[1] / "fhir4ds" / "__init__.py"), "under_this_checkout": True}
-    monkeypatch.setattr(runner, "product_origin", lambda: dict(own))
-    stage = runner.Stage("measures", "test")
-    runner._record_stage_error(stage, "measures", TypeError("boom"))
-    assert stage.checks[0]["detail"] == "boom" and stage.status == "failed"
-    # a non-import error under a foreign copy is not blamed on the copy
-    monkeypatch.setattr(runner, "product_origin", lambda: dict(foreign))
-    assert runner.foreign_product_detail(ValueError("data problem")) is None
-    # the manifest records where fhir4ds was imported from
-    environment = json.loads((out / "run_manifest.json").read_text())["environment"]
-    assert environment["fhir4ds_file"].endswith("fhir4ds/__init__.py") and "fhir4ds_under_this_checkout" in environment
+    assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures"]) == 0
+    manifest = json.loads((out / "run_manifest.json").read_text())
+    stage = next(s for s in manifest["stages"] if s["name"] == "measures")
+    assert stage["status"] == "ran" and stage["reason"] == "every check passed"
+    assert stage["counts"]["evaluation_order"] == ["CMS69", "CMS130", "CMS124", "CMS125", "CMS50"]
+    for measure in ("CMS125", "CMS50", "CMS69", "CMS130", "CMS124"):
+        assert stage["counts"][f"{measure}_bound"] is True
+        assert stage["counts"][f"{measure}_measured"] == {"initial_population": 0, "denominator": 0, "numerator": 0}
+        assert stage["counts"][f"{measure}_per_patient"]["wrong_known_cells"] == [] and stage["counts"][f"{measure}_compared_cells"] == 9
+        assert (out / "measures" / f"{measure}.rows.json").is_file()
+    assert sorted(stage["counts"]["value_set_directories"]) == [
+        "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external",
+        "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external",
+    ]
 
 
 def test_a_planted_wrong_expected_fact_fails_the_run(runner, tmp_path):

@@ -162,14 +162,16 @@ the manifest names, the manifest's measurement period — parsed at full precisi
 period `rt_a.gold` derived the populations for, and the value sets loaded must be the files the manifest identifies. A
 measure whose gold is not bound is not evaluated. The per-patient answer is written to `measures/<measure>.rows.json`.
 
-**Five measures are declared; the engine evaluates two of them on this checkout.** `datasets/manifest.json` carries,
-for CMS125, CMS50, CMS69, CMS130 and CMS124, the library, its sha256, the measurement period, the identity of every
-value-set expansion and the direct includes with their files. CMS69, CMS130 and CMS124 belong to the us-core-2025
-suite, whose content submodule ships the measure libraries but not their helpers (`FHIRHelpers`, `FHIRCommon`,
-`USCoreCommon`, `USCoreElements`), so the public `evaluate_measure` cannot load them here: the manifest records
-`evaluable: false` with the missing names, their gold is still bound and re-derived from the sources by the quality
-stage, and the measures stage lists them as not compared in its reason. When the helper libraries are committed the
-manifest regeneration turns `evaluable` to true and the stage evaluates them with no code change.
+**Five measures are declared, and the engine evaluates all five on this checkout.** `datasets/manifest.json`
+carries, for CMS125, CMS50, CMS69, CMS130 and CMS124, the library, its sha256, the measurement period, the identity of
+every value-set expansion, the include paths of its suite and every included library at every depth with the file it
+was resolved from (and its sha256). The include paths are the ones the DQM conformance harness passes for the suite:
+the measure's own CQL directory, and for us-core-2025 also the qi-core CQL directory (FHIRHelpers) and the vendored
+shared libraries in `tests/data/cql/dqm-content-cms-2025/` (FHIRCommon, USCoreCommon, USCoreElements — see its README).
+`evaluable` is true only when every include resolved over those paths and parsed with the public parser; the
+manifest records where each one came from. CMS130 (colorectal cancer screening) is the tutorial measure.
+
+On the tutorial tier the engine and the independently derived gold agree for all five measures, patient by patient.
 
 **The quality stage verifies the published variants, not their description** (PR136-R02). It materialises the
 committed (or prepared) `corrupted/` overlay onto the clean FHIR files with `rt_a.prepare.materialise_variant`,

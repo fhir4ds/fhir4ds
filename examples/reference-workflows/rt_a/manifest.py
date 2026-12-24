@@ -43,18 +43,48 @@ EXAMPLE = "examples/reference-workflows/"
 _INCLUDE = re.compile(r"(?m)^\s*include\s+([\w.]+)(?:\s+version\s+'[^']*')?\s+called\s+(\w+)")
 
 
-def _includes(cql: Path, repo: Path) -> list[dict[str, Any]]:
-    """The library's direct includes and whether the public ``evaluate_measure`` loader can find each.
+def _includes(cql: Path, include_paths: list[Path], repo: Path) -> dict[str, Any]:
+    """Every library the measure loads, directly or through another, and where each was resolved from.
 
-    That loader looks for ``<include dir>/<name>.cql``, then for the short name after the last dot. On this checkout
-    the us-core-2025 content carries the measure libraries but not their helpers (FHIRHelpers, FHIRCommon, ...), so
-    CMS69, CMS130 and CMS124 can be bound and derived from source but not evaluated by the engine.
+    Each include is resolved with the rule of the public ``evaluate_measure`` loader over the suite's include
+    paths (``gold.SUITES``), and every resolved file is LOADED with the public ``fhir4ds.cql.parse_cql``: a
+    file that exists but does not parse is not evaluable. Returns the include records in load order and, for a
+    library that does not load, what stopped it.
     """
-    out: list[dict[str, Any]] = []
-    for name, alias in _INCLUDE.findall(cql.read_text()) if cql.is_file() else []:
-        found = next((candidate for candidate in (cql.parent / f"{name}.cql", cql.parent / f"{name.rsplit('.', 1)[-1]}.cql") if candidate.is_file()), None)
-        out.append({"library": name, "alias": alias, "file": found.relative_to(repo).as_posix() if found else None, "file_reason": None if found else "not in this checkout (the public loader looks beside the measure library)", "file_sha256": digest.sha256_file(found) if found else None, "file_sha256_reason": None if found else "not in this checkout"})
-    return out
+    from fhir4ds.cql import parse_cql
+
+    records: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    problem: str | None = None
+
+    def visit(path: Path) -> None:
+        nonlocal problem
+        for name, alias in _INCLUDE.findall(path.read_text()):
+            if (name, alias) in seen or problem is not None:
+                continue
+            seen.add((name, alias))
+            found = gold.load_library_file(name, include_paths)
+            record: dict[str, Any] = {"library": name, "alias": alias, "file": None, "file_reason": None, "file_sha256": None, "file_sha256_reason": None, "loaded": None}
+            records.append(record)
+            if found is None:
+                record["file_reason"] = "no file <name>.cql or <short name>.cql in the suite's include paths"
+                record["file_sha256_reason"] = record["file_reason"]
+                problem = f"{name} (alias {alias}) has no file in the suite's include paths"
+                return
+            record["file"] = found.relative_to(repo).as_posix()
+            record["file_sha256"] = digest.sha256_file(found)
+            try:
+                parse_cql(found.read_text())
+            except Exception as error:  # noqa: BLE001 -- the loader's own failure is the fact to record
+                record["loaded"] = False
+                problem = f"{name} (alias {alias}) does not load: {type(error).__name__}: {error}"[:400]
+                return
+            record["loaded"] = True
+            visit(found)
+
+    if cql.is_file():
+        visit(cql)
+    return {"includes": records, "problem": problem}
 
 
 def _measure_entry(repo: Path, measure: str, valueset_dir: Path | None) -> dict[str, Any]:
@@ -84,8 +114,11 @@ def _measure_entry(repo: Path, measure: str, valueset_dir: Path | None) -> dict[
                 "expansion_sha256": gold.expansion_digest(found) if present else None,
                 "expansion_sha256_reason": None if present else "expansion file not in this checkout",
             }
-    includes = _includes(cql, repo)
-    evaluable = cql.is_file() and all(item["file"] is not None for item in includes)
+    resolved = _includes(cql, sources["include_paths"], repo)
+    includes, problem = resolved["includes"], resolved["problem"]
+    if not cql.is_file():
+        problem = f"measure library {cql.as_posix()} is not in this checkout"
+    evaluable = cql.is_file() and problem is None
     return {
         "id": measure,
         "version": json.loads(resource.read_text()).get("version") if resource.is_file() else None,
@@ -97,11 +130,14 @@ def _measure_entry(repo: Path, measure: str, valueset_dir: Path | None) -> dict[
         "measurement_period": {"start": gold.PERIOD["start"], "end": gold.PERIOD["end"]},
         "valueset_expansion_identity": expansions,
         "terminology": "the repository's own ValueSet files (" + sources["valuesets"].as_posix() + "); no licensed terminology content is used",
+        # where the engine looks for this measure's includes (the harness's include paths for the suite)
+        "include_paths": [path.relative_to(repo).as_posix() for path in sources["include_paths"]],
         "includes": includes,
-        # whether the public evaluate_measure can load the library on this checkout; the gold is derived regardless
+        # whether the public evaluate_measure can load the library on this checkout: every include, at every
+        # depth, resolved over the include paths and parsed with the public parser; the gold is derived regardless
         "evaluable": evaluable,
         # written only when the measure is not evaluable (a note belongs beside the fact it explains)
-        **({} if evaluable else {"evaluable_note": "included libraries absent from this checkout: " + ", ".join(item["library"] for item in includes if item["file"] is None)}),
+        **({} if evaluable else {"evaluable_note": problem}),
     }
 
 

@@ -152,16 +152,27 @@ VALUESET_DIRS = (
 VALUESET_DIR = VALUESET_DIRS[0]
 # Where each measure's own files live in the checkout (relative to the repository root): the library, the
 # Measure resource and the value-set expansions. One entry per measure; the manifest and the runner read it.
+# Where an included library is looked up for a suite, in order: the same directories the DQM conformance
+# harness passes as include paths (fhir4ds/dqm/tests/conformance/cli.py, "supplemental_cql"), restated as data.
+# The us-core content references three shared libraries it does not ship; the repository vendors them
+# (tests/data/cql/dqm-content-cms-2025/README.md) and takes FHIRHelpers from the qi-core content.
+SUPPLEMENTAL_CQL = Path("tests/data/cql/dqm-content-cms-2025")
 SUITES = {
     "qi-core-2025": {
         "cql": Path("tests/data/ecqm-content-qicore-2025/input/cql"),
         "measure": Path("tests/data/ecqm-content-qicore-2025/input/resources/measure"),
         "valuesets": VALUESET_DIRS[0],
+        "include_paths": (Path("tests/data/ecqm-content-qicore-2025/input/cql"),),
     },
     "us-core-2025": {
         "cql": Path("tests/data/dqm-content-cms-2025/input/cql"),
         "measure": Path("tests/data/dqm-content-cms-2025/input/resources/measure"),
         "valuesets": VALUESET_DIRS[1],
+        "include_paths": (
+            Path("tests/data/dqm-content-cms-2025/input/cql"),
+            Path("tests/data/ecqm-content-qicore-2025/input/cql"),
+            SUPPLEMENTAL_CQL,
+        ),
     },
 }
 MEASURE_SUITE = {"CMS125": "qi-core-2025", "CMS50": "qi-core-2025", "CMS69": "us-core-2025", "CMS130": "us-core-2025", "CMS124": "us-core-2025"}
@@ -238,13 +249,29 @@ def valueset_file(oid: str, directories: Sequence[Path]) -> Path | None:
 
 
 def measure_sources(repo_root: Path) -> dict[str, dict[str, Path]]:
-    """Per measure: its library file, its Measure resource and the value-set directory of its suite."""
+    """Per measure: its library file, Measure resource, value-set directory and include paths of its suite."""
     out: dict[str, dict[str, Path]] = {}
     for measure in MEASURE_IDS:
         suite = SUITES[MEASURE_SUITE[measure]]
         name = MEASURES[measure]["library"]
-        out[measure] = {"library": repo_root / suite["cql"] / f"{name}.cql", "measure": repo_root / suite["measure"] / f"{name}.json", "valuesets": repo_root / suite["valuesets"], "cql_dir": repo_root / suite["cql"]}
+        out[measure] = {
+            "library": repo_root / suite["cql"] / f"{name}.cql",
+            "measure": repo_root / suite["measure"] / f"{name}.json",
+            "valuesets": repo_root / suite["valuesets"],
+            "cql_dir": repo_root / suite["cql"],
+            "include_paths": [repo_root / path for path in suite["include_paths"]],
+        }
     return out
+
+
+def load_library_file(name: str, include_paths: Sequence[Path]) -> Path | None:
+    """The file the public ``evaluate_measure`` loader reads for an include: ``<name>.cql``, then the short
+    name after the last dot, in the first include path that has either."""
+    for directory in include_paths:
+        for candidate in (Path(directory) / f"{name}.cql", Path(directory) / f"{name.rsplit('.', 1)[-1]}.cql"):
+            if candidate.is_file():
+                return candidate
+    return None
 
 
 def expansion_pairs(path: Path) -> list[list[str | None]] | None:
