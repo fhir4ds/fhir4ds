@@ -96,6 +96,13 @@ RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-share
     its corrupted variant was built with; the runner verifies those and names the rest. An older gold file (no
     `negative_control_model`) is re-derived with the seed complement and the run says so (PR136-R06, AMUX-352).
 
+20. **Definition flags and attributed counts are two layers.** A population's flag is the truth of its own CQL
+    definition for a patient; FHIR CQM attribution is applied when the measure is scored. `rt_a.gold` records both
+    (`counts` from `per_patient`, then `attributed_counts`, `attributed_bounds` and `attribution_differences`) and the
+    runner compares the engine twice, separately: (a) per-patient definition flags against the gold flags;
+    (b) scored counts from the public `fhir4ds.dqm.MeasureEvaluator.summary_report` against the gold's attributed
+    counts or inside their bounds. Scored membership per patient is not public and is not compared.
+
 ## How to check
 
 `python -m pytest examples/reference-workflows` (about two and a half minutes; see the README for the

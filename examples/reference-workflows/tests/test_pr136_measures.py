@@ -90,6 +90,9 @@ def _stage(runner, monkeypatch, gold, answers):
 
     monkeypatch.setattr(fhir4ds, "evaluate_measure", evaluate)
     monkeypatch.setattr(fhir4ds, "create_connection", lambda path: duckdb.connect())
+    # these probes run on a bare connection with no registered UDFs: the public MeasureEvaluator cannot score
+    # there, so the scoring comparison (b) is given nothing to compare; (a) is what they test
+    monkeypatch.setattr(runner, "scored_counts", lambda *args, **kwargs: {})
     monkeypatch.setattr(runner, "_load_tier", lambda con, root: 777)
     monkeypatch.setattr(runner, "_load_valuesets", lambda loader, directory: {"value_sets": 0, "value_set_files": 0})
     monkeypatch.setattr(runner, "_loaded_patients", lambda con: list(PATIENTS))
@@ -132,6 +135,9 @@ def test_a_duplicated_patient_row_fails(runner, monkeypatch):
 
     monkeypatch.setattr(fhir4ds, "evaluate_measure", evaluate)
     monkeypatch.setattr(fhir4ds, "create_connection", lambda path: duckdb.connect())
+    # these probes run on a bare connection with no registered UDFs: the public MeasureEvaluator cannot score
+    # there, so the scoring comparison (b) is given nothing to compare; (a) is what they test
+    monkeypatch.setattr(runner, "scored_counts", lambda *args, **kwargs: {})
     monkeypatch.setattr(runner, "_load_tier", lambda con, root: 777)
     monkeypatch.setattr(runner, "_load_valuesets", lambda loader, directory: {"value_sets": 0, "value_set_files": 0})
     monkeypatch.setattr(runner, "_loaded_patients", lambda con: list(PATIENTS))
@@ -211,6 +217,9 @@ def test_a_manifest_period_other_than_the_golds_fails_before_the_engine_answers(
 
     monkeypatch.setattr(fhir4ds, "evaluate_measure", evaluate)
     monkeypatch.setattr(fhir4ds, "create_connection", lambda path: duckdb.connect())
+    # these probes run on a bare connection with no registered UDFs: the public MeasureEvaluator cannot score
+    # there, so the scoring comparison (b) is given nothing to compare; (a) is what they test
+    monkeypatch.setattr(runner, "scored_counts", lambda *args, **kwargs: {})
     monkeypatch.setattr(runner, "_load_tier", lambda con, root: 777)
     monkeypatch.setattr(runner, "_load_valuesets", lambda loader, directory: {"value_sets": 0, "value_set_files": 0})
     monkeypatch.setattr(runner, "_loaded_patients", lambda con: list(PATIENTS))

@@ -15,6 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import duckdb
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -285,3 +286,80 @@ def test_the_runner_imports_no_private_name_and_runs_offline(runner):
             offenders += [a.name for a in node.names if a.name.startswith("_")]
     assert offenders == []
     assert "medterm4ds" not in __import__("sys").modules  # looked up by file, never imported
+
+
+class _Relation:
+    """What the public API returns on the DuckDB stack: ``description`` and ``fetchall``."""
+
+    def __init__(self, rows):
+        self.description = [(name,) for name in rows[0]]
+        self._rows = [tuple(row[name] for name in row) for row in rows]
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+def _cms130_tier():
+    """Three patients for CMS130: A in the population with a colonoscopy; B a colonoscopy but no qualifying
+    encounter (Numerator definition true OUTSIDE the initial population); C neither."""
+    def patient(pid, birth):
+        return {"resourceType": "Patient", "id": pid, "birthDate": birth, "gender": "male"}
+
+    def encounter(pid):
+        return {"resourceType": "Encounter", "id": f"enc-{pid}", "status": "finished", "class": {"code": "AMB"}, "type": [{"coding": [{"system": "http://snomed.info/sct", "code": "185349003"}]}], "subject": {"reference": f"Patient/{pid}"}, "period": {"start": "2026-03-02T10:00:00Z", "end": "2026-03-02T11:00:00Z"}}
+
+    def colonoscopy(pid):
+        return {"resourceType": "Procedure", "id": f"proc-{pid}", "status": "completed", "code": {"coding": [{"system": "http://snomed.info/sct", "code": "73761001"}]}, "subject": {"reference": f"Patient/{pid}"}, "performedPeriod": {"start": "2024-06-01T10:00:00Z", "end": "2024-06-01T11:00:00Z"}}
+
+    return [patient("a", "1976-05-01"), patient("b", "1976-05-01"), patient("c", "1990-05-01"), encounter("a"), colonoscopy("a"), colonoscopy("b")]
+
+
+def test_the_two_comparisons_are_kept_apart(runner, tmp_path, monkeypatch):
+    """A patient whose Numerator definition is true outside the initial population: the flag comparison judges
+    the flag only, the scoring comparison never counts that patient in the numerator."""
+    import fhir4ds
+
+    resources = _cms130_tier()
+    from rt_a import gold
+
+    derived = {"populations": gold.populations(resources, ["a", "b", "c"], gold.checkout_valuesets(ROOT.parents[1]))}
+    block = derived["populations"]["CMS130"]
+    assert [r["initial_population"] for r in block["per_patient"]] == [True, False, False] and [r["numerator"] for r in block["per_patient"]] == [True, True, False]
+    assert block["counts"]["numerator"] == 2 and block["attributed_bounds"]["numerator"] == {"min": 0, "max": 1}, "the flag counts both patients; the attributed count can never exceed 1"
+    assert [d["patient_id"] for d in block["attribution_differences"]] == ["b"] and block["attribution_differences"][0]["reason"] == "Numerator definition true outside the initial population"
+    manifest = json.loads((ROOT / "datasets" / "manifest.json").read_text())
+    manifest["measures"] = [m for m in manifest["measures"] if m["id"] == "CMS130"]
+    flags = {r["patient_id"]: {name: r[name] for name in runner.POPULATION_COLUMNS} for r in block["per_patient"]}
+
+    def stage_with(scored, engine_flags=flags):
+        monkeypatch.setattr(fhir4ds, "evaluate_measure", lambda library, con, **kwargs: _Relation([{"patient_id": pid, **engine_flags[pid]} for pid in ("a", "b", "c")]))
+        monkeypatch.setattr(fhir4ds, "create_connection", lambda path: duckdb.connect())
+        monkeypatch.setattr(runner, "_load_tier", lambda con, root: 6)
+        monkeypatch.setattr(runner, "_load_valuesets", lambda loader, directory: {"value_sets": 0, "value_set_files": 0})
+        monkeypatch.setattr(runner, "_loaded_patients", lambda con: ["a", "b", "c"])
+        monkeypatch.setattr(runner, "scored_counts", lambda *args, **kwargs: scored)
+        stage = runner.Stage("measures", "test")
+        runner.run_measures(FIXTURE, derived, Path(tmp_path) / "unused", stage, manifest=manifest)
+        stage.finish()
+        return stage
+
+    # the engine's flags equal the gold's flags (b's numerator is True on both sides): comparison (a) holds
+    scoring = {"initial_population": 1, "denominator": 1, "numerator": 1, "denominator_exclusion": 0, "denominator_exception": 0, "denominator_final": 1, "numerator_final": 1}
+    stage = stage_with(scoring)
+    assert stage.status == "ran" and not [c for c in stage.checks if not c["ok"]]
+    flag_check = next(c for c in stage.checks if c["name"] == "CMS130: every KNOWN per-patient population flag equals the gold")
+    # the gold does not derive CMS130's exclusions, so its attributed numerator is open: at least 0 (every
+    # patient could be excluded), at most 1 (b is outside the population and can never raise it to 2)
+    assert block["attributed_counts"]["numerator"] is None and block["attributed_bounds"]["numerator"] == {"min": 0, "max": 1}
+    scoring_check = next(c for c in stage.checks if c["name"] == "CMS130: scored numerator (engine) lies within the gold's attributed bounds")
+    assert flag_check["ok"] and scoring_check["ok"] and scoring_check["detail"] == {"engine": 1, "gold_bounds": [0, 1], "gold_flag_count": 2}
+    comparison = stage.counts["CMS130_scoring_comparison"]
+    assert comparison["differences_recorded"] == 1 and comparison["within_bounds"]["numerator"] == [0, 1] and comparison["compared"] == ["initial_population", "denominator"]
+    # an engine flag that differs on b IS a flag difference, reported by comparison (a) only
+    moved = {**flags, "b": {**flags["b"], "numerator": False}}
+    stage = stage_with(scoring, moved)
+    assert [c["name"] for c in stage.checks if not c["ok"]] == ["CMS130: every KNOWN per-patient population flag equals the gold", "CMS130: where no cell is unknown the measured count equals the gold count"], "comparison (a) and its count reconciliation; the scoring comparison still holds"
+    # a report that counted b in the numerator fails comparison (b) and nothing else
+    stage = stage_with({**scoring, "numerator": 2, "numerator_final": 2})
+    assert [c["name"] for c in stage.checks if not c["ok"]] == ["CMS130: scored numerator (engine) lies within the gold's attributed bounds"], "a report that counted b fails the scoring comparison only"
+    assert stage.status == "failed"

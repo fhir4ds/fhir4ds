@@ -162,6 +162,23 @@ the manifest names, the manifest's measurement period — parsed at full precisi
 period `rt_a.gold` derived the populations for, and the value sets loaded must be the files the manifest identifies. A
 measure whose gold is not bound is not evaluated. The per-patient answer is written to `measures/<measure>.rows.json`.
 
+**Two layers, never blended: definition flags and attributed counts.** A population definition in CQL
+(`define "Numerator": ...`) is evaluated on its own for each patient and is true whenever its expression is true. In
+all five derived measures the `Denominator` definition is literally `"Initial Population"`, and no `Numerator`,
+`Denominator Exclusions` or `Denominator Exceptions` definition conditions on membership in another population. FHIR
+CQM attribution — a numerator counts only for a patient in the denominator, exclusions only inside it, exceptions only
+for denominator members outside the numerator — is applied when the measure is SCORED. So `expected/gold/<tier>.json`
+gives each patient each population's own flag (`per_patient`, summarised in `counts`) and, beside it, what a
+MeasureReport would count (`attributed_counts`, `attributed_bounds`, and `attribution_differences`: the patients whose
+numerator definition is true outside the initial population). The attribution rule is the one
+`MeasureEvaluator._population_masks` applies (`fhir4ds/dqm/evaluator.py`; the repository note "DQM Population
+Attribution"). Where an exclusion is not derived, the attributed count is `null` with its reason and
+`attributed_bounds` gives the least and most it could be; a numerator's upper bound never contains a patient outside
+the initial population. The runner makes two comparisons and keeps them apart: (a) the engine's per-patient
+definition flags against the gold's flags; (b) the engine's scored counts (`fhir4ds.dqm.MeasureEvaluator` +
+`summary_report`) against the gold's attributed counts, or inside its bounds. No public surface exposes scored
+membership per patient; that comparison is a recorded follow-up.
+
 **Five measures are declared, and the engine evaluates all five on this checkout.** `datasets/manifest.json`
 carries, for CMS125, CMS50, CMS69, CMS130 and CMS124, the library, its sha256, the measurement period, the identity of
 every value-set expansion, the include paths of its suite and every included library at every depth with the file it
@@ -291,20 +308,22 @@ coverage**: the measures read elements Synthea does not produce. The cohort was 
 official test cases remain the referee. At this size Synthea also writes pharmacy claims whose period ends before
 it starts (12 of 41,327 on `scale1000`), which the public claims conversion refuses (`claims.reversed-period`).
 
-**The measure for this cohort is CMS69** (BMI screening and follow-up), with CMS130 as the second usable one. Both
-read plain FHIR fields Synthea writes, and both are derived from the sources with every official case agreeing
-(`tests/test_rt_a_uscore_measures.py`):
+**CMS130 (colorectal cancer screening) is the tutorial measure**; CMS69 (BMI screening and follow-up) is the second
+usable one. Both read plain FHIR fields Synthea writes, and both are derived from the sources with every official
+case agreeing on the definition flags (`tests/test_rt_a_uscore_measures.py`). The numbers below are definition flags;
+the attributed numerator is lower wherever the definition is true outside the initial population:
 
 | Tier | CMS69 IP / DENOM / NUM | CMS130 IP / DENOM / NUM | CMS124 IP / DEN / NUM |
 |---|---|---|---|
 | `tutorial` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
-| `smoke100` | **41 / 41 / 3** | **18 / 18 / 10** | 0 / 0 / 0 |
-| `scale1000` | **423 / 423 / 34** | **193 / 193 / 76** | 0 / 0 / 0 |
+| `smoke100` | 41 / 41 / 12 (a report counts at most 3) | 18 / 18 / 12 (at most 10) | 0 / 0 / 0 |
+| `scale1000` | 423 / 423 / 125 (at most 30) | 193 / 193 / 106 (at most 76) | 0 / 0 / 0 |
 
 Why CMS69: its window is the measurement period itself, so nothing depends on history older than the generator's
 three years; its initial population is the largest; and its numerator is decided rather than unknown. Its numerator is
 thin for a reason in the sources: Synthea writes no top-level referral or follow-up order, so every patient with a
-high or low BMI fails the follow-up leg and only patients with a normal BMI (18.5 to under 25) are counted. CMS130's
+high or low BMI fails the follow-up leg and only patients with a normal BMI (18.5 to under 25) satisfy the Numerator
+definition; nine of them have no qualifying encounter, so a report counts 3 of the 12 (CMS130: 2 of 12). CMS130's
 numerator is colonoscopy only (the other four tests are never generated), and its nine-year look-back is truncated
 by the three years of history. CMS124 needs `us-core-sex`, so it is 0. Denominator exclusions are `null`
 everywhere: Hospice and Palliative Care are library calls not derived.

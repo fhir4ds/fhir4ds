@@ -107,7 +107,7 @@ def test_cms69_each_requirement_on_its_own(membership):
         return gold.cms69(patient, list(owned), membership)
 
     normal = derive(adult, _encounter("p1", "2026-03-02"), _bmi("p1", "2026-03-02", 22.0))
-    assert (normal["initial_population"], normal["numerator_criteria"], normal["numerator"]) == (True, True, True)
+    assert (normal["initial_population"], normal["numerator"], normal["numerator"]) == (True, True, True)
     high = derive(adult, _encounter("p1", "2026-03-02"), _bmi("p1", "2026-03-02", 27.5))
     assert (high["bmi_high"], high["high_bmi_follow_up"], high["numerator"]) == (True, False, False), "a high BMI without any follow-up is in the denominator and not in the numerator"
     medicated = derive(adult, _encounter("p1", "2026-03-02"), _bmi("p1", "2026-03-02", 27.5), {"resourceType": "MedicationRequest", "status": "active", "intent": "order", "medicationCodeableConcept": _codings(weight_system, weight_code)[0], "reasonCode": _codings(obesity_system, obesity_code), "authoredOn": "2026-03-02T12:00:00Z", "subject": {"reference": "Patient/p1"}})
@@ -126,11 +126,13 @@ def test_cms69_each_requirement_on_its_own(membership):
     in_period = derive(adult, _encounter("p1", "2026-03-02"), _bmi("p1", "2026-03-02", 17.0), underweight_medication("2026-03-10T12:00:00Z", []), underweight_condition)
     assert in_period["low_bmi_follow_up"] is True and in_period["numerator"] is True
     virtual = derive(adult, _encounter("p1", "2026-03-02", cls="VR"), _bmi("p1", "2026-03-02", 22.0))
-    assert virtual["initial_population"] is False and virtual["numerator"] is False, "a virtual encounter does not qualify"
+    # the Numerator definition does not condition on the population: a normal BMI makes it true even without a
+    # qualifying encounter (CMS69FHIRPCSBMIScreenAndFollowUp.cql:59-62); attribution is the separate layer
+    assert virtual["initial_population"] is False and virtual["numerator"] is True, "a virtual encounter does not qualify for the population; the numerator definition stands on its own"
     child = derive(minor, _encounter("p2", "2026-03-02"), _bmi("p2", "2026-03-02", 22.0))
     assert child["initial_population"] is False, "under 18 at the encounter"
     outside = derive(adult, _encounter("p1", "2025-03-02"), _bmi("p1", "2026-03-02", 22.0))
-    assert outside["initial_population"] is False, "the encounter must be in the period"
+    assert outside["initial_population"] is False and outside["numerator"] is True, "the encounter must be in the period; the numerator definition does not depend on it"
     unperformed = derive(adult, _encounter("p1", "2026-03-02"), {**_bmi("p1", "2026-03-02", 22.0), "status": "entered-in-error"})
     assert unperformed["numerator"] is False, "isObservationBMI requires final, amended or corrected"
     pregnant = derive(adult, _encounter("p1", "2026-03-02"), _bmi("p1", "2026-03-02", 22.0), {"resourceType": "Condition", "id": "c1", "clinicalStatus": {"coding": [{"code": "active"}]}, "verificationStatus": {"coding": [{"code": "confirmed"}]}, "code": _codings(*pregnancy)[0], "subject": {"reference": "Patient/p1"}, "onsetDateTime": "2026-02-01T00:00:00Z", "recordedDate": "2026-02-01"})
@@ -172,12 +174,28 @@ def test_cms124_needs_the_us_core_sex_extension(membership):
     woman = gold.cms124(_patient("p1", "1990-05-01"), base, membership)
     assert (woman["initial_population"], woman["pap_within_3_years"], woman["numerator"]) == (True, True, True)
     synthea_like = gold.cms124({**_patient("p1", "1990-05-01"), "extension": [{"url": gold.US_CORE_BIRTHSEX, "valueCode": "F"}]}, base, membership)
-    assert (synthea_like["gender_female"], synthea_like["initial_population"], synthea_like["numerator"]) == (True, False, False), "gender female without us-core-sex: not in the population"
+    assert (synthea_like["gender_female"], synthea_like["initial_population"], synthea_like["numerator"]) == (True, False, True), "gender female without us-core-sex: not in the population; the Numerator definition (CMS124…:66-68) stands on its own"
     hpv = _code("CMS124", "hpv", membership, LOINC)
     young = gold.cms124(_patient("p1", "1998-05-01"), [_encounter("p1", "2026-03-02"), {"resourceType": "Observation", "status": "final", "code": _codings(*hpv), "effectiveDateTime": "2025-06-01T00:00:00Z", "valueString": "negative"}], membership)
     assert (young["initial_population"], young["hpv_within_5_years_age_30_plus"], young["numerator"]) == (True, False, False), "HPV counts from age 30 at the test"
     old = gold.cms124(_patient("p1", "1950-05-01"), base, membership)
     assert old["initial_population"] is False, "over 64 at the end of the period"
+
+
+def test_a_numerator_true_outside_the_population_is_flagged_listed_and_not_counted(membership):
+    """Two layers, never blended: the flag is the definition's truth; the count is what scoring would report."""
+    patient = _patient("p1", "1986-05-01", "male")
+    bmi = _bmi("p1", "2026-03-02", 22.0)
+    inside = gold.populations([patient, _encounter("p1", "2026-03-02"), bmi], ["p1"], gold.checkout_valuesets(REPO))["CMS69"]
+    outside = gold.populations([patient, bmi], ["p1"], gold.checkout_valuesets(REPO))["CMS69"]
+    assert inside["per_patient"][0]["initial_population"] and inside["per_patient"][0]["numerator"]
+    assert outside["per_patient"][0]["initial_population"] is False and outside["per_patient"][0]["numerator"] is True
+    assert outside["counts"] == {"initial_population": 0, "denominator": 0, "numerator": 1, "denominator_exclusions": None}
+    assert outside["attributed_counts"]["numerator"] == 0 and outside["attributed_counts"]["initial_population"] == 0
+    assert outside["attribution_differences"] == [{"patient_id": "p1", "population": "numerator", "flag": True, "attributed": False, "reason": "Numerator definition true outside the initial population"}]
+    # inside the population the attributed numerator stays unknown while the exclusion flag is unknown (not derived)
+    assert inside["attribution_differences"] == [] and inside["attributed_counts"]["numerator"] is None and "denominator_exclusions" in inside["attributed_count_reasons"]["numerator"]
+    assert "MeasureEvaluator._population_masks" in outside["attribution_rule"] and outside["denominator_exception"]["count"] is None
 
 
 def test_an_unknown_value_set_makes_the_population_null_not_zero():

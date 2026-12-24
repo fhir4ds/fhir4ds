@@ -125,6 +125,10 @@ def _measure_entry(repo: Path, measure: str, valueset_dir: Path | None) -> dict[
         "version_reason": None if resource.is_file() else "Measure resource not in this checkout",
         "suite": gold.MEASURE_SUITE[measure],
         "library": cql.relative_to(repo).as_posix(),
+        # the Measure resource the public MeasureEvaluator reads to name its populations
+        "measure_resource": resource.relative_to(repo).as_posix() if resource.is_file() else None,
+        "measure_resource_reason": None if resource.is_file() else "Measure resource not in this checkout",
+        "measure_resource_sha256": digest.sha256_file(resource) if resource.is_file() else None,
         "file_sha256": digest.sha256_file(cql) if cql.is_file() else None,
         "file_sha256_reason": None if cql.is_file() else "library file not in this checkout",
         "measurement_period": {"start": gold.PERIOD["start"], "end": gold.PERIOD["end"]},

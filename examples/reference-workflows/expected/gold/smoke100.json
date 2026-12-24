@@ -6550,11 +6550,55 @@
   },
   "populations": {
     "CMS124": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_after_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "initial_population": {
+          "max": 0,
+          "min": 0
+        },
+        "numerator": {
+          "max": 0,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 100 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 100 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 100 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 0,
+        "denominator_after_exclusion": 0,
+        "denominator_exclusion": 0,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "attribution_differences": [],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 0,
         "denominator_exclusions": null,
         "initial_population": 0,
         "numerator": 0
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS124FHIRCervicalCancerScreen",
       "not_derived": [
@@ -6573,7 +6617,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "0042937b-664e-0f55-5a3c-0baaa2dc82ce",
           "qicore_sex_is_female": false,
@@ -6588,7 +6631,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "02bbdbea-66da-461e-7a43-16d5f37e6fdc",
           "qicore_sex_is_female": false,
@@ -6603,7 +6645,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "06a35fc4-219c-229c-316b-a1ede018db34",
           "qicore_sex_is_female": false,
@@ -6618,7 +6659,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "082d0a33-98ce-135b-2401-e1049260d19f",
           "qicore_sex_is_female": false,
@@ -6633,7 +6673,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "095b7430-8a22-f9cf-c4a8-144a24a69a7a",
           "qicore_sex_is_female": false,
@@ -6648,7 +6687,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "0b83efbe-2f25-a215-c7ac-05f9c85d934a",
           "qicore_sex_is_female": false,
@@ -6663,7 +6701,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "18459cd3-7741-9dc7-c453-61614a5b35c1",
           "qicore_sex_is_female": false,
@@ -6678,7 +6715,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "19e78abb-bcad-f03f-e10a-94c26a2c0c6a",
           "qicore_sex_is_female": false,
@@ -6693,7 +6729,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "1bbfd497-e100-53f2-657a-e64b50249c8a",
           "qicore_sex_is_female": false,
@@ -6708,7 +6743,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "1c771fc5-c765-c99a-cd80-851fef586a25",
           "qicore_sex_is_female": false,
@@ -6723,7 +6757,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
           "qicore_sex_is_female": false,
@@ -6738,7 +6771,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
           "qicore_sex_is_female": false,
@@ -6753,7 +6785,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "222a9150-c02c-5a2d-5622-ea89a96e33ba",
           "qicore_sex_is_female": false,
@@ -6768,7 +6799,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "25179140-4974-d7f4-9c8d-55ceccad87c8",
           "qicore_sex_is_female": false,
@@ -6783,7 +6813,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "297869ef-5ec5-57fd-989e-f19f0e8a49a2",
           "qicore_sex_is_female": false,
@@ -6798,7 +6827,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "2d119a07-3daf-00af-94ec-7866c9911fcf",
           "qicore_sex_is_female": false,
@@ -6813,7 +6841,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "2fb8bbbc-532b-22e5-a9c2-24074816ba8d",
           "qicore_sex_is_female": false,
@@ -6828,7 +6855,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "301b554f-c004-cd12-b598-45f3d5cd6372",
           "qicore_sex_is_female": false,
@@ -6843,7 +6869,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "36299d13-f3b3-b8c0-d42c-902e4aea43e8",
           "qicore_sex_is_female": false,
@@ -6858,7 +6883,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "3a1ae798-b23a-7243-7adc-b1dc9bc2316a",
           "qicore_sex_is_female": false,
@@ -6873,7 +6897,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "3b19d30a-325f-4253-92e8-1c2f622f4b47",
           "qicore_sex_is_female": false,
@@ -6888,7 +6911,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "3f502831-752e-74ae-5882-8b36eef14407",
           "qicore_sex_is_female": false,
@@ -6903,7 +6925,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "44774278-72b5-9dbb-74f0-203f4df82271",
           "qicore_sex_is_female": false,
@@ -6918,7 +6939,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "488e57b5-fbf2-3c00-da35-1e7959a3561b",
           "qicore_sex_is_female": false,
@@ -6933,7 +6953,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "4a0d7fc0-e109-d6bc-8fde-bd04d2a76222",
           "qicore_sex_is_female": false,
@@ -6948,7 +6967,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "4a3aa583-aca1-b770-11cc-cd31edbe52ee",
           "qicore_sex_is_female": false,
@@ -6963,7 +6981,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "5115d840-ec46-f68a-bdfb-878397e2a4b3",
           "qicore_sex_is_female": false,
@@ -6978,7 +6995,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "59c57404-6eb9-68a6-ae0f-1cb2890f72b0",
           "qicore_sex_is_female": false,
@@ -6993,7 +7009,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "5c62445c-c442-87a0-a90c-96d4e9019192",
           "qicore_sex_is_female": false,
@@ -7008,7 +7023,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "5e7b1be0-9516-5741-09f5-bfd731d72672",
           "qicore_sex_is_female": false,
@@ -7023,7 +7037,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "620d7f39-4acc-358d-a4a7-90b6f9c9e951",
           "qicore_sex_is_female": false,
@@ -7038,7 +7051,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "64aa09a9-8c6b-cfa1-d76a-a4c5b4deec57",
           "qicore_sex_is_female": false,
@@ -7053,7 +7065,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "64fb0453-b659-31fc-2b11-c54512b8338e",
           "qicore_sex_is_female": false,
@@ -7068,7 +7079,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "66873cfd-7319-aa13-37ab-bd1e2eec6f8c",
           "qicore_sex_is_female": false,
@@ -7083,7 +7093,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "6e4ed80d-38d3-3c54-b165-b2e54b07b1e1",
           "qicore_sex_is_female": false,
@@ -7098,7 +7107,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "6fa7c55d-726e-bf6e-4ac5-5c3a6fc297d0",
           "qicore_sex_is_female": false,
@@ -7113,7 +7121,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "71038de0-1baf-eeef-b9e1-58385fcf0f11",
           "qicore_sex_is_female": false,
@@ -7128,7 +7135,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "746e2de9-8d31-05e0-9662-d3f4f46c7f15",
           "qicore_sex_is_female": false,
@@ -7143,7 +7149,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "75dd81a9-e53c-88ef-df23-620f4e5cf301",
           "qicore_sex_is_female": false,
@@ -7158,7 +7163,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "760c726e-0a72-3d19-8f55-72cba9a5aff9",
           "qicore_sex_is_female": false,
@@ -7173,7 +7177,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "78745ba2-6369-d64e-7fd6-b38e01e53725",
           "qicore_sex_is_female": false,
@@ -7188,7 +7191,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "78875ad4-9a06-e925-8b5f-723add46feda",
           "qicore_sex_is_female": false,
@@ -7203,7 +7205,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "804f6a9a-1cdb-fb92-3ae6-5ab9c432d696",
           "qicore_sex_is_female": false,
@@ -7218,7 +7219,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "813aa877-f66d-0702-4f36-ad354ff06a31",
           "qicore_sex_is_female": false,
@@ -7233,7 +7233,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "83313529-9bed-c2d8-65a1-15cf5ded4c85",
           "qicore_sex_is_female": false,
@@ -7248,7 +7247,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "88d291c2-dccd-4679-78b8-664ac031a8c2",
           "qicore_sex_is_female": false,
@@ -7263,7 +7261,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "8c2fb49a-ab31-be9b-12d2-d50f66e23758",
           "qicore_sex_is_female": false,
@@ -7278,7 +7275,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "8d31eebd-9595-0d98-03ba-9c0527fe4188",
           "qicore_sex_is_female": false,
@@ -7293,7 +7289,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "8d3e285f-a784-1654-74af-268d88030e9f",
           "qicore_sex_is_female": false,
@@ -7308,7 +7303,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "8e3d556b-1a9c-faed-0db3-80358b607680",
           "qicore_sex_is_female": false,
@@ -7323,7 +7317,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "932b67e5-3f09-46ba-0c25-cc1e15d3908d",
           "qicore_sex_is_female": false,
@@ -7338,7 +7331,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "942d6821-053c-7855-e7c8-2bd650d5f99e",
           "qicore_sex_is_female": false,
@@ -7353,7 +7345,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "94668097-ff3c-a907-e797-a6b7e1c9d278",
           "qicore_sex_is_female": false,
@@ -7368,7 +7359,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "9995b458-d7e0-aeec-bb91-99d26420545d",
           "qicore_sex_is_female": false,
@@ -7383,7 +7373,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "9c376b6e-72d1-b92f-b532-426f78d8a577",
           "qicore_sex_is_female": false,
@@ -7398,7 +7387,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "9cd29935-4520-5a95-9921-4453e2f34bdc",
           "qicore_sex_is_female": false,
@@ -7413,7 +7401,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "9cf93c9c-c028-3e50-18bb-82655ba70299",
           "qicore_sex_is_female": false,
@@ -7428,7 +7415,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a0782239-9a5f-2f82-9bcb-3f9b1a4f38a6",
           "qicore_sex_is_female": false,
@@ -7443,7 +7429,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a206ec57-8922-1682-a79b-9fc89a877889",
           "qicore_sex_is_female": false,
@@ -7458,7 +7443,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a3497a8e-6bf3-a975-46aa-70c3cf7d3264",
           "qicore_sex_is_female": false,
@@ -7473,7 +7457,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a3e05407-ed4d-fec5-e0c4-a340aa307481",
           "qicore_sex_is_female": false,
@@ -7488,7 +7471,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a6680825-fa1c-b263-77cc-c5d0be77533e",
           "qicore_sex_is_female": false,
@@ -7503,7 +7485,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a689dab4-b28a-74f0-1cc2-f43dac070afc",
           "qicore_sex_is_female": false,
@@ -7518,7 +7499,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a76462a3-dd1e-bd4a-7ff4-0bf1d583addd",
           "qicore_sex_is_female": false,
@@ -7533,7 +7513,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a84a256a-8c8a-d504-0157-af1c68a7902f",
           "qicore_sex_is_female": false,
@@ -7548,7 +7527,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a914cad5-461b-a38d-eb8a-f81724e602fd",
           "qicore_sex_is_female": false,
@@ -7563,7 +7541,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "a990188c-cbec-cce8-fe9c-417b6f7f168f",
           "qicore_sex_is_female": false,
@@ -7578,7 +7555,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "ab659ebe-7813-f6e6-797e-9f55a987c48d",
           "qicore_sex_is_female": false,
@@ -7593,7 +7569,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "ac81caa4-239a-26a5-8db3-9e39a9c77600",
           "qicore_sex_is_female": false,
@@ -7608,7 +7583,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "ad584aad-9144-784e-15c7-b064f78e094d",
           "qicore_sex_is_female": false,
@@ -7623,7 +7597,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "affca490-07af-28dd-f8fa-88d19550ee4c",
           "qicore_sex_is_female": false,
@@ -7638,7 +7611,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "b0ab9d30-ee84-1567-c9e0-88f3c38a6da1",
           "qicore_sex_is_female": false,
@@ -7653,7 +7625,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "b0fefd8b-70cb-9c41-8eb1-742ac4cb4c54",
           "qicore_sex_is_female": false,
@@ -7668,7 +7639,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "b3a4e15c-c39e-03fb-0ef6-977a7f8e903a",
           "qicore_sex_is_female": false,
@@ -7683,7 +7653,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "b61b412d-f4e5-23fb-b303-76d2526b8f1b",
           "qicore_sex_is_female": false,
@@ -7698,7 +7667,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "b8cc52f3-da4a-9966-805c-23638797e762",
           "qicore_sex_is_female": false,
@@ -7713,7 +7681,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "bd4d7726-122b-6572-0972-19e217434d64",
           "qicore_sex_is_female": false,
@@ -7728,7 +7695,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "bddc508f-4dcb-1789-86ef-ee2b6f7cf2f1",
           "qicore_sex_is_female": false,
@@ -7743,7 +7709,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "c0093b55-8848-b3fe-20aa-9a59dcd48506",
           "qicore_sex_is_female": false,
@@ -7758,7 +7723,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "c32d7b55-3b4a-9be9-0308-ed2e3233199c",
           "qicore_sex_is_female": false,
@@ -7773,7 +7737,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "c34b4e65-7bae-0e7e-c00e-26506b907468",
           "qicore_sex_is_female": false,
@@ -7788,7 +7751,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "c4b281ab-bdda-14f2-c984-e11f70c90750",
           "qicore_sex_is_female": false,
@@ -7803,7 +7765,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "c61978ad-6c6d-942e-831d-8d7487468828",
           "qicore_sex_is_female": false,
@@ -7818,7 +7779,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "cba64d7e-c76c-cd4f-d94c-dc4be6486de6",
           "qicore_sex_is_female": false,
@@ -7833,7 +7793,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "ccc5fe3a-1c1f-db17-468a-b6f188699f14",
           "qicore_sex_is_female": false,
@@ -7848,7 +7807,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "d1a5f020-72fd-04de-7028-01e09568c0a8",
           "qicore_sex_is_female": false,
@@ -7863,7 +7821,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "d43b1b4e-7674-0d34-aad9-4cb6f77201d8",
           "qicore_sex_is_female": false,
@@ -7878,7 +7835,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "d74b55da-7ff5-e3b9-1779-e922ef715ac9",
           "qicore_sex_is_female": false,
@@ -7893,7 +7849,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "d971d0f7-4050-7824-7607-cf768597c490",
           "qicore_sex_is_female": false,
@@ -7908,7 +7863,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "dc7f80c8-98a2-9119-6f9a-24c2ef354155",
           "qicore_sex_is_female": false,
@@ -7923,7 +7877,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "dc82172e-23f2-c8dc-c9e1-3e4bb7907151",
           "qicore_sex_is_female": false,
@@ -7938,7 +7891,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "deb4ba1a-77c3-f994-daa3-de4a4c5eac5a",
           "qicore_sex_is_female": false,
@@ -7953,7 +7905,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "e14ec6b9-9bcc-134e-a142-cca3f82cd406",
           "qicore_sex_is_female": false,
@@ -7968,7 +7919,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "e4257359-b159-9ef5-e9a8-dcb87af7feda",
           "qicore_sex_is_female": false,
@@ -7983,7 +7933,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "e9657621-716c-d513-52c0-b6e65e841ed3",
           "qicore_sex_is_female": false,
@@ -7998,7 +7947,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "e979ca69-2e85-004f-158d-668967396093",
           "qicore_sex_is_female": false,
@@ -8013,7 +7961,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "eabdb443-693e-d035-0819-ab05b332a886",
           "qicore_sex_is_female": false,
@@ -8028,7 +7975,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "eb010790-54eb-a1c4-9b1b-0b40bdd58478",
           "qicore_sex_is_female": false,
@@ -8043,7 +7989,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "ed5ee91d-a593-2405-18f6-f979ecb0420b",
           "qicore_sex_is_female": false,
@@ -8058,7 +8003,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "eeb6504d-9fe9-5103-0961-b0c6e5e0d114",
           "qicore_sex_is_female": false,
@@ -8175,11 +8119,55 @@
       ]
     },
     "CMS125": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_after_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "initial_population": {
+          "max": 0,
+          "min": 0
+        },
+        "numerator": {
+          "max": 0,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 100 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 100 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 100 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 0,
+        "denominator_after_exclusion": 0,
+        "denominator_exclusion": 0,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "attribution_differences": [],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 0,
         "denominator_exclusions": null,
         "initial_population": 0,
         "numerator": 0
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS125FHIRBreastCancerScreening",
       "not_derived": [
@@ -9700,11 +9688,70 @@
       ]
     },
     "CMS130": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 18,
+          "min": 18
+        },
+        "denominator_after_exclusion": {
+          "max": 18,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 18,
+          "min": 0
+        },
+        "initial_population": {
+          "max": 18,
+          "min": 18
+        },
+        "numerator": {
+          "max": 10,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 100 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 100 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 100 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 18,
+        "denominator_after_exclusion": null,
+        "denominator_exclusion": null,
+        "initial_population": 18,
+        "numerator": null
+      },
+      "attribution_differences": [
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "b3a4e15c-c39e-03fb-0ef6-977a7f8e903a",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        },
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "bddc508f-4dcb-1789-86ef-ee2b6f7cf2f1",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        }
+      ],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 18,
         "denominator_exclusions": null,
         "initial_population": 18,
-        "numerator": 10
+        "numerator": 12
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS130FHIRColorectalCancerScrn",
       "not_derived": [
@@ -9726,7 +9773,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "0042937b-664e-0f55-5a3c-0baaa2dc82ce",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -9744,7 +9790,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "02bbdbea-66da-461e-7a43-16d5f37e6fdc",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -9762,7 +9807,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "06a35fc4-219c-229c-316b-a1ede018db34",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -9780,7 +9824,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "082d0a33-98ce-135b-2401-e1049260d19f",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -9798,7 +9841,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "095b7430-8a22-f9cf-c4a8-144a24a69a7a",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -9816,7 +9858,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "0b83efbe-2f25-a215-c7ac-05f9c85d934a",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -9834,7 +9875,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "18459cd3-7741-9dc7-c453-61614a5b35c1",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -9852,7 +9892,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "19e78abb-bcad-f03f-e10a-94c26a2c0c6a",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -9870,7 +9909,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "1bbfd497-e100-53f2-657a-e64b50249c8a",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -9888,7 +9926,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "1c771fc5-c765-c99a-cd80-851fef586a25",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -9906,7 +9943,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -9924,7 +9960,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -9942,7 +9977,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "222a9150-c02c-5a2d-5622-ea89a96e33ba",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -9960,7 +9994,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "25179140-4974-d7f4-9c8d-55ceccad87c8",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -9978,7 +10011,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "297869ef-5ec5-57fd-989e-f19f0e8a49a2",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -9996,7 +10028,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "2d119a07-3daf-00af-94ec-7866c9911fcf",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10014,7 +10045,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "2fb8bbbc-532b-22e5-a9c2-24074816ba8d",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10032,7 +10062,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "301b554f-c004-cd12-b598-45f3d5cd6372",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10050,7 +10079,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "36299d13-f3b3-b8c0-d42c-902e4aea43e8",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10068,7 +10096,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "3a1ae798-b23a-7243-7adc-b1dc9bc2316a",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10086,7 +10113,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "3b19d30a-325f-4253-92e8-1c2f622f4b47",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10104,7 +10130,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "3f502831-752e-74ae-5882-8b36eef14407",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10122,7 +10147,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "44774278-72b5-9dbb-74f0-203f4df82271",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10140,7 +10164,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "488e57b5-fbf2-3c00-da35-1e7959a3561b",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10158,7 +10181,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "4a0d7fc0-e109-d6bc-8fde-bd04d2a76222",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10176,7 +10198,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "4a3aa583-aca1-b770-11cc-cd31edbe52ee",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10194,7 +10215,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "5115d840-ec46-f68a-bdfb-878397e2a4b3",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10212,7 +10232,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "59c57404-6eb9-68a6-ae0f-1cb2890f72b0",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10230,7 +10249,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "5c62445c-c442-87a0-a90c-96d4e9019192",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10248,7 +10266,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "5e7b1be0-9516-5741-09f5-bfd731d72672",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10266,7 +10283,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "620d7f39-4acc-358d-a4a7-90b6f9c9e951",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10284,7 +10300,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "64aa09a9-8c6b-cfa1-d76a-a4c5b4deec57",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10302,7 +10317,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "64fb0453-b659-31fc-2b11-c54512b8338e",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10320,7 +10334,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "66873cfd-7319-aa13-37ab-bd1e2eec6f8c",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10338,7 +10351,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "6e4ed80d-38d3-3c54-b165-b2e54b07b1e1",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10356,7 +10368,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "6fa7c55d-726e-bf6e-4ac5-5c3a6fc297d0",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10374,7 +10385,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "71038de0-1baf-eeef-b9e1-58385fcf0f11",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10392,7 +10402,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "746e2de9-8d31-05e0-9662-d3f4f46c7f15",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10410,7 +10419,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "75dd81a9-e53c-88ef-df23-620f4e5cf301",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10428,7 +10436,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "760c726e-0a72-3d19-8f55-72cba9a5aff9",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10446,7 +10453,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "78745ba2-6369-d64e-7fd6-b38e01e53725",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10464,7 +10470,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "78875ad4-9a06-e925-8b5f-723add46feda",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10482,7 +10487,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "804f6a9a-1cdb-fb92-3ae6-5ab9c432d696",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10500,7 +10504,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "813aa877-f66d-0702-4f36-ad354ff06a31",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10518,7 +10521,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "83313529-9bed-c2d8-65a1-15cf5ded4c85",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10536,7 +10538,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "88d291c2-dccd-4679-78b8-664ac031a8c2",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10554,7 +10555,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "8c2fb49a-ab31-be9b-12d2-d50f66e23758",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10572,7 +10572,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "8d31eebd-9595-0d98-03ba-9c0527fe4188",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10590,7 +10589,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "8d3e285f-a784-1654-74af-268d88030e9f",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10608,7 +10606,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "8e3d556b-1a9c-faed-0db3-80358b607680",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10626,7 +10623,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "932b67e5-3f09-46ba-0c25-cc1e15d3908d",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10644,7 +10640,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "942d6821-053c-7855-e7c8-2bd650d5f99e",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10662,7 +10657,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "94668097-ff3c-a907-e797-a6b7e1c9d278",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10680,7 +10674,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "9995b458-d7e0-aeec-bb91-99d26420545d",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10698,7 +10691,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "9c376b6e-72d1-b92f-b532-426f78d8a577",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10716,7 +10708,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "9cd29935-4520-5a95-9921-4453e2f34bdc",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10734,7 +10725,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "9cf93c9c-c028-3e50-18bb-82655ba70299",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10752,7 +10742,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a0782239-9a5f-2f82-9bcb-3f9b1a4f38a6",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10770,7 +10759,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a206ec57-8922-1682-a79b-9fc89a877889",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10788,7 +10776,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a3497a8e-6bf3-a975-46aa-70c3cf7d3264",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10806,7 +10793,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a3e05407-ed4d-fec5-e0c4-a340aa307481",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10824,7 +10810,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a6680825-fa1c-b263-77cc-c5d0be77533e",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10842,7 +10827,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "a689dab4-b28a-74f0-1cc2-f43dac070afc",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -10860,7 +10844,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a76462a3-dd1e-bd4a-7ff4-0bf1d583addd",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10878,7 +10861,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a84a256a-8c8a-d504-0157-af1c68a7902f",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10896,7 +10878,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a914cad5-461b-a38d-eb8a-f81724e602fd",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10914,7 +10895,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a990188c-cbec-cce8-fe9c-417b6f7f168f",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10932,7 +10912,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "ab659ebe-7813-f6e6-797e-9f55a987c48d",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10950,7 +10929,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "ac81caa4-239a-26a5-8db3-9e39a9c77600",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10968,7 +10946,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "ad584aad-9144-784e-15c7-b064f78e094d",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -10986,7 +10963,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "affca490-07af-28dd-f8fa-88d19550ee4c",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11004,7 +10980,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "b0ab9d30-ee84-1567-c9e0-88f3c38a6da1",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11022,7 +10997,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "b0fefd8b-70cb-9c41-8eb1-742ac4cb4c54",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11039,8 +11013,7 @@
           "fobt_in_period": false,
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "b3a4e15c-c39e-03fb-0ef6-977a7f8e903a",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11058,7 +11031,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "b61b412d-f4e5-23fb-b303-76d2526b8f1b",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11076,7 +11048,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "b8cc52f3-da4a-9966-805c-23638797e762",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11094,7 +11065,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "bd4d7726-122b-6572-0972-19e217434d64",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11111,8 +11081,7 @@
           "fobt_in_period": false,
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "bddc508f-4dcb-1789-86ef-ee2b6f7cf2f1",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11130,7 +11099,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c0093b55-8848-b3fe-20aa-9a59dcd48506",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11148,7 +11116,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c32d7b55-3b4a-9be9-0308-ed2e3233199c",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11166,7 +11133,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c34b4e65-7bae-0e7e-c00e-26506b907468",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11184,7 +11150,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c4b281ab-bdda-14f2-c984-e11f70c90750",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11202,7 +11167,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c61978ad-6c6d-942e-831d-8d7487468828",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11220,7 +11184,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "cba64d7e-c76c-cd4f-d94c-dc4be6486de6",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11238,7 +11201,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "ccc5fe3a-1c1f-db17-468a-b6f188699f14",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11256,7 +11218,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "d1a5f020-72fd-04de-7028-01e09568c0a8",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11274,7 +11235,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "d43b1b4e-7674-0d34-aad9-4cb6f77201d8",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11292,7 +11252,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "d74b55da-7ff5-e3b9-1779-e922ef715ac9",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11310,7 +11269,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "d971d0f7-4050-7824-7607-cf768597c490",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11328,7 +11286,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "dc7f80c8-98a2-9119-6f9a-24c2ef354155",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11346,7 +11303,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "dc82172e-23f2-c8dc-c9e1-3e4bb7907151",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11364,7 +11320,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "deb4ba1a-77c3-f994-daa3-de4a4c5eac5a",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11382,7 +11337,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e14ec6b9-9bcc-134e-a142-cca3f82cd406",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11400,7 +11354,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e4257359-b159-9ef5-e9a8-dcb87af7feda",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11418,7 +11371,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e9657621-716c-d513-52c0-b6e65e841ed3",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11436,7 +11388,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e979ca69-2e85-004f-158d-668967396093",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11454,7 +11405,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "eabdb443-693e-d035-0819-ab05b332a886",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11472,7 +11422,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "eb010790-54eb-a1c4-9b1b-0b40bdd58478",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11490,7 +11439,6 @@
           "initial_population": true,
           "malignant_neoplasm_of_colon": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "ed5ee91d-a593-2405-18f6-f979ecb0420b",
           "qualifying_encounter": true,
           "sdna_fit_within_2_years": false,
@@ -11508,7 +11456,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "eeb6504d-9fe9-5103-0961-b0c6e5e0d114",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -11625,11 +11572,55 @@
       ]
     },
     "CMS50": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_after_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "initial_population": {
+          "max": 0,
+          "min": 0
+        },
+        "numerator": {
+          "max": 0,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 100 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 100 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 100 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 0,
+        "denominator_after_exclusion": 0,
+        "denominator_exclusion": 0,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "attribution_differences": [],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 0,
         "denominator_exclusions": null,
         "initial_population": 0,
         "numerator": 0
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS50FHIRCRLReceiptofSpecialistReport",
       "not_derived": [
@@ -12850,11 +12841,119 @@
       ]
     },
     "CMS69": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 41,
+          "min": 41
+        },
+        "denominator_after_exclusion": {
+          "max": 38,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 41,
+          "min": 3
+        },
+        "initial_population": {
+          "max": 41,
+          "min": 41
+        },
+        "numerator": {
+          "max": 3,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 97 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 97 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 97 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 41,
+        "denominator_after_exclusion": null,
+        "denominator_exclusion": null,
+        "initial_population": 41,
+        "numerator": null
+      },
+      "attribution_differences": [
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "0042937b-664e-0f55-5a3c-0baaa2dc82ce",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        },
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "297869ef-5ec5-57fd-989e-f19f0e8a49a2",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        },
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "2d119a07-3daf-00af-94ec-7866c9911fcf",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        },
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "4a0d7fc0-e109-d6bc-8fde-bd04d2a76222",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        },
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "5115d840-ec46-f68a-bdfb-878397e2a4b3",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        },
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "71038de0-1baf-eeef-b9e1-58385fcf0f11",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        },
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "b61b412d-f4e5-23fb-b303-76d2526b8f1b",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        },
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "d74b55da-7ff5-e3b9-1779-e922ef715ac9",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        },
+        {
+          "attributed": false,
+          "flag": true,
+          "patient_id": "d971d0f7-4050-7824-7607-cf768597c490",
+          "population": "numerator",
+          "reason": "Numerator definition true outside the initial population"
+        }
+      ],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 41,
         "denominator_exclusions": null,
         "initial_population": 41,
-        "numerator": 3
+        "numerator": 12
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS69FHIRPCSBMIScreenAndFollowUp",
       "not_derived": [
@@ -12881,8 +12980,7 @@
           "high_bmi_follow_up": false,
           "initial_population": false,
           "low_bmi_follow_up": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "0042937b-664e-0f55-5a3c-0baaa2dc82ce",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -12899,7 +12997,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "02bbdbea-66da-461e-7a43-16d5f37e6fdc",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -12918,7 +13015,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "06a35fc4-219c-229c-316b-a1ede018db34",
           "pregnant_during_period": true,
           "qualifying_encounters_in_period": 1
@@ -12937,7 +13033,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "082d0a33-98ce-135b-2401-e1049260d19f",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -12954,7 +13049,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "095b7430-8a22-f9cf-c4a8-144a24a69a7a",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -12973,7 +13067,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "0b83efbe-2f25-a215-c7ac-05f9c85d934a",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -12992,7 +13085,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "18459cd3-7741-9dc7-c453-61614a5b35c1",
           "pregnant_during_period": true,
           "qualifying_encounters_in_period": 2
@@ -13011,7 +13103,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "19e78abb-bcad-f03f-e10a-94c26a2c0c6a",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13030,7 +13121,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "1bbfd497-e100-53f2-657a-e64b50249c8a",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13049,7 +13139,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "1c771fc5-c765-c99a-cd80-851fef586a25",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13066,7 +13155,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13085,7 +13173,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13104,7 +13191,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "222a9150-c02c-5a2d-5622-ea89a96e33ba",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13123,7 +13209,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "25179140-4974-d7f4-9c8d-55ceccad87c8",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13142,8 +13227,7 @@
           "high_bmi_follow_up": false,
           "initial_population": false,
           "low_bmi_follow_up": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "297869ef-5ec5-57fd-989e-f19f0e8a49a2",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13161,8 +13245,7 @@
           "high_bmi_follow_up": false,
           "initial_population": false,
           "low_bmi_follow_up": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "2d119a07-3daf-00af-94ec-7866c9911fcf",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13179,7 +13262,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "2fb8bbbc-532b-22e5-a9c2-24074816ba8d",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13198,7 +13280,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "301b554f-c004-cd12-b598-45f3d5cd6372",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13217,7 +13298,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "36299d13-f3b3-b8c0-d42c-902e4aea43e8",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13236,7 +13316,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "3a1ae798-b23a-7243-7adc-b1dc9bc2316a",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13253,7 +13332,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "3b19d30a-325f-4253-92e8-1c2f622f4b47",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13270,7 +13348,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "3f502831-752e-74ae-5882-8b36eef14407",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 4
@@ -13287,7 +13364,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "44774278-72b5-9dbb-74f0-203f4df82271",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13306,7 +13382,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "488e57b5-fbf2-3c00-da35-1e7959a3561b",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13324,8 +13399,7 @@
           "high_bmi_follow_up": false,
           "initial_population": false,
           "low_bmi_follow_up": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "4a0d7fc0-e109-d6bc-8fde-bd04d2a76222",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13342,7 +13416,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "4a3aa583-aca1-b770-11cc-cd31edbe52ee",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13360,8 +13433,7 @@
           "high_bmi_follow_up": false,
           "initial_population": false,
           "low_bmi_follow_up": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "5115d840-ec46-f68a-bdfb-878397e2a4b3",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13380,7 +13452,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "59c57404-6eb9-68a6-ae0f-1cb2890f72b0",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 2
@@ -13397,7 +13468,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "5c62445c-c442-87a0-a90c-96d4e9019192",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13416,7 +13486,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "5e7b1be0-9516-5741-09f5-bfd731d72672",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13433,7 +13502,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "620d7f39-4acc-358d-a4a7-90b6f9c9e951",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13450,7 +13518,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "64aa09a9-8c6b-cfa1-d76a-a4c5b4deec57",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13469,7 +13536,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "64fb0453-b659-31fc-2b11-c54512b8338e",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13486,7 +13552,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "66873cfd-7319-aa13-37ab-bd1e2eec6f8c",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13503,7 +13568,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "6e4ed80d-38d3-3c54-b165-b2e54b07b1e1",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13525,7 +13589,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "6fa7c55d-726e-bf6e-4ac5-5c3a6fc297d0",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 6
@@ -13543,8 +13606,7 @@
           "high_bmi_follow_up": false,
           "initial_population": false,
           "low_bmi_follow_up": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "71038de0-1baf-eeef-b9e1-58385fcf0f11",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13563,7 +13625,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "746e2de9-8d31-05e0-9662-d3f4f46c7f15",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13582,7 +13643,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "75dd81a9-e53c-88ef-df23-620f4e5cf301",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13601,7 +13661,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "760c726e-0a72-3d19-8f55-72cba9a5aff9",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13620,7 +13679,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "78745ba2-6369-d64e-7fd6-b38e01e53725",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13639,7 +13697,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "78875ad4-9a06-e925-8b5f-723add46feda",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13658,7 +13715,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "804f6a9a-1cdb-fb92-3ae6-5ab9c432d696",
           "pregnant_during_period": true,
           "qualifying_encounters_in_period": 2
@@ -13678,7 +13734,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "813aa877-f66d-0702-4f36-ad354ff06a31",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 5
@@ -13697,7 +13752,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "83313529-9bed-c2d8-65a1-15cf5ded4c85",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 4
@@ -13716,7 +13770,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "88d291c2-dccd-4679-78b8-664ac031a8c2",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13735,7 +13788,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "8c2fb49a-ab31-be9b-12d2-d50f66e23758",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13754,7 +13806,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "8d31eebd-9595-0d98-03ba-9c0527fe4188",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13771,7 +13822,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "8d3e285f-a784-1654-74af-268d88030e9f",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 2
@@ -13788,7 +13838,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "8e3d556b-1a9c-faed-0db3-80358b607680",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13807,7 +13856,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "932b67e5-3f09-46ba-0c25-cc1e15d3908d",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13826,7 +13874,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "942d6821-053c-7855-e7c8-2bd650d5f99e",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13846,7 +13893,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "94668097-ff3c-a907-e797-a6b7e1c9d278",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13865,7 +13911,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "9995b458-d7e0-aeec-bb91-99d26420545d",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13884,7 +13929,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "9c376b6e-72d1-b92f-b532-426f78d8a577",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -13904,7 +13948,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "9cd29935-4520-5a95-9921-4453e2f34bdc",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13923,7 +13966,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "9cf93c9c-c028-3e50-18bb-82655ba70299",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13942,7 +13984,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a0782239-9a5f-2f82-9bcb-3f9b1a4f38a6",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 2
@@ -13959,7 +14000,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a206ec57-8922-1682-a79b-9fc89a877889",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13976,7 +14016,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a3497a8e-6bf3-a975-46aa-70c3cf7d3264",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -13996,7 +14035,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "a3e05407-ed4d-fec5-e0c4-a340aa307481",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14015,7 +14053,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a6680825-fa1c-b263-77cc-c5d0be77533e",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 2
@@ -14034,7 +14071,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a689dab4-b28a-74f0-1cc2-f43dac070afc",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 3
@@ -14051,7 +14087,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a76462a3-dd1e-bd4a-7ff4-0bf1d583addd",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14070,7 +14105,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a84a256a-8c8a-d504-0157-af1c68a7902f",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14089,7 +14123,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a914cad5-461b-a38d-eb8a-f81724e602fd",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14108,7 +14141,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "a990188c-cbec-cce8-fe9c-417b6f7f168f",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14125,7 +14157,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "ab659ebe-7813-f6e6-797e-9f55a987c48d",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14142,7 +14173,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "ac81caa4-239a-26a5-8db3-9e39a9c77600",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14161,7 +14191,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "ad584aad-9144-784e-15c7-b064f78e094d",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14180,7 +14209,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "affca490-07af-28dd-f8fa-88d19550ee4c",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14197,7 +14225,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "b0ab9d30-ee84-1567-c9e0-88f3c38a6da1",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14216,7 +14243,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": true,
-          "numerator_criteria": true,
           "patient_id": "b0fefd8b-70cb-9c41-8eb1-742ac4cb4c54",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14235,7 +14261,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "b3a4e15c-c39e-03fb-0ef6-977a7f8e903a",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14253,8 +14278,7 @@
           "high_bmi_follow_up": false,
           "initial_population": false,
           "low_bmi_follow_up": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "b61b412d-f4e5-23fb-b303-76d2526b8f1b",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14273,7 +14297,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "b8cc52f3-da4a-9966-805c-23638797e762",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14292,7 +14315,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "bd4d7726-122b-6572-0972-19e217434d64",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14311,7 +14333,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "bddc508f-4dcb-1789-86ef-ee2b6f7cf2f1",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14330,7 +14351,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c0093b55-8848-b3fe-20aa-9a59dcd48506",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 5
@@ -14347,7 +14367,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c32d7b55-3b4a-9be9-0308-ed2e3233199c",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14366,7 +14385,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c34b4e65-7bae-0e7e-c00e-26506b907468",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14385,7 +14403,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c4b281ab-bdda-14f2-c984-e11f70c90750",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14404,7 +14421,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "c61978ad-6c6d-942e-831d-8d7487468828",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14423,7 +14439,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "cba64d7e-c76c-cd4f-d94c-dc4be6486de6",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14442,7 +14457,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "ccc5fe3a-1c1f-db17-468a-b6f188699f14",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14461,7 +14475,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "d1a5f020-72fd-04de-7028-01e09568c0a8",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14488,7 +14501,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "d43b1b4e-7674-0d34-aad9-4cb6f77201d8",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 16
@@ -14506,8 +14518,7 @@
           "high_bmi_follow_up": false,
           "initial_population": false,
           "low_bmi_follow_up": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "d74b55da-7ff5-e3b9-1779-e922ef715ac9",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14525,8 +14536,7 @@
           "high_bmi_follow_up": false,
           "initial_population": false,
           "low_bmi_follow_up": false,
-          "numerator": false,
-          "numerator_criteria": true,
+          "numerator": true,
           "patient_id": "d971d0f7-4050-7824-7607-cf768597c490",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14546,7 +14556,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "dc7f80c8-98a2-9119-6f9a-24c2ef354155",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14566,7 +14575,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "dc82172e-23f2-c8dc-c9e1-3e4bb7907151",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 2
@@ -14585,7 +14593,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "deb4ba1a-77c3-f994-daa3-de4a4c5eac5a",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 2
@@ -14605,7 +14612,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e14ec6b9-9bcc-134e-a142-cca3f82cd406",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 2
@@ -14624,7 +14630,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e4257359-b159-9ef5-e9a8-dcb87af7feda",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 3
@@ -14641,7 +14646,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e9657621-716c-d513-52c0-b6e65e841ed3",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14658,7 +14662,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e979ca69-2e85-004f-158d-668967396093",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -14678,7 +14681,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "eabdb443-693e-d035-0819-ab05b332a886",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 2
@@ -14697,7 +14699,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "eb010790-54eb-a1c4-9b1b-0b40bdd58478",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14716,7 +14717,6 @@
           "initial_population": true,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "ed5ee91d-a593-2405-18f6-f979ecb0420b",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 1
@@ -14735,7 +14735,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "eeb6504d-9fe9-5103-0961-b0c6e5e0d114",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0

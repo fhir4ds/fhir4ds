@@ -163,7 +163,16 @@ def test_the_committed_gold_states_the_model_and_its_populations_did_not_move(ti
     # and across the merge with the measure derivation (3fcdf272b51 carries the same two blocks under this digest). The
     # remediation branch alone pinned 14222e9897cc…: the same flags except two mammography cells, which the us-core
     # suite's Mammography expansion turned from unknown to false, and other wording of the not-derived notes.
-    assert digest.digest_of({m: committed["populations"][m] for m in ("CMS125", "CMS50")}) == "ceb49b57a11fb121488b20b8565e7f0812fa094c50cac53f7d0855e6a21c68af"
+    two = {m: committed["populations"][m] for m in ("CMS125", "CMS50")}
+    assert digest.digest_of(two) == "1029e4f3fa58d4c092dd382cd2e87fd71c773e6db466cf0545b4843c89c6c14f"
+    # and the same two blocks WITHOUT the attribution layer (added 2026-12-24: `attributed_*`, `attribution_*`,
+    # `denominator_exception`, `denominator_final`) are exactly the blocks both sides of the merge carried: on this
+    # tier no Numerator definition is true, so removing the initial-population conjunct changed no flag
+    without_layer = {m: {k: v for k, v in block.items() if not k.startswith(("attribut", "denominator_exception", "denominator_final"))} for m, block in two.items()}
+    assert digest.digest_of(without_layer) == "ceb49b57a11fb121488b20b8565e7f0812fa094c50cac53f7d0855e6a21c68af"
+    for measure in ("CMS125", "CMS50", "CMS69", "CMS130", "CMS124"):
+        block = committed["populations"][measure]
+        assert block["attributed_counts"]["initial_population"] == block["counts"]["initial_population"] and block["attribution_differences"] == []
     assert [row["mammography_in_window"] for row in committed["populations"]["CMS125"]["per_patient"]] == [False, False, False]
     # populations holds measures only; what they were derived with is stated beside it
     assert sorted(committed["populations"]) == ["CMS124", "CMS125", "CMS130", "CMS50", "CMS69"] and committed["inputs"]["measurement_period"] == gold.PERIOD

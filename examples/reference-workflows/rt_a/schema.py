@@ -40,7 +40,7 @@ TIER_FIELDS = ("patient_count", "patient_ids_digest", "location", "sources", "cl
 EXPANSION_FIELDS = ("criterion", "file", "version", "expansion_sha256")
 SOURCE_FIELDS = ("files", "sha256", "rows")
 VARIANT_FIELDS = ("of_tier", "definition", "digest", "gold")
-MEASURE_FIELDS = ("id", "version", "suite", "library", "file_sha256", "measurement_period", "valueset_expansion_identity", "terminology", "include_paths", "includes", "evaluable")
+MEASURE_FIELDS = ("id", "version", "suite", "library", "measure_resource", "file_sha256", "measurement_period", "valueset_expansion_identity", "terminology", "include_paths", "includes", "evaluable")
 DIGEST_VARIANTS = ("clean", "corrupted", "repaired")
 
 INVENTORY_FIELDS = {"format_version": int, "datasets": list}

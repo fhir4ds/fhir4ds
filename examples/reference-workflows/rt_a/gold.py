@@ -404,9 +404,10 @@ def cms125(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Mem
         "encounters_in_period": len(in_period),
         "qualifying_encounter": qualifying,
         "mammography_in_window": mammography,
+        # each population flag is the truth of that population's OWN definition (CMS125FHIR…:33-56, 99-102)
         "initial_population": ip,
-        "denominator": ip,
-        "numerator": and3(ip, mammography),
+        "denominator": ip,  # define "Denominator": "Initial Population"
+        "numerator": mammography,
         "denominator_exclusions": None,
     }
 
@@ -440,9 +441,10 @@ def cms50(owned: list[dict[str, Any]], membership: Membership) -> dict[str, Any]
         "has_intervention_in_period": intervention,
         "first_referral_in_first_10_months": referral,
         "report_closing_referral": report,
+        # each population flag is the truth of that population's OWN definition (CMS50FHIR…:33-34, 48-52, 123-132)
         "initial_population": ip,
-        "denominator": ip,
-        "numerator": and3(ip, report),
+        "denominator": ip,  # define "Denominator": "Initial Population"
+        "numerator": report,
         "denominator_exclusions": None,
     }
 
@@ -479,6 +481,7 @@ def populations(resources: list[dict[str, Any]], scope: list[str], expansions: d
                 unknown.append({"population": name, "patients": [r["patient_id"] for r, v in zip(rows, values, strict=True) if v is None]})
             else:
                 counts[name] = sum(1 for v in values if v)
+        attributed = attribute(rows, unknown)
         out[measure] = {
             "library": definition["library"],
             "rule": definition["rule"],
@@ -486,8 +489,91 @@ def populations(resources: list[dict[str, Any]], scope: list[str], expansions: d
             "per_patient": rows,
             "counts": counts,
             "unknown": unknown,
+            **attributed,
         }
     return out
+
+
+#: the rule the attribution layer applies, the one `MeasureEvaluator._population_masks` applies when a measure is
+#: scored (fhir4ds/dqm/evaluator.py; the repository note "DQM Population Attribution" in AGENTS.md)
+ATTRIBUTION_RULE = (
+    "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: "
+    "denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; "
+    "denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; "
+    "denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; "
+    "denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for "
+    "any patient makes the counts that read it null, with the reason."
+)
+
+
+def _count(flags: list[bool | None]) -> int | None:
+    return None if any(f is None for f in flags) else sum(1 for f in flags if f)
+
+
+def _and(*masks: list[bool | None]) -> list[bool | None]:
+    """Element-wise CQL three-valued conjunction over equally long masks."""
+    return [and3(*cells) for cells in zip(*masks, strict=True)]
+
+
+def _not(mask: list[bool | None]) -> list[bool | None]:
+    return [None if f is None else not f for f in mask]
+
+
+def _unknown_reason(population: str, unknown: list[dict[str, Any]]) -> str | None:
+    for item in unknown:
+        if item["population"] == population:
+            return f"the {population} flag is unknown for {len(item['patients'])} patient(s)"
+    return None
+
+
+def attribute(rows: list[dict[str, Any]], unknown: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a MeasureReport would count, from the per-patient population flags. Never blended into them.
+
+    The flags are each population's own definition; a numerator definition can be true for a patient outside
+    the initial population. Attribution, applied at scoring, drops such a patient. Where the two layers differ
+    the patients are listed with the reason.
+    """
+    flag = {name: [row[name] for row in rows] for name in POPULATIONS}
+    denominator = _and(flag["initial_population"], flag["denominator"])
+    exclusion = _and(denominator, flag["denominator_exclusions"])
+    after_exclusion = _and(denominator, _not(exclusion))
+    numerator = _and(after_exclusion, flag["numerator"])
+    reasons = {name: _unknown_reason(name, unknown) for name in POPULATIONS}
+    counts = {
+        "initial_population": _count(flag["initial_population"]),
+        "denominator": _count(denominator),
+        "denominator_exclusion": _count(exclusion),
+        "denominator_after_exclusion": _count(after_exclusion),
+        "numerator": _count(numerator),
+    }
+    count_reasons = {name: reason for name, reason in (("denominator", reasons["initial_population"] or reasons["denominator"]), ("denominator_exclusion", reasons["denominator_exclusions"]), ("denominator_after_exclusion", reasons["denominator_exclusions"]), ("numerator", reasons["denominator_exclusions"] or reasons["numerator"])) if reason}
+    differences = []
+    # a difference is a flag that is TRUE and a count that is certainly not; an unknown count is not a difference
+    for patient, definition_flag, attributed_flag in zip(rows, flag["numerator"], numerator, strict=True):
+        if definition_flag is True and attributed_flag is False:
+            differences.append({"patient_id": patient["patient_id"], "population": "numerator", "flag": True, "attributed": False, "reason": "Numerator definition true outside the initial population" if patient["initial_population"] is not True else "Numerator definition true for a patient the denominator exclusion removes"})
+    for patient, definition_flag, attributed_flag in zip(rows, flag["denominator_exclusions"], exclusion, strict=True):
+        if definition_flag is True and attributed_flag is False:
+            differences.append({"patient_id": patient["patient_id"], "population": "denominator_exclusions", "flag": True, "attributed": False, "reason": "Denominator Exclusions definition true outside the initial population"})
+    masks = {
+        "initial_population": flag["initial_population"],
+        "denominator": denominator,
+        "denominator_exclusion": exclusion,
+        "denominator_after_exclusion": after_exclusion,
+        "numerator": numerator,
+    }
+    bounds = {name: {"min": sum(1 for f in mask if f is True), "max": sum(1 for f in mask if f is not False)} for name, mask in masks.items()}
+    return {
+        "attribution_rule": ATTRIBUTION_RULE,
+        "attributed_counts": counts,
+        "attributed_count_reasons": count_reasons,
+        # where an unknown flag (an exclusion that is not derived) keeps a count open: the least and the most it
+        # could be. A numerator's upper bound never contains a patient outside the initial population.
+        "attributed_bounds": bounds,
+        "denominator_exception": {"count": None, "reason": "denominator exceptions are not derived for this measure"},
+        "denominator_final": {"count": None, "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"},
+        "attribution_differences": differences,
+    }
 
 
 FINAL_STATUSES = ("final", "amended", "corrected")
@@ -651,10 +737,11 @@ def cms69(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Memb
         "high_bmi_follow_up": high_follow,
         "low_bmi_follow_up": low_follow,
         "pregnant_during_period": pregnant,
-        "numerator_criteria": or3(high_follow, low_follow, normal),
+        # each population flag is the truth of that population's OWN definition (CMS69…:47-66); attribution is
+        # a separate layer, ``attributed_counts``
         "initial_population": ip,
-        "denominator": ip,
-        "numerator": and3(ip, or3(high_follow, low_follow, normal)),  # attributed inside the denominator (FHIR CQM order)
+        "denominator": ip,  # define "Denominator": "Initial Population"
+        "numerator": or3(high_follow, low_follow, normal),
         "denominator_exclusions": or3(None, None, pregnant),
     }
 
@@ -710,10 +797,10 @@ def cms130(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Mem
         "sdna_fit_within_2_years": sdna,
         "malignant_neoplasm_of_colon": neoplasm,
         "total_colectomy": colectomy,
-        "numerator_criteria": or3(colonoscopy, sigmoidoscopy, ct_colonography, fobt, sdna),
+        # each population flag is the truth of that population's OWN definition (CMS130…:48-70)
         "initial_population": ip,
-        "denominator": ip,
-        "numerator": and3(ip, or3(colonoscopy, sigmoidoscopy, ct_colonography, fobt, sdna)),  # attributed inside the denominator
+        "denominator": ip,  # define "Denominator": "Initial Population"
+        "numerator": or3(colonoscopy, sigmoidoscopy, ct_colonography, fobt, sdna),
         "denominator_exclusions": None,
     }
 
@@ -750,10 +837,10 @@ def cms124(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Mem
         "qualifying_encounter": qualifying,
         "pap_within_3_years": pap,
         "hpv_within_5_years_age_30_plus": hpv,
-        "numerator_criteria": or3(pap, hpv),
+        # each population flag is the truth of that population's OWN definition (CMS124…:41-68)
         "initial_population": ip,
-        "denominator": ip,
-        "numerator": and3(ip, or3(pap, hpv)),  # attributed inside the denominator
+        "denominator": ip,  # define "Denominator": "Initial Population"
+        "numerator": or3(pap, hpv),
         "denominator_exclusions": None,
     }
 

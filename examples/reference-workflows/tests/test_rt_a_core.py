@@ -100,8 +100,11 @@ def test_a_missing_value_set_makes_a_count_null_with_its_reason_not_zero(tier):
     rows, resources, scope = tier
     out = gold.populations(resources, scope, gold.load_valuesets(None))
     unknown = {u["population"] for u in out["CMS125"]["unknown"]}
-    assert unknown == {"denominator_exclusions"}
+    # the Numerator definition (a Mammography observation) reads a value set: unknown without it; it no longer
+    # hides behind the initial population, which is a separate layer (attribution)
+    assert unknown == {"denominator_exclusions", "numerator"}
     assert out["CMS125"]["counts"]["initial_population"] == 0  # decided: every patient is male
+    assert out["CMS125"]["attributed_counts"]["numerator"] == 0  # decided: nobody is in the denominator
     assert out["CMS50"]["counts"]["initial_population"] == 0  # decided: no ServiceRequest at all
     assert out["CMS50"]["counts"]["denominator_exclusions"] is None
     legs = [(r["has_encounter_in_period"], r["has_intervention_in_period"], r["first_referral_in_first_10_months"]) for r in out["CMS50"]["per_patient"]]

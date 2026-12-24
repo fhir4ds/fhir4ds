@@ -594,6 +594,10 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
         library = libraries[measure]
         expected = derived_gold["populations"][measure]
         entry = measures[measure]
+        # two layers, reported beside each other: the flags are what is compared; the attributed counts are what a
+        # MeasureReport would count (FHIR CQM attribution) and are never compared with the engine's flags
+        stage.counts[f"{measure}_attributed_counts"] = expected.get("attributed_counts") or {"count": None, "reason": "this gold predates the attribution layer"}
+        stage.counts[f"{measure}_attribution_differences"] = len(expected.get("attribution_differences", []))
         # --- the gold is bound to what this stage actually uses -------------------------------------------------
         named = stage.check(f"{measure}: the gold names exactly the tier's patients, each once", sorted(r["patient_id"] for r in expected["per_patient"]) == scope, {"gold": len(expected["per_patient"]), "tier": len(scope)})
         library_bound = stage.check(f"{measure}: the gold's library is the library evaluated (the manifest's)", expected["library"] == library.stem, {"gold": expected["library"], "evaluated": library.stem})
@@ -644,6 +648,34 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
         inventory_problems = {key: value for key, value in found.items() if key.endswith(("_missing", "_unexpected", "_duplicated")) and value}
         stage.check(f"{measure}: one row per tier patient, none omitted, none duplicated, none unexpected", not inventory_problems, inventory_problems or None)
         stage.check(f"{measure}: every KNOWN per-patient population flag equals the gold", not found["wrong_known_cells"], found["wrong_known_cells"][:12])
+        # --- comparison (b): the engine's SCORING layer against the gold's attributed counts ------------------
+        # (a) above compared definition flags; this compares what the report would count, so a patient outside the
+        # initial population is never counted in a numerator the report shows. Counts only: per-patient scored
+        # membership is not exposed by any public surface (follow-up).
+        scored: dict[str, Any] = {"status": "not compared", "reason": "the gold predates the attribution layer"}
+        attributed = expected.get("attributed_counts")
+        if attributed is not None and entry.get("measure_resource"):
+            engine = scored_counts(con, measure, entry, library, start, end, repo)
+            stage.counts[f"{measure}_scored_counts"] = engine
+            compared_pops, not_compared_pops = [], {}
+            bounded: dict[str, list[int]] = {}
+            for name, key in (("initial_population", "initial_population"), ("denominator", "denominator"), ("numerator", "numerator"), ("denominator_exclusion", "denominator_exclusion")):
+                if engine.get(key) is None:
+                    not_compared_pops[name] = "the engine published no scored count"
+                    continue
+                if attributed.get(name) is not None:
+                    compared_pops.append(name)
+                    stage.check(f"{measure}: scored {name} (engine) equals the gold's attributed {name}", engine[key] == attributed[name], {"engine": engine[key], "gold_attributed": attributed[name], "gold_flag_count": expected["counts"].get(name)})
+                elif (expected.get("attributed_bounds") or {}).get(name):
+                    # an exclusion the gold does not derive keeps the gold's count open: the engine's count must lie
+                    # inside the bounds (a numerator's upper bound excludes every patient outside the population)
+                    low, high = expected["attributed_bounds"][name]["min"], expected["attributed_bounds"][name]["max"]
+                    bounded[name] = [low, high]
+                    stage.check(f"{measure}: scored {name} (engine) lies within the gold's attributed bounds", low <= engine[key] <= high, {"engine": engine[key], "gold_bounds": [low, high], "gold_flag_count": expected["counts"].get(name)})
+                else:
+                    not_compared_pops[name] = (expected.get("attributed_count_reasons") or {}).get(name) or "not derivable on this side"
+            scored = {"compared": compared_pops, "within_bounds": bounded, "not_compared": not_compared_pops, "differences_recorded": len(expected.get("attribution_differences", []))}
+            stage.counts[f"{measure}_scoring_comparison"] = scored
         # counts are a reconciliation of the flags, never the comparison (PR136-R03)
         reconciliation = {}
         for name in POPULATION_COLUMNS:
@@ -679,6 +711,27 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
     _write_json(out / "measures" / "counts.json", stage.counts)
     stage.output(out / "measures" / "counts.json", out)
     return database
+
+
+def scored_counts(con, measure: str, entry: dict[str, Any], library: Path, start: dt.datetime, end: dt.datetime, repo: Path) -> dict[str, Any]:
+    """What the measure's report would count: the public ``fhir4ds.dqm.MeasureEvaluator`` and its ``summary_report``.
+
+    This is the engine's SCORING layer (FHIR CQM attribution as `MeasureEvaluator._population_masks` applies it),
+    kept apart from the per-patient definition flags. ``summary_report`` publishes counts only: no public surface
+    exposes scored membership per patient, so that comparison is a recorded follow-up, not invented here.
+    """
+    from fhir4ds.dqm import MeasureEvaluator
+
+    evaluator = MeasureEvaluator(con)
+    result = evaluator.evaluate(
+        measure_bundle=str(repo / entry["measure_resource"]),
+        cql_library_path=str(library),
+        parameters={"Measurement Period": (start, end)},
+        include_paths=[str(repo / path) for path in entry["include_paths"]],
+    )
+    summary = evaluator.summary_report(result)
+    keys = ("initial_population", "denominator", "denominator_exclusion", "denominator_exception", "denominator_final", "numerator", "numerator_final")
+    return {key: summary.get(key) for key in keys} | {"total_patients": summary.get("total_patients"), "performance_rate": summary.get("performance_rate")}
 
 
 def run_workload(database: Path | None, out: Path, stage: Stage) -> None:
@@ -1053,6 +1106,11 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
         "measured_populations": {m: records["measures"].counts.get(f"{m}_measured") for m in (m["id"] for m in manifest["measures"])},
         "measured_population_reason": None if records["measures"].status == "ran" else f"stage 'measures' is {records['measures'].status}: {records['measures'].reason}",
         "gold_populations": {m: counts.get(f"gold_{m}") for m in (m["id"] for m in manifest["measures"])},
+        "comparisons": {
+            "definition_flags": "engine per-patient definition flags against gold definition flags (checks '<measure>: every KNOWN per-patient population flag equals the gold')",
+            "scoring": "engine scored population counts (MeasureEvaluator.summary_report) against gold attributed_counts (checks '<measure>: scored <population> (engine) equals the gold's attributed <population>'); per-patient scored membership is not public and is not compared",
+        },
+        "scoring_comparison": {m: records["measures"].counts.get(f"{m}_scoring_comparison", {"status": "not compared"}) for m in (m["id"] for m in manifest["measures"])},
     }
     _write_json(out / "run_manifest.json", run_manifest)
     _write_json(out / "summary.json", summary_doc)

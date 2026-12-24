@@ -177,6 +177,8 @@
         }
       ],
       "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS125FHIRBreastCancerScreening.cql",
+      "measure_resource": "tests/data/ecqm-content-qicore-2025/input/resources/measure/CMS125FHIRBreastCancerScreening.json",
+      "measure_resource_sha256": "628f942cdb71248b93721dbb971c7118cc3b2e8b1c7f561ccc2fd096812836ad",
       "measurement_period": {
         "end": "2026-12-31T00:00:00.0",
         "start": "2026-01-01T00:00:00.0"
@@ -273,6 +275,8 @@
         }
       ],
       "library": "tests/data/ecqm-content-qicore-2025/input/cql/CMS50FHIRCRLReceiptofSpecialistReport.cql",
+      "measure_resource": "tests/data/ecqm-content-qicore-2025/input/resources/measure/CMS50FHIRCRLReceiptofSpecialistReport.json",
+      "measure_resource_sha256": "beb397fea5530e5ca4128b1db7926b5d6a59288406f3b35be4291d3b450b08bb",
       "measurement_period": {
         "end": "2026-12-31T00:00:00.0",
         "start": "2026-01-01T00:00:00.0"
@@ -432,6 +436,8 @@
         }
       ],
       "library": "tests/data/dqm-content-cms-2025/input/cql/CMS69FHIRPCSBMIScreenAndFollowUp.cql",
+      "measure_resource": "tests/data/dqm-content-cms-2025/input/resources/measure/CMS69FHIRPCSBMIScreenAndFollowUp.json",
+      "measure_resource_sha256": "c76f320c4a7b36b64d07e177a9662a36796e351bcfc5467494d8ffd9e5f9a974",
       "measurement_period": {
         "end": "2026-12-31T00:00:00.0",
         "start": "2026-01-01T00:00:00.0"
@@ -613,6 +619,8 @@
         }
       ],
       "library": "tests/data/dqm-content-cms-2025/input/cql/CMS130FHIRColorectalCancerScrn.cql",
+      "measure_resource": "tests/data/dqm-content-cms-2025/input/resources/measure/CMS130FHIRColorectalCancerScrn.json",
+      "measure_resource_sha256": "23b0fad1fd72a5ef8e0fa67cd55c5935b740eef1aa6be9e591f4139962bc5107",
       "measurement_period": {
         "end": "2026-12-31T00:00:00.0",
         "start": "2026-01-01T00:00:00.0"
@@ -796,6 +804,8 @@
         }
       ],
       "library": "tests/data/dqm-content-cms-2025/input/cql/CMS124FHIRCervicalCancerScreen.cql",
+      "measure_resource": "tests/data/dqm-content-cms-2025/input/resources/measure/CMS124FHIRCervicalCancerScreen.json",
+      "measure_resource_sha256": "74c564b238468b3d8a7c29d2658c52fbf35677ba3604598d3309e9a76c1aa342",
       "measurement_period": {
         "end": "2026-12-31T00:00:00.0",
         "start": "2026-01-01T00:00:00.0"
@@ -904,8 +914,7 @@
           }
         }
       },
-      "crosswalk_digest": "01d33c40dcce4d28ed48467b69d2e0df6d4336d6a374c79c6f877bbc573b952a",
-      "crosswalk_note": "no claims leg: the public claims conversion refused this tier's feed (exit 1); its findings: {'findings': ['HIGH claims.reversed-period: 12 row(s) have a period ending before it starts'], 'ok': False}",
+      "crosswalk_digest": "952cd6fb0b2797ef4a3c4da50cb8d153baf629b4bdf91c95f4c97a3b5184fcc2",
       "data_root_location": "<data_root>/scale1000/prepared (written by rt_a.prepare --dataset-root <data_root>/scale1000/source --count N --out <data_root>/scale1000/prepared; the generator's own output is <data_root>/scale1000/source/output)",
       "defects": [
         "observation_status_missing",
@@ -932,7 +941,7 @@
         "run_metadata": "2026_12_23T19_18_02Z_1000_Massachusetts_e753117b_feaf_4655_8976_ec90c1905673.json"
       },
       "gold": null,
-      "gold_digest": "df9fd1c7cf3be2ebb5cd1376bbe8f3407c333b5ed155ce0411ae14fd60c8141f",
+      "gold_digest": "4f8435f1a98d9fe5b6c368f71b4e823f3ec62ccb341f5b92ce7530e25258dba8",
       "gold_reason": "the gold file is 2.5 MB; its digest is recorded in datasets/prepared/scale1000.json and the file stays under the data root (<data_root>/scale1000/prepared/gold.json)",
       "location": "data_root",
       "patient_count": 1000,
@@ -1002,7 +1011,7 @@
         "run_metadata": "the one 2026_*.json under <data_root>/smoke100/source/output/metadata (generation.json beside, in <data_root>/smoke100/source)"
       },
       "gold": "examples/reference-workflows/expected/gold/smoke100.json (committed, 259 KB)",
-      "gold_digest": "4f45d8e024d0f53739f01bfab64962e19941dc060e60bf2a6f2a052e34c5fcb0",
+      "gold_digest": "cddf1f517ab640c25444067527ebe6233b965cee7e5ee5506fa9b45a767ca9e7",
       "location": "data_root",
       "patient_count": 100,
       "patient_ids_digest": "e36c1fbbd3a30a53875f15a3b05c7a88a18ee795f17135cccdb05b0937898bdb",
@@ -1065,7 +1074,7 @@
         "patients_requested": 40,
         "run_metadata": "2026_12_22T19_59_01Z_40_Massachusetts_4e530d37_35f5_4f92_9bc7_dcb6deee4846.json"
       },
-      "gold_digest": "17b49556e61bfaf9b214f7baf2764ae41f04660e133511f1d69588e6faed1a1e",
+      "gold_digest": "af7702d482fb1f706d469c1c7bbf3b46b9c26eb1d99ab08dcc93b3af3da18fb2",
       "location": "committed",
       "patient_count": 3,
       "patient_ids_digest": "66b60e42077ec24b4f0d67c1755b5061e1998968a91431720e11bd2ac659e2bc",

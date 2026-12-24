@@ -93,7 +93,11 @@ def test_the_data_root_tiers_are_recorded_from_their_prepared_files(committed):
         assert entry["crosswalk_digest"] == prepared["crosswalk_digest"]
     assert manifest["generator_runs"]["tutorial"]["patients_generated"] == 42
     assert "FALSE" in manifest["tiers_are_disjoint"] and "0 of 42" in manifest["tiers_are_disjoint"]
-    assert "claims.reversed-period" in manifest["tiers"]["scale1000"]["crosswalk_note"]  # the public converter refuses that feed
+    # since FHIR4-186 (a reversed charge end is an open end in sql/synthea_v4_claims.sql) the public converter
+    # accepts the scale1000 feed: every one of its 1,000 patients has a claims leg; before that it was refused
+    assert "crosswalk_note" not in manifest["tiers"]["scale1000"]
+    scale = json.loads((DATASETS / "prepared" / "scale1000.json").read_text())
+    assert len(scale["crosswalk"]["linked"]) == 1000 and scale["crosswalk"]["claims_patients_unmatched"] == []
     assert manifest["tiers"]["scale1000"]["gold"] is None and "2.5 MB" in manifest["tiers"]["scale1000"]["gold_reason"]
     # the committed smoke100 gold agrees with the prepared digest and gives no coverage
     smoke = json.loads((ROOT / "expected" / "gold" / "smoke100.json").read_text())
@@ -102,8 +106,15 @@ def test_the_data_root_tiers_are_recorded_from_their_prepared_files(committed):
     for measure in ("CMS125", "CMS50", "CMS124"):
         assert smoke["populations"][measure]["counts"]["initial_population"] == 0
     # the two measures Synthea's plain fields can feed (derived from sources; official cases agree)
-    assert smoke["populations"]["CMS69"]["counts"] == {"initial_population": 41, "denominator": 41, "numerator": 3, "denominator_exclusions": None}
-    assert smoke["populations"]["CMS130"]["counts"] == {"initial_population": 18, "denominator": 18, "numerator": 10, "denominator_exclusions": None}
+    # definition flags: the Numerator definition does not condition on the population; the patients it makes true
+    # outside the population are listed as attribution differences and never raise the attributed numerator's bound
+    assert smoke["populations"]["CMS69"]["counts"] == {"initial_population": 41, "denominator": 41, "numerator": 12, "denominator_exclusions": None}
+    assert smoke["populations"]["CMS130"]["counts"] == {"initial_population": 18, "denominator": 18, "numerator": 12, "denominator_exclusions": None}
+    for measure, inside, differences in (("CMS69", 3, 9), ("CMS130", 10, 2)):
+        block = smoke["populations"][measure]
+        assert block["attributed_bounds"]["numerator"] == {"min": 0, "max": inside} and block["attributed_counts"]["numerator"] is None
+        assert len(block["attribution_differences"]) == differences and {d["reason"] for d in block["attribution_differences"]} == {"Numerator definition true outside the initial population"}
+        assert all(row["initial_population"] is False and row["numerator"] is True for row in block["per_patient"] if row["patient_id"] in {d["patient_id"] for d in block["attribution_differences"]})
     facts = smoke["facts"]
     assert (facts["patients"], facts["gender_female"], facts["patients_with_us_core_sex_extension"]) == (100, 48, 0)
     assert (facts["top_level_service_requests"], facts["contained_service_requests_with_code_and_authored_on"]) == (0, 0)

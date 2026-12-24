@@ -431,11 +431,55 @@
   },
   "populations": {
     "CMS124": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_after_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "initial_population": {
+          "max": 0,
+          "min": 0
+        },
+        "numerator": {
+          "max": 0,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 3 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 0,
+        "denominator_after_exclusion": 0,
+        "denominator_exclusion": 0,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "attribution_differences": [],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 0,
         "denominator_exclusions": null,
         "initial_population": 0,
         "numerator": 0
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS124FHIRCervicalCancerScreen",
       "not_derived": [
@@ -454,7 +498,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
           "qicore_sex_is_female": false,
@@ -469,7 +512,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
           "qicore_sex_is_female": false,
@@ -484,7 +526,6 @@
           "hpv_within_5_years_age_30_plus": false,
           "initial_population": false,
           "numerator": false,
-          "numerator_criteria": false,
           "pap_within_3_years": false,
           "patient_id": "e979ca69-2e85-004f-158d-668967396093",
           "qicore_sex_is_female": false,
@@ -504,11 +545,55 @@
       ]
     },
     "CMS125": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_after_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "initial_population": {
+          "max": 0,
+          "min": 0
+        },
+        "numerator": {
+          "max": 0,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 3 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 0,
+        "denominator_after_exclusion": 0,
+        "denominator_exclusion": 0,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "attribution_differences": [],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 0,
         "denominator_exclusions": null,
         "initial_population": 0,
         "numerator": 0
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS125FHIRBreastCancerScreening",
       "not_derived": [
@@ -574,11 +659,55 @@
       ]
     },
     "CMS130": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_after_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "initial_population": {
+          "max": 0,
+          "min": 0
+        },
+        "numerator": {
+          "max": 0,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 3 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 0,
+        "denominator_after_exclusion": 0,
+        "denominator_exclusion": 0,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "attribution_differences": [],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 0,
         "denominator_exclusions": null,
         "initial_population": 0,
         "numerator": 0
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS130FHIRColorectalCancerScrn",
       "not_derived": [
@@ -600,7 +729,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -618,7 +746,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -636,7 +763,6 @@
           "initial_population": false,
           "malignant_neoplasm_of_colon": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e979ca69-2e85-004f-158d-668967396093",
           "qualifying_encounter": false,
           "sdna_fit_within_2_years": false,
@@ -656,11 +782,55 @@
       ]
     },
     "CMS50": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_after_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "initial_population": {
+          "max": 0,
+          "min": 0
+        },
+        "numerator": {
+          "max": 0,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 3 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 0,
+        "denominator_after_exclusion": 0,
+        "denominator_exclusion": 0,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "attribution_differences": [],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 0,
         "denominator_exclusions": null,
         "initial_population": 0,
         "numerator": 0
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS50FHIRCRLReceiptofSpecialistReport",
       "not_derived": [
@@ -717,11 +887,55 @@
       ]
     },
     "CMS69": {
+      "attributed_bounds": {
+        "denominator": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_after_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "denominator_exclusion": {
+          "max": 0,
+          "min": 0
+        },
+        "initial_population": {
+          "max": 0,
+          "min": 0
+        },
+        "numerator": {
+          "max": 0,
+          "min": 0
+        }
+      },
+      "attributed_count_reasons": {
+        "denominator_after_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "denominator_exclusion": "the denominator_exclusions flag is unknown for 3 patient(s)",
+        "numerator": "the denominator_exclusions flag is unknown for 3 patient(s)"
+      },
+      "attributed_counts": {
+        "denominator": 0,
+        "denominator_after_exclusion": 0,
+        "denominator_exclusion": 0,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "attribution_differences": [],
+      "attribution_rule": "FHIR CQM attribution as MeasureEvaluator._population_masks applies it when a measure is scored: denominator = initial population AND denominator flag; denominator_exclusion = denominator AND exclusions; denominator_after_exclusion = denominator AND NOT exclusions; numerator = denominator_after_exclusion AND numerator flag; denominator_exception = denominator_after_exclusion AND NOT numerator AND exceptions; denominator_final = denominator_after_exclusion AND NOT exceptions. A population whose flag is unknown for any patient makes the counts that read it null, with the reason.",
       "counts": {
         "denominator": 0,
         "denominator_exclusions": null,
         "initial_population": 0,
         "numerator": 0
+      },
+      "denominator_exception": {
+        "count": null,
+        "reason": "denominator exceptions are not derived for this measure"
+      },
+      "denominator_final": {
+        "count": null,
+        "reason": "denominator exceptions are not derived, so the final denominator cannot remove them"
       },
       "library": "CMS69FHIRPCSBMIScreenAndFollowUp",
       "not_derived": [
@@ -747,7 +961,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -766,7 +979,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
@@ -783,7 +995,6 @@
           "initial_population": false,
           "low_bmi_follow_up": false,
           "numerator": false,
-          "numerator_criteria": false,
           "patient_id": "e979ca69-2e85-004f-158d-668967396093",
           "pregnant_during_period": false,
           "qualifying_encounters_in_period": 0
