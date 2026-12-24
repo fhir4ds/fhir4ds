@@ -38,7 +38,8 @@ from .routes import (
     warehouse_state,
 )
 
-SELECT_TARGET = "visit_occurrence"
+SELECT_TARGET = "visit_occurrence"                            # a leaf: nothing in the DAG reads it
+SELECT_TARGET_WITH_DEPENDENT = "visit_occurrence_source"     # read by visit_occurrence
 FAILED_STATUSES = ("fail", "error", "runtime error")      # what run_results counts as failed
 
 
@@ -230,12 +231,13 @@ def routes_sha256(path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def repeat_run(project, dbt_python, warehouse, names: list[str], table_copy, table_warehouse) -> dict:
+def repeat_run(project, dbt_python, warehouse, table_copy, table_warehouse) -> dict:
+    """Every relation's WHOLE fingerprint (columns, types, rows, digest) before and after a repeat run."""
     rows = {}
     for label, proj, wh in (("view", project, warehouse), ("table", table_copy, table_warehouse)):
-        before = {n: f["digest"] for n, f in _relations(wh, names).items()}
+        before = _relations(wh, None)
         run = dbt_command(dbt_python, proj, "run", warehouse=wh)
-        after = {n: f["digest"] for n, f in _relations(wh, names).items()}
+        after = _relations(wh, None)
         rows[label] = {"ok": repeat_ok(run["exit"], before, after), "run_exit": run["exit"],
                        "equal_to_first_run": before == after, "relations": len(after)}
     return {"ok": all(r["ok"] for r in rows.values()), "runs": rows,
@@ -327,15 +329,17 @@ def replaced_good_file(project, dbt_python, warehouse, expected_models: int, goo
 
 
 def model_failure(repo_root, project, dbt_python, direct: dict, out) -> dict:
-    """Case B: valid input, one model made to fail. Judged by ``model_failure_ok``: exactly the victim
-    fails, its descendants are not built, every other relation equals the direct route."""
+    """Case B: valid input, one model made to fail, in a FRESH warehouse per mode. Judged by
+    ``model_failure_ok``: exactly the victim fails, its descendants are skipped by dbt and not built,
+    every comparable surviving relation equals the direct route. The view-mode victim has a
+    dependent (``visit_occurrence``), the table-mode victim is a leaf, so both rules run on real dbt."""
     rows = {}
     dependencies = generated_models(project, repo_root)["dependencies"]
     for mode in ("view", "table"):
         copy = copy_project(project, out / f"project_modelfail_{mode}")
         if mode == "table":
             set_materialized(copy, "table")
-        victim = SELECT_TARGET
+        victim = SELECT_TARGET_WITH_DEPENDENT if mode == "view" else SELECT_TARGET
         (copy / "models" / "omop" / f"{victim}.sql").write_text("SELECT * FROM table_that_does_not_exist_rt_e\n", encoding="utf-8")
         warehouse = out / f"warehouse_modelfail_{mode}.duckdb"
         run = dbt_command(dbt_python, copy, "run", warehouse=warehouse)
@@ -347,9 +351,11 @@ def model_failure(repo_root, project, dbt_python, direct: dict, out) -> dict:
             **verdict, "relations_present": len(found),
             "relations_equal_to_direct": sorted(n for n in comparable if n in found and found[n] == direct["relations"][n]),
             "relations_not_equal_to_direct": sorted(n for n in comparable if n not in found or found[n] != direct["relations"][n]),
+            "victim": victim, "statuses": {n: r["status"] for n, r in results["per_model"].items()},
             "expected": "descendants of a failed model are not built: dbt skips them and their relations are absent; "
-                        "every other relation equals the direct route; nothing is rolled back"}
+                        "every comparable surviving relation equals the direct route; nothing is rolled back"}
     return {"ok": all(r["ok"] for r in rows.values()), "cases": rows,
-            "reading": "view: every surviving relation reads the new source at once (the failed model's own relation is "
-                       "absent). table: ancestors are rebuilt; the failed model and its descendants are stale or absent - "
-                       "a mixed snapshot when it has descendants, which the generated README warns about. Nothing is rolled back."}
+            "reading": "both modes run on a fresh warehouse: the broken model fails, the models below it in the DAG are "
+                       "skipped by dbt and their relations are absent, and every comparable surviving relation equals the "
+                       "direct route. Nothing is rolled back; what a REPEAT run against an already built table warehouse "
+                       "leaves behind is not measured here (the generated README warns that it can be a mixed snapshot)."}

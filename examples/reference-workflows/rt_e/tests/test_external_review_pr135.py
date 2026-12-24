@@ -112,6 +112,8 @@ def test_r01_fingerprints_of_different_digest_formats_are_never_compared():
     ('SELECT "a  b" FROM t', 'SELECT "a b" FROM t'),                  # a quoted identifier
     ('SELECT t."Id" FROM t', 'SELECT t."id" FROM t'),
     ("SELECT 'x' -- two  words", "SELECT 'x' -- two words"),          # comment text is not rewritten either
+    ("SELECT 'a  \nb' AS x", "SELECT 'a\nb' AS x"),                      # trailing whitespace INSIDE a literal
+    ('SELECT "a  \n b" FROM t', 'SELECT "a\n b" FROM t'),              # and inside a quoted identifier
     ("SELECT 'a' AS x\n\nFROM t", "SELECT 'a' AS x\nFROM t"),         # a blank line is SQL structure, not the wrapper
 ])
 def test_r02_a_change_inside_a_literal_or_quoted_identifier_fails_the_identity(left, right):
@@ -124,15 +126,17 @@ def test_r02_a_change_inside_a_literal_or_quoted_identifier_fails_the_identity(l
 
 @pytest.mark.parametrize("same", [
     "SELECT 'a  b' AS x\nFROM \"t  u\"\nWHERE s = 'line\n  two' AND q = 'it''s'",
-    "SELECT 'a\n\nb'", "SELECT 1", "  SELECT\t1  ", "SELECT 'x'\n\n\nFROM t",
+    "SELECT 'a\n\nb'", "SELECT 1", "  SELECT\t1", "SELECT 'x'\n\n\nFROM t",
 ])
-def test_r02_only_the_wrapper_line_endings_and_trailing_blanks_are_ignored(same):
+def test_r02_only_the_wrapper_and_line_endings_are_ignored(same):
     assert parity.model_identity(same, _wrapped(same))["equal"] is True
     crlf = _wrapped(same).replace("\n", "\r\n")
     assert parity.model_identity(same, crlf)["equal"] is True
     assert parity.model_identity(same, crlf.replace("\r\n", "\r"))["equal"] is True
     trailing = "\n".join(line + "  \t" for line in _wrapped(same).splitlines()) + "\n"
-    assert parity.model_identity(same, trailing)["equal"] is True
+    assert parity.model_identity(same, trailing)["equal"] is False           # trailing whitespace is content on every line
+    header_only = _wrapped(same).replace("}}\n-- depends_on: x\n", "}} \n-- depends_on: x \t\n")
+    assert parity.model_identity(same, header_only)["equal"] is True         # the header is not SQL
     other_header = _wrapped(same, header="{{ fhir4ds_require_engine('omop', '', '') }}\n-- depends_on: {{ ref('y') }}\n-- depends_on: {{ ref('z') }}\n")
     assert parity.model_identity(same, other_header)["equal"] is True
     assert parity.model_identity(same.rstrip() + "\n", _wrapped(same))["equal"] is True    # DbtModel.sql's final newline

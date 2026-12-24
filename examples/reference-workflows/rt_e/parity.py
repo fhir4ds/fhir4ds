@@ -136,10 +136,9 @@ _SEAM = re.compile(r"\{% endraw %\}\{\{ '(?P<tag>\{%-?\s*endraw\s*-?%\})' \}\}\{
 
 
 def normalize_sql(text: str) -> str:
-    """Line endings to ``\\n``, trailing whitespace removed at the end of each line, trailing blank
-    lines dropped. Nothing else: whitespace inside literals and quoted identifiers is SQL content."""
-    lines = [line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
-    return "\n".join(lines).rstrip("\n")
+    """Line endings to ``\\n`` and blank lines at the very end of the text dropped. Nothing else: a
+    line that ends in whitespace keeps it, inside a literal or a quoted identifier as anywhere else."""
+    return "\n".join(text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).rstrip("\n")
 
 
 def unwrap_model_file(text: str) -> str:

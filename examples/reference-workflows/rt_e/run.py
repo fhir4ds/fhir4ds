@@ -289,8 +289,8 @@ def main(argv: list[str] | None = None) -> int:
             return finish()
         fail("changed_input", changed["ok"], "a changed-input variant failed its checks: " + "; ".join(
             f"{k}: {[c for c, v in r['checks'].items() if not v]}" for k, r in changed["variants"].items() if not r["ok"]))
-        repeat = step("repeat_run", lambda: scenarios.repeat_run(project, dbt_python, out / "warehouse.duckdb", expected_direct,
-                                                                 out / "project_table", out / "warehouse_table.duckdb"))
+        repeat = step("repeat_run", lambda: scenarios.repeat_run(project, dbt_python, out / "warehouse.duckdb",
+                                                                out / "project_table", out / "warehouse_table.duckdb"))
         if repeat is None:
             return finish()
         fail("repeat_run", repeat["ok"], "a repeat run changed a relation's digest")

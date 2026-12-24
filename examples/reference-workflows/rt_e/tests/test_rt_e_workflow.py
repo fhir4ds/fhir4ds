@@ -218,9 +218,15 @@ def test_both_routes_agree_and_every_scenario_holds_on_the_demo(tmp_path):
                                            "staged_files_restored", "restoration_run_ok"}
             assert case["source_before"] == case["source_after_refusal"] and case["source_before"]["rows"] == 11
     assert replaced["staged_files_restored"] and replaced["restoration_run_ok"] and replaced["source_equal_after_restoration"]
-    for case in steps["model_failure"]["cases"].values():
-        assert case["failed_models"] == ["visit_occurrence"] and case["not_built"] == ["visit_occurrence"]
-        assert len(case["comparable_survivors"]) == 17 and case["relations_not_equal_to_direct"] == []
+    failure = steps["model_failure"]["cases"]
+    assert failure["view"]["victim"] == "visit_occurrence_source" and failure["view"]["not_built"] == [
+        "visit_occurrence", "visit_occurrence_source"]                           # a real dbt run: the dependent is skipped…
+    assert failure["view"]["statuses"]["visit_occurrence"] == "skipped" and "visit_occurrence" not in routes.warehouse_relations(
+        out / "warehouse_modelfail_view.duckdb", None)["relations"]               # …and absent from the fresh warehouse
+    assert failure["table"]["victim"] == "visit_occurrence" and failure["table"]["not_built"] == ["visit_occurrence"]
+    for case in failure.values():
+        assert case["failed_models"] == [case["victim"]] and case["relations_not_equal_to_direct"] == []
+    assert len(failure["view"]["comparable_survivors"]) == 16 and len(failure["table"]["comparable_survivors"]) == 17
 
 
 @pytest.mark.integration
