@@ -145,11 +145,15 @@ jobs:
   # examples/reference-workflows, which `testpaths` does not collect, so this is
   # the one job that runs them. It runs the real `fhir4ds claims` CLI and the
   # public loader, matching and dedup APIs on committed synthetic fixtures, with
-  # no network and no optional dependency; a skip is a failure here.
+  # no network and no optional dependency; a skip is a failure here. RT-E's tests
+  # run in their own job below, which has the dbt environment they need.
   reference-workflows:
     name: Reference workflows (offline integration smoke, py${{ matrix.python }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The pytest step took 6 minutes for 207 tests on the 3.10 leg at dev 4c38ac21942;
+    # PR #136 (RT-A) brings the directory to about 350 tests. 40 leaves room for a
+    # slow shared runner without trimming anything.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -198,9 +202,13 @@ jobs:
         env:
           TZ: UTC
         run: |
-          python -m pytest examples/reference-workflows -q -p no:cacheprovider -rs 2>&1 | tee reference-workflows-tests.log
-          ! grep -q "^SKIPPED" reference-workflows-tests.log
-          ! grep -q "^ERROR" reference-workflows-tests.log
+          # --ignore rt_e: its tests need RT_E_DBT_PYTHON and would skip here; the RT-E job runs them.
+          python -m pytest examples/reference-workflows --ignore=examples/reference-workflows/rt_e -q -p no:cacheprovider -rs 2>&1 | tee reference-workflows-tests.log
+          # A guard written as `! grep ...` never fails this step: under `set -e` a command whose
+          # status is inverted with `!` does not exit. Demonstrated 2026-12-24: dev's run of this
+          # step printed two SKIPPED lines and stayed green. Test, then exit explicitly.
+          if grep -q "^SKIPPED" reference-workflows-tests.log; then echo "a test was skipped: not a green gate"; exit 1; fi
+          if grep -q "^ERROR" reference-workflows-tests.log; then echo "a test errored: not a green gate"; exit 1; fi
 
   # AMUX-313 (PR121-R07): the generated dbt project is only exercised where dbt-duckdb
   # is installed. The other jobs never install the opt-in `dbt` extra, so the dbt-run
