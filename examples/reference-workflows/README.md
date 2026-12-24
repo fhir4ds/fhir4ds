@@ -239,3 +239,7 @@ java -jar synthea.jar -p 40 -s 20261222 --exporter.csv.export=true --exporter.fh
 DE-SynPUF sample 1 and the BCDA v3 sample come from `cms.gov` / `bcda.cms.gov`;
 `rt_b.desynpuf.slice_sample` and `rt_b.bcda.slice_static` cut the committed slices. Checksums of
 everything downloaded are in the card's evidence directory.
+
+## RT-C quality and terminology
+
+See [RT-C quality assessment, terminology and workload relevance](rt_c/README.md) for local reference runs, independent gold scoring, and the linked snapshot workflow.
