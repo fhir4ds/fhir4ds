@@ -14,18 +14,25 @@
 -- Outputs: one view per contract table, columns named exactly as the contract fields.
 
 -- OPEN END - the reference cohort's ONE rule for a transaction that states no end: TODATE is
--- Synthea's placeholder 1970-01-01, or (on a CHARGE row) TODATE precedes FROMDATE. Such a period
--- is read as open, never as a date and never refused (owner ruling 2026-12-24, FHIR4-186). This
--- is a property of the synthetic generator, not of the claims contract: the product's converter
--- still refuses a period that ends before it starts. The count of reversed charge rows is derived
--- independently from the source rows by rt_b.derive_expected.
+-- Synthea's placeholder 1970-01-01, or (on a CHARGE row) TODATE precedes FROMDATE, or TODATE is
+-- empty. Such a period is read as open, never as a date and never refused (owner ruling
+-- 2026-12-24, FHIR4-186). This is a property of the synthetic generator, not of the claims
+-- contract: the product's converter still refuses a period that ends before it starts.
+-- * Only CHARGE rows set a claim's period (payment rows can carry an accounting date), so the
+--   reversed rule applies to CHARGE rows; reversed rows of other types are left as written and
+--   bound nowhere (on the 1,000-patient tier: 12 CHARGE, 17 PAYMENT, 11 TRANSFERIN, 11 TRANSFEROUT).
+-- * The placeholder applies to every row type.
+-- * The comparison is over the first ten characters as text (YYYY-MM-DD of Synthea's
+--   YYYY-MM-DDThh:mm:ssZ); it assumes that format. The header check covers columns, not formats.
+-- * A claim with one reversed and one valid charge end keeps the valid end (max ignores NULL).
+-- The counts (of CLAIMS) are derived independently from the source rows by rt_b.derive_expected.
 -- Measured: 42-patient cohort - 270 charge rows with the placeholder, none reversed;
 -- 1,000-patient tier (2026-12-23) - 12 claims with a reversed charge end.
 CREATE OR REPLACE VIEW synthea_charge_end AS
 SELECT
     ID                                           AS transaction_id,
     CASE WHEN substr(TODATE, 1, 10) = '1970-01-01'
-               OR (TYPE = 'CHARGE' AND TODATE <> ''
+               OR (TYPE = 'CHARGE' AND TODATE IS NOT NULL
                    AND substr(TODATE, 1, 10) < substr(FROMDATE, 1, 10))
          THEN NULL ELSE substr(TODATE, 1, 10) END AS to_date
 FROM synthea_claims_transactions;

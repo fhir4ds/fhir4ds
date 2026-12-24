@@ -21,7 +21,7 @@ ROOT = Path(__file__).parents[1]
 FIXTURE = ROOT / "fixtures" / "synthea_v4_tutorial"
 
 
-def _dataset_with_one_reversed_charge(tmp_path: Path) -> tuple[Path, str]:
+def _dataset_with_one_reversed_charge(tmp_path: Path) -> tuple[Path, str, str]:
     """A copy of the tutorial fixture in which ONE charge row's TODATE precedes its FROMDATE."""
     dataset = tmp_path / "dataset"
     (dataset / "csv").mkdir(parents=True)
@@ -41,18 +41,18 @@ def _dataset_with_one_reversed_charge(tmp_path: Path) -> tuple[Path, str]:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
-    return dataset, victim["CLAIMID"]
+    return dataset, victim["CLAIMID"], victim["FROMDATE"][:10]
 
 
 def test_the_expected_count_is_derived_from_the_source_rows(tmp_path: Path):
     assert derive_expected.derive(FIXTURE)["claims_with_reversed_period"]["value"] == 0
-    dataset, claim_id = _dataset_with_one_reversed_charge(tmp_path)
+    dataset, claim_id, _ = _dataset_with_one_reversed_charge(tmp_path)
     fact = derive_expected.derive(dataset)["claims_with_reversed_period"]
     assert fact["value"] == 1 and fact["claim_ids"] == [claim_id]
 
 
 def test_the_sql_reads_a_reversed_charge_end_as_an_open_end_and_the_product_accepts_the_feed(tmp_path: Path):
-    dataset, claim_id = _dataset_with_one_reversed_charge(tmp_path)
+    dataset, claim_id, victim_from = _dataset_with_one_reversed_charge(tmp_path)
     facts = derive_expected.derive(dataset)
     db = tmp_path / "source.duckdb"
     con = duckdb.connect(str(db))
@@ -62,11 +62,19 @@ def test_the_sql_reads_a_reversed_charge_end_as_an_open_end_and_the_product_acce
         through = con.execute(
             "SELECT through_date FROM synthea_contract_medical_header WHERE claim_id = ?", [claim_id]).fetchone()[0]
         open_ends = con.execute(
-            "SELECT count(*) FROM synthea_contract_medical_header WHERE through_date IS NULL").fetchone()[0]
+            "SELECT count(*) FROM synthea_contract_medical_header h WHERE through_date IS NULL AND claim_id IN "
+            "(SELECT claim_id FROM synthea_line WHERE tx_type = 'CHARGE')").fetchone()[0]
+        line_ends = con.execute(
+            "SELECT count(*) FROM synthea_line WHERE to_date IS NOT NULL AND to_date < from_date").fetchone()[0]
+        victim_line_end = con.execute(
+            "SELECT to_date FROM synthea_line WHERE tx_type = 'CHARGE' AND claim_id = ? AND from_date = ?",
+            [claim_id, victim_from]).fetchall()
     finally:
         con.close()
     assert through is None, "the claim's period ends before it starts: the end is open"
     assert open_ends == facts["claims_with_open_period"]["value"]
+    # the line view reads the same rule: no line carries an end before its start
+    assert line_ends == 0 and victim_line_end == [(None,)]
     # the product's refusal is untouched: the normalised feed passes it
     mapping = json.loads((ROOT / "mappings" / "synthea_v4_csv.json").read_text(encoding="utf-8"))
     mapping_file = tmp_path / "mapping.json"
@@ -81,7 +89,7 @@ def test_the_placeholder_rule_is_unchanged():
 
 
 def test_a_claim_with_one_reversed_and_one_valid_charge_end_keeps_the_valid_end(tmp_path: Path):
-    dataset, _ = _dataset_with_one_reversed_charge(tmp_path)
+    dataset, _, _ = _dataset_with_one_reversed_charge(tmp_path)
     path = dataset / "csv" / "claims_transactions.csv"
     with path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
@@ -90,7 +98,7 @@ def test_a_claim_with_one_reversed_and_one_valid_charge_end_keeps_the_valid_end(
                         and r["TODATE"][:10] != "1970-01-01")
     valid = dict(reversed_row)
     valid["ID"] = valid["ID"] + "-valid"
-    valid["TODATE"] = valid["FROMDATE"][:8] + "28T00:00:00Z"
+    valid["TODATE"] = (date.fromisoformat(valid["FROMDATE"][:10]) + timedelta(days=1)).isoformat() + "T00:00:00Z"
     rows.append(valid)
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
@@ -113,3 +121,33 @@ def test_a_claim_with_one_reversed_and_one_valid_charge_end_keeps_the_valid_end(
 
 def facts_open_ends_of_fixture() -> int:
     return derive_expected.derive(FIXTURE)["claims_with_open_period"]["value"]
+
+
+def test_an_empty_charge_end_is_open_and_is_not_counted_as_reversed(tmp_path: Path):
+    """An empty TODATE states no end; it is not a reversed period. Both derivations agree."""
+    dataset, claim_id, _ = _dataset_with_one_reversed_charge(tmp_path)
+    path = dataset / "csv" / "claims_transactions.csv"
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle, restval=""))
+        fieldnames = list(rows[0])
+    row = next(r for r in rows if r["TYPE"] == "CHARGE" and r["TODATE"][:10] < r["FROMDATE"][:10]
+               and r["TODATE"][:10] != "1970-01-01")
+    row["TODATE"] = ""
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+    facts = derive_expected.derive(dataset)
+    assert facts["claims_with_reversed_period"]["value"] == 0
+    con = duckdb.connect(str(tmp_path / "empty.duckdb"))
+    try:
+        synthea.load_synthea_csv(con, dataset / "csv")
+        synthea.materialize(con)
+        through = con.execute(
+            "SELECT through_date FROM synthea_contract_medical_header WHERE claim_id = ?", [claim_id]).fetchone()[0]
+        open_ends = con.execute(
+            "SELECT count(*) FROM synthea_contract_medical_header h WHERE through_date IS NULL AND claim_id IN "
+            "(SELECT claim_id FROM synthea_line WHERE tx_type = 'CHARGE')").fetchone()[0]
+    finally:
+        con.close()
+    assert through is None and open_ends == facts["claims_with_open_period"]["value"]

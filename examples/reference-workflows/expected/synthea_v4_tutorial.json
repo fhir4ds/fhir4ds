@@ -55,10 +55,10 @@
   "claims_with_reversed_period": {
     "value": 0,
     "claim_ids": [],
-    "derivation": "distinct CLAIMIDs with a CHARGE row whose TODATE is not the placeholder 1970-01-01 and precedes FROMDATE; read as an open end (owner ruling 2026-12-24, FHIR4-186)"
+    "derivation": "distinct CLAIMIDs with a CHARGE row whose TODATE is neither empty nor the placeholder 1970-01-01 and precedes FROMDATE (first ten characters, as text); read as an open end (owner ruling 2026-12-24, FHIR4-186)"
   },
   "claims_with_open_period": {
     "value": 5,
-    "derivation": "claims whose CHARGE rows state no end: every TODATE is the placeholder 1970-01-01 or precedes FROMDATE"
+    "derivation": "claims with at least one CHARGE row in which no charge row states an end (every TODATE is empty, the placeholder 1970-01-01, or precedes FROMDATE); a claim with no CHARGE row is not counted"
   }
 }
