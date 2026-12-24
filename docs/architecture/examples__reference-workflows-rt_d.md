@@ -21,8 +21,9 @@ working rules and the list of what it does not claim are in `examples/reference-
 Pure functions (no I/O): `expected.flags_from_measure_report`, `expected.patient_id_of_case`,
 `dqm_stage.compare_populations`, `testgen_stage.check_candidates`, `check_tests_document`,
 `gold_states`, `registered_defect`, `assessment.summarise_assessment`, `summarise_flags`,
-`qualifies`, `benchmark.summarise`, `table`, `audit_agrees`, `population_flags` (reads one CSV),
-`profile_stage.check_runs`, `check_refusal`, `stage_ms`, `stage_problems`, `run.classify`,
+`qualifies`, `benchmark.summarise`, `table`, `audit_agrees`, `scope_problems`, `population_flags` (reads one CSV),
+`profile_stage.check_runs`, `check_comparison`, `engines_differ`, `check_refusal`, `refused_fields`, `stage_ms`,
+`stage_problems`, `run.classify`, `testgen_stage.check_replay`, `replay_accounting`, `coverage_problems`,
 `testgen_stage.applies`, `expired`, `signed_by_another_reviewer`, `gold_disagreements`,
 `assessment._failure`.
 
@@ -42,6 +43,13 @@ Pure functions (no I/O): `expected.flags_from_measure_report`, `expected.patient
    and refuses to continue on a report it cannot read.
 7. **Rows with different input hashes are different experiments.** The benchmark never compares
    across them; the profile comparison is refused by the profiler when inputs differ.
+8. **A gate passes only on the check's own evidence.** Equal counts are not equal patient sets;
+   every expected population, false included, is verified and an unavailable cell is never false
+   (`compare_populations`). A duplicate patient, a second result file or a missing column is a
+   problem, not a merge. An exit code is not a comparison: the engines comparison is read from the
+   `compare.json` of that invocation, the mismatched one from the product's `REFUSED,
+   input_identity.*` line. A replay passes on an explicit verdict and an exact candidate
+   inventory, not on `mismatches == 0`. See the README section "What the gates verify".
 
 ## Inputs that are not a public contract
 
@@ -67,5 +75,6 @@ that step, carries a `review_by` date, and fails the stage once the defect no lo
 ## Tests
 
 `examples/reference-workflows/rt_d/tests/test_rt_d_stages.py`: unit tests with planted faults and
-`integration` tests that run the real CLIs on the official fixtures. CI job
+`integration` tests that run the real CLIs on the official fixtures;
+`tests/test_external_review_pr133.py` holds the planted faults of the PR #133 external review. CI job
 `reference-workflows-rtd` runs both on Python 3.10 / DuckDB 1.5.6 and Python 3.11 / DuckDB 2.0.1.

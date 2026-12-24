@@ -12,11 +12,23 @@ import datetime as dt
 import json
 from typing import Any
 
-from .reconcile import beneficiary_id
+from .reconcile import beneficiary_identifiers
 
 # How a seeded duplicate differs from its original. Each is a real way two
 # records of one person come to differ; the label is true by construction.
 DUPLICATE_KINDS = ("exact_copy", "name_transposition", "dob_off_by_one", "nickname")
+
+
+CROSSWALK_METHOD = "source identifier equality: claims Patient.identifier == clinical Patient.id"
+CROSSWALK_IDENTIFIER_SYSTEM = "untyped identifier (no system): the source beneficiary_id of the claims contract"
+# The identity policy the crosswalk is allowed to apply. Anything it does not
+# cover is counted as ambiguous and linked to nobody.
+CROSSWALK_POLICY = (
+    "a claims Patient links only when it carries exactly one beneficiary identifier "
+    "and exactly one clinical Patient has that id",
+    "a clinical Patient with no claims Patient is listed, not counted a defect",
+    "several claims Patients naming one beneficiary are counted, never merged",
+)
 
 
 def build_crosswalk(
@@ -27,26 +39,44 @@ def build_crosswalk(
     The claims converter carries the source beneficiary id as the Patient's
     identifier; Synthea uses that same id as the clinical Patient's ``id``. The
     crosswalk is that equality, listed row by row, with both directions checked.
+    A patient that the policy (``CROSSWALK_POLICY``) does not settle is reported
+    under ``ambiguous`` and gets no link.
     """
-    clinical_by_id = {p["id"]: p for p in clinical_patients}
+    clinical_by_id: dict[str, list[dict[str, Any]]] = {}
+    for patient in clinical_patients:
+        clinical_by_id.setdefault(patient["id"], []).append(patient)
+    duplicated_clinical = sorted(cid for cid, holders in clinical_by_id.items() if len(holders) > 1)
     rows: list[dict[str, str]] = []
     unmatched: list[dict[str, str]] = []
+    ambiguous: list[dict[str, Any]] = []
     for patient in claims_patients:
-        source_id = beneficiary_id(patient)
-        clinical = clinical_by_id.get(source_id or "")
+        source_ids = beneficiary_identifiers(patient)
         row = {
             "claims_patient_id": patient["id"],
-            "beneficiary_id": str(source_id),
-            "clinical_patient_id": clinical["id"] if clinical else "",
+            "beneficiary_id": source_ids[0] if len(source_ids) == 1 else "",
+            "clinical_patient_id": "",
         }
-        (rows if clinical else unmatched).append(row)
+        if len(source_ids) > 1:
+            ambiguous.append({**row, "beneficiary_ids": source_ids, "reason": "several beneficiary identifiers"})
+        elif not source_ids:
+            unmatched.append(row)
+        elif source_ids[0] in duplicated_clinical:
+            ambiguous.append({**row, "clinical_patient_id": source_ids[0], "reason": "several clinical Patients share the id"})
+        elif source_ids[0] in clinical_by_id:
+            rows.append({**row, "clinical_patient_id": source_ids[0]})
+        else:
+            unmatched.append(row)
     linked_clinical = {r["clinical_patient_id"] for r in rows}
     without_claims = sorted(set(clinical_by_id) - linked_clinical)
     return {
-        "method": "source identifier equality: claims Patient.identifier == clinical Patient.id",
+        "method": CROSSWALK_METHOD,
+        "identifier_system": CROSSWALK_IDENTIFIER_SYSTEM,
+        "policy": list(CROSSWALK_POLICY),
         "linked": rows,
         "claims_patients_unmatched": unmatched,
+        "ambiguous": ambiguous,
         "clinical_patients_without_claims": without_claims,
+        "claims_patients_sharing_a_beneficiary": len(rows) - len(linked_clinical),
     }
 
 

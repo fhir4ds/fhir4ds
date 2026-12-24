@@ -20,6 +20,10 @@ import duckdb
 from . import identity
 from .reconcile import canonical_json, normalized_digest
 
+# Where the matcher's Linkages over seeded duplicates are written: a benchmark
+# artifact about test-only patients, never an input to a downstream workstream.
+SEED_MATCHER_FILE = "seeded_matcher_Linkage.test-only.ndjson"
+
 
 def _patients(resources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in resources if r.get("resourceType") == "Patient"]
@@ -110,7 +114,12 @@ def run_linkage(dataset_root: Path, claims_ndjson: Path, out: Path) -> dict[str,
     crosswalk_resources = crosswalk_linkages(crosswalk)
     linkage_dir = out / "linkage"
     linkage_dir.mkdir(exist_ok=True)
-    _write_ndjson(linkage_dir / "Linkage.ndjson", crosswalk_resources + matcher_linkages)
+    # Two artifacts with two scopes. ``Linkage.ndjson`` asserts identity between
+    # the patients of THIS dataset and is the only Linkage the snapshot carries.
+    # The matcher's Linkages speak about seeded duplicates, patients that exist
+    # only inside this benchmark, so they stay in their own test-only file.
+    _write_ndjson(linkage_dir / "Linkage.ndjson", crosswalk_resources)
+    _write_ndjson(linkage_dir / SEED_MATCHER_FILE, matcher_linkages)
     (linkage_dir / "crosswalk.json").write_text(json.dumps(crosswalk, indent=2) + "\n")
     (linkage_dir / "seeds.json").write_text(json.dumps({"patients": seeds, "records": record_seeds}, indent=2) + "\n")
 
@@ -120,6 +129,8 @@ def run_linkage(dataset_root: Path, claims_ndjson: Path, out: Path) -> dict[str,
         "crosswalk": {
             "linked": len(crosswalk["linked"]),
             "claims_patients_unmatched": crosswalk["claims_patients_unmatched"],
+            "ambiguous": crosswalk["ambiguous"],
+            "identifier_system": crosswalk["identifier_system"],
             "clinical_patients_without_claims": crosswalk["clinical_patients_without_claims"],
             "field_disagreements": crosswalk_field_disagreements(clinical, claims, crosswalk),
         },
@@ -134,7 +145,7 @@ def run_linkage(dataset_root: Path, claims_ndjson: Path, out: Path) -> dict[str,
         "linkage_resources": {
             "crosswalk": len(crosswalk_resources),
             "from_matcher": len(matcher_linkages),
-            "digest": normalized_digest(crosswalk_resources + matcher_linkages),
+            "digest": normalized_digest(crosswalk_resources),
         },
     }
 

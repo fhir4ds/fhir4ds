@@ -51,6 +51,44 @@ this tree, or a registered defect in `known_defects.json`) · **1** PROBLEM.
   conformance harness's own, not a public contract.** A tripwire test pins the fields this code
   reads.
 
+## What the gates verify (external review of PR #133)
+
+A gate passes only on evidence the check itself produced; an exit code or an equal count is not evidence.
+
+- **DQM comparison is the whole matrix** (`dqm_stage.compare_populations`). Exactly one row per
+  expected patient: a repeated id, a missing patient and an unexpected id are each reported, so
+  equal row counts never stand in for equal patient sets. Every population named anywhere in the
+  expected matrix is verified for every patient, false as much as true. A cell the row lacks is
+  `not-evaluated`; a cell that is not exactly `True`/`False` is `unavailable-value` - neither is
+  read as false. **Extra columns:** a column that no MeasureReport defines cannot be verified
+  against anything independent; it is reported once as `column-not-in-reports` and fails the gate.
+  `expected.py` refuses a count that is not a non-negative integer and a population listed twice.
+- **Normal/audit parity needs identity and multiplicity** (`benchmark.population_flags`). Each
+  invocation must have left exactly one `results.csv`; a duplicate patient, a row that lacks a
+  column, or a second (stale) file is a problem, never a merge or a choice. The results must cover
+  exactly the source's patients (`scope_problems`), and a population column one run lacks is a
+  disagreement (`audit_agrees`). Parity is two observations of one engine: the synthetic cohort has
+  no MeasureReport oracle, so `run.json` records `independent_gold.available = false`.
+- **The profile gate reads the comparison it was given** (`profile_stage`). An execution profile is
+  trusted only when it is an `execute` capture with both execute stages complete, every requested
+  sample taken, and `results.stable_across_samples` true. The engines comparison needs exit 0 and a
+  `compare.json` written by that invocation (an older one is removed first) whose `exit_code`,
+  `before` and `after` are the invocation's, with comparable results, verified inputs and costs,
+  between two profiles that requested different engines. The deliberately mismatched comparison
+  needs exit 2 **and** the product's `REFUSED` line naming an input identity - a workload-identity
+field (`snapshot`, `contract_hash`, `terminology`, `populations`, `parameters`) or `input_identity.*`
+- with `contract_hash` among the fields (two different measures have different contracts) - and no
+  `compare.json`: exit 2
+  alone also covers a missing or malformed input. `--translate-only` runs are structural and claim
+  no execution.
+- **Replay accounts for every candidate** (`testgen_stage.check_replay`). `ok` must be the Boolean
+  true; the unique generated ids must equal the replayed ids (dropped, unknown and repeated ids are
+  each a problem); `error` and `mismatch` outcomes must be 0 and `skipped` is allowed only for a
+  `blocked` candidate; the report's own `mismatches` and `replayed` must match what was counted;
+  zero candidates is not a pass, and neither is a replay in which no candidate was replayed (every one
+  blocked); coverage before and after must be complete with no evaluation
+  error. The summary carries `replay_accounting`.
+
 ## Known product defects found while building this (cards, not workarounds)
 
 FHIR4-173 (conformance CSV `match` is vacuous), FHIR4-174 (`testgen coverage` ignores the period
@@ -88,4 +126,5 @@ error text.
 `common.py` subprocess/file helpers · `expected.py` independent expected flags · `cohort.py` the
 snapshot through the public loader · `dqm_stage.py` · `assessment.py` · `testgen_stage.py` ·
 `profile_stage.py` · `benchmark.py` · `run.py` · `known_defects.json` · `gold_cases.json` ·
-`tests/test_rt_d_stages.py` (unit tests with planted faults; `integration` tests run the real CLIs).
+`tests/test_rt_d_stages.py` (unit tests with planted faults; `integration` tests run the real CLIs) ·
+`tests/test_external_review_pr133.py` (the planted faults of the PR #133 external review).

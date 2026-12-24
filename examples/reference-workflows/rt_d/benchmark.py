@@ -112,11 +112,28 @@ def worker(repo_root: Path, dataset_root: Path, measure_id: str, out: Path) -> d
         log[f"{label}_content_sha256"] = _content_digest(result_dir)
         log[f"{label}_flags"] = population_flags(result_dir)
         log[f"{label}_output_sha256"] = _tree_digest(result_dir)
+    # the scope is checked on each run on its own: a patient the source holds and one run dropped,
+    # or a row for nobody in the source, is a problem even when both runs agree with each other
+    source_ids = source_patient_ids(dataset_root / "fhir")
+    log["source_patients"] = len(source_ids)
+    for label in ("evaluate", "evaluate_audit"):
+        problems = scope_problems(log[f"{label}_flags"], source_ids)
+        if problems:
+            raise common.StageProblem(f"{measure_id}: {label} results do not cover the source patients: {problems[:5]}")
     log["audit_disagreements"] = audit_agrees(log["evaluate_flags"], log["evaluate_audit_flags"])
     if log["audit_disagreements"]:
         raise common.StageProblem(
-            f"{measure_id}: normal and audit-mode flags disagree for {len(log['audit_disagreements'])} patient(s): "
-            f"{log['audit_disagreements'][:5]}; a reproduced defect is a bug-fix card")
+            f"{measure_id}: normal and audit-mode flags disagree: {log['audit_disagreements'][:5]}; "
+            "a reproduced defect is a bug-fix card")
+    # normal/audit parity is two observations of one engine. The synthetic cohort has no
+    # MeasureReport oracle, so no independent gold agreement exists for these patients: the
+    # record says so instead of letting parity stand for correctness.
+    log["independent_gold"] = {
+        "available": False,
+        "agreement": None,
+        "note": "the linked Synthea cohort carries no MeasureReport files; normal/audit parity is an observation, "
+                "not agreement with an independent expectation",
+    }
     log["path"] = ("public CLI: fhir4ds dqm run (audit-mode none and full); evaluate = a second load of the source "
                    "by that command + translation + execution + output writing")
     log["environment"] = environment(repo_root)
@@ -134,7 +151,12 @@ def _count_rows(result_dir: Path) -> int | None:
 
 
 def population_flags(result_dir: Path) -> dict[str, dict[str, bool]]:
-    """``{patient_id: {column: bool}}`` from a results CSV, in either shape the CLI writes.
+    """``{patient_id: {column: bool}}`` from the ONE results CSV of one invocation.
+
+    Exactly one ``results.csv`` must exist under ``result_dir`` (a second one, e.g. left in a
+    reused directory by an earlier run, is refused rather than one of them chosen), every row
+    must carry every column (one schema), and a patient may have one row only: a second row for
+    the same patient never replaces the first (PR133-R02).
 
     Without audit the cells are ``True`` / ``False``; with ``--audit-mode full`` a cell can be an
     audit struct whose ``result`` is the flag (seen on DuckDB 2.0.1). An audit cell is read by its
@@ -143,11 +165,26 @@ def population_flags(result_dir: Path) -> dict[str, dict[str, bool]]:
     files = sorted(result_dir.rglob("results.csv"))
     if not files:
         raise common.StageProblem(f"no results.csv under {result_dir}")
+    if len(files) != 1:
+        raise common.StageProblem(f"expected exactly one results.csv under {result_dir}, found {len(files)}: "
+                                  f"{[str(p.relative_to(result_dir)) for p in files]}")
     flags: dict[str, dict[str, bool]] = {}
     with files[0].open(encoding="utf-8", newline="") as handle:
-        for row in csv.DictReader(handle):
+        reader = csv.DictReader(handle)
+        columns = list(reader.fieldnames or [])
+        if "patient_id" not in columns:
+            raise common.StageProblem(f"{files[0]} has no patient_id column (columns: {columns})")
+        for row in reader:
+            if None in row or any(row[name] is None for name in columns):
+                raise common.StageProblem(f"{files[0]}: inconsistent schema at patient {row.get('patient_id')!r}: a row "
+                                          "does not hold every column")
             patient = row.pop("patient_id")
-            flags[patient] = {name: _flag(text) for name, text in row.items()}
+            if not patient:
+                raise common.StageProblem(f"{files[0]}: a row has an empty patient_id")
+            if patient in flags:
+                raise common.StageProblem(f"{files[0]}: duplicate patient {patient!r}; a patient has one row, "
+                                          f"rows {flags[patient]} and {[row[name] for name in row]} are not merged")
+            flags[patient] = {name: _flag(row[name]) for name in row}
     return flags
 
 
@@ -166,11 +203,38 @@ def _flag(text: str) -> bool:
 
 
 def audit_agrees(plain: dict, audited: dict) -> list[str]:
-    """Pure: the patients whose flags differ between the normal and the audit-mode run.
+    """Pure: what differs between the normal and the audit-mode run.
 
-    A patient present in only one of the two runs differs too: both ran on the same snapshot.
+    Both ran on the same snapshot, so they must hold the same patients AND the same populations:
+    a patient whose flags differ or that is present in one run only is listed, and a population
+    column one run does not have is listed as a missing column (an absent flag is not a false one).
     """
-    return sorted(p for p in set(plain) | set(audited) if plain.get(p) != audited.get(p))
+    problems = sorted(p for p in set(plain) | set(audited) if plain.get(p) != audited.get(p))
+    for side, other, label in ((plain, audited, "audit"), (audited, plain, "normal")):
+        mine = {name for flags in side.values() for name in flags}
+        theirs = {name for flags in other.values() for name in flags}
+        problems += [f"column {name!r} missing from the {label} run" for name in sorted(mine - theirs)]
+    return problems
+
+
+def source_patient_ids(fhir_dir: Path) -> set[str]:
+    """The ids of the Patient resources of a cohort directory (one Bundle per patient, or single resources)."""
+    ids: set[str] = set()
+    for path in sorted(fhir_dir.glob("*.json")):
+        document = common.read_json(path)
+        resources = [entry.get("resource") for entry in document.get("entry", [])] if document.get("resourceType") == "Bundle" else [document]
+        ids.update(r["id"] for r in resources if isinstance(r, dict) and r.get("resourceType") == "Patient")
+    if not ids:
+        raise common.StageProblem(f"{fhir_dir} holds no Patient resource")
+    return ids
+
+
+def scope_problems(flags: dict, source_ids: set[str]) -> list[str]:
+    """Pure: the results must hold exactly the source's patients, no more and no fewer."""
+    extra = sorted(set(flags) - set(source_ids))
+    missing = sorted(set(source_ids) - set(flags))
+    return [f"patient {p} is in the results but not in the source" for p in extra] + \
+           [f"patient {p} is in the source but not in the results" for p in missing]
 
 
 def _content_digest(result_dir: Path) -> str | None:

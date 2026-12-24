@@ -42,9 +42,13 @@ def flags_from_measure_report(report: dict) -> dict[str, bool]:
         code = codings[0].get("code", "") if codings else ""
         if code not in POPULATION_NAMES:
             raise ExpectedReportError(f"unmapped population code {code!r}; add it to POPULATION_NAMES")
-        if "count" not in population:
-            raise ExpectedReportError(f"population {code!r} has no count")
-        flags[POPULATION_NAMES[code]] = int(population["count"]) >= 1
+        name = POPULATION_NAMES[code]
+        if name in flags:
+            raise ExpectedReportError(f"population {code!r} is listed twice; the expected flag would be ambiguous")
+        count = population.get("count")
+        if type(count) is not int or count < 0:
+            raise ExpectedReportError(f"population {code!r} has no non-negative integer count: {count!r}")
+        flags[name] = count >= 1
     return flags
 
 
