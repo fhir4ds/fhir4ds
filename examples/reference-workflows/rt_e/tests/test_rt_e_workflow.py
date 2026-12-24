@@ -33,9 +33,9 @@ def test_the_repository_root_is_resolved_once_and_validated(tmp_path):
 
 
 def test_normalize_cell_keeps_null_distinct_from_every_string():
-    assert parity.normalize_cell(None) == parity.NULL
-    assert parity.NULL not in (parity.normalize_cell(""), parity.normalize_cell("null"), parity.normalize_cell("None"))
-    assert parity.normalize_cell(True) == "true" and parity.normalize_cell(1.5) == "1.5"
+    assert parity.normalize_cell(None) is None                             # JSON null: no string can spell it
+    assert parity.normalize_cell("") == {"s": ""} and parity.normalize_cell("None") == {"s": "None"}
+    assert parity.normalize_cell(True) == {"b": True} and parity.normalize_cell(1.5) == {"f": "1.5"}
 
 
 def test_digest_keeps_multiplicity_and_nulls():
@@ -61,7 +61,11 @@ def test_parity_table_reports_a_relation_only_one_route_has():
     fp = parity.fingerprint([["id", "INTEGER"]], [[1]])
     table = parity.parity_table({"a": fp, "b": fp}, {"a": fp})
     assert table["all_equal"] is False and table["only_direct"] == ["b"]
-    assert parity.parity_table({"a": fp}, {"a": fp, "extra": fp})["all_equal"] is True and table["only_dbt"] == []
+    assert table["only_dbt"] == []
+    extra = parity.parity_table({"a": fp}, {"a": fp, "extra": fp})
+    assert extra["all_equal"] is False and extra["only_dbt"] == extra["unexpected_dbt"] == ["extra"]   # never "expected"
+    named = parity.parity_table({"a": fp}, {"a": fp, "extra": fp}, named_steps=("extra",))
+    assert named["all_equal"] is True and named["unexpected_dbt"] == [] and named["dbt_rows"] == {"extra": 1}
 
 
 def test_model_identity_unwraps_the_generated_file_and_finds_the_first_differing_line():
@@ -194,7 +198,29 @@ def test_both_routes_agree_and_every_scenario_holds_on_the_demo(tmp_path):
     assert steps["parity_views"]["parity"]["all_equal"] and steps["table_materialization"]["parity"]["all_equal"]
     assert steps["data_tests"]["passed"] == steps["data_tests"]["expected"] == 33
     assert steps["dependencies_cross_check"]["equal"] and steps["git_status_of_generated_project"]["ok"]
-    assert (out / "parity.csv").exists() and (out / "parity.csv").read_text().count("\n") > 18
+    # parity.csv: each side's own count, an explicit status, and the dbt-only counts of EACH route's own warehouse
+    lines = [line.split(",") for line in (out / "parity.csv").read_text().splitlines()]
+    assert lines[0] == runner.PARITY_HEADER and all(len(r) == len(lines[0]) for r in lines)
+    by_key = {(r[0], r[1]): r for r in lines[1:]}
+    assert len([k for k in by_key if k[0] == "demo"]) == 24 and len([k for k in by_key if k[0] == "demo/table"]) == 24
+    assert all(r[-1] == "equal" for (cohort, name), r in by_key.items() if name.startswith("direct:"))
+    for cohort, warehouse in (("demo", out / "warehouse.duckdb"), ("demo/table", out / "warehouse_table.duckdb")):
+        built = routes.warehouse_relations(warehouse, None)["relations"]
+        for name in parity.DBT_ONLY_NAMED_STEPS:
+            assert by_key[(cohort, f"dbt:{name}")][2] == "" and by_key[(cohort, f"dbt:{name}")][3] == str(built[name]["rows"])
+            assert by_key[(cohort, f"dbt:{name}")][-1] == "dbt-only named step"
+    # the source-preservation scenarios ran their checks on content, in both modes
+    staging, replaced = steps["staging_failure"]["modes"], steps["replaced_good_file"]["checks"]
+    for mode in ("view", "table"):
+        for case in staging[mode]["cases"].values():
+            assert set(case["checks"]) == {"dbt_failed", "direct_refused", "source_equal_after_refusal", "source_equal_after_restoration",
+                                           "relations_equal_after_refusal", "relations_equal_after_restoration", "no_candidate_table",
+                                           "staged_files_restored", "restoration_run_ok"}
+            assert case["source_before"] == case["source_after_refusal"] and case["source_before"]["rows"] == 11
+    assert replaced["staged_files_restored"] and replaced["restoration_run_ok"] and replaced["source_equal_after_restoration"]
+    for case in steps["model_failure"]["cases"].values():
+        assert case["failed_models"] == ["visit_occurrence"] and case["not_built"] == ["visit_occurrence"]
+        assert len(case["comparable_survivors"]) == 17 and case["relations_not_equal_to_direct"] == []
 
 
 @pytest.mark.integration
@@ -241,7 +267,7 @@ def test_parity_ok_needs_relations_and_no_direct_only_relation():
     assert not scenarios.parity_ok(parity.parity_table({"a": fp, "b": fp}, {"a": fp}))  # b missing from dbt
 
 
-def test_selection_variant_repeat_staging_and_model_failure_predicates():
+def test_selection_variant_and_repeat_predicates():
     assert scenarios.selection_ok(0, {"a", "b"}, {"a", "b"}, True)
     assert not scenarios.selection_ok(0, {"b"}, {"a", "b"}, True) and not scenarios.selection_ok(0, {"a", "b"}, {"a", "b"}, False)
     fp = parity.fingerprint([["id", "INTEGER"]], [[1]])
@@ -252,13 +278,7 @@ def test_selection_variant_repeat_staging_and_model_failure_predicates():
     assert not scenarios.variant_ok(0, _results(24), 24, good, "sha1", "sha2", 2, 2)["ok"]  # nothing changed
     assert scenarios.repeat_ok(0, {"a": "d"}, {"a": "d"})
     assert not scenarios.repeat_ok(0, {"a": "d"}, {"a": "e"}) and not scenarios.repeat_ok(0, {}, {})
-    s = scenarios.staging_case_ok(2, True, True, True)
-    assert s["ok"] and not scenarios.staging_case_ok(0, True, True, True)["ok"]
-    assert not scenarios.staging_case_ok(2, False, True, True)["ok"] and not scenarios.staging_case_ok(2, True, False, True)["ok"]
-    assert not scenarios.staging_case_ok(2, True, True, False)["ok"]
-    assert scenarios.model_failure_ok(2, ["visit_occurrence"], "visit_occurrence", ["visit_occurrence"])["ok"]
-    assert not scenarios.model_failure_ok(2, ["person"], "visit_occurrence", ["visit_occurrence"])["ok"]  # another model failed
-    assert not scenarios.model_failure_ok(2, ["visit_occurrence"], "visit_occurrence", ["visit_occurrence", "person"])["ok"]
+    # the staging-failure and model-failure predicates: test_external_review_pr135.py (PR135-R03, R05)
 
 
 def test_direct_refusal_counts_only_the_loaders_own_content_error():
