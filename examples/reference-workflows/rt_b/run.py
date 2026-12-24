@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -25,6 +26,12 @@ from . import scenarios as scenario_module
 
 MAPPING = synthea.ROOT / "mappings" / "synthea_v4_csv.json"
 CLAIM_TYPES = ("ExplanationOfBenefit", "Patient", "Coverage", "Organization")
+# The delivery the import gate and the snapshot are built from. Its scenario is
+# a required dependency of every run, whatever subset was asked for.
+REQUIRED_SCENARIO = "first_delivery"
+REQUIRED_DELIVERY = "delivery-1"
+# Where the previous run's ``work`` directory waits while a new one is validated.
+PREVIOUS_WORK = ".work.previous"
 
 
 def fhir4ds_command() -> list[str]:
@@ -41,6 +48,22 @@ def fhir4ds_command() -> list[str]:
     return [sys.executable, "-c", "import sys; from fhir4ds.cli.main import main; sys.exit(main())"]
 
 
+def child_env() -> dict[str, str]:
+    """The environment for a spawned command: this process's ``fhir4ds`` first on ``PYTHONPATH``.
+
+    A subprocess does not inherit ``sys.path``. When the checkout under test
+    reached this process another way (the working directory, a ``.pth`` file),
+    a spawned command would import whichever ``fhir4ds`` is installed. Putting
+    the package's own directory first makes every child import what this
+    process imported; ``assert_same_product`` checks that it did.
+    """
+    import fhir4ds
+
+    root = str(Path(fhir4ds.__file__).resolve().parent.parent)
+    inherited = os.environ.get("PYTHONPATH")
+    return {**os.environ, "PYTHONPATH": os.pathsep.join([root, *([inherited] if inherited else [])])}
+
+
 def _cli_product() -> tuple[str, str]:
     """The ``fhir4ds`` the spawned command imports: ``(version, path)``."""
     proc = subprocess.run(
@@ -48,6 +71,7 @@ def _cli_product() -> tuple[str, str]:
         capture_output=True,
         text=True,
         check=True,
+        env=child_env(),
     )
     version, path = proc.stdout.strip().split(" ", 1)
     return version, str(Path(path).resolve().parent)
@@ -74,7 +98,7 @@ def assert_same_product() -> dict[str, str]:
 
 def run_cli(args: list[str]) -> tuple[int, str, str]:
     proc = subprocess.run(
-        [*fhir4ds_command(), *args], capture_output=True, text=True, check=False
+        [*fhir4ds_command(), *args], capture_output=True, text=True, check=False, env=child_env()
     )
     return proc.returncode, proc.stdout, proc.stderr
 
@@ -166,27 +190,79 @@ def _content(state: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def import_isolation(ndjson_dir: Path, work: Path) -> dict[str, Any]:
-    """Import a delivery's NDJSON into a fresh database and compare it to the files."""
+def first_delivery_dir(work: Path) -> Path:
+    """The NDJSON the import gate, the identity stage and the snapshot read."""
+    return work / REQUIRED_SCENARIO / REQUIRED_DELIVERY / "out"
+
+
+def import_isolation(ndjson_dir: Path, work: Path, refused: str | None = None) -> dict[str, Any]:
+    """Import a delivery's NDJSON into a fresh database and compare it to the files.
+
+    Two empty sides are not equal evidence. A refused delivery, an absent
+    directory, no files or no resources make the check ``unavailable`` with the
+    reason, and both equalities read ``False``.
+    """
     import fhir4ds
+
+    ndjson_dir = Path(ndjson_dir)
+    state: dict[str, Any] = {
+        "directory": str(ndjson_dir),
+        "files": 0,
+        "loaded": 0,
+        "on_disk": 0,
+        "ids_equal": False,
+        "digest_equal": False,
+        "unavailable": None,
+    }
+    reason = refused
+    files = sorted(ndjson_dir.glob("*.ndjson")) if reason is None and ndjson_dir.is_dir() else []
+    if reason is None and not ndjson_dir.is_dir():
+        reason = f"no NDJSON directory at {ndjson_dir}"
+    elif reason is None and not files:
+        reason = f"no NDJSON files in {ndjson_dir}"
+    if reason is not None:
+        return {**state, "unavailable": reason}
 
     fresh = work / "import_fresh.duckdb"
     if fresh.exists():
         fresh.unlink()
     con = fhir4ds.create_connection(str(fresh))
     loader = fhir4ds.FHIRDataLoader(con)
-    files = sorted(Path(ndjson_dir).glob("*.ndjson"))
     loaded = sum(loader.load_ndjson(str(path), strict=True) for path in files)
     rows = con.execute("SELECT id, resourceType, resource FROM resources").fetchall()
     resources = [json.loads(r[2]) for r in rows]
     on_disk = load_ndjson_dir(ndjson_dir)
-    return {
-        "files": len(files),
-        "loaded": loaded,
-        "on_disk": len(on_disk),
-        "ids_equal": sorted(r["id"] for r in resources) == sorted(r["id"] for r in on_disk),
-        "digest_equal": reconcile.normalized_digest(resources) == reconcile.normalized_digest(on_disk),
-    }
+    state.update(files=len(files), loaded=loaded, on_disk=len(on_disk))
+    if not loaded:
+        return {**state, "unavailable": f"the NDJSON files in {ndjson_dir} hold no resources"}
+    state["ids_equal"] = sorted(r["id"] for r in resources) == sorted(r["id"] for r in on_disk)
+    state["digest_equal"] = reconcile.normalized_digest(resources) == reconcile.normalized_digest(on_disk)
+    return state
+
+
+def import_problems(state: dict[str, Any]) -> list[str]:
+    """The NDJSON import gate as readable problems: one per failed check.
+
+    An unavailable import is one problem: nothing was loaded, so the two equalities
+    are false for the same reason and are not reported again.
+    """
+    if state["unavailable"]:
+        return [f"ndjson_import: unavailable, {state['unavailable']}"]
+    problems = []
+    if not state["ids_equal"]:
+        problems.append("ndjson_import: a fresh database loaded from the NDJSON holds other resource ids than the files")
+    if not state["digest_equal"]:
+        problems.append("ndjson_import: a fresh database loaded from the NDJSON differs from the files")
+    return problems
+
+
+def lifecycle_problems(report: dict[str, Any]) -> list[str]:
+    """Every declared check a lifecycle report fails: the scenarios AND the import gate.
+
+    The one verdict both entry points share, so the combined run cannot pass a
+    delivery the standalone one refuses.
+    """
+    return [p for s in report["scenarios"] for p in s["problems"]] + import_problems(report["ndjson_import"])
 
 
 def run_scenario(scenario, db_source: Path, work: Path) -> dict[str, Any]:
@@ -314,8 +390,13 @@ def run_all(dataset_root: Path, out: Path, only: list[str] | None = None) -> dic
     product = assert_same_product()
     out.mkdir(parents=True, exist_ok=True)
     work = out / "work"
+    previous_work = out / PREVIOUS_WORK
+    # The earlier run's deliveries are evidence too: they are moved aside, not
+    # deleted, and kept for as long as the new run fails a check.
+    if previous_work.exists():
+        shutil.rmtree(previous_work)
     if work.exists():
-        shutil.rmtree(work)
+        work.rename(previous_work)
     work.mkdir()
     csv_dir = Path(dataset_root) / "csv"
     source = work / "source.duckdb"
@@ -325,17 +406,54 @@ def run_all(dataset_root: Path, out: Path, only: list[str] | None = None) -> dic
         available = scenario_module.scenarios(probe)
     finally:
         probe.close()
-    names = only or list(scenario_module.SCENARIO_NAMES)
+    names = list(only or scenario_module.SCENARIO_NAMES)
     unknown = [n for n in names if n not in available]
     if unknown:
         raise SystemExit(f"unknown scenario(s): {unknown}; known: {list(available)}")
-    report: dict[str, Any] = {"dataset": str(dataset_root), "prepared": prepared, "product": product, "scenarios": []}
+    # The first delivery is a dependency of everything after it: the import gate
+    # and the snapshot are built from its NDJSON. A subset never omits it.
+    names = list(dict.fromkeys([REQUIRED_SCENARIO, *names]))
+    report: dict[str, Any] = {
+        "dataset": str(dataset_root),
+        "prepared": prepared,
+        "product": product,
+        "scenarios_requested": list(only) if only else None,
+        "required_scenarios": [REQUIRED_SCENARIO],
+        "scenarios": [],
+    }
     for name in names:
         result = run_scenario(available[name], source, work)
         result["problems"] = scenario_problems(result)
         report["scenarios"].append(result)
-    first = work / "first_delivery" / "delivery-1" / "out"
-    report["ndjson_import"] = import_isolation(first, work)
+    first = first_delivery_dir(work)
+    first_result = next(
+        (
+            d
+            for s in report["scenarios"]
+            if s["scenario"] == REQUIRED_SCENARIO
+            for d in s["deliveries"]
+            if d["delivery_id"] == REQUIRED_DELIVERY
+        ),
+        None,
+    )
+    if first_result is None:
+        raise RuntimeError(f"the {REQUIRED_SCENARIO} scenario has no {REQUIRED_DELIVERY} delivery")
+    refused = (
+        f"{REQUIRED_SCENARIO}/{REQUIRED_DELIVERY} was refused (exit code {first_result['exit_code']}); nothing to import"
+        if not first_result["accepted"]
+        else None
+    )
+    report["ndjson_import"] = {
+        **import_isolation(first, work, refused),
+        "scenario": REQUIRED_SCENARIO,
+        "delivery_id": REQUIRED_DELIVERY,
+    }
+    if lifecycle_problems(report):
+        report["previous_work"] = str(previous_work) if previous_work.exists() else None
+    else:
+        if previous_work.exists():
+            shutil.rmtree(previous_work)
+        report["previous_work"] = None
     return report
 
 
@@ -347,9 +465,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     report = run_all(Path(args.dataset_root), Path(args.out), args.scenario)
     (Path(args.out) / "lifecycle_report.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
-    problems = [p for s in report["scenarios"] for p in s["problems"]]
-    if not report["ndjson_import"]["digest_equal"] or not report["ndjson_import"]["ids_equal"]:
-        problems.append("ndjson_import: a fresh database loaded from the NDJSON differs from the files")
+    problems = lifecycle_problems(report)
     for line in problems:
         print("PROBLEM", line)
     print(f"scenarios={len(report['scenarios'])} deliveries={sum(len(s['deliveries']) for s in report['scenarios'])} problems={len(problems)}")

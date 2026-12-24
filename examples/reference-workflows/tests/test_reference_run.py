@@ -7,6 +7,7 @@ import pytest
 from rt_b import reference_run
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = ROOT.parents[1]
 FIXTURE = ROOT / "fixtures" / "synthea_v4_tutorial"
 EXPECTED = json.loads((ROOT / "expected" / "synthea_v4_tutorial.json").read_text())
 
@@ -84,8 +85,42 @@ def test_snapshot_contains_clinical_claims_and_linkage_with_file_hashes(runs):
     lines = (snapshot / "linkage" / "Linkage.ndjson").read_text().splitlines()
     linkage = [json.loads(line) for line in lines if line.strip()]
     assert linkage and all(r["resourceType"] == "Linkage" and len(r["item"]) == 2 for r in linkage)
-    # One Linkage per crosswalk row, plus whatever the matcher linked.
-    assert len(linkage) >= EXPECTED["beneficiaries"]["value"]
+    # One Linkage per crosswalk row, and nothing about the benchmark's seeded patients.
+    assert len(linkage) == EXPECTED["beneficiaries"]["value"]
+    seeds = json.loads((snapshot / "linkage" / "seeds.json").read_text())["patients"]
+    assert not any(s["duplicate"] in json.dumps(linkage) for s in seeds)
+    assert manifest["verified"] is True
+
+
+def entry_point_env() -> dict[str, str]:
+    """A subprocess environment: the checkout under test first, then the workflows package.
+
+    ``rt_b`` alone would let the subprocess import whichever ``fhir4ds`` is
+    installed instead of the one the tests import.
+    """
+    import os
+
+    pythonpath = os.pathsep.join([str(REPO_ROOT), str(ROOT), os.environ.get("PYTHONPATH", "")])
+    return {**os.environ, "PYTHONPATH": pythonpath.rstrip(os.pathsep)}
+
+
+def test_an_entry_point_subprocess_imports_the_fhir4ds_the_tests_import(tmp_path, monkeypatch):
+    """From any working directory, with another copy ahead in the inherited PYTHONPATH:
+    the checkout wins."""
+    import subprocess
+    import sys
+
+    import fhir4ds
+
+    shadow = tmp_path / "shadow" / "fhir4ds"
+    shadow.mkdir(parents=True)
+    (shadow / "__init__.py").write_text("__version__ = '0.0.0-shadow'\n")
+    monkeypatch.setenv("PYTHONPATH", str(shadow.parent))
+    proc = subprocess.run(
+        [sys.executable, "-c", "import fhir4ds; print(fhir4ds.__file__)"],
+        capture_output=True, text=True, check=True, env=entry_point_env(), cwd=tmp_path,
+    )
+    assert Path(proc.stdout.strip()).resolve() == Path(fhir4ds.__file__).resolve()
 
 
 @pytest.mark.parametrize(
@@ -98,12 +133,11 @@ def test_snapshot_contains_clinical_claims_and_linkage_with_file_hashes(runs):
 )
 def test_the_command_line_entry_points_run_and_exit_zero(module, extra, tmp_path):
     """The documented commands, run the way the README says: as a module in a subprocess."""
-    import os
     import subprocess
     import sys
 
     args = [a.format(out=str(tmp_path)) for a in extra]
-    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    env = entry_point_env()
     proc = subprocess.run([sys.executable, "-m", module, *args], capture_output=True, text=True, check=False, env=env)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
@@ -112,7 +146,6 @@ def test_the_entry_point_exits_non_zero_and_names_each_problem(tmp_path):
     """A dataset with one claim removed from the expected facts is not detectable by the
     entry point (it derives nothing), but a broken feed is: a claim row whose patient has
     no beneficiary row leaves the count of patients short, which the reconciliation reports."""
-    import os
     import shutil
     import subprocess
     import sys
@@ -123,7 +156,7 @@ def test_the_entry_point_exits_non_zero_and_names_each_problem(tmp_path):
     (broken_root / "csv" / "patients.csv").write_text("\n".join(lines[:-1]) + "\n")
     proc = subprocess.run(
         [sys.executable, "-m", "rt_b.run", "--dataset-root", str(broken_root), "--out", str(tmp_path / "o"), "--scenario", "first_delivery"],
-        capture_output=True, text=True, check=False, env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True, text=True, check=False, env=entry_point_env(),
     )
     assert proc.returncode == 1
     assert "PROBLEM first_delivery/delivery-1" in proc.stdout and "unaccounted" in proc.stdout

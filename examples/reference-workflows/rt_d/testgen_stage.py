@@ -8,7 +8,9 @@ Two invariants are asserted on every run and are the point of this stage:
 
 * every candidate is ``needs_review`` with ``proposed_expected`` null - testgen
   records what the engine OBSERVED and never labels it;
-* replay reproduces every observation (exit 0, ``mismatches`` 0).
+* replay reproduces every observation: an explicit ``ok`` true, every generated candidate
+  accounted for exactly once, no error, ``mismatches`` 0, and a clean coverage before and after
+  (``check_replay``); the process exit code alone proves none of that (PR133-R04).
 
 Gold cases live in ``gold_cases.json``. A case asserts nothing until an
 independent reviewer signs it (``signoff``); a signed case is evaluated on a
@@ -134,6 +136,115 @@ def registered_defect(measure_id: str, text: str, step: str) -> dict | None:
     return None
 
 
+def _candidate_list(document) -> list[dict] | None:
+    """The candidates of a candidates document; ``None`` when it is not one."""
+    candidates = document.get("candidates", document) if isinstance(document, dict) else document
+    if isinstance(candidates, list) and all(isinstance(c, dict) for c in candidates):
+        return candidates
+    return None
+
+
+def replay_accounting(candidates_document: dict, replay: dict) -> dict:
+    """Pure: the inventory of one replay, counted from the documents (never from ``replayed``)."""
+    candidates = _candidate_list(candidates_document) or []
+    outcomes = replay.get("outcomes") if isinstance(replay, dict) and isinstance(replay.get("outcomes"), list) else []
+    outcomes = [o for o in outcomes if isinstance(o, dict)]
+    status = {c.get("id"): c.get("status") for c in candidates}
+    counts = {"ok": 0, "skipped": 0, "error": 0, "mismatch": 0}
+    for outcome in outcomes:
+        if outcome.get("result") in counts:
+            counts[outcome["result"]] += 1
+    return {"generated": len(candidates), "replayed": len(outcomes), **counts,
+            "skipped_blocked": sum(1 for o in outcomes if o.get("result") == "skipped" and status.get(o.get("id")) == "blocked")}
+
+
+def check_replay(candidates_document: dict, replay: dict | None, coverage_before: dict | None,
+                 coverage_after: dict | None) -> list[str]:
+    """Pure: everything that keeps a replay from being a complete, clean verification.
+
+    * the verdict must be the Boolean ``true``; a report with ``ok`` false and ``mismatches`` 0 is
+      not a pass;
+    * exact inventory: the generated candidate ids, unique, equal the replayed ids, unique. A
+      candidate the replay dropped, a replayed id that was never generated, a repeated id on either
+      side, are each a problem;
+    * outcomes are counted by result: ``error`` and ``mismatch`` must be 0; ``skipped`` is allowed
+      only for a candidate whose status is ``blocked`` (its mutation was blocked with evidence, so
+      there is nothing to replay) and is counted as such; a blocked candidate that was replayed is a
+      problem; the report's own ``mismatches`` and ``replayed`` must equal what was counted;
+    * zero candidates is not a pass, and neither is a replay in which no candidate was replayed
+      (every one blocked): ``ok + error + mismatch == 0`` means nothing was verified;
+    * the coverage before and after must be complete documents with no evaluation error and at
+      least one observed patient.
+    """
+    problems = []
+    if not isinstance(replay, dict):
+        return ["no replay report was written"]
+    if replay.get("ok") is not True:
+        problems.append(f"the replay verdict is {replay.get('ok')!r}, not an explicit true")
+    candidates = _candidate_list(candidates_document)
+    if candidates is None:
+        problems.append("the candidates document is not a list of candidates")
+        candidates = []
+    outcomes = replay.get("outcomes")
+    if not isinstance(outcomes, list) or not all(isinstance(o, dict) for o in outcomes):
+        problems.append("the replay report has no outcomes list")
+        outcomes = []
+    generated = [c.get("id") for c in candidates]
+    replayed = [o.get("id") for o in outcomes]
+    for side, ids in (("generated", generated), ("replayed", replayed)):
+        if None in ids:
+            problems.append(f"a {side} entry has no id")
+        problems += [f"{side} id {i!r} appears {ids.count(i)} times"
+                     for i in sorted({i for i in ids if ids.count(i) > 1}, key=str)]
+    problems += [f"candidate {i!r} was generated but not replayed" for i in generated if i not in replayed]
+    problems += [f"replayed id {i!r} was never generated" for i in replayed if i not in generated]
+    if not candidates:
+        problems.append("zero candidates were generated: the replay verified nothing")
+    status = {c.get("id"): c.get("status") for c in candidates}
+    counts = {"ok": 0, "skipped": 0, "error": 0, "mismatch": 0}
+    for outcome in outcomes:
+        result = outcome.get("result")
+        if result not in counts:
+            problems.append(f"outcome of {outcome.get('id')!r} is {result!r}, not one of {sorted(counts)}")
+        elif result == "skipped" and status.get(outcome.get("id")) != "blocked":
+            problems.append(f"candidate {outcome.get('id')!r} was skipped although its status is {status.get(outcome.get('id'))!r}")
+        elif result != "skipped" and status.get(outcome.get("id")) == "blocked":
+            problems.append(f"blocked candidate {outcome.get('id')!r} was replayed as {result!r}")
+        else:
+            counts[result] += 1
+    problems += [f"{counts['error']} replay outcome(s) are errors"] if counts["error"] else []
+    problems += [f"{counts['mismatch']} replay mismatch(es)"] if counts["mismatch"] else []
+    if replay.get("mismatches") != counts["mismatch"]:
+        problems.append(f"the report says mismatches {replay.get('mismatches')!r}, its outcomes hold {counts['mismatch']}")
+    non_skipped = sum(counts[k] for k in ("ok", "error", "mismatch"))
+    if replay.get("replayed") != non_skipped:
+        problems.append(f"the report says replayed {replay.get('replayed')!r}, its outcomes hold {non_skipped} replayed")
+    if candidates and not non_skipped:
+        problems.append("no candidate was replayed (ok + error + mismatch = 0): the replay verified nothing")
+    problems += coverage_problems("coverage", coverage_before)
+    problems += coverage_problems("coverage_after", coverage_after)
+    return problems
+
+
+def coverage_problems(label: str, document: dict | None) -> list[str]:
+    """Pure: a coverage document must be complete, carry no evaluation error and have observed patients."""
+    if not isinstance(document, dict):
+        return [f"{label}: no coverage document was written"]
+    problems = []
+    header = document.get("header")
+    if (not isinstance(header, dict) or not isinstance(document.get("decision_points"), list)
+            or not isinstance(document.get("observations"), list)):
+        problems.append(f"{label}: the document is incomplete (header, decision_points or observations missing)")
+    errors = document.get("errors", [])
+    if not isinstance(errors, list):
+        problems.append(f"{label}: errors is {errors!r}, not a list")
+    elif errors:
+        problems.append(f"{label}: {len(errors)} evaluation error(s)")
+    if isinstance(header, dict) and (type(header.get("patients_observed")) is not int or header["patients_observed"] < 1):
+        problems.append(f"{label}: patients_observed is {header.get('patients_observed')!r}: nobody was observed")
+    return problems
+
+
 def run_measure_reported(repo_root: Path, measure_id: str, out_dir: Path, **kwargs) -> tuple[dict | None, dict | None]:
     """``(summary, blocker)``: exactly one is set. A registered defect that no longer reproduces is a PROBLEM."""
     try:
@@ -182,8 +293,9 @@ def run_measure(repo_root: Path, measure_id: str, out_dir: Path, *, max_total: i
     if coverage.returncode != 0:
         raise StepFailure("coverage", coverage.returncode, f"{measure_id}: {coverage.stderr[-400:]}")
     report = common.read_json(out_dir / "coverage.json")
-    if report["errors"]:
-        raise common.StageProblem(f"{measure_id}: testgen coverage reports {len(report['errors'])} evaluation errors")
+    coverage_problems_found = coverage_problems("coverage", report)
+    if coverage_problems_found:
+        raise common.StageProblem(f"{measure_id}: testgen coverage: {coverage_problems_found}")
     generated = common.run_command(common.module_command(
         TESTGEN_CLI, "testgen", "generate", *args, "--max-seeds", str(max_seeds), "--max-total", str(max_total),
         "--out", str(out_dir / "generate")),
@@ -196,14 +308,23 @@ def run_measure(repo_root: Path, measure_id: str, out_dir: Path, *, max_total: i
     replay = common.run_command(common.module_command(
         TESTGEN_CLI, "testgen", "replay", *args, "--candidates", str(out_dir / "generate/candidates.json"),
         "--out", str(out_dir / "replay")), cwd=repo_root)
-    replay_report = common.read_json(out_dir / "replay/replay.json")
+    candidates_document = common.read_json(out_dir / "generate/candidates.json")
+    after_path = out_dir / "generate/coverage_after.json"
+    coverage_after = common.read_json(after_path) if after_path.exists() else None
+    replay_path = out_dir / "replay/replay.json"
+    replay_report = common.read_json(replay_path) if replay_path.exists() else None
+    # the declared result is verified from the documents before the process exit code is read
+    problems = check_replay(candidates_document, replay_report, report, coverage_after)
+    if problems:
+        raise common.StageProblem(f"{measure_id}: the testgen replay does not account for its candidates: {problems}")
     summary = {
         "measure": measure_id,
         "seeds": report["fixtures"],
         "coverage": coverage_counts(report),
         "generated": len(common.read_json(out_dir / "generate/candidates.json").get("candidates", [])),
-        "coverage_after": coverage_counts(common.read_json(out_dir / "generate/coverage_after.json")),
+        "coverage_after": coverage_counts(coverage_after),
         "replay": {k: replay_report[k] for k in ("ok", "replayed", "mismatches")},
+        "replay_accounting": replay_accounting(candidates_document, replay_report),
         "labelled_candidates": violations,
         "tests_json_cases": labelled,
         "note": TESTGEN_PERIOD_NOTE,
@@ -211,8 +332,6 @@ def run_measure(repo_root: Path, measure_id: str, out_dir: Path, *, max_total: i
     if violations or labelled:
         raise common.StageProblem(f"{measure_id}: testgen labelled an expectation ({len(violations)} candidates, "
                                   f"{len(labelled)} tests.json cases); that contradicts INV-F and is a defect to card")
-    if replay_report["mismatches"]:
-        raise common.StageProblem(f"{measure_id}: testgen replay mismatches={replay_report['mismatches']}")
     if replay.returncode != 0:
         raise StepFailure("replay", replay.returncode, f"{measure_id}: see {out_dir / 'replay'}")
     return summary
