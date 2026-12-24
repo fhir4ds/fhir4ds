@@ -34,6 +34,7 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 7. **The sandbox is the only BCDA environment this code names.**
 8. **One product copy.** The spawned `fhir4ds` command must import the same package as the tests (`run.assert_same_product`).
 9. **Exit codes survive the invocation form.** `fhir4ds.cli.main.main` returns its code; the fallback wraps it in `sys.exit`.
+10. **The reference cohort's normalizations live in its SQL, never in the product.** A charge that states no end (Synthea's `1970-01-01` placeholder, or a `TODATE` that precedes `FROMDATE`) is read as an open end in one place, `sql/synthea_v4_claims.sql` view `synthea_charge_end`; the count is derived independently by `rt_b/derive_expected.py` (`claims_with_reversed_period`, `claims_with_open_period`). The product's converter still refuses a reversed period on a real feed (FHIR4-186, owner ruling 2026-12-24).
 
 ## How to check
 
