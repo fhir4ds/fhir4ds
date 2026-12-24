@@ -1,4 +1,4 @@
-# Reference workflows — reference datasets (RT-A) and data ingestion and identity (RT-B)
+# Reference workflows — reference datasets (RT-A), ingestion and identity (RT-B), quality and terminology (RT-C), clinical authoring (RT-D), analytical delivery (RT-E)
 
 Workstream B of the Developer Tooling Reference Workflows plan (AMUX-335). It proves, on small
 synthetic data and one independent CMS sample, that the **existing public tools** take tabular
