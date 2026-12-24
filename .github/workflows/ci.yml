@@ -500,7 +500,12 @@ jobs:
   reference-workflows-rtd:
     name: Reference workflows RT-D (clinical authoring, verification)
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    # The 3.10 leg ran 21, 21, 21, 39 and 46+ minutes on 2026-12-23 on trees that differ
+    # only outside this job, and was cancelled at 70 on PR #136 (AMUX-334). This job runs
+    # `pytest rt_d/tests` and the `rt_d.run` smoke only; RT-A adds no step to it, so the
+    # spread is the runner's, not a change in what the job does. 120 is about 2.6x the
+    # slowest completed run and keeps every check; a slower runner still fails loudly.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
