@@ -913,7 +913,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
     requested = [name for name in ALL_STAGES if name in stages or (name == "ingest" and "identity" in stages)]
     if not requested:
         raise SystemExit("no stage was requested; known stages: " + ", ".join(ALL_STAGES))
-    if "identity" in stages:
+    if "identity" in stages and "ingest" not in stages:
         records["ingest"].implied_by = "the identity stage"
     for name in requested:  # dependency order, whatever order the caller named them in
         stage = records[name]
