@@ -166,6 +166,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # AMUX-334: rt_a derives CMS69, CMS130 and CMS124 against the official cases and
+      # value sets of the us-core-2025 suite, which live in this submodule.
+      - name: Checkout the us-core 2025 measure fixtures
+        run: git submodule update --init tests/data/dqm-content-cms-2025
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:

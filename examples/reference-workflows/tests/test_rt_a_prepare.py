@@ -77,7 +77,7 @@ def test_gold_populations_are_the_independent_derivation_with_their_numbers(two_
     resources = synthea.read_fhir_directory(FIXTURE / "fhir")
     # the checkout's own expansions: a fact the sources decide is a value, not a null (review F-05)
     expansions = gold.checkout_valuesets(ROOT.parents[1])
-    assert gold.valueset_status(expansions)["known"] == 14 and gold.valueset_status(expansions)["unknown"] == [gold.VALUESETS["CMS125"]["mammography"][0]]
+    assert gold.valueset_status(expansions)["known"] == 35 and gold.valueset_status(expansions)["unknown"] == []  # every suite value set has an expansion here
     again = gold.derive(rows, resources, sorted(PATIENTS), expansions, committed["defects"])
     assert again == committed and digest.digest_of(again) == prepared["gold_digest"]
     # the same derivation on the corrupted variant keeps the populations (every impact is none)
@@ -86,7 +86,9 @@ def test_gold_populations_are_the_independent_derivation_with_their_numbers(two_
     legs = committed["populations"]
     assert [r["qualifying_encounter"] for r in legs["CMS125"]["per_patient"]] == [False, False, False]
     assert [r["has_encounter_in_period"] for r in legs["CMS50"]["per_patient"]] == [False, False, False]
-    assert [r["mammography_in_window"] for r in legs["CMS125"]["per_patient"]] == [False, None, None]  # no Mammography expansion here
+    assert [r["mammography_in_window"] for r in legs["CMS125"]["per_patient"]] == [False, False, False]
+    for measure in ("CMS69", "CMS130", "CMS124"):  # three male patients aged 11 to 30: no qualifying encounter at 18 or more, under 46, the wrong sex
+        assert legs[measure]["counts"] == {"initial_population": 0, "denominator": 0, "numerator": 0, "denominator_exclusions": None}
     assert committed["facts"]["top_level_service_requests"] == 0 and committed["facts"]["contained_service_requests"] == 23
 
 

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -93,10 +94,61 @@ VALUESETS: dict[str, dict[str, tuple[str, ...]]] = {
         "referral": ("2.16.840.1.113883.3.464.1003.101.12.1046",),  # Referral
         "consultant_report": ("2.16.840.1.113883.3.464.1003.121.12.1006",),  # Consultant Report
     },
+    # CMS69 BMI screening and follow-up (us-core-2025 suite), CMS69FHIRPCSBMIScreenAndFollowUp.cql lines 27-37
+    "CMS69": {
+        "qualifying_encounter": ("2.16.840.1.113883.3.600.1.1751",),  # Encounter to Evaluate BMI
+        "followup_high": ("2.16.840.1.113883.3.600.1.1525",),  # Follow Up for Above Normal BMI
+        "referral_weight": ("2.16.840.1.113883.3.600.1.1527",),  # Referrals Where Weight Assessment May Occur
+        "meds_high": ("2.16.840.1.113883.3.526.3.1561",),  # Medications for Above Normal BMI
+        "overweight": ("2.16.840.1.113762.1.4.1047.502",),  # Overweight or Obese
+        "followup_low": ("2.16.840.1.113883.3.600.1.1528",),  # Follow Up for Below Normal BMI
+        "meds_low": ("2.16.840.1.113883.3.526.3.1562",),  # Medications for Below Normal BMI
+        "underweight": ("2.16.840.1.113883.3.526.3.1563",),  # Underweight
+        "pregnancy": ("2.16.840.1.113883.3.600.1.1623",),  # Pregnancy or Other Related Diagnoses
+    },
+    # CMS130 colorectal cancer screening, CMS130FHIRColorectalCancerScrn.cql lines 23-29
+    "CMS130": {
+        "qualifying_encounter": (
+            "2.16.840.1.113883.3.464.1003.101.12.1001",  # Office Visit
+            "2.16.840.1.113883.3.526.3.1240",  # Annual Wellness Visit
+            "2.16.840.1.113883.3.464.1003.101.12.1025",  # Preventive Care Services Established Office Visit, 18 and Up
+            "2.16.840.1.113883.3.464.1003.101.12.1023",  # Preventive Care Services Initial Office Visit, 18 and Up
+            "2.16.840.1.113883.3.464.1003.101.12.1016",  # Home Healthcare Services
+            "2.16.840.1.113883.3.464.1003.101.12.1089",  # Virtual Encounter
+            "2.16.840.1.113883.3.464.1003.101.12.1080",  # Telephone Visits
+        ),
+        "colonoscopy": ("2.16.840.1.113883.3.464.1003.108.12.1020",),
+        "flexible_sigmoidoscopy": ("2.16.840.1.113883.3.464.1003.198.12.1010",),
+        "ct_colonography": ("2.16.840.1.113883.3.464.1003.108.12.1038",),
+        "fobt": ("2.16.840.1.113883.3.464.1003.198.12.1011",),
+        "sdna_fit": ("2.16.840.1.113883.3.464.1003.108.12.1039",),
+        "malignant_neoplasm": ("2.16.840.1.113883.3.464.1003.108.12.1001",),
+        "total_colectomy": ("2.16.840.1.113883.3.464.1003.198.12.1019",),
+    },
+    # CMS124 cervical cancer screening, CMS124FHIRCervicalCancerScreen.cql lines 23-32
+    "CMS124": {
+        "qualifying_encounter": (
+            "2.16.840.1.113883.3.464.1003.101.12.1001",  # Office Visit
+            "2.16.840.1.113883.3.464.1003.101.12.1025",  # Preventive Care Services Established Office Visit, 18 and Up
+            "2.16.840.1.113883.3.464.1003.101.12.1023",  # Preventive Care Services Initial Office Visit, 18 and Up
+            "2.16.840.1.113883.3.464.1003.101.12.1016",  # Home Healthcare Services
+            "2.16.840.1.113883.3.464.1003.101.12.1080",  # Telephone Visits
+            "2.16.840.1.113883.3.464.1003.101.12.1089",  # Virtual Encounter
+        ),
+        "pap": ("2.16.840.1.113883.3.464.1003.108.12.1017",),
+        "hpv": ("2.16.840.1.113883.3.464.1003.110.12.1059",),
+        "absence_of_cervix": ("2.16.840.1.113883.3.464.1003.111.12.1016",),
+        "hysterectomy": ("2.16.840.1.113883.3.464.1003.198.12.1014",),
+    },
 }
-MEASURE_IDS = ("CMS125", "CMS50")
-# The value-set expansions the checkout carries (an ordinary committed tree); relative to the repository root.
-VALUESET_DIR = Path("tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external")
+MEASURE_IDS = ("CMS125", "CMS50", "CMS69", "CMS130", "CMS124")
+# The value-set expansions the checkout carries (ordinary committed trees), relative to the repository root:
+# the qi-core 2025 suite for CMS125/CMS50 and the us-core 2025 suite for CMS69/CMS130/CMS124.
+VALUESET_DIRS = (
+    Path("tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external"),
+    Path("tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external"),
+)
+VALUESET_DIR = VALUESET_DIRS[0]
 POPULATIONS = ("initial_population", "denominator", "numerator", "denominator_exclusions")
 
 
@@ -119,32 +171,36 @@ def or3(*values: bool | None) -> bool | None:
 
 
 def checkout_valuesets(repo_root: Path) -> dict[str, frozenset[tuple[str, str]] | None]:
-    """The expansions from the checkout's own value-set directory (all unknown when it is absent)."""
-    return load_valuesets(repo_root / VALUESET_DIR if (repo_root / VALUESET_DIR).is_dir() else None)
+    """The expansions from the checkout's own value-set directories (unknown where neither carries one)."""
+    return load_valuesets([repo_root / d for d in VALUESET_DIRS if (repo_root / d).is_dir()] or None)
 
 
 def valueset_status(expansions: dict[str, frozenset[tuple[str, str]] | None]) -> dict[str, Any]:
     known = sum(1 for v in expansions.values() if v is not None)
     return {
-        "directory": VALUESET_DIR.as_posix() if known else None,
-        **({} if known else {"directory_reason": "the checkout carries no expansions"}),
+        "directories": [d.as_posix() for d in VALUESET_DIRS] if known else None,
+        **({} if known else {"directories_reason": "the checkout carries no expansions"}),
         "known": known,
         "unknown": sorted(o for o, v in expansions.items() if v is None),
     }
 
 
-def load_valuesets(directory: Path | None) -> dict[str, frozenset[tuple[str, str]] | None]:
-    """``oid -> {(system, code)}`` for every value set above, or ``None`` when absent."""
+def load_valuesets(directory: Path | Sequence[Path] | None) -> dict[str, frozenset[tuple[str, str]] | None]:
+    """``oid -> {(system, code)}`` for every value set above, or ``None`` where no directory carries it.
+
+    A directory is searched for a file whose name contains the oid (``valueset-<oid>.json`` in the
+    qi-core suite, ``ValueSet-<oid>-<version>.json`` in the us-core suite).
+    """
+    directories = [directory] if isinstance(directory, Path) else list(directory or [])
     out: dict[str, frozenset[tuple[str, str]] | None] = {}
     for groups in VALUESETS.values():
         for oids in groups.values():
             for oid in oids:
                 out[oid] = None
-                if directory is None:
-                    continue
-                for candidate in (Path(directory) / f"valueset-{oid}.json", Path(directory) / f"{oid}.json"):
-                    if candidate.is_file():
-                        contains = json.loads(candidate.read_text()).get("expansion", {}).get("contains", [])
+                for root in directories:
+                    found = sorted(Path(root).glob(f"*{oid}*.json"))
+                    if found:
+                        contains = json.loads(found[0].read_text()).get("expansion", {}).get("contains") or []
                         out[oid] = frozenset((c.get("system"), c.get("code")) for c in contains)
                         break
     return out
@@ -161,8 +217,22 @@ class Membership:
         known = [self._expansions[oid] for oid in oids]
         if any(k is None for k in known):
             return None
+        return self.one(codings, measure, criterion) if codings else False
+
+    def one(self, codings: list[dict[str, Any]], measure: str, criterion: str) -> bool | None:
+        """Whether ONE resource's codings are in the criterion's value sets (unknown when an expansion is missing)."""
+        oids = VALUESETS[measure][criterion]
+        known = [self._expansions[oid] for oid in oids]
+        if any(k is None for k in known):
+            return None
         pairs = {(c.get("system"), c.get("code")) for c in codings}
         return any(pair in expansion for expansion in known if expansion for pair in pairs)
+
+    def expansion(self, oid: str) -> frozenset[tuple[str, str]] | None:
+        return self._expansions.get(oid)
+
+    def known(self, measure: str, criterion: str) -> bool:
+        return all(self._expansions[oid] is not None for oid in VALUESETS[measure][criterion])
 
 
 # --- temporal helpers --------------------------------------------------------------------------
@@ -306,12 +376,10 @@ def populations(resources: list[dict[str, Any]], scope: list[str], expansions: d
                 by_patient[owner].append(resource)
     out: dict[str, Any] = {"measurement_period": PERIOD, "value_sets": {m: {c: list(o) for c, o in g.items()} for m, g in VALUESETS.items()}}
     for measure in MEASURE_IDS:
+        definition = MEASURES[measure]
         rows = []
         for pid in sorted(scope):
-            if measure == "CMS125":
-                facts = cms125(patients[pid], by_patient[pid], membership)
-            else:
-                facts = cms50(by_patient[pid], membership)
+            facts = definition["derive"](patients[pid], by_patient[pid], membership)
             rows.append({"patient_id": pid, **facts})
         counts, unknown = {}, []
         for name in POPULATIONS:
@@ -322,19 +390,316 @@ def populations(resources: list[dict[str, Any]], scope: list[str], expansions: d
             else:
                 counts[name] = sum(1 for v in values if v)
         out[measure] = {
-            "library": {"CMS125": "CMS125FHIRBreastCancerScreening", "CMS50": "CMS50FHIRCRLReceiptofSpecialistReport"}[measure],
-            "rule": {
-                "CMS125": "IP = AgeInYearsAt(2026-12-31) in [42,74] and QI-Core Patient.sex (the us-core-sex extension) = '248152002' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
-                "CMS50": "IP = (finished Encounter in the period with a type in the six office/ophthalmology/preventive value sets, or a performed Procedure in the period with a Behavioral/Neuropsych Assessment, Psych Visit Diagnostic Evaluation or literal CPT code) and a ServiceRequest in Referral, active/completed, intent order, authoredOn in [2026-01-01, 2026-10-31]; Denominator = IP; Numerator = IP and a completed Task in Consultant Report closing that referral",
-            }[measure],
-            "not_derived": [
-                {"population": "denominator_exclusions", "reason": "CMS125 exclusions need the Hospice, PalliativeCare and AdvancedIllnessandFrailty libraries and their value sets; CMS50 declares none. Not derived here: null, not zero."},
-            ],
+            "library": definition["library"],
+            "rule": definition["rule"],
+            "not_derived": definition["not_derived"],
             "per_patient": rows,
             "counts": counts,
             "unknown": unknown,
         }
     return out
+
+
+FINAL_STATUSES = ("final", "amended", "corrected")
+_PERFORMED = ("procedure", "performed")
+_BMI_PROFILE = "StructureDefinition/us-core-bmi"
+_PREGNANCY_PROFILE = "StructureDefinition/us-core-observation-pregnancystatus"
+
+
+def _typed(owned: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    return [r for r in owned if r.get("resourceType") == kind]
+
+
+def _profiled(resource: dict[str, Any], suffix: str) -> bool:
+    return any(isinstance(p, str) and p.endswith(suffix) for p in (resource.get("meta") or {}).get("profile", []))
+
+
+def _status_in(resource: dict[str, Any], statuses: tuple[str, ...]) -> bool:
+    return resource.get("status") in statuses
+
+
+def _has_value(resource: dict[str, Any]) -> bool:
+    """CQL ``value is not null``: any ``value[x]`` element is present."""
+    return any(k.startswith("value") and k != "valueSet" for k in resource) or "component" in resource
+
+
+def _category(resource: dict[str, Any], code: str) -> bool:
+    return any(c.get("code") == code for cat in resource.get("category") or [] for c in (cat.get("coding") or []) if isinstance(cat, dict))
+
+
+def _age_at(patient: dict[str, Any], day: dt.date | None) -> int | None:
+    birth = _day(patient.get("birthDate"))
+    return age_in_years(birth, day) if birth and day else None
+
+
+def _condition_span(condition: dict[str, Any]) -> tuple[dt.date | None, dt.date | None]:
+    """``prevalenceInterval``: onset (or the recorded date) to abatement (open when absent)."""
+    onset = _day(condition.get("onsetDateTime"))
+    if onset is None and isinstance(condition.get("onsetPeriod"), dict):
+        onset = _day(condition["onsetPeriod"].get("start"))
+    if onset is None and isinstance(condition.get("onsetAge"), dict):
+        onset = None
+    end = _day(condition.get("abatementDateTime"))
+    if end is None and isinstance(condition.get("abatementPeriod"), dict):
+        end = _day(condition["abatementPeriod"].get("end"))
+    return onset or _day(condition.get("recordedDate")), end
+
+
+def _conditions(owned: list[dict[str, Any]], membership: Membership, measure: str, criterion: str) -> list[dict[str, Any]] | None:
+    """Conditions whose code is in the value set; ``None`` when the expansion is unknown."""
+    found: list[dict[str, Any]] = []
+    for condition in _typed(owned, "Condition"):
+        inside = membership.one(_codings([condition], "code"), measure, criterion)
+        if inside is None:
+            return None
+        if inside:
+            found.append(condition)
+    return found
+
+
+def _condition_started_by(conditions: list[dict[str, Any]] | None, day: dt.date | None) -> bool | None:
+    """Whether one of the selected conditions' prevalence starts on or before ``day`` (unknown inputs stay unknown)."""
+    if conditions is None:
+        return None
+    if not conditions:
+        return False
+    if day is None:
+        return False  # a null reference day makes every comparison false (CQL three-valued logic)
+    return any(start is not None and start <= day for start, _ in map(_condition_span, conditions))
+
+
+def _decided(flags: list[bool | None]) -> bool | None:
+    """``exists`` over flags: True if any is True, else None if any is unknown, else False."""
+    if any(f is True for f in flags):
+        return True
+    return None if any(f is None for f in flags) else False
+
+
+def cms69(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Membership) -> dict[str, Any]:
+    """CMS69 BMI screening and follow-up (lines 47-196)."""
+    conditions = _typed(owned, "Condition")
+    encounters = [e for e in _typed(owned, "Encounter") if e.get("status") == "finished" and (e.get("class") or {}).get("code") != "VR" and _during_period(*_event_dates(e, "period", "")) is True]
+    qualifying = [(e, membership.one(_codings([e], "type"), "CMS69", "qualifying_encounter")) for e in encounters]
+    adult = [_age_at(patient, _day((e.get("period") or {}).get("start"))) for e, inside in qualifying if inside is True]
+    ip = None if any(inside is None for _, inside in qualifying) else any(age is not None and age >= 18 for age in adult)
+    # BMI During Measurement Period (68-71): the BMI profile, performed, value > 0 kg/m2, effective in the period
+    bmis = [o for o in _typed(owned, "Observation") if _profiled(o, _BMI_PROFILE) and _status_in(o, FINAL_STATUSES) and isinstance((o.get("valueQuantity") or {}).get("value"), (int, float)) and o["valueQuantity"]["value"] > 0 and o["valueQuantity"].get("unit", o["valueQuantity"].get("code")) in ("kg/m2",) and _during_period(*_event_dates(o, "effectivePeriod", "effectiveDateTime")) is True]
+    values = sorted(float(o["valueQuantity"]["value"]) for o in bmis)
+    high, low = any(v >= 25 for v in values), any(v < 18.5 for v in values)
+    normal = any(18.5 <= v < 25 for v in values) and not (high or low)
+    in_period = lambda day: day is not None and _PERIOD[0] <= day <= _PERIOD[1]  # noqa: E731
+
+    def ordered(kinds: dict[str, str], reason: str, extra_in_period: bool) -> bool | None:
+        flags: list[bool | None] = []
+        for kind, criterion in kinds.items():
+            for resource in _typed(owned, kind):
+                # a MedicationRequest carries its medication under medicationCodeableConcept, not code
+                coded = "medicationCodeableConcept" if kind == "MedicationRequest" else "code"
+                code_in = membership.one(_codings([resource], coded), "CMS69", criterion)
+                if code_in is None:
+                    flags.append(None)
+                    continue
+                if not code_in:
+                    continue
+                authored = _day(resource.get("authoredOn"))
+                coded = membership.one(_codings([resource], "reasonCode"), "CMS69", reason)
+                preceded = _condition_started_by(_conditions(conditions, membership, "CMS69", reason), authored)
+                if extra_in_period and not in_period(authored):
+                    preceded = False
+                flags.append(or3(coded, preceded))
+        return _decided(flags)
+
+    def performed(criterion: str, reason: str, needs_status: bool) -> bool | None:
+        flags: list[bool | None] = []
+        for procedure in _typed(owned, "Procedure"):
+            code_in = membership.one(_codings([procedure], "code"), "CMS69", criterion)
+            if code_in is None:
+                flags.append(None)
+                continue
+            if not code_in:
+                continue
+            start = _day(_event_dates(procedure, "performedPeriod", "performedDateTime")[0])
+            coded = membership.one(_codings([procedure], "reasonCode"), "CMS69", reason)
+            if needs_status and procedure.get("status") != "completed":
+                coded = False
+            selected = _conditions(conditions, membership, "CMS69", reason) if start is not None else []
+            overlapping = False
+            for condition in selected or []:
+                first, last = _condition_span(condition)
+                if first is not None and first <= start and not (last is not None and last < start):
+                    overlapping = True
+            flags.append(or3(coded, overlapping if selected is not None else None))
+        return _decided(flags)
+
+    high_ordered = ordered({"ServiceRequest": "followup_high", "MedicationRequest": "meds_high"}, "overweight", False)
+    high_referrals = ordered({"ServiceRequest": "referral_weight"}, "overweight", False)
+    high_done = performed("followup_high", "overweight", False)
+    low_ordered = ordered({"ServiceRequest": "followup_low", "MedicationRequest": "meds_low"}, "underweight", True)
+    low_referrals = ordered({"ServiceRequest": "referral_weight"}, "underweight", True)
+    low_done = performed("followup_low", "underweight", True)
+    high_follow = and3(high, or3(high_ordered, high_referrals, high_done))
+    low_follow = and3(low, or3(low_ordered, low_referrals, low_done))
+    # Is Pregnant During Measurement Period (178-190)
+    pregnancy = _conditions(conditions, membership, "CMS69", "pregnancy")
+    pregnant_condition = False
+    for condition in pregnancy or []:
+        first, last = _condition_span(condition)
+        if first is not None and first <= _PERIOD[1] and (last is None or last >= _PERIOD[0]):
+            pregnant_condition = True
+    pregnant_observation = False
+    for observation in _typed(owned, "Observation"):
+        if _profiled(observation, _PREGNANCY_PROFILE) and _status_in(observation, FINAL_STATUSES) and _during_period(*_event_dates(observation, "effectivePeriod", "effectiveDateTime")) is True and membership.one(_codings([observation], "valueCodeableConcept"), "CMS69", "pregnancy"):
+            pregnant_observation = True
+    pregnant = or3(None if pregnancy is None else pregnant_condition, pregnant_observation)
+    return {
+        "qualifying_encounters_in_period": sum(1 for _, inside in qualifying if inside is True),
+        "age_at_first_qualifying_encounter": min(adult) if adult else None,
+        "bmi_values_in_period": values,
+        "bmi_high": high,
+        "bmi_low": low,
+        "bmi_normal": normal,
+        "high_bmi_follow_up": high_follow,
+        "low_bmi_follow_up": low_follow,
+        "pregnant_during_period": pregnant,
+        "numerator_criteria": or3(high_follow, low_follow, normal),
+        "initial_population": ip,
+        "denominator": ip,
+        "numerator": and3(ip, or3(high_follow, low_follow, normal)),  # attributed inside the denominator (FHIR CQM order)
+        "denominator_exclusions": or3(None, None, pregnant),
+    }
+
+
+def cms130(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Membership) -> dict[str, Any]:
+    """CMS130 colorectal cancer screening (lines 48-110)."""
+    age = _age_at(patient, _PERIOD[1])
+    encounters = _finished_in_period(_typed(owned, "Encounter"))
+    qualifying = membership.any(_codings(encounters, "type"), "CMS130", "qualifying_encounter") if encounters else False
+    ip = and3(None if age is None else 46 <= age <= 75, qualifying)
+
+    def performed_procedure(criterion: str, years_back: int) -> bool | None:
+        flags: list[bool | None] = []
+        for procedure in _typed(owned, "Procedure"):
+            if procedure.get("status") != "completed":
+                continue
+            inside = membership.one(_codings([procedure], "code"), "CMS130", criterion)
+            if inside is None:
+                flags.append(None)
+            elif inside:
+                ended = _day(_event_dates(procedure, "performedPeriod", "performedDateTime")[1])
+                flags.append(ended is not None and dt.date(_PERIOD[1].year - years_back, 1, 1) <= ended <= _PERIOD[1])
+        return _decided(flags)
+
+    def lab_or_study(criterion: str, years_back: int, imaging: bool) -> bool | None:
+        flags: list[bool | None] = []
+        for observation in _typed(owned, "Observation"):
+            if not _status_in(observation, FINAL_STATUSES) or (imaging and not _category(observation, "imaging")):
+                continue
+            inside = membership.one(_codings([observation], "code"), "CMS130", criterion)
+            if inside is None:
+                flags.append(None)
+            elif inside:
+                ended = _day(_event_dates(observation, "effectivePeriod", "effectiveDateTime")[1])
+                flags.append(ended is not None and dt.date(_PERIOD[1].year - years_back, 1, 1) <= ended <= _PERIOD[1] and (imaging or _has_value(observation)))
+        return _decided(flags)
+
+    colonoscopy = performed_procedure("colonoscopy", 9)
+    sigmoidoscopy = performed_procedure("flexible_sigmoidoscopy", 4)
+    ct_colonography = lab_or_study("ct_colonography", 4, imaging=True)
+    fobt = lab_or_study("fobt", 0, imaging=False)
+    sdna = lab_or_study("sdna_fit", 2, imaging=False)
+    neoplasm = _decided([membership.one(_codings([c], "code"), "CMS130", "malignant_neoplasm") for c in _typed(owned, "Condition")])
+    colectomy = performed_procedure("total_colectomy", 200)
+    return {
+        "age_at_period_end": age,
+        "age_in_46_75": None if age is None else 46 <= age <= 75,
+        "qualifying_encounter": qualifying,
+        "colonoscopy_within_9_years": colonoscopy,
+        "flexible_sigmoidoscopy_within_4_years": sigmoidoscopy,
+        "ct_colonography_within_4_years": ct_colonography,
+        "fobt_in_period": fobt,
+        "sdna_fit_within_2_years": sdna,
+        "malignant_neoplasm_of_colon": neoplasm,
+        "total_colectomy": colectomy,
+        "numerator_criteria": or3(colonoscopy, sigmoidoscopy, ct_colonography, fobt, sdna),
+        "initial_population": ip,
+        "denominator": ip,
+        "numerator": and3(ip, or3(colonoscopy, sigmoidoscopy, ct_colonography, fobt, sdna)),  # attributed inside the denominator
+        "denominator_exclusions": None,
+    }
+
+
+def cms124(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Membership) -> dict[str, Any]:
+    """CMS124 cervical cancer screening (lines 41-92). ``Patient.sex()`` is the us-core-sex extension."""
+    age = _age_at(patient, _PERIOD[1])
+    encounters = _finished_in_period(_typed(owned, "Encounter"))
+    qualifying = membership.any(_codings(encounters, "type"), "CMS124", "qualifying_encounter") if encounters else False
+    sex_ok = qicore_sex(patient) == FEMALE
+    ip = and3(None if age is None else 24 <= age <= 64, sex_ok, qualifying)
+
+    def test(criterion: str, years_back: int, minimum_age: int | None) -> bool | None:
+        flags: list[bool | None] = []
+        for observation in _typed(owned, "Observation"):
+            if not _status_in(observation, FINAL_STATUSES):
+                continue
+            inside = membership.one(_codings([observation], "code"), "CMS124", criterion)
+            if inside is None:
+                flags.append(None)
+            elif inside:
+                day = _day(_event_dates(observation, "effectivePeriod", "effectiveDateTime")[1])
+                old_enough = minimum_age is None or (_age_at(patient, day) or 0) >= minimum_age
+                flags.append(day is not None and dt.date(_PERIOD[1].year - years_back, 1, 1) <= day <= _PERIOD[1] and _has_value(observation) and old_enough)
+        return _decided(flags)
+
+    pap = test("pap", 2, None)
+    hpv = test("hpv", 4, 30)
+    return {
+        "age_at_period_end": age,
+        "age_in_24_64": None if age is None else 24 <= age <= 64,
+        "qicore_sex_is_female": sex_ok,
+        "gender_female": patient.get("gender") == "female",
+        "qualifying_encounter": qualifying,
+        "pap_within_3_years": pap,
+        "hpv_within_5_years_age_30_plus": hpv,
+        "numerator_criteria": or3(pap, hpv),
+        "initial_population": ip,
+        "denominator": ip,
+        "numerator": and3(ip, or3(pap, hpv)),  # attributed inside the denominator
+        "denominator_exclusions": None,
+    }
+
+
+MEASURES: dict[str, dict[str, Any]] = {
+    "CMS125": {
+        "library": "CMS125FHIRBreastCancerScreening",
+        "rule": "IP = AgeInYearsAt(2026-12-31) in [42,74] and QI-Core Patient.sex (the us-core-sex extension) = '248152002' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
+        "derive": cms125,
+        "not_derived": [{"population": "denominator_exclusions", "reason": "needs the Hospice, PalliativeCare and AdvancedIllnessandFrailty libraries and their value sets; not derived here: null, not zero."}],
+    },
+    "CMS50": {
+        "library": "CMS50FHIRCRLReceiptofSpecialistReport",
+        "rule": "IP = (finished Encounter in the period with a type in the six office/ophthalmology/preventive value sets, or a performed Procedure in the period with a Behavioral/Neuropsych Assessment, Psych Visit Diagnostic Evaluation or literal CPT code) and a ServiceRequest in Referral, active/completed, intent order, authoredOn in [2026-01-01, 2026-10-31]; Denominator = IP; Numerator = IP and a completed Task in Consultant Report closing that referral",
+        "derive": lambda patient, owned, membership: cms50(owned, membership),
+        "not_derived": [{"population": "denominator_exclusions", "reason": "CMS50 declares no denominator exclusion; the field is null because this derivation states nothing about it."}],
+    },
+    "CMS69": {
+        "library": "CMS69FHIRPCSBMIScreenAndFollowUp",
+        "rule": "IP = a finished, non-virtual Encounter in the period whose type is in Encounter to Evaluate BMI, at age 18 or more at its start; Denominator = IP; Numerator = BMI (us-core-bmi profile, performed, > 0 kg/m2, in the period) is normal (18.5 to < 25 and no high or low value), or high (>= 25) / low (< 18.5) with a follow-up intervention ordered (ServiceRequest or MedicationRequest in the follow-up, referral or medication value sets, justified by reasonCode or a preceding Overweight/Underweight condition) or performed (Procedure) starting in the period",
+        "derive": cms69,
+        "not_derived": [{"population": "denominator_exclusions", "reason": "Hospice and PalliativeCare are library calls not derived here; the pregnancy leg IS derived. Null unless pregnancy makes the exclusion true."}, {"population": "denominator_exceptions", "reason": "not derived (medical or patient reason for no BMI or no follow-up); not part of the population counts"}],
+    },
+    "CMS130": {
+        "library": "CMS130FHIRColorectalCancerScrn",
+        "rule": "IP = AgeInYearsAt(2026-12-31) in [46,75] and a finished Encounter in the period with a type in Qualifying Encounters (AdultOutpatientEncounters); Denominator = IP; Numerator = a completed colonoscopy ended in [2017-01-01, 2026-12-31], or a flexible sigmoidoscopy (4 years), CT colonography observation with category imaging (4 years), FOBT laboratory observation with a value in the period, or sDNA FIT (2 years)",
+        "derive": cms130,
+        "not_derived": [{"population": "denominator_exclusions", "reason": "Hospice, AdvancedIllnessandFrailty and PalliativeCare are library calls not derived here; malignant neoplasm and total colectomy ARE derived as facts. Null, not zero."}],
+    },
+    "CMS124": {
+        "library": "CMS124FHIRCervicalCancerScreen",
+        "rule": "IP = AgeInYearsAt(2026-12-31) in [24,64] and USCore Patient.sex() (the us-core-sex extension) = '248152002' and a finished Encounter in the period with a type in the six encounter value sets; Denominator = IP; Numerator = a Pap Test observation with a value ended in [2024-01-01, 2026-12-31], or an HPV Test with a value ended in [2022-01-01, 2026-12-31] at age 30 or more",
+        "derive": cms124,
+        "not_derived": [{"population": "denominator_exclusions", "reason": "Hospice and PalliativeCare are library calls not derived here; absence of the cervix is not derived either. Null, not zero."}],
+    },
+}
 
 
 # --- facts, detections ------------------------------------------------------------------------

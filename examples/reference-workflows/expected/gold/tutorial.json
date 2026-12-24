@@ -258,6 +258,79 @@
   },
   "format_version": 1,
   "populations": {
+    "CMS124": {
+      "counts": {
+        "denominator": 0,
+        "denominator_exclusions": null,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "library": "CMS124FHIRCervicalCancerScreen",
+      "not_derived": [
+        {
+          "population": "denominator_exclusions",
+          "reason": "Hospice and PalliativeCare are library calls not derived here; absence of the cervix is not derived either. Null, not zero."
+        }
+      ],
+      "per_patient": [
+        {
+          "age_at_period_end": 30,
+          "age_in_24_64": true,
+          "denominator": false,
+          "denominator_exclusions": null,
+          "gender_female": false,
+          "hpv_within_5_years_age_30_plus": false,
+          "initial_population": false,
+          "numerator": false,
+          "numerator_criteria": false,
+          "pap_within_3_years": false,
+          "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "qicore_sex_is_female": false,
+          "qualifying_encounter": false
+        },
+        {
+          "age_at_period_end": 11,
+          "age_in_24_64": false,
+          "denominator": false,
+          "denominator_exclusions": null,
+          "gender_female": false,
+          "hpv_within_5_years_age_30_plus": false,
+          "initial_population": false,
+          "numerator": false,
+          "numerator_criteria": false,
+          "pap_within_3_years": false,
+          "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "qicore_sex_is_female": false,
+          "qualifying_encounter": false
+        },
+        {
+          "age_at_period_end": 13,
+          "age_in_24_64": false,
+          "denominator": false,
+          "denominator_exclusions": null,
+          "gender_female": false,
+          "hpv_within_5_years_age_30_plus": false,
+          "initial_population": false,
+          "numerator": false,
+          "numerator_criteria": false,
+          "pap_within_3_years": false,
+          "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+          "qicore_sex_is_female": false,
+          "qualifying_encounter": false
+        }
+      ],
+      "rule": "IP = AgeInYearsAt(2026-12-31) in [24,64] and USCore Patient.sex() (the us-core-sex extension) = '248152002' and a finished Encounter in the period with a type in the six encounter value sets; Denominator = IP; Numerator = a Pap Test observation with a value ended in [2024-01-01, 2026-12-31], or an HPV Test with a value ended in [2022-01-01, 2026-12-31] at age 30 or more",
+      "unknown": [
+        {
+          "patients": [
+            "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+            "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+            "e979ca69-2e85-004f-158d-668967396093"
+          ],
+          "population": "denominator_exclusions"
+        }
+      ]
+    },
     "CMS125": {
       "counts": {
         "denominator": 0,
@@ -269,7 +342,7 @@
       "not_derived": [
         {
           "population": "denominator_exclusions",
-          "reason": "CMS125 exclusions need the Hospice, PalliativeCare and AdvancedIllnessandFrailty libraries and their value sets; CMS50 declares none. Not derived here: null, not zero."
+          "reason": "needs the Hospice, PalliativeCare and AdvancedIllnessandFrailty libraries and their value sets; not derived here: null, not zero."
         }
       ],
       "per_patient": [
@@ -295,7 +368,7 @@
           "encounters_in_period": 1,
           "gender_female": false,
           "initial_population": false,
-          "mammography_in_window": null,
+          "mammography_in_window": false,
           "numerator": false,
           "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
           "qicore_sex_is_female": false,
@@ -309,7 +382,7 @@
           "encounters_in_period": 1,
           "gender_female": false,
           "initial_population": false,
-          "mammography_in_window": null,
+          "mammography_in_window": false,
           "numerator": false,
           "patient_id": "e979ca69-2e85-004f-158d-668967396093",
           "qicore_sex_is_female": false,
@@ -317,6 +390,88 @@
         }
       ],
       "rule": "IP = AgeInYearsAt(2026-12-31) in [42,74] and QI-Core Patient.sex (the us-core-sex extension) = '248152002' and exists a finished Encounter in the period whose type is in Qualifying Encounters (AdultOutpatientEncounters 4.19.000); Denominator = IP; Numerator = IP and a Mammography observation ended in [2024-10-01, 2026-12-31]",
+      "unknown": [
+        {
+          "patients": [
+            "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+            "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+            "e979ca69-2e85-004f-158d-668967396093"
+          ],
+          "population": "denominator_exclusions"
+        }
+      ]
+    },
+    "CMS130": {
+      "counts": {
+        "denominator": 0,
+        "denominator_exclusions": null,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "library": "CMS130FHIRColorectalCancerScrn",
+      "not_derived": [
+        {
+          "population": "denominator_exclusions",
+          "reason": "Hospice, AdvancedIllnessandFrailty and PalliativeCare are library calls not derived here; malignant neoplasm and total colectomy ARE derived as facts. Null, not zero."
+        }
+      ],
+      "per_patient": [
+        {
+          "age_at_period_end": 30,
+          "age_in_46_75": false,
+          "colonoscopy_within_9_years": false,
+          "ct_colonography_within_4_years": false,
+          "denominator": false,
+          "denominator_exclusions": null,
+          "flexible_sigmoidoscopy_within_4_years": false,
+          "fobt_in_period": false,
+          "initial_population": false,
+          "malignant_neoplasm_of_colon": false,
+          "numerator": false,
+          "numerator_criteria": false,
+          "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "qualifying_encounter": false,
+          "sdna_fit_within_2_years": false,
+          "total_colectomy": false
+        },
+        {
+          "age_at_period_end": 11,
+          "age_in_46_75": false,
+          "colonoscopy_within_9_years": false,
+          "ct_colonography_within_4_years": false,
+          "denominator": false,
+          "denominator_exclusions": null,
+          "flexible_sigmoidoscopy_within_4_years": false,
+          "fobt_in_period": false,
+          "initial_population": false,
+          "malignant_neoplasm_of_colon": false,
+          "numerator": false,
+          "numerator_criteria": false,
+          "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "qualifying_encounter": false,
+          "sdna_fit_within_2_years": false,
+          "total_colectomy": false
+        },
+        {
+          "age_at_period_end": 13,
+          "age_in_46_75": false,
+          "colonoscopy_within_9_years": false,
+          "ct_colonography_within_4_years": false,
+          "denominator": false,
+          "denominator_exclusions": null,
+          "flexible_sigmoidoscopy_within_4_years": false,
+          "fobt_in_period": false,
+          "initial_population": false,
+          "malignant_neoplasm_of_colon": false,
+          "numerator": false,
+          "numerator_criteria": false,
+          "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+          "qualifying_encounter": false,
+          "sdna_fit_within_2_years": false,
+          "total_colectomy": false
+        }
+      ],
+      "rule": "IP = AgeInYearsAt(2026-12-31) in [46,75] and a finished Encounter in the period with a type in Qualifying Encounters (AdultOutpatientEncounters); Denominator = IP; Numerator = a completed colonoscopy ended in [2017-01-01, 2026-12-31], or a flexible sigmoidoscopy (4 years), CT colonography observation with category imaging (4 years), FOBT laboratory observation with a value in the period, or sDNA FIT (2 years)",
       "unknown": [
         {
           "patients": [
@@ -339,7 +494,7 @@
       "not_derived": [
         {
           "population": "denominator_exclusions",
-          "reason": "CMS125 exclusions need the Hospice, PalliativeCare and AdvancedIllnessandFrailty libraries and their value sets; CMS50 declares none. Not derived here: null, not zero."
+          "reason": "CMS50 declares no denominator exclusion; the field is null because this derivation states nothing about it."
         }
       ],
       "per_patient": [
@@ -389,12 +544,119 @@
         }
       ]
     },
+    "CMS69": {
+      "counts": {
+        "denominator": 0,
+        "denominator_exclusions": null,
+        "initial_population": 0,
+        "numerator": 0
+      },
+      "library": "CMS69FHIRPCSBMIScreenAndFollowUp",
+      "not_derived": [
+        {
+          "population": "denominator_exclusions",
+          "reason": "Hospice and PalliativeCare are library calls not derived here; the pregnancy leg IS derived. Null unless pregnancy makes the exclusion true."
+        },
+        {
+          "population": "denominator_exceptions",
+          "reason": "not derived (medical or patient reason for no BMI or no follow-up); not part of the population counts"
+        }
+      ],
+      "per_patient": [
+        {
+          "age_at_first_qualifying_encounter": null,
+          "bmi_high": false,
+          "bmi_low": false,
+          "bmi_normal": false,
+          "bmi_values_in_period": [],
+          "denominator": false,
+          "denominator_exclusions": null,
+          "high_bmi_follow_up": false,
+          "initial_population": false,
+          "low_bmi_follow_up": false,
+          "numerator": false,
+          "numerator_criteria": false,
+          "patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+          "pregnant_during_period": false,
+          "qualifying_encounters_in_period": 0
+        },
+        {
+          "age_at_first_qualifying_encounter": null,
+          "bmi_high": false,
+          "bmi_low": true,
+          "bmi_normal": false,
+          "bmi_values_in_period": [
+            15.9
+          ],
+          "denominator": false,
+          "denominator_exclusions": null,
+          "high_bmi_follow_up": false,
+          "initial_population": false,
+          "low_bmi_follow_up": false,
+          "numerator": false,
+          "numerator_criteria": false,
+          "patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+          "pregnant_during_period": false,
+          "qualifying_encounters_in_period": 0
+        },
+        {
+          "age_at_first_qualifying_encounter": null,
+          "bmi_high": false,
+          "bmi_low": false,
+          "bmi_normal": false,
+          "bmi_values_in_period": [],
+          "denominator": false,
+          "denominator_exclusions": null,
+          "high_bmi_follow_up": false,
+          "initial_population": false,
+          "low_bmi_follow_up": false,
+          "numerator": false,
+          "numerator_criteria": false,
+          "patient_id": "e979ca69-2e85-004f-158d-668967396093",
+          "pregnant_during_period": false,
+          "qualifying_encounters_in_period": 0
+        }
+      ],
+      "rule": "IP = a finished, non-virtual Encounter in the period whose type is in Encounter to Evaluate BMI, at age 18 or more at its start; Denominator = IP; Numerator = BMI (us-core-bmi profile, performed, > 0 kg/m2, in the period) is normal (18.5 to < 25 and no high or low value), or high (>= 25) / low (< 18.5) with a follow-up intervention ordered (ServiceRequest or MedicationRequest in the follow-up, referral or medication value sets, justified by reasonCode or a preceding Overweight/Underweight condition) or performed (Procedure) starting in the period",
+      "unknown": [
+        {
+          "patients": [
+            "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+            "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+            "e979ca69-2e85-004f-158d-668967396093"
+          ],
+          "population": "denominator_exclusions"
+        }
+      ]
+    },
     "measurement_period": {
       "end": "2026-12-31T00:00:00.0",
       "rule": "Measurement Period parameter given to every run of this tier",
       "start": "2026-01-01T00:00:00.0"
     },
     "value_sets": {
+      "CMS124": {
+        "absence_of_cervix": [
+          "2.16.840.1.113883.3.464.1003.111.12.1016"
+        ],
+        "hpv": [
+          "2.16.840.1.113883.3.464.1003.110.12.1059"
+        ],
+        "hysterectomy": [
+          "2.16.840.1.113883.3.464.1003.198.12.1014"
+        ],
+        "pap": [
+          "2.16.840.1.113883.3.464.1003.108.12.1017"
+        ],
+        "qualifying_encounter": [
+          "2.16.840.1.113883.3.464.1003.101.12.1001",
+          "2.16.840.1.113883.3.464.1003.101.12.1025",
+          "2.16.840.1.113883.3.464.1003.101.12.1023",
+          "2.16.840.1.113883.3.464.1003.101.12.1016",
+          "2.16.840.1.113883.3.464.1003.101.12.1080",
+          "2.16.840.1.113883.3.464.1003.101.12.1089"
+        ]
+      },
       "CMS125": {
         "mammography": [
           "2.16.840.1.113883.3.464.1003.108.12.1018"
@@ -407,6 +669,38 @@
           "2.16.840.1.113883.3.464.1003.101.12.1016",
           "2.16.840.1.113883.3.464.1003.101.12.1089",
           "2.16.840.1.113883.3.464.1003.101.12.1080"
+        ]
+      },
+      "CMS130": {
+        "colonoscopy": [
+          "2.16.840.1.113883.3.464.1003.108.12.1020"
+        ],
+        "ct_colonography": [
+          "2.16.840.1.113883.3.464.1003.108.12.1038"
+        ],
+        "flexible_sigmoidoscopy": [
+          "2.16.840.1.113883.3.464.1003.198.12.1010"
+        ],
+        "fobt": [
+          "2.16.840.1.113883.3.464.1003.198.12.1011"
+        ],
+        "malignant_neoplasm": [
+          "2.16.840.1.113883.3.464.1003.108.12.1001"
+        ],
+        "qualifying_encounter": [
+          "2.16.840.1.113883.3.464.1003.101.12.1001",
+          "2.16.840.1.113883.3.526.3.1240",
+          "2.16.840.1.113883.3.464.1003.101.12.1025",
+          "2.16.840.1.113883.3.464.1003.101.12.1023",
+          "2.16.840.1.113883.3.464.1003.101.12.1016",
+          "2.16.840.1.113883.3.464.1003.101.12.1089",
+          "2.16.840.1.113883.3.464.1003.101.12.1080"
+        ],
+        "sdna_fit": [
+          "2.16.840.1.113883.3.464.1003.108.12.1039"
+        ],
+        "total_colectomy": [
+          "2.16.840.1.113883.3.464.1003.198.12.1019"
         ]
       },
       "CMS50": {
@@ -427,6 +721,35 @@
         ],
         "referral": [
           "2.16.840.1.113883.3.464.1003.101.12.1046"
+        ]
+      },
+      "CMS69": {
+        "followup_high": [
+          "2.16.840.1.113883.3.600.1.1525"
+        ],
+        "followup_low": [
+          "2.16.840.1.113883.3.600.1.1528"
+        ],
+        "meds_high": [
+          "2.16.840.1.113883.3.526.3.1561"
+        ],
+        "meds_low": [
+          "2.16.840.1.113883.3.526.3.1562"
+        ],
+        "overweight": [
+          "2.16.840.1.113762.1.4.1047.502"
+        ],
+        "pregnancy": [
+          "2.16.840.1.113883.3.600.1.1623"
+        ],
+        "qualifying_encounter": [
+          "2.16.840.1.113883.3.600.1.1751"
+        ],
+        "referral_weight": [
+          "2.16.840.1.113883.3.600.1.1527"
+        ],
+        "underweight": [
+          "2.16.840.1.113883.3.526.3.1563"
         ]
       }
     }

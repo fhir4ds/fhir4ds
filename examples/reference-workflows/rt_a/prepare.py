@@ -295,8 +295,8 @@ def prepare(dataset_root: Path, tier: str, out: Path, *, count: int | None = Non
     dump(out / "variants" / "repaired" / "repair_log.json", {"of_tier": tier, "digest": repaired_digest, "equals_clean": repaired_digest == clean_digest, "operations": variants.repair_operations(log)})
 
     # the checkout's own expansions unless told otherwise: a fact the sources decide is never left null (review F-05)
-    directory = valuesets or (REPO / gold.VALUESET_DIR if use_checkout_valuesets else None)
-    expansions = gold.load_valuesets(directory if directory is not None and directory.is_dir() else None)
+    # the checkout's own expansions (every suite it carries) unless a directory was named
+    expansions = gold.load_valuesets(valuesets) if valuesets is not None else gold.checkout_valuesets(REPO) if use_checkout_valuesets else gold.load_valuesets(None)
     detections = gold.detections(defects, log, clean_resources, scope)
     gold_doc = gold.derive(rows, clean_resources, scope, expansions, detections)
     dump(out / "gold.json", gold_doc)

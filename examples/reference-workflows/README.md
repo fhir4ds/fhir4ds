@@ -201,7 +201,9 @@ reason. The runner looks the service up by file and never imports medterm4ds int
 
 ### What a contributor must run in a fresh checkout
 
-The tutorial tier and every RT-A and RT-B test run **without any submodule**:
+The tutorial tier, RT-B and the RT-A preparation and runner tests run **without any submodule**. One thing does
+not: `tests/test_rt_a_uscore_measures.py` derives CMS69, CMS130 and CMS124 against the official cases and value sets
+of the us-core-2025 suite, so it needs `tests/data/dqm-content-cms-2025` (the CI job initialises it):
 
 ```bash
 pip install -e ".[dev,measures]"
@@ -209,7 +211,7 @@ python -m pytest examples/reference-workflows          # ~2.5 min; no skip, no e
 python run_reference_workflows.py --tier tutorial --out /tmp/rt-a
 ```
 
-`git submodule update --init` is needed only for the **DQM conformance suites**
+`git submodule update --init tests/data/dqm-content-cms-2025` is also needed for the **DQM conformance suites**
 (`python3 conformance/scripts/run_all.py`: the measure test cases in `tests/data/dqm-content-cms-2025` and
 `tests/data/dqm-content-qicore-2026`, which are gitlinks and empty after a plain clone). The measure libraries and
 value sets under `tests/data/ecqm-content-qicore-2025` are an ordinary committed tree. Check what your checkout
