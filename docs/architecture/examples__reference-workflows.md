@@ -30,6 +30,7 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 | `rt_a/digest.py` | RT-A: byte, CSV-row and FHIR content digests (reusing `rt_b.reconcile`) |
 | `rt_a/prepare.py` | RT-A: slice → closure → crosswalk → variants → gold → digests for one tier; deterministic |
 | `rt_a/binding.py` | RT-A (pure): binds a tier to its manifest entry before any stage — source digests, patient count and id set, clean digest, gold digest, defect list, library sha256, value-set expansion digests; each `verified` / `mismatch` / `unverified` |
+| `rt_a/enrichment.py` | RT-A (pure): checks one enrichment run's output — originals preserved, candidate-only adds nothing, `on` adds only provenanced, policy-admitted codings |
 | `rt_a/schema.py` | RT-A: validates `datasets/manifest.json`, `datasets/inventory.json` and the gold files (no dependency) |
 | `rt_a/inventory.py`, `rt_a/manifest.py` | RT-A: write the inventory from `git ls-tree` and the files, and the manifest from a prepared tier |
 | `rt_a/generate.py` | RT-A, maintainer only, not collected by pytest: the pinned Synthea call, refusing any other jar |
@@ -74,6 +75,10 @@ RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-share
     cell is counted, never judged and never hiding a known cell; counts are a reconciliation. The gold is bound to the
     library, the manifest's period (full precision and offset) and the value-set files before the engine is asked
     (PR136-R03; `compare_patients`, `parse_period`).
+17. **An enrichment run is the public command, into a fresh path, judged on its output.** The stage invokes
+    `python -m fhir4ds.cli enrich run`; `off` invokes nothing; an existing output directory is refused; every artifact
+    must be newer than the call; every original field and coding must be preserved and each added coding must be
+    provenanced and admitted by the policy. The service's version and source are recorded (PR136-R04).
 
 ## How to check
 

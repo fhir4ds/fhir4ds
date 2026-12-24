@@ -27,7 +27,7 @@ Stages and what public entry point each calls:
 | ``quality`` | ``rt_a`` (pure): the reference material itself | repaired == clean, committed gold == derived gold, every defect visible |
 | ``measures`` | ``fhir4ds.evaluate_measure`` on the tier's FHIR | every KNOWN per-patient population flag equals the gold's, over the tier's own patients; the gold is bound to the library, period and value sets used |
 | ``workload`` | ``python -m fhir4ds.workload extract`` / ``assess`` | contract and assessment written, exit 0 |
-| ``enrichment`` | ``fhir4ds enrich run`` (needs medterm4ds) | one output resource per input resource |
+| ``enrichment`` | ``python -m fhir4ds.cli enrich run`` (needs medterm4ds); ``off`` invokes nothing | every original field and coding preserved; candidate-only adds nothing; ``on`` adds only provenanced, policy-admitted codings; artifacts fresh |
 
 ``quality`` checks the reference material, not a quality tool: the other workstreams score
 their tools against the same gold.
@@ -52,7 +52,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from rt_a import binding, crosswalk, digest, gold, schema, variants  # noqa: E402
+from rt_a import binding, crosswalk, digest, enrichment, gold, schema, variants  # noqa: E402
 from rt_a.prepare import materialise_variant, resolve_dataset_root  # noqa: E402
 from rt_b import reconcile, reference_run, synthea  # noqa: E402
 
@@ -625,7 +625,7 @@ def run_workload(database: Path | None, out: Path, stage: Stage) -> None:
         stage.unavailable("needs the measure stage's database (the measures stage did not run)")
         return
     cql_dir = MEASURE_SOURCE / "cql"
-    environment = {**os.environ, "PYTHONPATH": str(_repo_root())}
+    environment = _stage_environment()
     for measure, name in MEASURE_LIBRARIES.items():
         contract = out / "workload" / f"{measure}.contract.json"
         assessment = out / "workload" / f"{measure}.assessment.json"
@@ -695,8 +695,63 @@ def _medterm_available() -> str | None:
     return None
 
 
+# The public command (``fhir4ds enrich run``), as a module invocation: ``fhir4ds.enrichment.cli`` only
+# DEFINES the sub-command and has no entry point, so ``python -m fhir4ds.enrichment.cli run`` exits 0
+# and writes nothing (PR136-R04). ``fhir4ds.cli`` is the module that dispatches it.
+ENRICH_COMMAND = ("-m", "fhir4ds.cli", "enrich", "run")
+
+
+def enrich_command(source: Path, terminology_db: Path, target: Path, policy_file: Path) -> list[str]:
+    """``argv`` of one enrichment run, without the interpreter (the seam the tests stand behind)."""
+    return [*ENRICH_COMMAND, "--input", str(source), "--terminology-db", str(terminology_db), "--out", str(target), "--policy", str(policy_file)]
+
+
+def _run_enrich(argv: list[str], environment: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run one enrichment command in a subprocess (never an in-process import of medterm4ds)."""
+    return subprocess.run([sys.executable, *argv], capture_output=True, text=True, check=False, env=environment)
+
+
+def _enrichment_service() -> dict[str, Any] | str:
+    """Version and source of the enrichment service the command will import, or the reason it cannot be read.
+
+    Asked in a subprocess of its own so the answer is the one the command gets, under the same environment.
+    """
+    program = "import medterm4ds, medterm4ds.services.enrichment as service, sys; print(getattr(medterm4ds, '__version__', 'unknown')); print(medterm4ds.__file__); print(service.__file__)"
+    proc = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, check=False, env=_stage_environment())
+    lines = proc.stdout.strip().splitlines()
+    if proc.returncode != 0 or len(lines) != 3:
+        return f"the enrichment service's version and source could not be read (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[-400:]}"
+    return {"medterm4ds_version": lines[0], "medterm4ds_file": lines[1], "enrichment_service_file": lines[2]}
+
+
+def _stage_environment() -> dict[str, str]:
+    """The environment of a spawned command: this checkout's package first, then whatever the caller set.
+
+    A local, authorized terminology output path on ``PYTHONPATH`` stays visible (PR136-R04).
+    """
+    paths = [str(_repo_root()), *(part for part in os.environ.get("PYTHONPATH", "").split(os.pathsep) if part)]
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
+
+
+def _fresh_artifacts(target: Path, started_s: int) -> list[str]:
+    """Why ``target`` does not hold the artifacts of THIS invocation (PR136-R04): absent, or older than the call."""
+    problems = []
+    for name in enrichment.RUN_FILES:
+        path = target / name
+        if not path.is_file():
+            problems.append(f"{name} was not written")
+        elif int(path.stat().st_mtime) < started_s:
+            problems.append(f"{name} is older than this invocation (stale)")
+    return problems
+
+
 def run_enrichment(root: Path, out: Path, stage: Stage, terminology_db: Path | None) -> None:
-    """``fhir4ds enrich run`` for each policy variant, in a subprocess (never an in-process import)."""
+    """``fhir4ds enrich run`` for each policy variant, in a subprocess (never an in-process import).
+
+    ``enrichment_off`` is the unchanged source and invokes nothing. Every other variant is run through the
+    public command into a fresh private directory; the artifacts must exist and be newer than the call; and
+    the OUTPUT is checked resource by resource (``rt_a.enrichment``).
+    """
     reason = _medterm_available()
     if reason:
         stage.unavailable(reason)
@@ -704,33 +759,48 @@ def run_enrichment(root: Path, out: Path, stage: Stage, terminology_db: Path | N
     if terminology_db is None:
         stage.unavailable("needs --terminology-db (a medterm4ds terminology DuckDB file)")
         return
+    service = _enrichment_service()
+    if isinstance(service, str):
+        stage.unavailable(service)
+        return
+    stage.counts["service"] = service
     definitions = json.loads((HERE / "scenarios" / "enrichment_policies.json").read_text())["variants"]
     clean = synthea.read_fhir_directory(root / "fhir")
+    stage.counts["input_resources"] = len(clean)
     source = out / "enrichment" / "input.ndjson"
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text("".join(reconcile.canonical_json(r) + "\n" for r in clean))
-    for name, definition in sorted(definitions.items()):  # the declared policy, wherever the tier lives
-        if definition["policy"] is not None:
-            _write_json(out / "enrichment" / f"{name}.policy.json", definition["policy"])
-    input_digest = reconcile.content_digest(clean)
+    environment = _stage_environment()
     for name in sorted(definitions):
+        policy = definitions[name]["policy"]
+        if policy is None:
+            # the baseline: the unchanged source. No command is run, so nothing can be stale or missing.
+            stage.check(f"{name}: the unchanged source is the baseline (no invocation, nothing added)", True, {"resources": len(clean), "content_digest": reconcile.content_digest(clean)})
+            stage.counts[f"{name}_resources"] = len(clean)
+            continue
         target = out / "enrichment" / name
-        argv = [sys.executable, "-m", "fhir4ds.enrichment.cli", "run", "--input", str(source), "--terminology-db", str(terminology_db), "--out", str(target)]
-        if definitions[name]["policy"] is not None:
-            argv += ["--policy", str(out / "enrichment" / f"{name}.policy.json")]
-        proc = subprocess.run(argv, capture_output=True, text=True, check=False, env={**os.environ, "PYTHONPATH": str(_repo_root())})
+        if target.exists():
+            # an output directory that is already there holds artifacts of an EARLIER run: refuse it, never read it
+            stage.check(f"{name}: the output path is fresh (no earlier run's artifacts can be read)", False, str(target))
+            continue
+        policy_file = out / "enrichment" / f"{name}.policy.json"
+        _write_json(policy_file, policy)
+        argv = enrich_command(source, terminology_db, target, policy_file)
+        started = int(time.time())
+        proc = _run_enrich(argv, environment)
         stage.check(f"{name}: `fhir4ds enrich run` exited 0", proc.returncode == 0, proc.stderr[-600:] if proc.returncode else None)
-        if proc.returncode == 0:
-            enriched = [json.loads(line) for line in (target / "enriched.ndjson").read_text().splitlines() if line.strip()]
-            stage.counts[f"{name}_resources"] = len(enriched)
-            stage.check(f"{name}: one output resource per input resource", len(enriched) == len(clean), {"input": len(clean), "output": len(enriched)})
-            if name == "enrichment_off":
-                stage.check("enrichment_off returns the input unchanged", reconcile.content_digest(enriched) == input_digest)
-            else:
-                authored = {(r.get("resourceType"), r.get("id")) for r in clean}
-                stage.check(f"{name}: source codings are never removed", authored <= {(r.get("resourceType"), r.get("id")) for r in enriched})
+        stale = _fresh_artifacts(target, started)
+        stage.check(f"{name}: this invocation wrote every artifact of a run (present, newer than the call)", proc.returncode == 0 and not stale, stale or None)
+        if stale:
+            continue
+        enriched = [json.loads(line) for line in (target / "enriched.ndjson").read_text().splitlines() if line.strip()]
+        run_record = json.loads((target / "enrichment_run.json").read_text())
+        stage.counts[f"{name}_resources"] = len(enriched)
+        for check in enrichment.check_output(policy, clean, enriched, run_record):
+            stage.check(f"{name}: {check['name']}", check["ok"], check["detail"])
+        stage.counts[f"{name}_applied"] = sum(len(entry.get("applied_codes") or ()) for entry in run_record.get("entries") or [])
         stage.output(target, out)
-    stage.counts["input_resources"] = len(clean)
+        stage.output(policy_file, out)
 
 
 def product_origin() -> dict[str, Any]:
@@ -908,7 +978,7 @@ def _command_for(name: str) -> str:
         "quality": "rt_a.variants / rt_a.gold (pure)",
         "measures": "fhir4ds.evaluate_measure(library, conn, ...) per measure",
         "workload": "python -m fhir4ds.workload extract|assess",
-        "enrichment": "python -m fhir4ds.enrichment.cli run (subprocess)",
+        "enrichment": "python -m fhir4ds.cli enrich run (subprocess)",
     }[name]
 
 

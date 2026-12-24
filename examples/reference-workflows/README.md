@@ -230,13 +230,31 @@ derived from another.
 
 ### Enrichment variants
 
-`scenarios/enrichment_policies.json` defines `enrichment_off` (the unchanged input), `enrichment_on` (only
-equivalence-justified answers are applied) and `enrichment_candidate_only` (nothing applied, every proposal a
-finding). The policies are validated by the public `fhir4ds.enrichment.validate_policy`; **the run path itself
-has never executed** (no medterm4ds with the service was available), so its checks — one output resource per input
-resource, source codings never removed — are written but untested. **A run needs
-medterm4ds 0.0.18+ (unpublished) and a terminology database**; without them the stage is `unavailable` with the
-reason. The runner looks the service up by file and never imports medterm4ds into the test process.
+`scenarios/enrichment_policies.json` defines `enrichment_off`, `enrichment_on` and `enrichment_candidate_only`; their
+policies are validated by the public `fhir4ds.enrichment.validate_policy`, and `vocabulary_systems` in the same file
+gives each policy system its FHIR URI (a policy cannot carry it). **A run needs medterm4ds 0.0.18+ (unpublished) with
+`services/enrichment.py` and a terminology database**; without them the stage is `unavailable` with the reason. That is
+the case in this checkout, so the run path has still never executed against the real service; its checks are proven by
+`tests/test_pr136_enrichment.py` with a stub behind the stage's own command-runner seam (nothing is skipped).
+
+What the stage does when the service is there (PR136-R04):
+
+- it runs the **public command**, `python -m fhir4ds.cli enrich run` (`fhir4ds.enrichment.cli` only defines the
+  sub-command and has no entry point: `python -m fhir4ds.enrichment.cli run` exits 0 and writes nothing);
+- it records the service's version and source, read in a subprocess under the same environment (the caller's
+  `PYTHONPATH` is kept after this checkout's path, so an authorized local terminology output stays visible);
+- `enrichment_off` is the unchanged source and invokes nothing;
+- each other variant runs into a fresh private directory: one that already exists is refused, never read; every
+  artifact of a run (`enriched.ndjson`, `enrichment_run.json`, `conceptmap.json`, `findings.json`) must be present and
+  newer than the call;
+- the OUTPUT is checked resource by resource (`rt_a/enrichment.py`): one output per input in order; every original
+  field and coding preserved, with additions allowed only as elements appended to a `coding` list; candidate-only adds
+  nothing; `on` adds only codings that carry the enrichment provenance (`auto_enriched`, the terminology release and
+  policy digest of this run, the source coding), whose relationship the catalogue admits as automatic for that
+  vocabulary pair, at most `automatic_max_targets` per source coding, and as many as the run record says it applied.
+
+Product defects found by this stage belong to their own cards (AMUX-347/348/349); this workflow reports them, it does
+not work around them.
 
 ### What a contributor must run in a fresh checkout
 
