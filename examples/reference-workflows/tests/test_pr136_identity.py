@@ -184,6 +184,12 @@ def test_an_unverified_tier_runs_only_in_a_labelled_exploratory_mode(runner, tmp
     assert quality["status"] == "ran"  # the stages execute...
     assert code == 1 and run_manifest["verdict"]["verdict"] == "failed" and run_manifest["verdict"]["mode"] == "exploratory"  # ...but a mismatch is a failed identity even so (PR136-R05)
     assert run_manifest["identity"]["status"] == "mismatch" and run_manifest["identity"]["exploratory"] is True and run_manifest["identity"]["mode"] == "exploratory"
+    # review N14: summary.json carries the same flag, so the two records cannot disagree
+    summary = json.loads((tmp_path / "out-expl" / "summary.json").read_text())
+    assert summary["exploratory"] is True and summary["verdict"] == "failed"
+    code, refused = _run(runner, tmp_path, "plain", "quality", manifest)  # the same tier without the flag: refused, not exploratory
+    assert code == 1 and refused["identity"]["exploratory"] is False
+    assert json.loads((tmp_path / "out-plain" / "summary.json").read_text())["exploratory"] is False
 
 
 def test_the_binding_never_runs_a_stage_on_an_unbound_tier_even_when_asked_for_all(runner, tmp_path):

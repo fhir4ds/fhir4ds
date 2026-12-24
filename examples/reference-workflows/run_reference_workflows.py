@@ -311,7 +311,9 @@ def run_quality(root: Path, tier: str, gold_path: Path, out: Path, stage: Stage,
         stage.check(f"defect {defect['id']} changes the content and its repair restores it", changed and undone)
     variants_dir = _variants_dir(root)
     if variants_dir is None:
-        raise SystemExit(f"no variants directory beside {root}: prepare the tier first (rt_a.prepare)")
+        # an input the stage needs is absent: a failed check of THIS stage, so the run writes its verdict (PR136-R05)
+        stage.check(f"the tier's variants directory is present beside {root} (prepare the tier first: rt_a.prepare)", False, str(root.parent / "variants"))
+        return None
     stage.counts["defects"] = len(defects)
     stage.counts["resources_clean"] = len(clean)
     stage.counts["resources_corrupted"] = len(digest.resources_of(corrupted))
@@ -891,8 +893,17 @@ def tier_defects(manifest: dict[str, Any], tier: str) -> list[dict[str, Any]]:
 
 
 def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root: Path, terminology_db: Path | None, gold_path: Path | None = None, allow_unverified_identity: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
-    manifest = json.loads(manifest_path.read_text())
-    schema.validate_manifest(manifest)
+    try:
+        manifest = json.loads(manifest_path.read_text())
+    except json.JSONDecodeError as error:
+        raise schema.ManifestFormatError(manifest_path.name, None, schema.FORMAT_VERSION, f"it is not JSON: {error}") from error
+    if not isinstance(manifest, dict) or manifest.get("format_version") != schema.FORMAT_VERSION:
+        found = manifest.get("format_version") if isinstance(manifest, dict) else None
+        raise schema.ManifestFormatError(manifest_path.name, found, schema.FORMAT_VERSION)
+    try:
+        schema.validate_manifest(manifest)
+    except schema.SchemaError as error:
+        raise schema.ManifestFormatError(manifest_path.name, manifest["format_version"], schema.FORMAT_VERSION, str(error)) from error
     unknown = [s for s in stages if s not in ALL_STAGES]
     if unknown:
         raise SystemExit(f"unknown stage(s) {unknown}; known: {list(ALL_STAGES)}")
@@ -1007,6 +1018,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
         "stages_not_requested": verdict["not_requested"],
         "stages_blocked": verdict["blocked"],
         "stages_failed": verdict["failed"],
+        "exploratory": exploratory,
         "row_counts": row_counts,
         "row_count_reasons": reasons,
         "measured_populations": {m: records["measures"].counts.get(f"{m}_measured") for m in MEASURE_LIBRARIES},
@@ -1071,7 +1083,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gold", type=Path, help="expected gold of the tier (default: expected/gold/<tier>.json); an explicit file is bound to the manifest's gold digest like the default one")
     parser.add_argument("--allow-unverified-identity", action="store_true", help="exploratory mode: run the stages although the tier's identity is not verified; the run manifest is stamped 'exploratory' and the run is never a complete verification")
     args = parser.parse_args(argv)
-    manifest, _ = run(args.manifest, args.tier, args.out, [s for s in args.stages.split(",") if s], args.data_root, args.terminology_db, args.gold, args.allow_unverified_identity)
+    try:
+        manifest, _ = _run_or_refused(args)
+    except schema.ManifestFormatError as error:
+        # a manifest this code cannot read: said plainly, exit 1, and a run manifest so the refusal is on record
+        print(f"run_reference_workflows: {error.message}", file=sys.stderr)
+        _write_json(args.out / "run_manifest.json", _refused_manifest(args, error))
+        _write_json(args.out / "summary.json", {"tier": args.tier, "ok": False, "verdict": "failed", "complete": False, "exploratory": False, "stages_failed": ["manifest"], "reason": error.message})
+        return 1
     for stage in manifest["stages"]:
         print(f"{stage['name']:11} {stage['status']:11} {stage['reason']}")
     print(f"ok={manifest['ok']}")
@@ -1080,6 +1099,30 @@ def main(argv: list[str] | None = None) -> int:
     print(f"verdict={verdict['verdict']} complete={verdict['complete']}{tail}")
     return {"passed": 0, "failed": 1, "blocked": 2}[verdict["verdict"]]
 
+
+def _run_or_refused(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
+    return run(args.manifest, args.tier, args.out, [s for s in args.stages.split(",") if s], args.data_root, args.terminology_db, args.gold, args.allow_unverified_identity)
+
+
+def _refused_manifest(args: argparse.Namespace, error: schema.ManifestFormatError) -> dict[str, Any]:
+    """The record of a run that could not start: nothing was bound, no stage ran, the manifest is the reason."""
+    reason = f"blocked: {error.message}"
+    stages = []
+    for name in ALL_STAGES:
+        stage = Stage(name, _command_for(name))
+        if name in [s for s in args.stages.split(",") if s]:
+            stage.unavailable(reason)
+        stage.finish()
+        stages.append(stage.record())
+    return {
+        "format_version": 1,
+        "tier": args.tier,
+        "identity": {"status": "unverified", "mode": "refused", "exploratory": False, "failing": ["manifest"], "reason": error.message},
+        "manifest": {"path": args.manifest.name, "format_version": error.found, "supported_format_version": error.supported},
+        "stages": stages,
+        "ok": False,
+        "verdict": {"verdict": "failed", "complete": False, "mode": "refused", "requested": [s["name"] for s in stages if s["status"] != "not_requested"], "not_requested": [s["name"] for s in stages if s["status"] == "not_requested"], "failed": ["manifest"], "blocked": {}},
+    }
 
 if __name__ == "__main__":
     sys.exit(main())

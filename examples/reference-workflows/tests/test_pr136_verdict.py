@@ -149,3 +149,36 @@ def test_the_prerequisites_name_the_missing_upstream(runner):
     assert runner.unmet_prerequisites("measures", at({}), ["measures"]) == []  # no quality requested: the committed, digest-verified gold
     assert runner.unmet_prerequisites("workload", at({}), ["workload"]) == ["the measures stage did not run and leave a database"]
     assert runner.unmet_prerequisites("identity", at({"ingest": "unavailable"}), ["identity"]) == ["the ingest stage (its reference run) is unavailable"]
+
+
+def test_a_tier_without_its_variants_directory_fails_the_quality_stage_and_the_run_records_it(runner, tmp_path):
+    """Review N7: an absent input is a failed check of the stage that needs it, never a SystemExit with no verdict."""
+    source = tmp_path / "dr" / "tutorial" / "source"
+    (source).mkdir(parents=True)
+    for name in ("csv", "fhir"):
+        shutil.copytree(FIXTURE / name, source / name)
+    manifest = json.loads(MANIFEST.read_text())
+    manifest["tiers"]["tutorial"]["location"] = "data_root"
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    code, run_manifest, _ = _run(runner, tmp_path, "novariants", "quality", manifest=path)
+    quality = next(s for s in run_manifest["stages"] if s["name"] == "quality")
+    assert code == 1 and quality["status"] == "failed" and "variants directory is present" in quality["reason"]
+    assert run_manifest["verdict"]["verdict"] == "failed" and run_manifest["verdict"]["failed"] == ["quality"] and run_manifest["ok"] is False
+
+
+def test_a_manifest_of_another_format_version_is_refused_with_a_plain_message_and_a_written_record(runner, tmp_path, capsys):
+    """Review N11: no traceback; the file, both versions and the remedy are named; exit 1."""
+    for found, text in ((1, "format version 1"), ("junk", "format version 'junk'"), (None, "not JSON")):
+        path = tmp_path / f"manifest-{found}.json"
+        document = json.loads(MANIFEST.read_text())
+        document["format_version"] = found
+        path.write_text("{" if found is None else json.dumps(document))
+        out = tmp_path / f"out-{found}"
+        code = runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "quality", "--manifest", str(path), "--data-root", str(tmp_path / "dr")])
+        err = capsys.readouterr().err
+        assert code == 1 and text in err and "this code reads 2" in err and "python -m rt_a.prepare" in err and path.name in err, err
+        run_manifest = json.loads((out / "run_manifest.json").read_text())
+        assert run_manifest["ok"] is False and run_manifest["verdict"]["verdict"] == "failed" and run_manifest["verdict"]["failed"] == ["manifest"]
+        assert run_manifest["manifest"] == {"path": path.name, "format_version": found, "supported_format_version": 2}
+        assert json.loads((out / "summary.json").read_text())["verdict"] == "failed"

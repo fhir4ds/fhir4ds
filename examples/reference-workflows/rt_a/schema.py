@@ -55,6 +55,23 @@ class SchemaError(ValueError):
     """A data file does not follow its format; the message names the field."""
 
 
+class ManifestFormatError(SchemaError):
+    """The manifest file cannot be read as the format this code supports; nothing can be bound to it.
+
+    ``found`` is the file's ``format_version`` (``None`` when it has none or is not JSON) and ``message`` names
+    the file, the found version, the supported one and how to regenerate.
+    """
+
+    def __init__(self, path: str, found: Any, supported: int, detail: str | None = None) -> None:
+        self.path, self.found, self.supported = path, found, supported
+        self.message = (
+            f"{path} is a manifest of format version {found!r}; this code reads {supported}. "
+            + (detail + " " if detail else "")
+            + "Regenerate it: python -m rt_a.prepare --dataset-root DIR --tier TIER --out DIR, then python -m rt_a.manifest --prepared TIER=DIR"
+        )
+        super().__init__(self.message)
+
+
 def _check_fields(obj: Any, fields: dict[str, type] | tuple[str, ...], where: str) -> None:
     if not isinstance(obj, dict):
         raise SchemaError(f"{where} must be an object, got {type(obj).__name__}")

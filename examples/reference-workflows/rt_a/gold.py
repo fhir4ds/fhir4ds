@@ -526,10 +526,6 @@ def detections(defects: list[dict[str, Any]], log: list[dict[str, Any]], resourc
                 controls.append({"rule": rule, "patient_id": pid, "expected": "not detected", "source_predicate": name, "basis": f"the patient's clean resources show no natural instance (source predicate {name})"})
     if model == "seed-complement":
         return {"expected_detections": expected, "negative_controls": controls}  # the shape of a gold file written before the model was named
-    if model == "seed-complement":
-        return {"expected_detections": expected, "negative_controls": controls}  # the shape of a gold file written before the model was named
-    if model == "seed-complement":
-        return {"expected_detections": expected, "negative_controls": controls}  # the shape of a gold file written before the model was named
     return {"expected_detections": expected, "negative_controls": controls, "negative_control_model": model}
 
 
