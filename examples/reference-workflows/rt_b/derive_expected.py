@@ -59,6 +59,20 @@ def derive(dataset_root: Path) -> dict[str, Any]:
 
     types = Counter(claim_type(c["Id"]) for c in claims)
 
+    def _end(row: dict[str, str]) -> str | None:
+        """The charge end after the reference cohort's open-end rule (restates synthea_charge_end):
+        the placeholder, a reversed date or an empty TODATE all state no end. The comparison is
+        over the first ten characters as text, like the SQL."""
+        to_date, from_date = _day(row["TODATE"]), _day(row["FROMDATE"])
+        if to_date == NO_END or to_date == "" or to_date < from_date:
+            return None
+        return to_date
+
+    # An empty TODATE is open, not reversed - the same reading as the SQL, where an empty cell
+    # is NULL. Counted per CLAIM (distinct CLAIMID), on CHARGE rows only.
+    reversed_claims = {r["CLAIMID"] for r in charge_lines
+                       if _day(r["TODATE"]) not in (NO_END, "") and _day(r["TODATE"]) < _day(r["FROMDATE"])}
+
     charges = sum(float(r["AMOUNT"]) for r in tx if r["TYPE"] == "CHARGE")
     transfers_in = sum(float(r["TRANSFERS"]) for r in tx if r["TYPE"] == "TRANSFERIN")
     transfers_out = sum(float(r["TRANSFERS"]) for r in tx if r["TYPE"] == "TRANSFEROUT")
@@ -105,6 +119,19 @@ def derive(dataset_root: Path) -> dict[str, Any]:
         "lines_with_open_end": {
             "value": sum(1 for r in charge_lines if _day(r["TODATE"]) == NO_END),
             "derivation": f"CHARGE rows whose TODATE is the placeholder {NO_END}",
+        },
+        "claims_with_reversed_period": {
+            "value": len(reversed_claims),
+            "claim_ids": sorted(reversed_claims),
+            "derivation": "distinct CLAIMIDs with a CHARGE row whose TODATE is neither empty nor the "
+                          f"placeholder {NO_END} and precedes FROMDATE (first ten characters, as text); "
+                          "read as an open end (owner ruling 2026-12-24, FHIR4-186)",
+        },
+        "claims_with_open_period": {
+            "value": sum(1 for lines in lines_of.values() if not any(_end(r) for r in lines)),
+            "derivation": "claims with at least one CHARGE row in which no charge row states an end "
+                          "(every TODATE is empty, the placeholder "
+                          f"{NO_END}, or precedes FROMDATE); a claim with no CHARGE row is not counted",
         },
     }
 

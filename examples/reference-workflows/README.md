@@ -397,6 +397,7 @@ Every rule is measured on the 42-patient cohort (v4.0.0, seed 20261222):
 | No claim type field (`HEALTHCARECLAIMTYPEID1/2` is a payer sequence) | pharmacy when every charged line matches `medications.csv` on (encounter, code); institutional for inpatient/emergency/hospice/virtual encounters; else professional | agrees with the generator's own FHIR type on 1,556 / 1,556 claims |
 | Insurance id matches `payer_transitions.MEMBERID` for 108 / 1,556 claims | payer resolved by patient and first service date | 1,526 / 1,556 resolved |
 | `TODATE = 1970-01-01` means "no end" | read as an open end, never as a date | 270 charge rows |
+| A charge row's `TODATE` precedes its `FROMDATE` (none on this cohort; 12 claims on the 1,000-patient tier) | read as an open end, the same rule as the placeholder, in one place (`synthea_charge_end`); the row is kept and the CLAIM is counted. Dates are compared as the first ten characters. The product's converter is unchanged and still refuses a reversed period on a real feed (FHIR4-186, owner ruling 2026-12-24) | 0 claims here; 12 on scale1000, equal to the count derived from the source rows |
 | `medications.csv` repeats (encounter, code) pairs | lookups joined on distinct keys | 120 duplicated lines before, 0 after |
 | 403 coverage periods have no member id | not mappable (`plan_id` is required); counted, not dropped | eligibility 1,615 → 1,212 |
 
@@ -513,3 +514,7 @@ java -jar synthea.jar -p 40 -s 20261222 --exporter.csv.export=true --exporter.fh
 DE-SynPUF sample 1 and the BCDA v3 sample come from `cms.gov` / `bcda.cms.gov`;
 `rt_b.desynpuf.slice_sample` and `rt_b.bcda.slice_static` cut the committed slices. Checksums of
 everything downloaded are in the card's evidence directory.
+
+## RT-C quality and terminology
+
+See [RT-C quality assessment, terminology and workload relevance](rt_c/README.md) for local reference runs, independent gold scoring, and the linked snapshot workflow.

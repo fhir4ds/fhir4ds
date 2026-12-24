@@ -18,6 +18,10 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 | `rt_b/desynpuf.py`, `rt_b/bcda.py` | the two independent CMS sources |
 | `rt_b/derive_expected.py` | expected facts from the SOURCE files only |
 | `rt_b/reference_run.py` | ingestion → linkage → snapshot, one entry point |
+| `rt_c/quality.py` | local PIQI, feed-check, dedup reports, and independent patient/rule gold scoring |
+| `rt_c/enrichment.py` | fixture mapping oracle, public enrichment CLI audit, and linked/local integrity evidence |
+| `rt_c/workload.py` | workload extraction, assessment, measured population flags, independent gold, and correction replay |
+| `rt_c/snapshot.py` | verifies the RT-B physical snapshot manifest before and after use |
 | `sql/` | the documented normalizations from a source layout to the claims contract |
 | `mappings/` | declarative claims mappings (contract 0.1) |
 | `expected/` | facts and pinned headers, each with the rule that produced it |
@@ -49,6 +53,7 @@ code and run in their own CI job because `testpaths` is `["fhir4ds"]`.
 7. **The sandbox is the only BCDA environment this code names.**
 8. **One product copy.** The spawned `fhir4ds` command must import the same package as the tests (`run.assert_same_product`).
 9. **Exit codes survive the invocation form.** `fhir4ds.cli.main.main` returns its code; the fallback wraps it in `sys.exit`.
+10. **The reference cohort's normalizations live in its SQL, never in the product.** A charge that states no end (Synthea's `1970-01-01` placeholder, or a `TODATE` that precedes `FROMDATE`) is read as an open end in one place, `sql/synthea_v4_claims.sql` view `synthea_charge_end`; the count is derived independently by `rt_b/derive_expected.py` (`claims_with_reversed_period`, `claims_with_open_period`). The product's converter still refuses a reversed period on a real feed (FHIR4-186, owner ruling 2026-12-24).
 
 RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-shared-manifest-is-data-and-expected-populations-come-from-the-source-files.md)):
 

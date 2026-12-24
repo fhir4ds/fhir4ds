@@ -579,3 +579,58 @@ jobs:
             tail -n 40 ../rtd-smoke/*.log
             exit "$code"
           fi
+
+  # AMUX-338 (RT-E): analytical delivery and dbt, on both supported stacks. The job installs the
+  # opt-in `dbt` extra in its own environment (isolated from every other job), pins the DuckDB slot
+  # under test so both routes run one engine, runs the stage tests and then the smoke command on
+  # the built-in OMOP demo. Measured 2026-12-23: dbt-duckdb 1.12.8 installs on DuckDB 1.5.6 and 2.0.1.
+  # No fixtures under tests/data are needed: the demo ships inside the package.
+  reference-workflows-rte:
+    name: Reference workflows RT-E (analytical delivery and dbt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.10"
+            duckdb-pin: "duckdb==1.5.6"
+          - python-version: "3.11"
+            duckdb-pin: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package, test dependencies and the dbt extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,dbt]" ${{ matrix.duckdb-pin }}
+
+      - name: Report the stack (both routes run this interpreter's engine)
+        run: |
+          python -c "import sys, duckdb, fhir4ds, dbt.version; print(sys.version.split()[0], 'duckdb', duckdb.__version__, 'fhir4ds', fhir4ds.__version__, fhir4ds.__file__, 'dbt', dbt.version.__version__)"
+          command -v dbt
+
+      - name: Stage tests (pure logic with planted faults, then both real routes on the built-in demo)
+        run: |
+          cd examples/reference-workflows
+          set -o pipefail
+          export RT_E_DBT_PYTHON="$(command -v python)"
+          python -m pytest rt_e/tests -q -p no:cacheprovider -o addopts="" -m "not integration" | tee ../rte-unit.log
+          python -m pytest rt_e/tests -q -p no:cacheprovider -o addopts="" -m integration -rs | tee ../rte-integration.log
+          if grep -q "^SKIPPED" ../rte-integration.log; then echo "an integration test was skipped: not a green gate"; exit 1; fi
+
+      - name: Smoke command (direct OMOP composition versus the generated dbt project)
+        run: |
+          cd examples/reference-workflows
+          set -o pipefail
+          ../../scripts/capped.sh 100 4 python -m rt_e.run --repo-root ../.. --out /tmp/rte-smoke --cohort demo --dbt-python "$(command -v python)" --cap "100 4" | tee ../rte-smoke.log

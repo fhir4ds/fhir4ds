@@ -13,6 +13,30 @@
 --   synthea_payer_transitions, synthea_payers
 -- Outputs: one view per contract table, columns named exactly as the contract fields.
 
+-- OPEN END - the reference cohort's ONE rule for a transaction that states no end: TODATE is
+-- Synthea's placeholder 1970-01-01, or (on a CHARGE row) TODATE precedes FROMDATE, or TODATE is
+-- empty. Such a period is read as open, never as a date and never refused (owner ruling
+-- 2026-12-24, FHIR4-186). This is a property of the synthetic generator, not of the claims
+-- contract: the product's converter still refuses a period that ends before it starts.
+-- * Only CHARGE rows set a claim's period (payment rows can carry an accounting date), so the
+--   reversed rule applies to CHARGE rows; reversed rows of other types are left as written and
+--   bound nowhere (on the 1,000-patient tier: 12 CHARGE, 17 PAYMENT, 11 TRANSFERIN, 11 TRANSFEROUT).
+-- * The placeholder applies to every row type.
+-- * The comparison is over the first ten characters as text (YYYY-MM-DD of Synthea's
+--   YYYY-MM-DDThh:mm:ssZ); it assumes that format. The header check covers columns, not formats.
+-- * A claim with one reversed and one valid charge end keeps the valid end (max ignores NULL).
+-- The counts (of CLAIMS) are derived independently from the source rows by rt_b.derive_expected.
+-- Measured: 42-patient cohort - 270 charge rows with the placeholder, none reversed;
+-- 1,000-patient tier (2026-12-23) - 12 claims with a reversed charge end.
+CREATE OR REPLACE VIEW synthea_charge_end AS
+SELECT
+    ID                                           AS transaction_id,
+    CASE WHEN substr(TODATE, 1, 10) = '1970-01-01'
+               OR (TYPE = 'CHARGE' AND TODATE IS NOT NULL
+                   AND substr(TODATE, 1, 10) < substr(FROMDATE, 1, 10))
+         THEN NULL ELSE substr(TODATE, 1, 10) END AS to_date
+FROM synthea_claims_transactions;
+
 CREATE OR REPLACE VIEW synthea_line AS
 SELECT
     t.CLAIMID                                   AS claim_id,
@@ -26,7 +50,7 @@ SELECT
     t.MODIFIER1                                 AS modifier1,
     t.MODIFIER2                                 AS modifier2,
     substr(t.FROMDATE, 1, 10)                   AS from_date,
-    NULLIF(substr(t.TODATE, 1, 10), '1970-01-01') AS to_date,
+    ce.to_date                                  AS to_date,
     TRY_CAST(t.UNITS AS DECIMAL(18, 4))         AS units,
     t.APPOINTMENTID                             AS encounter_id,
     e.ENCOUNTERCLASS                            AS encounter_class,
@@ -36,6 +60,7 @@ SELECT
     m.CODE IS NOT NULL                          AS is_medication,
     i.CODE IS NOT NULL                          AS is_immunization
 FROM synthea_claims_transactions AS t
+LEFT JOIN synthea_charge_end AS ce ON ce.transaction_id = t.ID
 LEFT JOIN synthea_encounters AS e ON e.Id = t.APPOINTMENTID
 -- The lookups are joined on DISTINCT keys: medications.csv and immunizations.csv
 -- can repeat an (encounter, code) pair, and a repeating join would emit the same
@@ -92,11 +117,12 @@ SELECT
     -- reconciliation report compares the generated FHIR Claim.total against both.
     sum(CASE WHEN TYPE = 'CHARGE' THEN TRY_CAST(AMOUNT AS DECIMAL(18, 2))
              ELSE 0 END)                        AS total_gross,
-    -- TODATE = 1970-01-01 is Synthea's placeholder for "no end" (268 charge rows
-    -- on the cohort); it is read as an open end, never as a date.
-    max(CASE WHEN TYPE = 'CHARGE' THEN NULLIF(substr(TODATE, 1, 10), '1970-01-01') END)
-                                                AS through_date,
-FROM synthea_claims_transactions
+    -- The claim's end is the latest charge end that states one; a charge that states none
+    -- (placeholder, or TODATE preceding FROMDATE) contributes nothing. The rule lives in
+    -- synthea_charge_end.
+    max(CASE WHEN TYPE = 'CHARGE' THEN ce.to_date END) AS through_date,
+FROM synthea_claims_transactions AS t
+LEFT JOIN synthea_charge_end AS ce ON ce.transaction_id = t.ID
 GROUP BY CLAIMID;
 
 -- The insurance id on the claim matches payer_transitions.MEMBERID for only a
