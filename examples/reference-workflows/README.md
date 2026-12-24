@@ -84,7 +84,7 @@ only the tutorial tier. The generator is pinned: Synthea v4.0.0, jar sha256
 | `expected/gold/<tier>.json` | facts, CMS125/CMS50 populations with the rule beside each number, expected detections, negative controls |
 | `fixtures/synthea_v4_tutorial/variants/` | the committed tutorial variants as **deltas** (1.7 MB): `corrupted/` the 3 bundle files a defect changed; `repaired/` the repair log; `delivery_*/` CSV; `enrichment_*/` the policy |
 | `<out>/run_manifest.json` | `identity`: the tier bound to its manifest entry before any stage (below); per stage: command, status, reason, elapsed time, outputs with hashes, checks, counts |
-| `<out>/summary.json` | row counts per variant; an unmeasured count is `null` with its reason |
+| `<out>/summary.json` | the aggregate `verdict` (`passed` / `failed` / `blocked`), `complete`, stages not requested / blocked / failed; row counts per variant; an unmeasured count is `null` with its reason |
 
 ### Commands
 
@@ -94,8 +94,12 @@ cd examples/reference-workflows
 # The runner uses the INSTALLED fhir4ds. With several checkouts on one machine, install this one
 # (pip install -e ".[dev,measures]" at the repository root) or a stage that fails names the copy that answered.
 
-# the whole reference run on the committed tier (~30 s): ingest, identity, quality, measures, workload, enrichment
+# every stage on the committed tier (~30 s): ingest, identity, quality, measures, workload, enrichment.
+# Ends `blocked` (exit 2) where the enrichment service is not installed: see "Executing is not being accepted".
 python run_reference_workflows.py --tier tutorial --out /tmp/rt-a
+
+# the core workflow, complete on a fresh checkout (exit 0, verdict passed)
+python run_reference_workflows.py --tier tutorial --out /tmp/rt-a-core --stages ingest,identity,quality,measures
 
 # a subset; a tier under the data root; a terminology database for the enrichment stage
 python run_reference_workflows.py --tier smoke100 --out /tmp/rt-a-100 --stages ingest,quality,measures \
@@ -117,8 +121,23 @@ python -m rt_a.inventory
 python -m rt_a.manifest --prepared tutorial=<dir> [--prepared smoke100=<dir> --prepared scale1000=<dir>]
 ```
 
-The runner exits non-zero when a stage that **ran** failed a check. A stage whose tool is missing is
-`unavailable` with the reason and contributes no count.
+**Executing is not being accepted** (PR136-R05). Every stage is `not_requested`, `ran`, `failed` or
+`unavailable` (its tool, data or upstream is missing; the reason says which). Stages run in dependency order:
+asking for `identity` also runs `ingest` (and says so); `measures` needs a *passed* `quality` when quality was
+requested — otherwise it uses the committed gold, whose digest the identity binding verified — and `workload`
+needs the `measures` database. A consumer never runs on an upstream that failed or could not run. The aggregate
+`verdict` over the **requested** stages is:
+
+| Verdict | Exit | Meaning |
+|---|---|---|
+| `passed` | 0 | identity verified, every requested stage ran, every check held, sources unchanged |
+| `failed` | 1 | a check did not hold, the identity is a mismatch, or a source changed under the run |
+| `blocked` | 2 | nothing failed, but a requested stage was `unavailable`, an identity field is unverified, or the run is exploratory |
+
+A stage you did not ask for does not count against the run. `ok` keeps its meaning ("no check failed"), so it can be
+true while the run is not complete: read `verdict`. On a machine without the enrichment service the default
+all-stages command therefore ends `blocked`, exit 2; the core workflow is
+`--stages ingest,identity,quality,measures`.
 
 **The tier is bound to its declared identity before any stage runs** (PR136-R01). `rt_a.binding` measures the
 tier's own files and compares each with what `datasets/manifest.json` declares: CSV content digest and row count,

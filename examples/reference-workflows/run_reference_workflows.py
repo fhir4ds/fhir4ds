@@ -13,10 +13,24 @@ A mismatch or an unverified field stops the stages unless ``--allow-unverified-i
 measured again after the stages.
 
 Writes ``run_manifest.json`` (identity binding, input identity and digests; per stage the command, its status
-``ran | failed | unavailable`` with a reason, elapsed time, outputs with hashes, checks and
+``not_requested | ran | failed | unavailable`` with a reason, elapsed time, outputs with hashes, checks and
 independently counted rows) and ``summary.json`` (row counts per variant). A stage whose tool
 is not installed is ``unavailable``, never a zero; a count nobody measured is ``null`` with
-its reason. Exit status is non-zero when a stage that RAN failed a check.
+its reason.
+
+**Executing is not the same as being accepted** (PR136-R05). Stages run in their dependency
+order (``ingest`` before ``identity``, which asks for it; ``measures`` needs a passed ``quality``
+when one was requested; ``workload`` needs the ``measures`` database) and a consumer stage does
+not run on an upstream that failed or was unavailable. The aggregate ``verdict`` is:
+
+| Verdict | Exit | Meaning |
+|---|---|---|
+| ``passed`` | 0 | the tier's identity is verified, every requested stage ran and every check held, and the sources did not change |
+| ``failed`` | 1 | a check did not hold, the tier's identity is a mismatch, or a source changed under the run |
+| ``blocked`` | 2 | nothing failed, but a requested stage was ``unavailable`` (its tool, data or upstream missing), an identity field is unverified, or the run is exploratory |
+
+Stages that were not requested are ``not_requested`` and do not count against the run. So
+``ok`` (nothing failed) can be true while the run is not complete: read ``verdict``.
 
 Stages and what public entry point each calls:
 
@@ -80,15 +94,17 @@ def _write_json(path: Path, value: Any) -> None:
 
 
 class Stage:
-    """One stage's record: it starts as ``unavailable`` and becomes ``ran`` or ``failed``."""
+    """One stage's record: ``not_requested`` until asked for, then ``ran`` or ``failed`` (it executed)
+    or ``unavailable`` (it could not: tool, data or upstream missing; the reason says which)."""
 
     def __init__(self, name: str, command: str) -> None:
         self.name = name
         self.command = command
-        self.status = "unavailable"
+        self.status = "not_requested"
         self.reason = "not requested"
         self.started = time.perf_counter()
         self.elapsed_s: float | None = None
+        self.implied_by: str | None = None
         self.checks: list[dict[str, Any]] = []
         self._ran_reason = "every check passed"
         self.outputs: list[dict[str, Any]] = []
@@ -871,36 +887,43 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
     root = locate_tier(manifest, tier, data_root)
     gold_path = gold_path or _default_gold(root, tier)
     started = _utc()
-    records: dict[str, Stage] = {}
-    for name in ALL_STAGES:
-        records[name] = Stage(name, _command_for(name))
-        records[name].unavailable("not requested")
+    records: dict[str, Stage] = {name: Stage(name, _command_for(name)) for name in ALL_STAGES}
     summary: dict[str, Any] | None = None
-    derived_gold: dict[str, Any] | None = None
     database: Path | None = None
     # the tier must BE what the manifest declares before anything consumes it (PR136-R01)
     identity = binding.bind_tier(manifest, tier, root, gold_path, _repo_root())
     exploratory = identity.status != binding.VERIFIED and allow_unverified_identity
     bound = identity.status == binding.VERIFIED or exploratory
-    for name in stages:
+    # the identity stage is the linkage half of the one RT-B reference run: asking for it asks for ingest
+    requested = [name for name in ALL_STAGES if name in stages or (name == "ingest" and "identity" in stages)]
+    if not requested:
+        raise SystemExit("no stage was requested; known stages: " + ", ".join(ALL_STAGES))
+    if "identity" in stages:
+        records["ingest"].implied_by = "the identity stage"
+    for name in requested:  # dependency order, whatever order the caller named them in
         stage = records[name]
+        stage.status, stage.reason, stage.started = "ran", "", time.perf_counter()
         if not bound:
             stage.unavailable(f"blocked: the tier's identity is {identity.status} ({'; '.join(identity.record()['failing'][:4])}); bind it to its manifest or pass --allow-unverified-identity for a labelled exploratory run")
+            stage.finish()
             continue
-        stage.status, stage.reason, stage.started = "ran", "", time.perf_counter()
+        unmet = unmet_prerequisites(name, records, requested)
+        if unmet:
+            stage.unavailable(f"blocked: {'; '.join(unmet)}")
+            stage.finish()
+            continue
         try:
-            if name in ("ingest", "identity"):
-                # identity is the linkage half of the one RT-B reference run
-                summary = summary or run_ingest(root, out, records["ingest"])
+            if name == "ingest":
+                summary = run_ingest(root, out, stage)
                 _verify_crosswalk_from_run(identity, manifest, tier, root, out)
-                if name == "identity":
-                    run_identity(summary, stage, out / "ingest")
+            elif name == "identity":
+                run_identity(summary, stage, out / "ingest")
             elif name == "quality":
-                derived_gold = run_quality(root, tier, gold_path, out, stage, defects=tier_defects(manifest, tier), declared=manifest["tiers"][tier]["digests"])
+                run_quality(root, tier, gold_path, out, stage, defects=tier_defects(manifest, tier), declared=manifest["tiers"][tier]["digests"])
             elif name == "measures":
-                if derived_gold is None:
-                    derived_gold = json.loads(gold_path.read_text())
-                database = run_measures(root, derived_gold, out, stage, manifest=manifest)
+                # the committed gold, whose digest the identity binding verified against the manifest; never a
+                # derivation this run made on its own when the anchor that verifies it did not pass (PR136-R05)
+                database = run_measures(root, json.loads(gold_path.read_text()), out, stage, manifest=manifest)
             elif name == "workload":
                 run_workload(database, out, stage)
             elif name == "enrichment":
@@ -909,7 +932,10 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
             _record_stage_error(stage, name, error)
         finally:
             stage.finish()
-    unchanged = bound and binding.recheck_sources(identity, root, gold_path, _repo_root())
+            if stage.implied_by:
+                stage.reason = f"{stage.reason}; requested by {stage.implied_by}"
+    unchanged = binding.recheck_sources(identity, root, gold_path, _repo_root()) if bound else None
+    verdict = aggregate_verdict(records, identity.status, unchanged, exploratory)
     import duckdb
 
     import fhir4ds
@@ -955,11 +981,17 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
         "stages": [records[name].record() for name in ALL_STAGES],
         # a refused tier (identity mismatch) or a source that changed under the run is a failed run, never a green one
         "ok": all(s.status != "failed" for s in records.values()) and identity.status != binding.MISMATCH and unchanged is not False,
+        "verdict": verdict,
     }
     summary_doc = {
         "tier": tier,
         "ok": run_manifest["ok"],
+        "verdict": verdict["verdict"],
+        "complete": verdict["complete"],
         "stage_status": {name: records[name].status for name in ALL_STAGES},
+        "stages_not_requested": verdict["not_requested"],
+        "stages_blocked": verdict["blocked"],
+        "stages_failed": verdict["failed"],
         "row_counts": row_counts,
         "row_count_reasons": reasons,
         "measured_populations": {m: records["measures"].counts.get(f"{m}_measured") for m in MEASURE_LIBRARIES},
@@ -969,6 +1001,37 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
     _write_json(out / "run_manifest.json", run_manifest)
     _write_json(out / "summary.json", summary_doc)
     return run_manifest, summary_doc
+
+
+def unmet_prerequisites(name: str, records: dict[str, Stage], requested: list[str]) -> list[str]:
+    """Why ``name`` cannot run on what the run has so far (the dependency graph of the stages)."""
+    reasons: list[str] = []
+    if name == "identity" and records["ingest"].status != "ran":
+        reasons.append(f"the ingest stage (its reference run) is {records['ingest'].status}")
+    if name == "measures" and "quality" in requested and records["quality"].status != "ran":
+        reasons.append(f"the quality stage is {records['quality'].status}, so the gold it anchors is not verified")
+    if name == "workload" and records["measures"].status != "ran":
+        reasons.append("the measures stage did not run and leave a database" if records["measures"].status == "not_requested" else f"the measures stage is {records['measures'].status}")
+    return reasons
+
+
+def aggregate_verdict(records: dict[str, Stage], identity_status: str, sources_unchanged: bool | None, exploratory: bool) -> dict[str, Any]:
+    """``passed``, ``failed`` or ``blocked`` over the REQUESTED stages: execution is not acceptance (PR136-R05).
+
+    A stage that was not asked for is ``not_requested`` and does not count. A requested stage that could
+    not run makes the run ``blocked`` (not complete) however well everything else went.
+    """
+    requested = [name for name in ALL_STAGES if records[name].status != "not_requested"]
+    failed = [name for name in requested if records[name].status == "failed"]
+    blocked = {name: records[name].reason for name in requested if records[name].status == "unavailable"}
+    if identity_status == binding.MISMATCH:
+        failed.insert(0, "identity")
+    elif identity_status == binding.UNVERIFIED:
+        blocked = {"identity": "the manifest declares no value for an identity field", **blocked}
+    if sources_unchanged is False:
+        failed.append("sources changed during the run")
+    verdict = "failed" if failed else "blocked" if blocked or exploratory else "passed"
+    return {"verdict": verdict, "complete": verdict == "passed", "mode": "exploratory" if exploratory else "verified", "requested": requested, "not_requested": [name for name in ALL_STAGES if name not in requested], "failed": failed, "blocked": blocked}
 
 
 def _command_for(name: str) -> str:
@@ -997,7 +1060,10 @@ def main(argv: list[str] | None = None) -> int:
     for stage in manifest["stages"]:
         print(f"{stage['name']:11} {stage['status']:11} {stage['reason']}")
     print(f"ok={manifest['ok']}")
-    return 0 if manifest["ok"] else 1
+    verdict = manifest["verdict"]
+    tail = "" if verdict["verdict"] == "passed" else f" failed={verdict['failed']} blocked={sorted(verdict['blocked'])}"
+    print(f"verdict={verdict['verdict']} complete={verdict['complete']}{tail}")
+    return {"passed": 0, "failed": 1, "blocked": 2}[verdict["verdict"]]
 
 
 if __name__ == "__main__":

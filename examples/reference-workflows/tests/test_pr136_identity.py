@@ -162,7 +162,7 @@ def test_a_source_that_changes_after_the_run_began_fails_the_run(runner, tmp_pat
 
 def test_a_manifest_that_declares_nothing_leaves_the_tier_unverified_never_verified(runner, tmp_path):
     code, run_manifest = _run(runner, tmp_path, "null", "quality", _manifest(tmp_path, gold_digest=None, gold_digest_reason="not prepared in this checkout"))
-    assert run_manifest["identity"]["status"] == "unverified" and run_manifest["identity"]["failing"] == ["gold digest"]
+    assert run_manifest["identity"]["status"] == "unverified" and code == 2 and run_manifest["identity"]["failing"] == ["gold digest"]
     # the crosswalk is as available: unverified when nothing regenerated it, and it never decides the status
     assert run_manifest["identity"]["as_available"] == {"crosswalk digest": "unverified"}
     record = next(s for s in run_manifest["stages"] if s["name"] == "quality")
@@ -181,7 +181,8 @@ def test_an_unverified_tier_runs_only_in_a_labelled_exploratory_mode(runner, tmp
     manifest = _manifest(tmp_path, patient_count=lambda t: 999)
     code, run_manifest = _run(runner, tmp_path, "expl", "quality", manifest, "--allow-unverified-identity")
     quality = next(s for s in run_manifest["stages"] if s["name"] == "quality")
-    assert quality["status"] == "ran"
+    assert quality["status"] == "ran"  # the stages execute...
+    assert code == 1 and run_manifest["verdict"]["verdict"] == "failed" and run_manifest["verdict"]["mode"] == "exploratory"  # ...but a mismatch is a failed identity even so (PR136-R05)
     assert run_manifest["identity"]["status"] == "mismatch" and run_manifest["identity"]["exploratory"] is True and run_manifest["identity"]["mode"] == "exploratory"
 
 

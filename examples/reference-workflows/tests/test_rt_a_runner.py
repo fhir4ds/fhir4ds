@@ -46,7 +46,16 @@ def full_run(runner, tmp_path_factory):
 
 def test_the_full_run_exits_zero_and_every_requested_stage_has_a_status(full_run):
     code, out, manifest, _ = full_run
-    assert code == 0 and manifest["ok"] is True
+    assert manifest["ok"] is True  # nothing failed...
+    verdict = manifest["verdict"]
+    if verdict["verdict"] == "passed":  # ...and every requested stage ran: a complete verification
+        assert code == 0 and verdict["complete"] is True and verdict["failed"] == [] and verdict["blocked"] == {}
+    else:  # a requested stage could not run (no enrichment service here; the sandbox's address-space cap): executed, NOT accepted (PR136-R05)
+        assert verdict["verdict"] == "blocked" and code == 2 and verdict["complete"] is False and verdict["failed"] == []
+        assert set(verdict["blocked"]) <= {"workload", "enrichment"}  # the only stages whose tool can be absent here
+        assert verdict["not_requested"] == [] and verdict["requested"] == [s["name"] for s in manifest["stages"]]
+    summary = full_run[3]
+    assert summary["verdict"] == verdict["verdict"] and summary["complete"] == verdict["complete"]
     assert [s["name"] for s in manifest["stages"]] == ["ingest", "identity", "quality", "measures", "workload", "enrichment"]
     assert {s["name"]: s["status"] for s in manifest["stages"]}.items() >= {"ingest": "ran", "identity": "ran", "quality": "ran", "measures": "ran"}.items()
     for stage in manifest["stages"]:
@@ -80,6 +89,14 @@ def test_a_stage_whose_tool_is_missing_is_unavailable_and_its_count_is_unknown(f
         assert "address-space" in workload["reason"]
     else:
         assert workload["counts"].get("CMS125_requirements", 0) > 0
+
+
+def test_a_requested_stage_whose_service_is_absent_blocks_the_run_instead_of_passing_it(full_run):
+    """PR136-R05: the enrichment service is not installed here; asking for the stage and getting `unavailable` is not a complete run."""
+    code, _, manifest, summary = full_run
+    enrichment = next(s for s in manifest["stages"] if s["name"] == "enrichment")
+    assert enrichment["status"] == "unavailable" and "enrichment" in manifest["verdict"]["blocked"]
+    assert code != 0 and manifest["verdict"]["verdict"] == "blocked" and summary["complete"] is False
 
 
 def test_summary_row_counts_are_independently_counted(full_run):
