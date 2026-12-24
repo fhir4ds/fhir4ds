@@ -629,3 +629,62 @@ jobs:
           cd examples/reference-workflows
           set -o pipefail
           ../../scripts/capped.sh 100 4 python -m rt_e.run --repo-root ../.. --out /tmp/rte-smoke --cohort demo --dbt-python "$(command -v python)" --cap "100 4" | tee ../rte-smoke.log
+
+  # AMUX-339 (RT-F): the notebooks, executed. Nothing executed any notebook before this job. It runs
+  # scripts/run_notebooks.py, which executes the five existing notebooks and the runnable drafts in
+  # fresh kernels with a wall bound, on both supported stacks. The gate is the runner's:
+  #   exit 0  expected == executed == passed
+  #   exit 3  at least one notebook is BLOCKED by a defect registered under known_defects in
+  #           docs/notebooks/reference/_notebooks.json (never a pass; stated in the step summary)
+  #   exit 1  a failure, or an entry that outlived its fix: fails the job
+  # The notebook tooling is installed here only (it is not a package dependency).
+  reference-notebooks:
+    name: Reference notebooks (executed in fresh kernels)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.10"
+            duckdb-pin: "duckdb==1.5.6"
+          - python-version: "3.11"
+            duckdb-pin: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout the official CQL fixture (the test-generation notebook reads its cases)
+        run: git submodule update --init tests/data/ecqm-content-qicore-2025
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package, test dependencies and the notebook tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,measures]" ${{ matrix.duckdb-pin }}
+          python -m pip install nbclient jupyter_client ipykernel
+
+      - name: Report the stack (the product copy under test is printed by the interpreter that runs the notebooks)
+        run: python -c "import sys, duckdb, fhir4ds, nbclient; print(sys.version.split()[0], 'duckdb', duckdb.__version__, 'fhir4ds', fhir4ds.__version__, fhir4ds.__file__, 'nbclient', nbclient.__version__)"
+
+      - name: Notebook shape, helper and runner tests
+        run: python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q -p no:cacheprovider -o addopts=""
+
+      - name: Execute the notebooks (300 s bound each)
+        run: python scripts/ci_reference_notebooks.sh
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notebook-results-${{ matrix.python-version }}
+          path: ${{ runner.temp }}/notebook-results/
+          if-no-files-found: warn

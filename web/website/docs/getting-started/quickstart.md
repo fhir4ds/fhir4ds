@@ -92,3 +92,9 @@ view_definition = {
 sql = fhir4ds.generate_view_sql(view_definition)
 patients_flat = con.execute(sql).df()
 ```
+
+## Where to go next
+
+The [notebooks](/docs/examples/notebooks) run FHIRPath, CQL, ViewDefinitions, DQM and OMOP mapping in
+your browser. A set of reference-workflow tutorials (claims to FHIR, terminology, data quality, test
+generation, a full measure) is in progress and is linked there when its release is available.

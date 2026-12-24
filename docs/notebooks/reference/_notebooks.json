@@ -1,0 +1,42 @@
+{
+  "existing": [
+    "fhirpath",
+    "cql",
+    "viewdef",
+    "dqm",
+    "omop-mapping"
+  ],
+  "runnable": [
+    "claims-to-fhir",
+    "clinical-test-generation"
+  ],
+  "scaffolds": {
+    "reference-aco": "waits on RT-A (PR #136) merged and re-verified, PR #140 and PR #141 merged, and CMS130 run through the engine against its derived gold (192 of 192 cells over 64 cases); nothing is asserted before that",
+    "terminology-enrichment": "waits on a compatible released medterm4ds (the terminology extra pins <0.0.18 while the service is on 0.0.18) and authorized terminology; runs only where that is installed",
+    "data-quality-workloads": "waits on RT-A: rt_c takes RT-A's clinical bundles, its prepared gold.json and RT-B's combined snapshot as input, none of which is on dev"
+  },
+  "paths": {
+    "fhirpath": "docs/notebooks/fhirpath.ipynb",
+    "cql": "docs/notebooks/cql.ipynb",
+    "viewdef": "docs/notebooks/viewdef.ipynb",
+    "dqm": "docs/notebooks/dqm.ipynb",
+    "omop-mapping": "docs/notebooks/omop-mapping.ipynb",
+    "claims-to-fhir": "docs/notebooks/reference/claims-to-fhir.ipynb",
+    "clinical-test-generation": "docs/notebooks/reference/clinical-test-generation.ipynb",
+    "reference-aco": "docs/notebooks/reference/reference-aco.ipynb",
+    "terminology-enrichment": "docs/notebooks/reference/terminology-enrichment.ipynb",
+    "data-quality-workloads": "docs/notebooks/reference/data-quality-workloads.ipynb"
+  },
+  "known_defects": [
+    {
+      "notebook": "clinical-test-generation",
+      "card": "FHIR4-182",
+      "duckdb_major": [
+        2
+      ],
+      "review_by": "2027-01-31",
+      "signature": "TransactionContext Error: Current transaction is aborted",
+      "what": "fhir4ds testgen coverage: fixture load fails on DuckDB 2.x (passes on 1.5.x)"
+    }
+  ]
+}
