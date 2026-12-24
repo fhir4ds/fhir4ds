@@ -185,6 +185,24 @@ coverage**: the measures read elements Synthea does not produce. The cohort was 
 official test cases remain the referee. At this size Synthea also writes pharmacy claims whose period ends before
 it starts (12 of 41,327 on `scale1000`), which the public claims conversion refuses (`claims.reversed-period`).
 
+**The measure for this cohort is CMS69** (BMI screening and follow-up), with CMS130 as the second usable one. Both
+read plain FHIR fields Synthea writes, and both are derived from the sources with every official case agreeing
+(`tests/test_rt_a_uscore_measures.py`):
+
+| Tier | CMS69 IP / DENOM / NUM | CMS130 IP / DENOM / NUM | CMS124 IP / DEN / NUM |
+|---|---|---|---|
+| `tutorial` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| `smoke100` | **41 / 41 / 3** | **18 / 18 / 10** | 0 / 0 / 0 |
+| `scale1000` | **423 / 423 / 34** | **193 / 193 / 76** | 0 / 0 / 0 |
+
+Why CMS69: its window is the measurement period itself, so nothing depends on history older than the generator's
+three years; its initial population is the largest; and its numerator is decided rather than unknown. Its numerator is
+thin for a reason in the sources: Synthea writes no top-level referral or follow-up order, so every patient with a
+high or low BMI fails the follow-up leg and only patients with a normal BMI (18.5 to under 25) are counted. CMS130's
+numerator is colonoscopy only (the other four tests are never generated), and its nine-year look-back is truncated
+by the three years of history. CMS124 needs `us-core-sex`, so it is 0. Denominator exclusions are `null`
+everywhere: Hospice and Palliative Care are library calls not derived.
+
 The three tiers are **disjoint populations**: the same seed at `-p 100` shares 0 of 42 patients (id, birth date,
 gender) with the `-p 40` run behind the tutorial slice, so the tutorial tier keeps its own pin and no tier can be
 derived from another.

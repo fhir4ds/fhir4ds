@@ -82,8 +82,11 @@ def test_the_data_root_tiers_are_recorded_from_their_prepared_files(committed):
     smoke = json.loads((ROOT / "expected" / "gold" / "smoke100.json").read_text())
     assert digest.digest_of(smoke) == json.loads((DATASETS / "prepared" / "smoke100.json").read_text())["gold_digest"]
     schema.validate_gold(smoke)
-    for measure in ("CMS125", "CMS50"):
+    for measure in ("CMS125", "CMS50", "CMS124"):
         assert smoke["populations"][measure]["counts"]["initial_population"] == 0
+    # the two measures Synthea's plain fields can feed (derived from sources; official cases agree)
+    assert smoke["populations"]["CMS69"]["counts"] == {"initial_population": 41, "denominator": 41, "numerator": 3, "denominator_exclusions": None}
+    assert smoke["populations"]["CMS130"]["counts"] == {"initial_population": 18, "denominator": 18, "numerator": 10, "denominator_exclusions": None}
     facts = smoke["facts"]
     assert (facts["patients"], facts["gender_female"], facts["patients_with_us_core_sex_extension"]) == (100, 48, 0)
     assert (facts["top_level_service_requests"], facts["contained_service_requests_with_code_and_authored_on"]) == (0, 0)
