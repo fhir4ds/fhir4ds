@@ -1,8 +1,12 @@
 """Shared helpers for CQL integration tests."""
 
+import logging
+import traceback
 from pathlib import Path
 
 from ...parser import parse_cql
+
+_LOGGER = logging.getLogger(__name__)
 
 
 _INCLUDE_ALIAS_TO_FILENAME = {
@@ -29,7 +33,20 @@ def make_cql_library_loader(cql_dir: Path):
         if not path.exists():
             return None
         if alias not in cache:
-            cache[alias] = parse_cql(path.read_text())
+            try:
+                cache[alias] = parse_cql(path.read_text())
+            except Exception as exc:
+                # FHIR4-185: the translator keeps only str(exc) of a loader failure. Log what
+                # was actually raised, with its traceback, before the exception travels on.
+                _LOGGER.error(
+                    "CQL library loader failed on %s: %s.%s: %s\n%s",
+                    path,
+                    type(exc).__module__,
+                    type(exc).__qualname__,
+                    exc,
+                    "".join(traceback.format_exception(exc)),
+                )
+                raise
         return cache[alias]
 
     return load

@@ -38,6 +38,7 @@ Working rules for anyone editing the CQL engine under `fhir4ds/cql`. Full map wi
 - Artifact tarballs must stay byte-deterministic (zeroed uid/gid/mtime, sorted members) (`fhir4ds/cql/artifacts/publisher.py:250-263`); offline mode must raise before any transport call (`fhir4ds/cql/artifacts/registry.py:180-184`).
 - Adapter type guards run before any circuit-breaker check (`fhir4ds/cql/terminology/endpoint.py:126-132`); system URIs are normalized via `SystemResolver` before joining with `valueset_codes`.
 - Swap the library loader via `set_library_loader` only — it clears the AST cache (`fhir4ds/cql/translator/translator.py:486-497`).
+- A library-loader failure keeps its cause: `_load_required_library` raises its `TranslationError` `from` the loader's exception (`fhir4ds/cql/translator/include_handler.py:65-77`), and every harness reports the chained exception, never `str(exc)` alone: the DQM conformance runner has its own loader (`fhir4ds/dqm/tests/conformance/runner.py`) and is covered by `format_measure_error` (`error_reporting.py`), which records the cause chain and the chained traceback; the test helper loader (`fhir4ds/cql/tests/integration/helpers.py`) also logs the class's module and the original traceback.
 
 ## Traps
 
