@@ -17,10 +17,11 @@ from pathlib import Path
 
 from . import common
 from .data_tests import OMOP_TABLES
+from .parity import DBT_ONLY_NAMED_STEPS
 from .routes import DEMO_EXPECTED, DEMO_NDJSON
-from .scenarios import DBT_ONLY_NAMED_STEPS
 
-PARITY_HEADER = ["cohort", "relation", "direct_rows", "dbt_rows", "columns_equal", "types_equal", "digest_equal", "equal"]
+PARITY_HEADER = ["cohort", "relation", "direct_rows", "dbt_rows", "columns_equal", "types_equal", "row_counts_equal",
+                 "digest_equal", "status"]
 
 
 def vocabulary_gaps(warehouse: Path, schema: str = "omop") -> dict:
@@ -81,16 +82,41 @@ def git_status_of_generated(project: Path, out: Path) -> dict:
             "ok": any(p.startswith("data/") for p in ignored) and any(p.endswith(".duckdb") for p in ignored)}
 
 
-def parity_rows(cohort: str, parity: dict, only_dbt_rows: dict | None = None) -> list[list]:
-    """``parity.csv`` rows. A dbt-only named step carries its row count when the caller has it."""
+ABSENT = ""       # an axis that was not compared (a relation one route does not have)
+EQUAL, DIFFERENT = "equal", "different"
+
+
+def parity_rows(cohort: str, parity: dict) -> list[list]:
+    """``parity.csv`` rows: one per shared relation with EACH side's own row count and every axis
+    reported separately, one per relation missing on the dbt side, one per dbt-only relation. Only
+    the documented named steps are expected; any other dbt-only relation says so. The dbt-only
+    counts are those of the parity table handed in (the table route's come from its own warehouse)."""
     rows = []
     for r in parity["relations"]:
         kinds = {p["kind"] for p in r["problems"]}
-        rows.append([cohort, r["relation"], r["rows"], r["rows"], "column-names" not in kinds, "column-types" not in kinds,
-                     "rows" not in kinds, r["equal"]])
+        rows.append([cohort, r["relation"], r["left_rows"], r["right_rows"], "column-names" not in kinds, "column-types" not in kinds,
+                     "row-count" not in kinds, "rows" not in kinds, EQUAL if r["equal"] else DIFFERENT])
+    for name in parity["only_direct"]:
+        rows.append([cohort, f"direct:{name}", parity["direct_rows"][name], ABSENT, ABSENT, ABSENT, ABSENT, ABSENT, "missing on dbt"])
     for name in parity["only_dbt"]:
-        rows.append([cohort, f"dbt:{name}", "", (only_dbt_rows or {}).get(name, ""), "", "", "", "dbt-only named step"])
+        named = name in DBT_ONLY_NAMED_STEPS
+        rows.append([cohort, f"dbt:{name}", ABSENT, parity["dbt_rows"][name], ABSENT, ABSENT, ABSENT, ABSENT,
+                     "dbt-only named step" if named else "unexpected dbt-only relation"])
     return rows
+
+
+def _failed(checks: dict) -> list:
+    return sorted(k for k, v in checks.items() if v is not True)
+
+
+def _failed_checks(cases: dict) -> dict:
+    """``{case: failing checks}``; a case holding one sub-case per bad file is listed per sub-case."""
+    failed = {}
+    for name, case in cases.items():
+        nested = case["cases"].items() if "cases" in case else [(None, case)]
+        for sub, sub_case in nested:
+            failed[name if sub is None else f"{name}/{sub}"] = _failed(sub_case["checks"])
+    return failed
 
 
 def demo_expectation(root: Path, direct: dict) -> dict:
@@ -121,7 +147,6 @@ def main(argv: list[str] | None = None) -> int:
     manifest: dict = {"cohort": args.cohort, "cap": args.cap, "environment": {}, "steps": {}, "skipped_steps": []}
     problems: list[str] = []
     csv_rows: list[list] = []
-    only_dbt_rows: dict = {}
 
     def finish() -> int:
         status = "PROBLEM" if problems else (
@@ -241,19 +266,17 @@ def main(argv: list[str] | None = None) -> int:
     if dbt_python is None:
         return finish()
 
-    base = step("parity_views", lambda: scenarios.baseline(root, project, dbt_python, out / "warehouse.duckdb", direct, expected_direct))
+    base = step("parity_views", lambda: scenarios.baseline(root, project, dbt_python, out / "warehouse.duckdb", direct))
     if base is None:
         return finish()
-    only_dbt_rows = routes.warehouse_relations(out / "warehouse.duckdb", list(DBT_ONLY_NAMED_STEPS))["relations"]
-    only_dbt_rows = {n: f["rows"] for n, f in only_dbt_rows.items()}
-    csv_rows += parity_rows(args.cohort, base["parity"], only_dbt_rows)
+    csv_rows += parity_rows(args.cohort, base["parity"])
     fail("parity_views", base["ok"], "view-mode parity or dbt run counts failed")
     common.write_json(out / "parity_views.json", base["parity"])
 
-    table = step("table_materialization", lambda: scenarios.table_materialization(root, project, dbt_python, direct, expected_direct, out))
+    table = step("table_materialization", lambda: scenarios.table_materialization(root, project, dbt_python, direct, out))
     if table is None:
         return finish()
-    csv_rows += parity_rows(args.cohort + "/table", table["parity"], only_dbt_rows)
+    csv_rows += parity_rows(args.cohort + "/table", table["parity"])       # dbt-only counts read from the TABLE warehouse
     fail("table_materialization", table["ok"], "table-mode parity, run counts or relation types failed")
     sel = step("selected_with_ancestors", lambda: scenarios.selected_with_ancestors(root, project, dbt_python, direct, out))
     if sel is None:
@@ -261,32 +284,33 @@ def main(argv: list[str] | None = None) -> int:
     fail("selected_with_ancestors", sel["ok"], "the selected model's build set or parity is wrong")
 
     if not args.skip_scenarios:
-        changed = step("changed_input", lambda: scenarios.changed_input(root, project, dbt_python, Path(staged["ndjson"]), direct, expected_direct, out))
+        changed = step("changed_input", lambda: scenarios.changed_input(root, project, dbt_python, Path(staged["ndjson"]), direct, out))
         if changed is None:
             return finish()
         fail("changed_input", changed["ok"], "a changed-input variant failed its checks: " + "; ".join(
             f"{k}: {[c for c, v in r['checks'].items() if not v]}" for k, r in changed["variants"].items() if not r["ok"]))
-        repeat = step("repeat_run", lambda: scenarios.repeat_run(project, dbt_python, out / "warehouse.duckdb", expected_direct,
-                                                                 out / "project_table", out / "warehouse_table.duckdb"))
+        repeat = step("repeat_run", lambda: scenarios.repeat_run(project, dbt_python, out / "warehouse.duckdb",
+                                                                out / "project_table", out / "warehouse_table.duckdb"))
         if repeat is None:
             return finish()
         fail("repeat_run", repeat["ok"], "a repeat run changed a relation's digest")
-        sfail = step("staging_failure", lambda: scenarios.staging_failure(project, dbt_python, out / "warehouse.duckdb", expected_direct,
-                                                                          out / "project_table", out / "warehouse_table.duckdb"))
+        models = len(routes.generated_models(project, root)["models"])
+        sfail = step("staging_failure", lambda: scenarios.staging_failure(
+            project, dbt_python, out / "warehouse.duckdb", out / "project_table", out / "warehouse_table.duckdb", models))
         if sfail is None:
             return finish()
-        fail("staging_failure", sfail["ok"], "a staging failure did not leave the previous source intact, or was not refused: " + str(
-            {k: {"ok": v["ok"], "direct_refused": v["direct_refused"]} for k, v in sfail["cases"].items()}))
+        fail("staging_failure", sfail["ok"], "a staging failure changed the source or a relation, left a candidate table, "
+             "was not refused, or the restoration did not bring the content back: " + str(_failed_checks(sfail["modes"])))
         replaced = step("replaced_good_file", lambda: scenarios.replaced_good_file(
-            project, dbt_python, out / "warehouse.duckdb", expected_direct, Path(staged["ndjson"]).read_text(encoding="utf-8")))
+            project, dbt_python, out / "warehouse.duckdb", models, Path(staged["ndjson"]).read_bytes()))
         if replaced is None:
             return finish()
-        fail("replaced_good_file", replaced["ok"], "replacing the staged file with a bad one changed the warehouse source, or dbt did not fail")
-        mfail = step("model_failure", lambda: scenarios.model_failure(root, project, dbt_python, direct, expected_direct, out))
+        fail("replaced_good_file", replaced["ok"], "replacing the staged file with a bad one changed the warehouse, was not "
+             "refused, or the staged bytes did not come back: " + str(_failed_checks({"replaced": replaced})))
+        mfail = step("model_failure", lambda: scenarios.model_failure(root, project, dbt_python, direct, out))
         if mfail is None:
             return finish()
-        fail("model_failure", mfail["ok"], "the broken model did not fail the run as required: " + str(
-            {k: r["checks"] for k, r in mfail["cases"].items()}))
+        fail("model_failure", mfail["ok"], "the broken model did not fail the run as required: " + str(_failed_checks(mfail["cases"])))
 
     if not args.skip_data_tests:
         written = step("data_tests_written", lambda: data_tests.write_tests(project, out / "warehouse.duckdb"))

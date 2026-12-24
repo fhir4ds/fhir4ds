@@ -9,6 +9,13 @@ B. table materialization                      F1. staging failure: a bad file un
 C. selected model plus ancestors              F2. a model fails after a successful swap
 D. changed input snapshot (add / remove)
 
+F1 is judged on CONTENT, in view and table mode: the source table (identity, full resource JSON
+and multiplicity) and every relation's fingerprint must be the same before the bad delivery, after
+dbt's refusal and again after the restoration run, with no staging candidate table left behind and
+the staged file bytes restored. F2 is judged on the SURVIVORS: exactly the victim fails, the
+relations the DAG puts below it are expected NOT to be built (skipped by dbt, absent from a fresh
+warehouse), and every other relation must equal the direct route in full. Nothing is rolled back.
+
 Parity is between two routes of one generator on one input; it is not correctness.
 """
 
@@ -16,6 +23,7 @@ from __future__ import annotations
 
 import json
 
+from . import common
 from .parity import parity_table
 from .routes import (
     copy_project,
@@ -25,17 +33,14 @@ from .routes import (
     read_warehouse,
     run_results,
     set_materialized,
+    staged_input,
     warehouse_relations,
+    warehouse_state,
 )
 
-CANDIDATE_PREFIX = "_fhir4ds_staging_"
-SELECT_TARGET = "visit_occurrence"
-# The six relations the dbt project NAMES as models and the direct composition inlines into
-# ``drug_exposure``. Structural (it comes from the composition manifest), so it holds for any
-# cohort; pinned against the built-in demo by the tests.
-DBT_ONLY_NAMED_STEPS = ("drug_exposure__immunization", "drug_exposure__medication_administration",
-                        "drug_exposure__medication_dispense", "drug_exposure__medication_request",
-                        "drug_exposure__medication_statement", "omop_conceptmap")
+SELECT_TARGET = "visit_occurrence"                            # a leaf: nothing in the DAG reads it
+SELECT_TARGET_WITH_DEPENDENT = "visit_occurrence_source"     # read by visit_occurrence
+FAILED_STATUSES = ("fail", "error", "runtime error")      # what run_results counts as failed
 
 
 # -- pure predicates ------------------------------------------------------------------
@@ -66,9 +71,27 @@ def repeat_ok(exit_code: int, before: dict, after: dict) -> bool:
     return exit_code == 0 and bool(before) and before == after
 
 
-def staging_case_ok(dbt_exit: int, source_ids_equal: bool, no_candidate_table: bool, relations_equal: bool) -> dict:
-    checks = {"dbt_failed": dbt_exit != 0, "source_ids_equal": source_ids_equal, "no_candidate_table": no_candidate_table,
-              "relations_equal": relations_equal}
+def staged_file_digests(project) -> dict:
+    """``{file name: sha256}`` of the staged input under ``data/``."""
+    return {path.name: common.sha256_file(path) for path in staged_input(project)}
+
+
+def preservation_ok(before: dict, after_refusal: dict, after_restoration: dict, *, staged_files_restored: bool,
+                    restoration_run_ok: bool) -> dict:
+    """The source-preservation gate, on warehouse CONTENT (``warehouse_state`` of the same file
+    three times): the source table and every relation must be identical before the bad delivery,
+    after dbt's refusal and again after the restoration run; no staging candidate table may exist
+    at any of the three moments; the staged file bytes are restored; the restoration run itself
+    succeeded. A change that keeps every id (an edited or extra resource) is a difference."""
+    checks = {
+        "source_equal_after_refusal": before["source"] is not None and before["source"] == after_refusal["source"],
+        "source_equal_after_restoration": before["source"] == after_restoration["source"],
+        "relations_equal_after_refusal": before["relations"] == after_refusal["relations"],
+        "relations_equal_after_restoration": before["relations"] == after_restoration["relations"],
+        "no_candidate_table": not any(state["candidate_tables"] for state in (before, after_refusal, after_restoration)),
+        "staged_files_restored": staged_files_restored,
+        "restoration_run_ok": restoration_run_ok,
+    }
     return {"ok": all(checks.values()), "checks": checks}
 
 
@@ -79,10 +102,34 @@ def direct_refusal(error: Exception) -> bool:
     return isinstance(error, ValueError) and ("Malformed JSON" in message or "resourceType" in message)
 
 
-def model_failure_ok(dbt_exit: int, failed_models: list, victim: str, relations_missing: list) -> dict:
-    checks = {"dbt_failed": dbt_exit != 0, "victim_failed": victim in failed_models,
-              "only_victim_missing": relations_missing == [victim]}
-    return {"ok": all(checks.values()), "checks": checks}
+def descendants(name: str, dependencies: dict) -> list[str]:
+    """The models that (transitively) read ``name``, per the declared DAG (``model -> models it reads``)."""
+    return sorted(n for n in dependencies if n != name and name in closure(n, dependencies))
+
+
+def model_failure_ok(dbt_exit: int, results: dict, victim: str, relations: dict, direct: dict, dependencies: dict) -> dict:
+    """The verdict of a run in which ``victim`` was made to fail. EXPECTED: exactly the victim
+    failed; the models the DAG puts below it are skipped by dbt and NOT built (absent from the
+    warehouse); every other model succeeded; the only relations missing are the victim's and its
+    descendants'; and every surviving relation that the direct route also builds is EQUAL to it
+    (full fingerprint: columns, types, rows, digest). A wrong survivor, an unrelated failure or
+    skip, or a relation nobody declared fails the verdict. Nothing here claims a rollback."""
+    statuses = {name: r["status"] for name, r in results["per_model"].items()}
+    failed = sorted(n for n, s in statuses.items() if s in FAILED_STATUSES)
+    below = [victim, *descendants(victim, dependencies)]
+    survivors = sorted(n for n in dependencies if n not in below)
+    comparable = [n for n in survivors if n in direct]
+    checks = {
+        "dbt_failed": dbt_exit != 0,
+        "only_victim_failed": failed == [victim],
+        "descendants_skipped": all(statuses.get(n) == "skipped" for n in below[1:]),
+        "survivors_succeeded": all(statuses.get(n) == "success" for n in survivors),
+        "only_expected_relations_missing": sorted(set(dependencies) - set(relations)) == sorted(below),
+        "survivors_equal_to_direct": all(n in relations and relations[n] == direct[n] for n in comparable),
+        "no_unexpected_relation": not (set(relations) - set(dependencies)),
+    }
+    return {"ok": all(checks.values()), "checks": checks, "failed_models": failed, "not_built": sorted(below),
+            "comparable_survivors": comparable}
 
 
 def closure(name: str, dependencies: dict) -> set:
@@ -103,23 +150,23 @@ def _relations(warehouse, names: list[str]) -> dict:
     return warehouse_relations(warehouse, names)["relations"]
 
 
-def baseline(repo_root, project, dbt_python, warehouse, direct: dict, names: list[str]) -> dict:
+def baseline(repo_root, project, dbt_python, warehouse, direct: dict) -> dict:
     run = dbt_command(dbt_python, project, "run", warehouse=warehouse)
     results = run_results(project)
-    parity = parity_table(direct["relations"], _relations(warehouse, names))
+    parity = parity_table(direct["relations"], _relations(warehouse, None))
     expected = len(generated_models(project, repo_root)["models"])
     return {"ok": run_counts_ok(run["exit"], results, expected) and parity_ok(parity),
             "run": {"exit": run["exit"], "done": run["done_line"]}, "results": results, "parity": parity,
             "materialization": "view"}
 
 
-def table_materialization(repo_root, project, dbt_python, direct: dict, names: list[str], out) -> dict:
+def table_materialization(repo_root, project, dbt_python, direct: dict, out) -> dict:
     copy = copy_project(project, out / "project_table")
     set_materialized(copy, "table")
     warehouse = out / "warehouse_table.duckdb"
     run = dbt_command(dbt_python, copy, "run", warehouse=warehouse)
     results = run_results(copy)
-    parity = parity_table(direct["relations"], _relations(warehouse, names))
+    parity = parity_table(direct["relations"], _relations(warehouse, None))
     types = dict(read_warehouse(warehouse, "SELECT table_name, table_type FROM information_schema.tables "
                                           "WHERE table_schema = 'omop'"))
     all_tables = bool(types) and all(v == "BASE TABLE" for v in types.values())
@@ -141,7 +188,7 @@ def selected_with_ancestors(repo_root, project, dbt_python, direct: dict, out) -
             "built": sorted(built), "expected": sorted(ancestors), "target_parity": parity, "results": results}
 
 
-def changed_input(repo_root, project, dbt_python, staged, direct: dict, names: list[str], out) -> dict:
+def changed_input(repo_root, project, dbt_python, staged, direct: dict, out) -> dict:
     """Add one patient, then remove one patient's resources: each is a NEW input with its own hash."""
     documents = [json.loads(line) for line in staged.read_text(encoding="utf-8").splitlines() if line.strip()]
     patients = sorted(d["id"] for d in documents if d.get("resourceType") == "Patient")
@@ -166,7 +213,7 @@ def changed_input(repo_root, project, dbt_python, staged, direct: dict, names: l
         run = dbt_command(dbt_python, copy, "run", warehouse=warehouse)
         results = run_results(copy)
         direct_variant = direct_route(variant_ndjson)
-        parity = parity_table(direct_variant["relations"], _relations(warehouse, names))
+        parity = parity_table(direct_variant["relations"], _relations(warehouse, None))
         rows[label] = {
             **variant_ok(run["exit"], results, expected, parity, staged_sha, routes_sha256(variant_ndjson),
                          direct["relations"].get("person", {}).get("rows"),
@@ -184,12 +231,13 @@ def routes_sha256(path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def repeat_run(project, dbt_python, warehouse, names: list[str], table_copy, table_warehouse) -> dict:
+def repeat_run(project, dbt_python, warehouse, table_copy, table_warehouse) -> dict:
+    """Every relation's WHOLE fingerprint (columns, types, rows, digest) before and after a repeat run."""
     rows = {}
     for label, proj, wh in (("view", project, warehouse), ("table", table_copy, table_warehouse)):
-        before = {n: f["digest"] for n, f in _relations(wh, names).items()}
+        before = _relations(wh, None)
         run = dbt_command(dbt_python, proj, "run", warehouse=wh)
-        after = {n: f["digest"] for n, f in _relations(wh, names).items()}
+        after = _relations(wh, None)
         rows[label] = {"ok": repeat_ok(run["exit"], before, after), "run_exit": run["exit"],
                        "equal_to_first_run": before == after, "relations": len(after)}
     return {"ok": all(r["ok"] for r in rows.values()), "runs": rows,
@@ -201,28 +249,27 @@ BAD_FILES = {"invalid_json": '{"resourceType": "Patient", "id": "x",\n',
              "no_resource_type": '{"id": "x", "gender": "female"}\n'}
 
 
-def staging_failure(project, dbt_python, warehouse, names: list[str], table_copy, table_warehouse) -> dict:
-    """Case A: a bad file under data/. The previous SOURCE must survive, in view AND table mode.
-    The direct route's strict load must refuse the SAME file for its CONTENT (checked while the file exists)."""
+def _source_digest(state: dict) -> dict:
+    return {"rows": state["source"]["rows"] if state["source"] else None, "digest": state["source"]["digest"] if state["source"] else None}
+
+
+def staging_failure(project, dbt_python, warehouse, table_copy, table_warehouse, expected_models: int) -> dict:
+    """Case A: a bad file under data/. The previous SOURCE and every built relation must survive, in
+    view AND table mode - by content, before the bad delivery, after dbt's refusal, and after the
+    restoration run. The direct route's strict load must refuse the SAME file for its CONTENT
+    (checked while the file exists)."""
     import fhir4ds
 
-    rows = {}
-    for label, text in BAD_FILES.items():
-        outcomes = {}
-        direct_refused = None
-        for mode, proj, wh in (("view", project, warehouse), ("table", table_copy, table_warehouse)):
+    modes = {}
+    for mode, proj, wh in (("view", project, warehouse), ("table", table_copy, table_warehouse)):
+        before, files_before = warehouse_state(wh), staged_file_digests(proj)
+        cases = {}
+        for label, text in BAD_FILES.items():
             bad = proj / "data" / "bad.ndjson"  # each project stages its own data/ directory
             bad.write_text(text, encoding="utf-8")
-            ids_before = _source_ids(wh)
-            relations_before = {n: f["digest"] for n, f in _relations(wh, names).items()}
             run = dbt_command(dbt_python, proj, "run", warehouse=wh)
-            ids_after = _source_ids(wh)
-            relations_after = {n: f["digest"] for n, f in _relations(wh, names).items()}
-            candidates = read_warehouse(wh, "SELECT table_name FROM information_schema.tables WHERE table_name LIKE "
-                                            f"'{CANDIDATE_PREFIX}%'")
-            outcomes[mode] = {**staging_case_ok(run["exit"], ids_before == ids_after, not candidates,
-                                                relations_before == relations_after),
-                              "dbt_exit": run["exit"], "relations_read": len(relations_after)}
+            after_refusal = warehouse_state(wh)
+            direct_refused, refusal_message = None, None
             if mode == "view":  # the direct route refuses this same, still-present file
                 con = fhir4ds.create_connection()
                 try:
@@ -234,64 +281,81 @@ def staging_failure(project, dbt_python, warehouse, names: list[str], table_copy
                 finally:
                     con.close()
             bad.unlink()
-        ok = all(o["ok"] for o in outcomes.values()) and direct_refused is True
-        rows[label] = {"ok": ok, "direct_refused": direct_refused, "direct_refusal_message": refusal_message, **outcomes}
-    restored = dbt_command(dbt_python, project, "run", warehouse=warehouse)
-    return {"ok": all(r["ok"] for r in rows.values()) and restored["exit"] == 0, "cases": rows,
-            "restored_run_exit": restored["exit"]}
+            cases[label] = {"dbt_exit": run["exit"], "after_refusal": after_refusal, "direct_refused": direct_refused,
+                            "direct_refusal_message": refusal_message}
+        restored = dbt_command(dbt_python, proj, "run", warehouse=wh)
+        restoration_ok_ = run_counts_ok(restored["exit"], run_results(proj), expected_models)
+        after_restoration = warehouse_state(wh)
+        rows = {}
+        for label, case in cases.items():
+            verdict = preservation_ok(before, case["after_refusal"], after_restoration,
+                                      staged_files_restored=staged_file_digests(proj) == files_before,
+                                      restoration_run_ok=restoration_ok_)
+            checks = {"dbt_failed": case["dbt_exit"] != 0, "direct_refused": case["direct_refused"] is not False,
+                     **verdict["checks"]}
+            rows[label] = {"ok": all(checks.values()), "checks": checks,
+                           "direct_refused": case["direct_refused"], "direct_refusal_message": case["direct_refusal_message"],
+                           "source_before": _source_digest(before), "source_after_refusal": _source_digest(case["after_refusal"]),
+                           "relations_read": len(case["after_refusal"]["relations"])}
+        modes[mode] = {"ok": all(r["ok"] for r in rows.values()), "cases": rows, "restored_run_exit": restored["exit"]}
+    return {"ok": all(m["ok"] for m in modes.values()), "modes": modes}
 
 
-def replaced_good_file(project, dbt_python, warehouse, names: list[str], good_text: str) -> dict:
+def replaced_good_file(project, dbt_python, warehouse, expected_models: int, good_bytes: bytes) -> dict:
     """Case A': the good ``resources.ndjson`` itself is replaced by a bad one. The WAREHOUSE source
-    survives (what a reader of the warehouse sees); the staged FILE on disk is the broken one until
-    it is restored - stated, not glossed."""
+    and every relation survive (what a reader of the warehouse sees), by content; the staged FILE on
+    disk is the broken one until it is restored, and its bytes are checked to come back."""
     good = project / "data" / "resources.ndjson"
-    ids_before = _source_ids(warehouse)
-    good.write_text(BAD_FILES["invalid_json"], encoding="utf-8")
-    staged_file_is_broken = good.read_text(encoding="utf-8") == BAD_FILES["invalid_json"]
+    if good.read_bytes() != good_bytes:
+        raise common.StageProblem(f"{good} is not the staged input this run wrote (its bytes differ from the staged file)")
+    before, files_before = warehouse_state(warehouse), staged_file_digests(project)
+    broken = BAD_FILES["invalid_json"].encode("utf-8")
+    good.write_bytes(broken)
+    staged_file_is_broken = good.read_bytes() == broken
     run = dbt_command(dbt_python, project, "run", warehouse=warehouse)
-    checks = {"dbt_failed": run["exit"] != 0, "warehouse_source_equal": ids_before == _source_ids(warehouse),
-              "staged_file_was_the_broken_one": staged_file_is_broken}
-    good.write_text(good_text, encoding="utf-8")
+    after_refusal = warehouse_state(warehouse)
+    good.write_bytes(good_bytes)
     restored = dbt_command(dbt_python, project, "run", warehouse=warehouse)
-    return {"ok": all(checks.values()) and restored["exit"] == 0, "checks": checks, "restored_run_exit": restored["exit"],
+    restoration_ok_ = run_counts_ok(restored["exit"], run_results(project), expected_models)
+    verdict = preservation_ok(before, after_refusal, warehouse_state(warehouse),
+                              staged_files_restored=staged_file_digests(project) == files_before,
+                              restoration_run_ok=restoration_ok_)
+    checks = {"dbt_failed": run["exit"] != 0, "staged_file_was_the_broken_one": staged_file_is_broken, **verdict["checks"]}
+    return {"ok": all(checks.values()), "checks": checks, "restored_run_exit": restored["exit"],
+            "source_before": _source_digest(before), "source_after_refusal": _source_digest(after_refusal),
+            "relations_read": len(after_refusal["relations"]),
             "reading": "the previous complete SOURCE in the warehouse is not replaced; the staged file on disk is "
                        "broken until the operator restores it"}
 
 
-def _source_ids(warehouse) -> list:
-    return [r[0] for r in read_warehouse(warehouse, "SELECT id || ':' || resourceType FROM main.resources ORDER BY 1")]
-
-
-def model_failure(repo_root, project, dbt_python, direct: dict, names: list[str], out) -> dict:
-    """Case B: valid input, one model made to fail. The state afterwards is REPORTED per materialization."""
+def model_failure(repo_root, project, dbt_python, direct: dict, out) -> dict:
+    """Case B: valid input, one model made to fail, in a FRESH warehouse per mode. Judged by
+    ``model_failure_ok``: exactly the victim fails, its descendants are skipped by dbt and not built,
+    every comparable surviving relation equals the direct route. The view-mode victim has a
+    dependent (``visit_occurrence``), the table-mode victim is a leaf, so both rules run on real dbt."""
     rows = {}
+    dependencies = generated_models(project, repo_root)["dependencies"]
     for mode in ("view", "table"):
         copy = copy_project(project, out / f"project_modelfail_{mode}")
         if mode == "table":
             set_materialized(copy, "table")
-        victim = SELECT_TARGET
+        victim = SELECT_TARGET_WITH_DEPENDENT if mode == "view" else SELECT_TARGET
         (copy / "models" / "omop" / f"{victim}.sql").write_text("SELECT * FROM table_that_does_not_exist_rt_e\n", encoding="utf-8")
         warehouse = out / f"warehouse_modelfail_{mode}.duckdb"
         run = dbt_command(dbt_python, copy, "run", warehouse=warehouse)
         results = run_results(copy)
-        failed = sorted(n for n, r in results["per_model"].items() if r["status"] not in ("success",))
-        found = _relations(warehouse, names)
-        state = {}
-        for name, fp in found.items():
-            if name in direct["relations"]:  # dbt-only named steps have no direct counterpart
-                state[name] = {"status": results["per_model"].get(name, {}).get("status"),
-                               "equals_direct_on_same_input": fp["digest"] == direct["relations"][name]["digest"]}
-        missing = sorted(set(names) - set(found))
+        found = _relations(warehouse, None)
+        verdict = model_failure_ok(run["exit"], results, victim, found, direct["relations"], dependencies)
+        comparable = verdict["comparable_survivors"]
         rows[mode] = {
-            **model_failure_ok(run["exit"], failed, victim, missing),
-            "failed_models": failed,
-            "descendants_of_failed_model": sorted(n for n in results["per_model"]
-                                                   if victim in closure(n, generated_models(project, repo_root)["dependencies"]) and n != victim),
-            "relations_present": len(found), "relations_missing": missing,
-            "relations_equal_to_direct": sorted(n for n, s in state.items() if s["equals_direct_on_same_input"]),
-            "relations_not_equal_to_direct": sorted(n for n, s in state.items() if not s["equals_direct_on_same_input"])}
+            **verdict, "relations_present": len(found),
+            "relations_equal_to_direct": sorted(n for n in comparable if n in found and found[n] == direct["relations"][n]),
+            "relations_not_equal_to_direct": sorted(n for n in comparable if n not in found or found[n] != direct["relations"][n]),
+            "victim": victim, "statuses": {n: r["status"] for n, r in results["per_model"].items()},
+            "expected": "descendants of a failed model are not built: dbt skips them and their relations are absent; "
+                        "every comparable surviving relation equals the direct route; nothing is rolled back"}
     return {"ok": all(r["ok"] for r in rows.values()), "cases": rows,
-            "reading": "view: every surviving relation reads the new source at once (the failed model's own relation is "
-                       "absent). table: ancestors are rebuilt; the failed model and its descendants are stale or absent - "
-                       "a mixed snapshot when it has descendants, which the generated README warns about. Nothing is rolled back."}
+            "reading": "both modes run on a fresh warehouse: the broken model fails, the models below it in the DAG are "
+                       "skipped by dbt and their relations are absent, and every comparable surviving relation equals the "
+                       "direct route. Nothing is rolled back; what a REPEAT run against an already built table warehouse "
+                       "leaves behind is not measured here (the generated README warns that it can be a mixed snapshot)."}

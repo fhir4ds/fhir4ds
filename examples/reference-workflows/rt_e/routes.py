@@ -121,12 +121,22 @@ def dbt_manifest(project: Path) -> dict:
     return {"parents": parents, "project_name": project_name}
 
 
-def warehouse_relations(warehouse: Path, names: list[str], schema: str = "omop") -> dict:
-    """Fingerprints of built relations read from the warehouse file through the product's connection."""
+CANDIDATE_PREFIX = "_fhir4ds_staging_"      # the dbt plugin's staging candidate table (fhir4ds.dbt.plugin)
+SOURCE_TABLE = "main.resources"
+
+
+def warehouse_relations(warehouse: Path, names: list[str] | None, schema: str = "omop") -> dict:
+    """Fingerprints of built relations read from the warehouse file through the product's connection.
+
+    ``names=None`` reads every relation of ``schema`` (so a relation the other route does not have is
+    seen), otherwise the named ones.
+    """
     import fhir4ds
 
     con = fhir4ds.create_connection(database=str(warehouse))  # opened after dbt has closed it
     try:
+        if names is None:
+            names = [r[0] for r in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = ? ORDER BY 1", [schema]).fetchall()]
         found, missing = {}, []
         for name in names:
             qualified = f"{schema}.{name}"
@@ -137,6 +147,23 @@ def warehouse_relations(warehouse: Path, names: list[str], schema: str = "omop")
     finally:
         con.close()
     return {"relations": found, "missing": missing}
+
+
+def warehouse_state(warehouse: Path) -> dict:
+    """The CONTENT of a built warehouse, for a before / after comparison: the source table under
+    ``main.resources`` (identity, the full resource JSON and multiplicity - every column of every
+    row), every relation in every schema (columns, types, rows, digest) and any leftover staging
+    candidate table. Read through the product's connection because the views call its UDF."""
+    import fhir4ds
+
+    con = fhir4ds.create_connection(database=str(warehouse))
+    try:
+        listing = con.execute("SELECT table_schema, table_name FROM information_schema.tables ORDER BY 1, 2").fetchall()
+        relations = {f"{schema_}.{name}": read_relation(con, f"{schema_}.{name}") for schema_, name in listing}
+        return {"source": relations.get(SOURCE_TABLE), "relations": relations,
+                "candidate_tables": sorted(name for _, name in listing if name.startswith(CANDIDATE_PREFIX))}
+    finally:
+        con.close()
 
 
 def read_warehouse(warehouse: Path, sql: str) -> list[tuple]:

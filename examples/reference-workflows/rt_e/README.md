@@ -47,14 +47,16 @@ lists `skipped_steps` and every BLOCKED message carries the command) · **1** PR
 | Column names, in order | `DESCRIBE` on both routes |
 | Column types | `DESCRIBE`; reported per column when they differ |
 | Row counts | per relation |
-| Rows | a sha256 over the sorted rows, each rendered as a JSON array of normalized cells (NULL a sentinel distinct from every string, one spelling for numbers, JSON for nested values); duplicates kept, order ignored |
-| Model identity | public `fhir4ds.dbt.DbtModel.sql` against the SQL in each generated model file; two `dbt init` runs byte-identical |
+| Rows | a sha256 (digest format `typed-v2`, carried in every fingerprint; two fingerprints of different formats are refused, never compared) over the sorted rows, one JSON document per row of tagged cells: NULL is JSON null, a string `{"s": …}`, int / float / Decimal (exact text) / bytes (hex) / bool / date-time / UUID each their own tag, nested lists and structs recursed with the same tags; duplicates kept, order ignored. Temporal cells are compared as the driver returns them: with DuckDB 1.5.6 every INTERVAL is a `timedelta` (so `1 month` and `30 days` read alike) and `TIMESTAMP_NS` is truncated to microseconds; cast such columns explicitly where that matters |
+| Model identity | public `fhir4ds.dbt.DbtModel.sql` against the SQL in each generated model file with only the generated wrapper removed (header lines, `{% raw %}` / `{% endraw %}`) and line endings normalised, then compared line for line with nothing else rewritten: whitespace inside a literal or a quoted identifier, including trailing whitespace at the end of a line, is SQL and a difference is reported with its line and column; two `dbt init` runs byte-identical |
 | Dependencies | `DbtProject.dependencies` against dbt's own `target/manifest.json` |
 
 The direct route builds 18 relations; the dbt project has 24. The six extra dbt relations are
 NAMED intermediate steps (`drug_exposure__*`, `omop_conceptmap`) that the direct composition
-inlines into `drug_exposure`; they are listed in `parity.csv` as `dbt-only named step` (their row
-counts are filled in where the run read them) and are not claimed equal to anything.
+inlines into `drug_exposure`; they are listed in `parity.csv` as `dbt-only named step` with the row count read from THAT
+route's own warehouse (the table rows never reuse the view run's counts) and are not claimed equal
+to anything. Any other dbt-only relation is listed as `unexpected dbt-only relation` and fails the
+parity; a relation the direct route built and dbt did not is listed as `missing on dbt`.
 
 **Parity is not correctness.** Two routes of one generator agreeing says the delivery paths agree.
 The only independent expectation is the built-in demo's `expected-rows.json` (authored counts),
@@ -68,11 +70,10 @@ checked against the direct route.
 | table materialization | same, and every relation is `BASE TABLE` |
 | `--select +visit_occurrence` | built set == the model and its transitive ancestors; the target equal to direct |
 | changed input | one patient added, one patient removed: each a new input hash; parity holds on each |
-| repeat run (view, table) | every relation's digest equals the first run's |
-| staging failure | a bad file under `data/`: dbt exits non-zero, the source ids are unchanged, no staging table remains and the built relations are unchanged — in view AND table mode; the direct strict load refuses the same file for its content (a missing file would not count) |
-| replaced good file | the good `resources.ndjson` replaced by a bad one: dbt fails and the WAREHOUSE source is intact; the staged file on disk is broken until restored — stated, not glossed |
-| model failure | one model broken: dbt fails; the state afterwards is REPORTED (view: the failed model's relation is absent, the rest read the new source; table: same here because the broken model has no descendants) — nothing is rolled back; the
-broken model must be the one that failed, and the only relation absent |
+| repeat run (view, table) | every relation's whole fingerprint (columns, types, rows, digest) equals the first run's |
+| staging failure | a bad file under `data/`: dbt exits non-zero, and the warehouse CONTENT — every row of `main.resources` (identity, full resource JSON, multiplicity) plus every relation's columns, types, row count and digest — is identical before the bad delivery, after the refusal and again after a restoration run, in view AND table mode; no staging candidate table at any of the three moments; the staged file bytes restored; the direct strict load refuses the same file for its content (a missing file would not count) |
+| replaced good file | the good `resources.ndjson` replaced by a bad one: dbt fails and the warehouse content is intact by the same three-moment check; the staged file on disk is broken until restored, and its bytes are checked to come back — stated, not glossed |
+| model failure | one model broken, in a fresh warehouse per mode (view: a model that has a dependent; table: a leaf): dbt fails; EXPECTED and required: the broken model is the only one that failed, the models below it in the DAG are skipped by dbt and NOT built, every other model succeeded, and every comparable surviving relation is equal to the direct route in full (columns, types, rows, digest). Nothing is rolled back; no whole-project atomicity is claimed |
 
 Incremental materialization is **not** run: the generated project documents it as unsupported
 (no unique key; rows duplicate on every run).
@@ -91,7 +92,10 @@ complete says so and claims no result.
 
 ## Outputs (`--out`)
 
-`parity.csv`, `parity_views.json`, `run_manifest.json` (environment of BOTH interpreters, cap,
+`parity.csv` (columns `cohort, relation, direct_rows, dbt_rows, columns_equal, types_equal,
+row_counts_equal, digest_equal, status`; each side's own row count, an empty cell for an axis that
+was not compared, and a status of `equal`, `different`, `missing on dbt`, `dbt-only named step` or
+`unexpected dbt-only relation`), `parity_views.json`, `run_manifest.json` (environment of BOTH interpreters, cap,
 every step with its result and timings), `dependencies.json` (Markdown table + Mermaid + dbt
 cross-check), `example_queries.json` (rows and wall time), `vocabulary_gaps` (in the manifest),
 `project/` (the generated project) and the warehouses.
@@ -117,4 +121,5 @@ cross-check), `example_queries.json` (rows and wall time), `vocabulary_gaps` (in
 
 `common.py` · `parity.py` (pure) · `stage_input.py` · `routes.py` · `scenarios.py` ·
 `data_tests.py` · `dependencies.py` · `examples_queries.py` · `run.py` · `resources/` ·
-`tests/test_rt_e_workflow.py`.
+`tests/test_rt_e_workflow.py` · `tests/test_external_review_pr135.py` (the five findings of the
+external review of PR #135, each with a planted fault).
