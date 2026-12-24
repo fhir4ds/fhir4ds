@@ -142,10 +142,13 @@ def test_a_measure_with_unknown_gold_is_never_reported_as_checked(runner, tmp_pa
     """Review F-09: a population whose gold is unknown is not compared and is named; a measure with
     no known population makes the reason say 'compared n of m'; none at all is unavailable."""
     def unknown(measure, populations):
+        """A gold whose ``populations`` of ``measure`` are unknown: the count is null, the unknown list names it, and no per-patient flag remains."""
         wrong = json.loads(GOLD.read_text())
         for name in populations:
             wrong["populations"][measure]["counts"][name] = None
-        wrong["populations"][measure]["unknown"] = [{"population": name, "patients": ["x"]} for name in populations]
+            wrong["populations"][measure]["unknown"] = [{"population": name, "patients": [row["patient_id"] for row in wrong["populations"][measure]["per_patient"]]} for name in populations]
+            for row in wrong["populations"][measure]["per_patient"]:
+                row[name] = None
         return wrong
 
     def run_with(document, name):
@@ -156,25 +159,26 @@ def test_a_measure_with_unknown_gold_is_never_reported_as_checked(runner, tmp_pa
         assert runner.main(["--tier", "tutorial", "--out", str(out), "--stages", "measures", "--gold", str(path), "--allow-unverified-identity"]) != 0
         return out, next(s for s in json.loads((out / "run_manifest.json").read_text())["stages"] if s["name"] == "measures")
 
-    # one population unknown: the other two are still compared, so the measure counts as compared
+    # one population unknown: its three cells are not judged, the other six still are (PR136-R03: cell by cell)
     out, stage = run_with(unknown("CMS50", ["initial_population"]), "one")
-    assert stage["status"] == "ran" and stage["reason"] == "every check passed"
+    assert stage["status"] == "ran" and stage["counts"]["CMS50_compared_cells"] == 6 and stage["counts"]["CMS50_per_patient"]["unknown_gold_cells"] == {"initial_population": 3}
     assert stage["counts"]["CMS50_not_compared"]["populations"] == ["initial_population"]
-    check = next(c for c in stage["checks"] if c["name"] == "CMS50: measured populations equal the gold populations")
-    assert check["detail"]["compared"] == ["denominator", "numerator"] and check["ok"]
+    assert not [c for c in stage["checks"] if not c["ok"]] and "some gold cells are unknown" in stage["reason"]
     assert stage["counts"]["CMS50_measured"]["initial_population"] == 0  # recorded, not judged
-    # every population of one measure unknown: compared 1 of 2, said in the reason
+    # every population of one measure unknown: nothing of it is compared; the other measure is
     all_three = ["initial_population", "denominator", "numerator"]
     out, stage = run_with(unknown("CMS50", all_three), "measure")
-    assert stage["status"] == "ran" and stage["reason"].startswith("compared 1 of 2 measures; not compared (gold unknown): ['CMS50']")
-    assert not [c for c in stage["checks"] if c["name"].startswith("CMS50:")]
+    assert stage["status"] == "ran" and stage["counts"]["CMS50_compared_cells"] == 0 and stage["counts"]["CMS125_compared_cells"] == 9
+    assert "some gold cells are unknown" in stage["reason"]
     # nothing can be compared: unavailable, never 'every check passed'
     both = unknown("CMS50", all_three)
     for name in all_three:
         both["populations"]["CMS125"]["counts"][name] = None
-    both["populations"]["CMS125"]["unknown"] = [{"population": name, "patients": ["x"]} for name in all_three]
+        both["populations"]["CMS125"]["unknown"] = [{"population": name, "patients": ["x"]} for name in all_three]
+        for row in both["populations"]["CMS125"]["per_patient"]:
+            row[name] = None
     out, stage = run_with(both, "both")
-    assert stage["status"] == "unavailable" and "no measure was compared" in stage["reason"] and not stage["checks"]
+    assert stage["status"] == "unavailable" and "no measure was compared" in stage["reason"] and not [c for c in stage["checks"] if not c["ok"]]
 
 
 def test_a_stage_that_fails_under_another_product_copy_names_that_copy(runner, tmp_path, monkeypatch):

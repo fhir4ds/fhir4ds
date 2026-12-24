@@ -132,6 +132,17 @@ a tier that changed while the run was in progress fails the run. The crosswalk d
 regenerates the crosswalk (the ingest stage); otherwise it is reported `unverified` and, being the one
 as-available check, does not decide the tier's status.
 
+**The measures stage compares patient flags, not counts** (PR136-R03). The patient scope is the tier's own Patients, read
+from the database the stage loaded (never the gold's list). For each measure the stage requires that the gold names exactly
+those patients, each once, and that the engine returns one row per patient — none omitted, none duplicated, none unexpected —
+and then compares every population flag of every patient: a cell whose gold is `null` (or that the gold's `unknown` list
+names) stays unknown, is counted under `<measure>_not_compared` and is never judged, and never hides a known cell. Counts
+are a reconciliation only (each known gold count is the sum of its own flags; where no cell is unknown the measured count
+equals the gold count). Before the engine is asked, the gold is bound to what the stage uses: its library must be the one
+the manifest names, the manifest's measurement period — parsed at full precision and offset (`parse_period`) — must be the
+period `rt_a.gold` derived the populations for, and the value sets loaded must be the files the manifest identifies. A
+measure whose gold is not bound is not evaluated. The per-patient answer is written to `measures/<measure>.rows.json`.
+
 **The quality stage verifies the published variants, not their description** (PR136-R02). It materialises the
 committed (or prepared) `corrupted/` overlay onto the clean FHIR files with `rt_a.prepare.materialise_variant`,
 hashes every resource of the result and requires that digest to equal both what the defects produce when applied

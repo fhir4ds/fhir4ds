@@ -69,6 +69,11 @@ RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-share
     `rt_a.prepare.materialise_variant` and compares the digest of the result with the defects applied here, with
     `variant.json` and with the manifest; it checks the overlay inventory, the persisted repair log (digest and
     operations) and the presence of every required variant. A missing one is a failed check (PR136-R02).
+16. **A measure is compared patient by patient over the tier's own patients.** The scope comes from the loaded tier, not
+    from the gold; the engine must answer one row per patient; every KNOWN per-patient flag is compared and an unknown
+    cell is counted, never judged and never hiding a known cell; counts are a reconciliation. The gold is bound to the
+    library, the manifest's period (full precision and offset) and the value-set files before the engine is asked
+    (PR136-R03; `compare_patients`, `parse_period`).
 
 ## How to check
 

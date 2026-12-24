@@ -25,7 +25,7 @@ Stages and what public entry point each calls:
 | ``ingest`` | ``rt_b.reference_run.reference_run`` (the ``fhir4ds claims`` CLI) | every lifecycle check, import isolation |
 | ``identity`` | the same run's linkage (``fhir4ds.matching`` / ``fhir4ds.dedup` evaluators) | precision 1.0, no unmatched or disagreeing crosswalk row |
 | ``quality`` | ``rt_a`` (pure): the reference material itself | repaired == clean, committed gold == derived gold, every defect visible |
-| ``measures`` | ``fhir4ds.evaluate_measure`` on the tier's FHIR | population counts equal the gold counts |
+| ``measures`` | ``fhir4ds.evaluate_measure`` on the tier's FHIR | every KNOWN per-patient population flag equals the gold's, over the tier's own patients; the gold is bound to the library, period and value sets used |
 | ``workload`` | ``python -m fhir4ds.workload extract`` / ``assess`` | contract and assessment written, exit 0 |
 | ``enrichment`` | ``fhir4ds enrich run`` (needs medterm4ds) | one output resource per input resource |
 
@@ -41,6 +41,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -404,6 +405,11 @@ def _load_tier(con, root: Path) -> int:
     return sum(loader.load_bundle(bundle["bundle"]) for bundle in digest.load_bundles(root / "fhir"))
 
 
+def _loaded_patients(con: Any) -> list[str]:
+    """The Patient ids in the connection the measures stage loaded the tier into."""
+    return [str(row[0]) for row in con.execute("SELECT id FROM resources WHERE resourceType = 'Patient' ORDER BY id").fetchall()]
+
+
 def _load_valuesets(loader, directory: Path) -> dict[str, int]:
     valuesets = []
     for path in sorted(Path(directory).glob("*.json")):
@@ -415,11 +421,112 @@ def _load_valuesets(loader, directory: Path) -> dict[str, int]:
     return {"value_sets": loader.load_valuesets(valuesets), "value_set_files": len(valuesets)}
 
 
-def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Stage) -> Path | None:
-    """CMS125 and CMS50 through the public ``fhir4ds.evaluate_measure``; counts against gold."""
+_PERIOD_TEXT = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?)?)?)?(Z|[+-]\d{2}:\d{2})?$")
+
+
+def parse_period(text: str) -> dt.datetime:
+    """A CQL DateTime text at its full precision and offset, read the way the campaign's periods are authored.
+
+    Python 3.10's ``fromisoformat`` refuses a one-digit fraction, and reading whole seconds would drop an
+    authored fraction (PR136-R03): the fraction is kept to the microsecond and an offset is kept as authored.
+    No offset means the wall-clock text is UTC (the convention every earlier run used).
+    """
+    match = _PERIOD_TEXT.fullmatch(text)
+    if not match:
+        raise ValueError(f"{text!r} is not a CQL Date/DateTime the runner can bind (YYYY[-MM[-DD[Thh[:mm[:ss[.fff]]][Z|+hh:mm]]]])")
+    year, month, day, hour, minute, second, fraction, offset = match.groups()
+    micros = int((fraction or "0").ljust(6, "0")[:6]) if fraction else 0
+    if offset in (None, "Z"):
+        tz = dt.timezone.utc
+    else:
+        # a CQL timezone offset is (+|-)hh:mm within 14:00; anything wider is not a period but a typo
+        delta = dt.timedelta(hours=int(offset[1:3]), minutes=int(offset[4:6]))
+        if delta > dt.timedelta(hours=14) or int(offset[4:6]) > 59:
+            raise ValueError(f"{text!r}: timezone offset {offset} is outside (+|-)14:00")
+        tz = dt.timezone(-delta if offset[0] == "-" else delta)
+    return dt.datetime(int(year), int(month or 1), int(day or 1), int(hour or 0), int(minute or 0), int(second or 0), micros, tzinfo=tz)
+
+
+def _flag(value: Any) -> bool | None:
+    """A membership cell as the three-valued flag it is: ``True`` / ``False`` / ``None`` (unknown)."""
+    if value is None:
+        return None
+    if type(value).__name__ in ("bool", "bool_"):
+        return bool(value)
+    if isinstance(value, float) and value != value:  # NaN: a NULL of the DataFrame path
+        return None
+    raise TypeError(f"a population membership cell is a Boolean or null, got {value!r}")
+
+
+def _rows_of(relation: Any) -> list[dict[str, Any]]:
+    # the public API returns a DuckDB relation or a pandas DataFrame, whichever stack is installed
+    if hasattr(relation, "fetchall"):
+        columns = [d[0] for d in relation.description]
+        return [dict(zip(columns, row, strict=True)) for row in relation.fetchall()]
+    return [dict(row) for row in relation.to_dict("records")]
+
+
+def compare_patients(expected: list[dict[str, Any]], rows: list[dict[str, Any]], patients: list[str], declared_unknown: set[tuple[str, str]] = frozenset()) -> dict[str, Any]:
+    """Compare one measure's per-patient population flags with the gold's, cell by cell (pure).
+
+    ``patients`` is the tier's scope, taken from the verified input. The returned record holds what
+    was found. Unknown gold cells stay unknown: they are counted, never judged, and never hide a known
+    cell. A cell is unknown when its per-patient value is ``null`` or the gold's ``unknown`` list names
+    that (population, patient) — a count that is null says so for the patients it lists.
+    """
+    gold_rows: dict[str, dict[str, Any]] = {}
+    duplicate_gold = []
+    for row in expected:
+        if row["patient_id"] in gold_rows:
+            duplicate_gold.append(row["patient_id"])
+        gold_rows[row["patient_id"]] = row
+    measured: dict[str, dict[str, Any]] = {}
+    duplicates: list[str] = []
+    for row in rows:
+        patient = str(row.get("patient_id"))
+        if patient in measured:
+            duplicates.append(patient)
+        measured[patient] = row
+    wrong: list[dict[str, Any]] = []
+    unknown: dict[str, int] = {}
+    for population in POPULATION_COLUMNS:
+        for patient in patients:
+            if patient not in gold_rows or patient not in measured:
+                continue  # reported under the inventory check, not cell by cell
+            hoped = gold_rows[patient].get(population)  # a gold cell that is absent or null is unknown
+            seen = _flag(measured[patient][population])  # the engine must answer every population column
+            if hoped is None or (population, patient) in declared_unknown:
+                unknown[population] = unknown.get(population, 0) + 1
+            elif seen is not hoped:
+                wrong.append({"patient_id": patient, "population": population, "gold": hoped, "measured": seen})
+    known_cells = len(patients) * len(POPULATION_COLUMNS) - sum(unknown.values())
+    return {
+        "gold_patients_missing": sorted(set(patients) - set(gold_rows)),
+        "gold_patients_unexpected": sorted(set(gold_rows) - set(patients)),
+        "gold_patients_duplicated": sorted(set(duplicate_gold)),
+        "measured_patients_missing": sorted(set(patients) - set(measured)),
+        "measured_patients_unexpected": sorted(set(measured) - set(patients)),
+        "measured_patients_duplicated": sorted(set(duplicates)),
+        "wrong_known_cells": wrong,
+        "unknown_gold_cells": unknown,
+        "known_cells_compared": known_cells,
+    }
+
+
+def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Stage, *, manifest: dict[str, Any] | None = None) -> Path | None:
+    """CMS125 and CMS50 through the public ``fhir4ds.evaluate_measure``; every KNOWN per-patient flag against gold.
+
+    The patient scope is the tier's own Patients (the verified input), never the gold's list. The gold is bound
+    to the library, the measurement period and the value sets the manifest declares for the measure.
+    """
     import fhir4ds
 
-    libraries = {measure: MEASURE_SOURCE / "cql" / f"{name}.cql" for measure, name in MEASURE_LIBRARIES.items()}
+    if manifest is None:
+        stage.unavailable("needs the manifest (the gold is bound to the library, period and value sets it declares)")
+        return None
+    repo = _repo_root()
+    measures = {m["id"]: m for m in manifest["measures"]}
+    libraries = {measure: repo / entry["library"] for measure, entry in measures.items()}
     missing = [str(path) for path in libraries.values() if not path.is_file()]
     if missing:
         stage.unavailable(f"measure libraries are not in this checkout: {missing}")
@@ -433,13 +540,34 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
     loaded = _load_tier(con, root)
     counts = _load_valuesets(fhir4ds.FHIRDataLoader(con), valueset_dir)
     stage.counts.update({"fhir_resources_loaded": loaded, **counts})
-    scope = sorted(row["patient_id"] for row in derived_gold["populations"]["CMS125"]["per_patient"])
+    # the scope is the tier's, read from what the stage just loaded into the database (never from the gold)
+    scope = _loaded_patients(con)
+    stage.counts["patients"] = len(scope)
     compared: list[str] = []
     not_compared: list[str] = []
-    # CQL DateTime text such as 2026-01-01T00:00:00.0 carries one fractional digit, which Python 3.10's
-    # fromisoformat refuses; read the whole-second part.
-    start, end = (dt.datetime.strptime(gold.PERIOD[key].split(".")[0], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc) for key in ("start", "end"))
+    any_unknown = False
     for measure, library in libraries.items():
+        expected = derived_gold["populations"][measure]
+        entry = measures[measure]
+        # --- the gold is bound to what this stage actually uses -------------------------------------------------
+        named = stage.check(f"{measure}: the gold names exactly the tier's patients, each once", sorted(r["patient_id"] for r in expected["per_patient"]) == scope, {"gold": len(expected["per_patient"]), "tier": len(scope)})
+        library_bound = stage.check(f"{measure}: the gold's library is the library evaluated (the manifest's)", expected["library"] == library.stem, {"gold": expected["library"], "evaluated": library.stem})
+        period_bound = stage.check(f"{measure}: the manifest's measurement period is the period the gold was derived for", (parse_period(entry["measurement_period"]["start"]), parse_period(entry["measurement_period"]["end"])) == (parse_period(gold.PERIOD["start"]), parse_period(gold.PERIOD["end"])), {"manifest": entry["measurement_period"], "gold": {"start": gold.PERIOD["start"], "end": gold.PERIOD["end"]}})
+        declared = [Path(e["file"]) for e in entry["valueset_expansion_identity"].values() if e["file"]]
+        valuesets_bound = stage.check(
+            f"{measure}: the value sets loaded are the ones the manifest identifies (same directory)",
+            all((repo / path).is_file() and path.parent == valueset_dir.relative_to(repo) for path in declared),
+            {"directory": valueset_dir.relative_to(repo).as_posix(), "declared_present": [path.name for path in declared]},
+        )
+        declared_files = sorted(path.name for path in declared)
+        stage.counts[f"{measure}_value_set_files"] = {name: digest.sha256_file(valueset_dir / name) for name in declared_files}
+        # a gold that is not bound to this tier's patients, library, period and terminology is not a referee (PR136-R03)
+        bound = named and library_bound and period_bound and valuesets_bound
+        stage.counts[f"{measure}_bound"] = bound
+        if not bound:
+            not_compared.append(measure)
+            continue
+        start, end = (parse_period(entry["measurement_period"][key]) for key in ("start", "end"))
         relation = fhir4ds.evaluate_measure(
             str(library),
             con,
@@ -449,31 +577,43 @@ def run_measures(root: Path, derived_gold: dict[str, Any], out: Path, stage: Sta
             membership_columns=list(POPULATION_COLUMNS),
             patient_ids=scope,
         )
-        # the public API returns a DuckDB relation or a pandas DataFrame, whichever stack is installed
-        if hasattr(relation, "fetchall"):
-            columns = [d[0] for d in relation.description]
-            rows = [dict(zip(columns, row, strict=True)) for row in relation.fetchall()]
-        else:
-            rows = [dict(row) for row in relation.to_dict("records")]
-        measured = {name: sum(1 for row in rows if row.get(name) is True) for name in POPULATION_COLUMNS}
-        expected = derived_gold["populations"][measure]["counts"]
+        rows = _rows_of(relation)
+        _write_json(out / "measures" / f"{measure}.rows.json", [{"patient_id": str(r.get("patient_id")), **{name: _flag(r.get(name)) for name in POPULATION_COLUMNS}} for r in rows])
+        stage.output(out / "measures" / f"{measure}.rows.json", out)
+        measured = {name: sum(1 for row in rows if _flag(row.get(name)) is True) for name in POPULATION_COLUMNS}
         stage.counts[f"{measure}_measured"] = measured
-        known = [name for name in POPULATION_COLUMNS if expected.get(name) is not None]
-        unknown = [name for name in POPULATION_COLUMNS if expected.get(name) is None]
+        declared_unknown = {(str(item["population"]), str(patient)) for item in expected["unknown"] for patient in item.get("patients", [])}
+        found = compare_patients(expected["per_patient"], rows, scope, declared_unknown)
+        inventory_problems = {key: value for key, value in found.items() if key.endswith(("_missing", "_unexpected", "_duplicated")) and value}
+        stage.check(f"{measure}: one row per tier patient, none omitted, none duplicated, none unexpected", not inventory_problems, inventory_problems or None)
+        stage.check(f"{measure}: every KNOWN per-patient population flag equals the gold", not found["wrong_known_cells"], found["wrong_known_cells"][:12])
+        # counts are a reconciliation of the flags, never the comparison (PR136-R03)
+        reconciliation = {}
+        for name in POPULATION_COLUMNS:
+            gold_flags = [r.get(name) for r in expected["per_patient"]]
+            unknown_here = sum(1 for value in gold_flags if value is None)
+            reconciliation[name] = {"gold_count": expected["counts"].get(name), "measured_count": measured[name], "sum_of_known_gold_flags": sum(1 for value in gold_flags if value is True), "unknown_gold_cells": unknown_here}
+        stage.counts[f"{measure}_compared_cells"] = found["known_cells_compared"]
+        stage.counts[f"{measure}_per_patient"] = found
+        stage.counts[f"{measure}_count_reconciliation"] = reconciliation
+        stage.check(f"{measure}: each known gold count is the sum of its own per-patient flags", all(block["gold_count"] == block["sum_of_known_gold_flags"] for block in reconciliation.values() if block["gold_count"] is not None), reconciliation)
+        stage.check(f"{measure}: where no cell is unknown the measured count equals the gold count", all(block["measured_count"] == block["gold_count"] for block in reconciliation.values() if block["unknown_gold_cells"] == 0 and block["gold_count"] is not None), reconciliation)
+        unknown = sorted(found["unknown_gold_cells"])
+        any_unknown = any_unknown or bool(unknown)
         if unknown:
-            stage.counts[f"{measure}_not_compared"] = {"populations": unknown, "reason": f"gold is unknown for {unknown} (the value-set expansion is not in this checkout); the measured counts are recorded, not judged"}
-        if not known:
+            stage.counts[f"{measure}_not_compared"] = {"populations": unknown, "cells": found["unknown_gold_cells"], "reason": f"the gold is unknown for {unknown} on {sum(found['unknown_gold_cells'].values())} patient cells; those cells are recorded, not judged"}
+        if found["known_cells_compared"]:
+            compared.append(f"{measure} ({found['known_cells_compared']} cells)")
+        else:
             not_compared.append(measure)
-            continue
-        # every population whose gold is known is compared; an unknown one never hides a known one (review F-09)
-        stage.check(f"{measure}: measured populations equal the gold populations", all(measured[name] == expected[name] for name in known), {"compared": known, "measured": {n: measured[n] for n in known}, "gold": {n: expected[n] for n in known}})
-        compared.append(f"{measure} ({len(known)} of {len(POPULATION_COLUMNS)} populations)")
     con.close()
-    # a measure skipped for unknown gold was NOT checked; the stage must not claim otherwise (review F-09)
-    if not compared:
-        stage.unavailable(f"no measure was compared: gold is unknown for {not_compared} in this checkout")
-    elif not_compared:
-        stage.ran_with(f"compared {len(compared)} of {len(compared) + len(not_compared)} measures; not compared (gold unknown): {not_compared}; partially compared populations are listed under <measure>_not_compared")
+    # a measure with no known cell was NOT checked; the stage must not claim otherwise (review F-09)
+    if stage.status != "ran":
+        pass  # a failed check is never talked over by a lesser status
+    elif not compared:
+        stage.unavailable(f"no measure was compared: {not_compared} (gold unknown for every cell, or the gold is not bound to the library, period and value sets)")
+    elif any_unknown:
+        stage.ran_with(f"compared {', '.join(compared)}; some gold cells are unknown and were not judged (see <measure>_not_compared)")
     _write_json(out / "measures" / "counts.json", stage.counts)
     stage.output(out / "measures" / "counts.json", out)
     return database
@@ -690,7 +830,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
             elif name == "measures":
                 if derived_gold is None:
                     derived_gold = json.loads(gold_path.read_text())
-                database = run_measures(root, derived_gold, out, stage)
+                database = run_measures(root, derived_gold, out, stage, manifest=manifest)
             elif name == "workload":
                 run_workload(database, out, stage)
             elif name == "enrichment":
