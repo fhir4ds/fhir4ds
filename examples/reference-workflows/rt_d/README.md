@@ -77,14 +77,16 @@ A gate passes only on evidence the check itself produced; an exit code or an equ
   between two profiles that requested different engines. The deliberately mismatched comparison
   needs exit 2 **and** the product's `REFUSED` line naming an input identity - a workload-identity
 field (`snapshot`, `contract_hash`, `terminology`, `populations`, `parameters`) or `input_identity.*`
-- and no `compare.json`: exit 2
+- with `contract_hash` among the fields (two different measures have different contracts) - and no
+  `compare.json`: exit 2
   alone also covers a missing or malformed input. `--translate-only` runs are structural and claim
   no execution.
 - **Replay accounts for every candidate** (`testgen_stage.check_replay`). `ok` must be the Boolean
   true; the unique generated ids must equal the replayed ids (dropped, unknown and repeated ids are
   each a problem); `error` and `mismatch` outcomes must be 0 and `skipped` is allowed only for a
   `blocked` candidate; the report's own `mismatches` and `replayed` must match what was counted;
-  zero candidates is not a pass; coverage before and after must be complete with no evaluation
+  zero candidates is not a pass, and neither is a replay in which no candidate was replayed (every one
+  blocked); coverage before and after must be complete with no evaluation
   error. The summary carries `replay_accounting`.
 
 ## Known product defects found while building this (cards, not workarounds)

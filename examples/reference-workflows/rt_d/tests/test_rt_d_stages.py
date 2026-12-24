@@ -211,8 +211,14 @@ def test_population_flags_read_both_cell_shapes_and_audit_agrees_lists_differenc
 
 
 def test_check_refusal_and_untrusted_runs():
-    refused = "fhir4ds profile compare: REFUSED, input_identity.libraries QICore: the two profiles ran on a different library text: a vs b"
+    # the mismatched comparison of two measures: refused on the contract, and nothing but input identity
+    refused = ("fhir4ds profile compare: REFUSED, contract_hash: the two profiles were not computed for the same contract_hash: a vs b\n"
+               "fhir4ds profile compare: REFUSED, input_identity.libraries QICore: the two profiles ran on a different library text: a vs b")
     assert profile_stage.check_refusal({"exit": 2, "refusal": refused}) == []
+    without_contract = refused.split("\n", 1)[1]
+    assert profile_stage.check_refusal({"exit": 2, "refusal": without_contract}) == [
+        "refused without 'contract_hash': two different measures have different contracts, "
+        "so this refusal is not the deliberately mismatched comparison"]
     assert profile_stage.check_refusal({"exit": 0}) == ["expected exit 2, got 0",
                                                         "the product printed no REFUSED line (exit 2 also covers a missing or malformed input)"]
     runs = [{"measure": "CMS130", "engine": "native", "exit": 0, "sha256": "x"},
@@ -335,7 +341,8 @@ def test_profile_stage_exit_code_follows_everything_it_records(tmp_path, monkeyp
         (out / "compare.json").unlink(missing_ok=True)
         if state["refusal"] is not None or "fallback" not in str(after):  # the mismatched-input comparison
             return {"exit": 2, "before": str(before), "after": str(after), "compare_fresh": False,
-                    "refusal": state["refusal"] or "fhir4ds profile compare: REFUSED, input_identity.fixture: the inputs that ran differ: x vs y"}
+                    "refusal": state["refusal"] or ("fhir4ds profile compare: REFUSED, contract_hash: the two profiles were not computed for the same contract_hash: x vs y\n"
+                                    "fhir4ds profile compare: REFUSED, input_identity.fixture: the inputs that ran differ: x vs y")}
         if state["compare_exit"] == 0:
             common.write_json(out / "compare.json", _comparable() | {"before": str(before), "after": str(after)})
         return {"exit": state["compare_exit"], "before": str(before), "after": str(after),
@@ -353,7 +360,9 @@ def test_profile_stage_exit_code_follows_everything_it_records(tmp_path, monkeyp
     monkeypatch.setattr(common, "run_command", fake_report)
     summary, code = profile_stage.run_stage(REPO, tmp_path)
     assert code == 0 and summary["status"] == "ok" and sorted(runs) == sorted(["CMS130", "CMS130", "CMS133", "CMS0334"])
-    assert summary["refused_fields"] == [("input_identity.fixture", "the inputs that ran differ")]
+    assert summary["refused_fields"] == [
+        ("contract_hash", "the two profiles were not computed for the same contract_hash"),
+        ("input_identity.fixture", "the inputs that ran differ")]
     for key, bad in (("run_error", "evaluation failed"), ("compare_exit", 1), ("refusal", "cannot open input"),
                      ("report_exit", 1), ("plain_exit", 1)):
         before = state[key]

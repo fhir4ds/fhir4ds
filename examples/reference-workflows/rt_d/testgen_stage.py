@@ -171,7 +171,8 @@ def check_replay(candidates_document: dict, replay: dict | None, coverage_before
       only for a candidate whose status is ``blocked`` (its mutation was blocked with evidence, so
       there is nothing to replay) and is counted as such; a blocked candidate that was replayed is a
       problem; the report's own ``mismatches`` and ``replayed`` must equal what was counted;
-    * zero candidates is not a pass: nothing was verified;
+    * zero candidates is not a pass, and neither is a replay in which no candidate was replayed
+      (every one blocked): ``ok + error + mismatch == 0`` means nothing was verified;
     * the coverage before and after must be complete documents with no evaluation error and at
       least one observed patient.
     """
@@ -218,6 +219,8 @@ def check_replay(candidates_document: dict, replay: dict | None, coverage_before
     non_skipped = sum(counts[k] for k in ("ok", "error", "mismatch"))
     if replay.get("replayed") != non_skipped:
         problems.append(f"the report says replayed {replay.get('replayed')!r}, its outcomes hold {non_skipped} replayed")
+    if candidates and not non_skipped:
+        problems.append("no candidate was replayed (ok + error + mismatch = 0): the replay verified nothing")
     problems += coverage_problems("coverage", coverage_before)
     problems += coverage_problems("coverage_after", coverage_after)
     return problems

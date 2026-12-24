@@ -66,10 +66,23 @@ posititives by seed kind), `snapshot/manifest.json` (counts, normalized digests,
   resources make the gate *unavailable* (never "equal"), and a refused first delivery is named.
 - **The snapshot is staged, then published.** `reference_run.build_snapshot` fills a staging directory
   beside the destination, checks it (inventory, every file hashed, every `Linkage.item` reference resolved
-  against the typed resources in the snapshot) and only then replaces the destination with one rename. A
-  failed run leaves the previous complete snapshot untouched and no staging directory behind. A
-  destination that is a symlink or overlaps an input is refused. The manifest's `verified` tells a
-  verified snapshot from one that was merely produced.
+  against the typed resources in the snapshot; a `Linkage` always names both of its two resources) and only
+  then replaces the destination. What a rerun leaves depends on why it did not produce a verified snapshot:
+  - **The snapshot could not be built or swapped** (a missing or unreadable input, an unresolved `Linkage`
+    reference, a failed copy or rename): nothing is published, the previous snapshot is untouched and no
+    staging directory stays behind.
+  - **The snapshot was built but a check failed** (a scenario check, an import equality, the identity
+    stage): it is published with `verified: false`, and the snapshot it replaces is kept, not deleted.
+    If that one was verified it stays as `.snapshot.previous` and `manifest.json` / `summary.json` name
+    it (`previous_snapshot`); a further failed rerun replaces only the unverified snapshot. The first run
+    of a dataset that fails publishes an unverified snapshot and keeps nothing. A clean rerun removes
+    `.snapshot.previous`.
+  - **The previous publish was interrupted** between its two renames (`snapshot/` missing,
+    `.snapshot.previous` present): the next `reference_run` puts the last good snapshot back before it
+    reads anything (`snapshot_restored` in `summary.json`), whether or not that run builds a snapshot.
+  A destination that is a symlink or overlaps an input is refused.
+- **One verdict on the import.** An import that could not be performed is one problem (`unavailable`),
+  not three: the two equalities are false for that same reason.
 - **Two Linkage artifacts, two scopes.** `linkage/Linkage.ndjson` (the only one the snapshot carries)
   holds one `Linkage` per crosswalk row, about this dataset's own patients. The matcher's `Linkage` over
   seeded duplicates goes to `linkage/seeded_matcher_Linkage.test-only.ndjson`: benchmark evidence about

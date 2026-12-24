@@ -179,11 +179,16 @@ def _compare(document=None, exit_code=0, refusal=None):
 
 REFUSED_LINE = ("fhir4ds profile compare: REFUSED, input_identity.source_relation: the inputs that ran differ: "
                 "table (5 rows, abcd…) vs table (3 rows, dcba…)")
+#: What the product prints for the stage's deliberately mismatched comparison: two different
+#: measures on one fixture differ in their contract, and in whatever else the stage varied.
+CONTRACT_LINE = ("fhir4ds profile compare: REFUSED, contract_hash: the two profiles were not computed for the "
+                 "same contract_hash: 3f2a… vs 9c71…")
+MISMATCHED = CONTRACT_LINE + "\n" + REFUSED_LINE
 
 
 def test_r03_the_engines_comparison_needs_a_comparable_verified_result():
     runs = [_run(), _run(engine="fallback", requested_engine="fallback")]
-    assert profile_stage.stage_problems(runs, _compare(_comparable()), _compare(exit_code=2, refusal=REFUSED_LINE),
+    assert profile_stage.stage_problems(runs, _compare(_comparable()), _compare(exit_code=2, refusal=MISMATCHED),
                                         {"exit": 0}, {"exit": 0}) == []
     bad = {
         "exit 0 without a document": _compare(),
@@ -197,17 +202,17 @@ def test_r03_the_engines_comparison_needs_a_comparable_verified_result():
         "stale document": {**_compare(_comparable()), "compare_fresh": False},
     }
     for name, record in bad.items():
-        problems = profile_stage.stage_problems(runs, record, _compare(exit_code=2, refusal=REFUSED_LINE),
+        problems = profile_stage.stage_problems(runs, record, _compare(exit_code=2, refusal=MISMATCHED),
                                                 {"exit": 0}, {"exit": 0})
         assert problems, name
     # native against native again is not the engine comparison the stage claims
     assert profile_stage.stage_problems([_run(), _run(engine="fallback", requested_engine="native")], _compare(_comparable()),
-                                        _compare(exit_code=2, refusal=REFUSED_LINE), {"exit": 0}, {"exit": 0})
+                                        _compare(exit_code=2, refusal=MISMATCHED), {"exit": 0}, {"exit": 0})
 
 
 def test_r03_the_refusal_must_be_the_products_input_identity_one():
     refused = lambda text, code=2: _compare(exit_code=code, refusal=text)  # noqa: E731
-    assert profile_stage.check_refusal(refused(REFUSED_LINE)) == []
+    assert profile_stage.check_refusal(refused(MISMATCHED)) == []
     for text, code in (("Error: cannot open input b.json", 2),
                        ("fhir4ds profile compare: REFUSED, identity: the profile contradicts itself", 2),
                        ("fhir4ds profile compare: REFUSED, engine: native vs fallback", 2),
@@ -215,10 +220,23 @@ def test_r03_the_refusal_must_be_the_products_input_identity_one():
         assert profile_stage.check_refusal(refused(text, code)), text
     # two different measures on one fixture are refused on contract_hash: a differing workload input
     for field in profile_stage.WORKLOAD_IDENTITY_FIELDS:
-        assert profile_stage.check_refusal(refused(f"fhir4ds profile compare: REFUSED, {field}: differ: a vs b")) == [], field
+        text = MISMATCHED + f"\nfhir4ds profile compare: REFUSED, {field}: differ: a vs b"
+        assert profile_stage.check_refusal(refused(text)) == [], field
     # a refused comparison writes no document: one that is there is stale
-    stale = {**refused(REFUSED_LINE), "compare_fresh": True, "compare": _comparable()}
+    stale = {**refused(MISMATCHED), "compare_fresh": True, "compare": _comparable()}
     assert any("stale" in p for p in profile_stage.check_refusal(stale))
+
+
+def test_r03_the_mismatched_comparison_is_refused_on_the_measure_itself():
+    """CR-004: two different measures differ in their contract. A refusal that names any other
+    workload field is a refusal of something else, not the comparison the stage made."""
+    line = lambda field: f"fhir4ds profile compare: REFUSED, {field}: differ: a vs b"  # noqa: E731
+    assert profile_stage.check_refusal(_compare(exit_code=2, refusal=CONTRACT_LINE)) == []
+    assert profile_stage.check_refusal(_compare(exit_code=2, refusal=REFUSED_LINE))  # input identity alone is not the measure mismatch
+    for fields in (["terminology", "populations", "parameters"], ["input_identity.fixture"]):
+        problems = profile_stage.check_refusal(_compare(exit_code=2, refusal="\n".join(map(line, fields))))
+        assert problems == ["refused without 'contract_hash': two different measures have different contracts, "
+                            "so this refusal is not the deliberately mismatched comparison"], fields
 
 
 def test_r03_the_accepted_refusal_fields_are_the_products_own():
@@ -294,6 +312,11 @@ def test_r04_zero_dropped_duplicate_and_false_verdicts_are_problems():
     }
     for name, (candidates, replay) in cases.items():
         assert testgen_stage.check_replay(candidates, replay, coverage, coverage), name
+    # every candidate blocked: nothing was replayed, so the replay verified nothing (CR-005)
+    all_blocked = {"candidates": [{"id": "c1", "status": "blocked", "proposed_expected": None},
+                                  {"id": "c2", "status": "blocked", "proposed_expected": None}]}
+    assert testgen_stage.check_replay(all_blocked, _replay(("c1", "skipped"), ("c2", "skipped")), coverage, coverage) == [
+        "no candidate was replayed (ok + error + mismatch = 0): the replay verified nothing"]
 
 
 def test_r04_coverage_must_be_clean_before_and_after():

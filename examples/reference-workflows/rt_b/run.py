@@ -241,10 +241,14 @@ def import_isolation(ndjson_dir: Path, work: Path, refused: str | None = None) -
 
 
 def import_problems(state: dict[str, Any]) -> list[str]:
-    """The NDJSON import gate as readable problems: one per failed check."""
-    problems = []
+    """The NDJSON import gate as readable problems: one per failed check.
+
+    An unavailable import is one problem: nothing was loaded, so the two equalities
+    are false for the same reason and are not reported again.
+    """
     if state["unavailable"]:
-        problems.append(f"ndjson_import: unavailable, {state['unavailable']}")
+        return [f"ndjson_import: unavailable, {state['unavailable']}"]
+    problems = []
     if not state["ids_equal"]:
         problems.append("ndjson_import: a fresh database loaded from the NDJSON holds other resource ids than the files")
     if not state["digest_equal"]:

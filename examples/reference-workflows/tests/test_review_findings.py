@@ -181,6 +181,9 @@ def test_a_failed_import_gate_fails_the_combined_verdict(first_run, tmp_path, mo
     if failure == "unavailable":
         # nothing was verified, so nothing downstream of it is run or published
         assert summary["reports"]["snapshot"] is None and summary["identity"] is None
+        assert [p for p in summary["problems"] if p.startswith("ndjson_import")] == [
+            f"ndjson_import: unavailable, {lifecycle['ndjson_import']['unavailable']}"
+        ]
         assert any(p.startswith("linkage, snapshot: not run") for p in summary["problems"])
     else:
         # produced, but not certified
@@ -370,11 +373,102 @@ def test_unsafe_destinations_are_refused_before_anything_is_touched(tmp_path):
     assert len(_rows(paths["claims_ndjson"] / "Patient.ndjson")) == 1
 
 
+def _verified_run_then_failure(report, out0, out, monkeypatch, failure):
+    """A verified snapshot in ``out``, then the patch that makes the next run fail."""
+    monkeypatch.setattr(runner, "run_all", _lifecycle_from(report, out0))
+    assert reference_run.reference_run(FIXTURE, out)["ok"] is True
+    if failure == "identity_raises":
+        def raising(*a, **k):
+            raise ValueError("the identity stage failed")
+
+        monkeypatch.setattr(linkage_step, "run_linkage", raising)
+    else:
+        lifecycle = copy.deepcopy(report)
+        if failure in ("ids_equal", "digest_equal"):
+            lifecycle["ndjson_import"][failure] = False
+        else:
+            lifecycle["scenarios"][0]["problems"].append("first_delivery/delivery-1: a planted failed check")
+        monkeypatch.setattr(runner, "run_all", _lifecycle_from(lifecycle, out0))
+
+
+@pytest.mark.parametrize("failure", ["identity_raises", "ids_equal", "digest_equal", "scenario_check"])
+def test_a_failed_rerun_keeps_the_last_verified_snapshot(first_run, tmp_path, monkeypatch, failure):
+    """Whatever the failed check - lifecycle, import equality or a raising identity stage - the
+    snapshot that was verified stays on disk, and the summary and manifest say where."""
+    report, out0 = first_run
+    real_linkage = linkage_step.run_linkage
+    out = tmp_path / "o"
+    _verified_run_then_failure(report, out0, out, monkeypatch, failure)
+    good = (out / "snapshot" / "manifest.json").read_bytes()
+    kept = out / ".snapshot.previous"
+    for _ in (1, 2):  # a second failed rerun replaces only the unverified snapshot
+        summary = reference_run.reference_run(FIXTURE, out)
+        assert summary["ok"] is False, failure
+        assert summary["reports"]["snapshot"] == "snapshot/manifest.json"
+        assert summary["previous_snapshot"] == str(kept)
+        published = json.loads((out / "snapshot" / "manifest.json").read_text())
+        assert published["verified"] is False and published["previous_snapshot"] == str(kept)
+        assert (kept / "manifest.json").read_bytes() == good
+        assert json.loads(good)["verified"] is True
+
+    with monkeypatch.context() as patched:  # a clean rerun retires the kept one
+        patched.setattr(runner, "run_all", _lifecycle_from(report, out0))
+        patched.setattr(linkage_step, "run_linkage", real_linkage)
+        summary = reference_run.reference_run(FIXTURE, out)
+    assert summary["ok"] is True and summary["previous_snapshot"] is None
+    assert json.loads((out / "snapshot" / "manifest.json").read_text())["verified"] is True
+    assert not kept.exists() and not list(out.glob(".snapshot.*"))
+
+
+def test_an_interrupted_publish_is_repaired_before_the_lifecycle_is_read(first_run, tmp_path, monkeypatch):
+    """A run that never reaches the snapshot (its import is unavailable) still puts the last good
+    snapshot back, so the run names a snapshot directory that holds one."""
+    report, out0 = first_run
+    out = tmp_path / "o"
+    monkeypatch.setattr(runner, "run_all", _lifecycle_from(report, out0))
+    assert reference_run.reference_run(FIXTURE, out)["ok"] is True
+    good = (out / "snapshot" / "manifest.json").read_bytes()
+    (out / "snapshot").rename(out / ".snapshot.previous")  # a process died between the two renames
+
+    lifecycle = copy.deepcopy(report)
+    lifecycle["ndjson_import"]["unavailable"] = "the NDJSON files hold no resources"
+    monkeypatch.setattr(runner, "run_all", _lifecycle_from(lifecycle, out0))
+    summary = reference_run.reference_run(FIXTURE, out)
+    assert summary["ok"] is False and summary["reports"]["snapshot"] is None and summary["previous_snapshot"] is None
+    assert summary["snapshot_restored"] is True
+    assert (out / "snapshot" / "manifest.json").read_bytes() == good and not list(out.glob(".snapshot.*"))
+
+    monkeypatch.setattr(runner, "run_all", _lifecycle_from(report, out0))
+    assert reference_run.reference_run(FIXTURE, out)["snapshot_restored"] is False
+
+
+@pytest.mark.parametrize("items", [0, 1])
+def test_a_linkage_with_fewer_than_two_items_is_not_published(tmp_path, items):
+    paths = _dataset(tmp_path)
+    linkage = {"resourceType": "Linkage", "item": [
+        {"resource": {"reference": "Patient/c1"}}, {"resource": {"reference": "Patient/p1"}},
+    ][:items]}
+    (paths["linkage_out"] / "linkage" / "Linkage.ndjson").write_text(json.dumps(linkage) + "\n")
+    with pytest.raises(reference_run.SnapshotError, match="fewer than two items"):
+        reference_run.build_snapshot(**paths)
+    assert not paths["dest"].exists() and not list(tmp_path.glob(".snapshot.*"))
+
+
+def test_an_unavailable_import_is_one_problem_not_three(first_run):
+    """No NDJSON to compare makes both equalities false as well: one cause, one line."""
+    state = {**first_run[0]["ndjson_import"], "unavailable": "the NDJSON files in x hold no resources",
+             "ids_equal": False, "digest_equal": False}
+    assert runner.import_problems(state) == ["ndjson_import: unavailable, the NDJSON files in x hold no resources"]
+
+
 def test_unavailable_linkage_is_an_explicit_empty_artifact_of_this_run(tmp_path):
     paths = _dataset(tmp_path)
     linkage_dir = paths["linkage_out"] / "linkage"
     (linkage_dir / linkage_step.SEED_MATCHER_FILE).write_text('{"resourceType": "Linkage"}\n')  # stale output of an earlier, complete run
+    stale_report = paths["linkage_out"] / "linkage_report.json"
+    stale_report.write_text('{"matching": {"precision": 1.0}}\n')
     reference_run._empty_linkage(paths["linkage_out"], "ValueError: boom")
+    assert not stale_report.exists()  # the earlier run's report is not reused either
     assert (linkage_dir / "Linkage.ndjson").read_text() == ""
     crosswalk = json.loads((linkage_dir / "crosswalk.json").read_text())
     assert crosswalk["unavailable"] is True and crosswalk["error"] == "ValueError: boom" and crosswalk["linked"] == []

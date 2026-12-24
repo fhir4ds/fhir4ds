@@ -318,7 +318,8 @@ def check_refusal(comparison: dict) -> list[str]:
     Exit 2 is necessary and not sufficient: the CLI also exits 2 for a missing or malformed input.
     The product must have printed its ``REFUSED`` line, every field it names must be an input
     identity (a workload-identity field in ``WORKLOAD_IDENTITY_FIELDS``, or ``input_identity.*``:
-    the inputs that actually ran), and no ``compare.json`` may exist, because a refused comparison
+    the inputs that actually ran), ``contract_hash`` must be among them (the stage compares two
+    measures, which have different contracts), and no ``compare.json`` may exist, because a refused comparison
     writes none - one that is there is stale.
     """
     problems = []
@@ -330,6 +331,12 @@ def check_refusal(comparison: dict) -> list[str]:
     for field, _reason in fields:
         if not is_input_identity_field(field):
             problems.append(f"refused for {field!r}, not for a differing input identity")
+    # This gate is read for the comparison of two different measures on one fixture. They differ
+    # in their contract, so the product must have refused on ``contract_hash``: a refusal on any
+    # other workload field alone is the refusal of some other comparison.
+    if fields and "contract_hash" not in {field for field, _ in fields}:
+        problems.append("refused without 'contract_hash': two different measures have different contracts, "
+                        "so this refusal is not the deliberately mismatched comparison")
     if "compare" in comparison or comparison.get("compare_fresh"):
         problems.append("a stale compare.json is present: a refused comparison writes no document")
     return problems

@@ -5,7 +5,9 @@
 Order: lifecycle scenarios (ingestion) -> linkage (identity) -> snapshot for the
 later workstreams. Each stage writes its own report; ``summary.json`` points at
 them and states whether every check passed. A snapshot is published only once
-it is complete, and never replaces a previous one before that.
+it is complete, and never replaces a previous one before that. A snapshot that was
+merely produced (a check failed) is published with ``verified: false`` and never removes
+the last verified one, which stays beside it as ``.snapshot.previous``.
 """
 
 from __future__ import annotations
@@ -83,20 +85,29 @@ def build_snapshot(
     Built in a staging directory beside ``dest`` and checked there; only a
     complete snapshot is published, by a rename that replaces ``dest`` in one
     step. A failure raises ``SnapshotError`` and leaves ``dest`` as it was.
+
+    ``verified`` false publishes a snapshot that says so. When it replaces a verified
+    snapshot, that one is kept as ``.snapshot.previous`` and named in the manifest
+    (``previous_snapshot``); nothing else is kept.
     """
     dataset_root, claims_ndjson, linkage_out, dest = (Path(p) for p in (dataset_root, claims_ndjson, linkage_out, dest))
     linkage_dir = linkage_out / "linkage"
     _check_destination(dest, [dataset_root / "fhir", claims_ndjson, linkage_out])
     staging = _scratch(dest, "staging")
     previous = _scratch(dest, "previous")
-    if previous.is_dir() and not dest.exists():
-        previous.rename(dest)  # a publish interrupted half-way: put the last good snapshot back
-    for leftover in (staging, previous):
+    _restore_interrupted_publish(dest)
+    # The verified snapshot kept by an earlier unverified publish stays while this publish
+    # is unverified too and ``dest`` is not itself verified; a verified ``dest`` or a
+    # verified publish supersedes it.
+    kept = not verified and previous.is_dir() and dest.is_dir() and not _is_verified(dest) and _is_verified(previous)
+    for leftover in (staging,) if kept else (staging, previous):
         _remove(leftover)
+    keep_previous = kept or (not verified and _is_verified(dest))
     staging.mkdir(parents=True)
     try:
         manifest = _fill(dataset_root / "fhir", claims_ndjson, linkage_dir, staging)
         manifest["verified"] = verified
+        manifest["previous_snapshot"] = str(previous) if keep_previous else None
         (staging / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     except SnapshotError:
         _remove(staging)
@@ -107,7 +118,32 @@ def build_snapshot(
     except BaseException:
         _remove(staging)
         raise
-    return _publish(staging, dest, previous)
+    return _publish(staging, dest, previous, keep_previous)
+
+
+def _is_verified(directory: Path) -> bool:
+    """Whether ``directory`` is a snapshot whose manifest says ``verified`` true.
+
+    Anything else - absent, no manifest, unreadable - is not a verified snapshot.
+    """
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("verified") is True
+
+
+def _restore_interrupted_publish(dest: Path) -> Path | None:
+    """Put the last good snapshot back after a process died between the two renames.
+
+    ``dest`` is missing and the snapshot sits in ``.snapshot.previous``: it is renamed
+    back and that path is returned. ``None`` when there was nothing to restore.
+    """
+    previous = _scratch(dest, "previous")
+    if previous.is_dir() and not dest.exists():
+        previous.rename(dest)
+        return previous
+    return None
 
 
 def _scratch(dest: Path, role: str) -> Path:
@@ -128,13 +164,21 @@ def _check_destination(dest: Path, sources: list[Path]) -> None:
             raise SnapshotError(f"the snapshot destination {dest} overlaps its input {source}")
 
 
-def _publish(staging: Path, dest: Path, previous: Path) -> dict[str, Any]:
-    """Swap the staged snapshot in; put the old one back if the swap fails."""
+def _publish(staging: Path, dest: Path, previous: Path, keep_previous: bool) -> dict[str, Any]:
+    """Swap the staged snapshot in; put the old one back if the swap fails.
+
+    An unverified ``dest`` is removed without a copy only when the last verified snapshot is
+    kept in ``previous`` (``keep_previous``): otherwise every snapshot is moved aside first,
+    so a failed swap can put it back.
+    """
     replaced = False
     try:
         if dest.exists():
-            dest.rename(previous)
-            replaced = True
+            if not keep_previous or _is_verified(dest):
+                dest.rename(previous)
+                replaced = True
+            else:
+                shutil.rmtree(dest)
         staging.rename(dest)
     except BaseException:
         if replaced and not dest.exists():
@@ -142,7 +186,8 @@ def _publish(staging: Path, dest: Path, previous: Path) -> dict[str, Any]:
         _remove(staging)
         raise
     manifest = json.loads((dest / "manifest.json").read_text())
-    _remove(previous)
+    if not keep_previous:
+        _remove(previous)
     return manifest
 
 
@@ -176,6 +221,8 @@ def _fill(clinical_dir: Path, claims_ndjson: Path, linkage_dir: Path, staged: Pa
     linkages = runner.load_ndjson_dir(staged / "linkage")
     if any(r.get("resourceType") != "Linkage" for r in linkages):
         raise SnapshotError("a file beside Linkage.ndjson holds other resources")
+    if any(len(linkage.get("item") or []) < 2 for linkage in linkages):
+        raise SnapshotError("a Linkage holds fewer than two items: it asserts no pair")
     crosswalk = json.loads((staged / "linkage" / "crosswalk.json").read_text())
     unresolved = unresolved_linkage_references(linkages, clinical + claims)
     if unresolved:
@@ -225,6 +272,8 @@ def _linkage_problems(link: dict[str, Any]) -> list[str]:
 
 def reference_run(dataset_root: Path, out: Path, only: list[str] | None = None) -> dict[str, Any]:
     out.mkdir(parents=True, exist_ok=True)
+    # Before anything is read: a publish that was interrupted left no ``snapshot/``.
+    restored = _restore_interrupted_publish(out / "snapshot") is not None
     lifecycle = runner.run_all(dataset_root, out, only)
     (out / "lifecycle_report.json").write_text(json.dumps(lifecycle, indent=2, default=str) + "\n")
     # One verdict for the lifecycle: the scenarios and the import gate, exactly
@@ -249,7 +298,7 @@ def reference_run(dataset_root: Path, out: Path, only: list[str] | None = None) 
             snapshot = build_snapshot(dataset_root, first, out / "linkage", out / "snapshot", verified=not problems)
         except SnapshotError as error:
             problems.append(f"snapshot: not published, {error}")
-    summary = _summary(dataset_root, problems, lifecycle, link, snapshot)
+    summary = _summary(dataset_root, problems, lifecycle, link, snapshot, restored)
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=str) + "\n")
     return summary
 
@@ -266,6 +315,7 @@ def _summary(
     lifecycle: dict[str, Any],
     link: dict[str, Any] | None,
     snapshot: dict[str, Any] | None,
+    restored: bool,
 ) -> dict[str, Any]:
     identity = (
         {
@@ -296,13 +346,17 @@ def _summary(
         "ndjson_import": lifecycle["ndjson_import"],
         "snapshot_counts": snapshot["counts"] if snapshot else None,
         "snapshot_digests": snapshot["normalized_digests"] if snapshot else None,
+        # The last verified snapshot, kept beside the unverified one this run published.
+        "previous_snapshot": snapshot["previous_snapshot"] if snapshot else None,
+        # An interrupted publish was found and the last good snapshot put back before this run.
+        "snapshot_restored": restored,
     }
 
 
 def _empty_linkage(linkage_out: Path, error: str) -> Path:
     """The identity stage's output for THIS run when the stage did not complete.
 
-    Whatever an earlier run left in the directory is removed first: a file that
+    Whatever an earlier run left in the directory is removed first, its report too: a file that
     survives a failed stage would be published as if it were current. The
     ingestion output stays usable on its own; ``crosswalk.json`` says the linkage
     is unavailable and why, and the summary names the stage that failed.
@@ -310,6 +364,7 @@ def _empty_linkage(linkage_out: Path, error: str) -> Path:
     linkage_dir = linkage_out / "linkage"
     if linkage_dir.is_dir():
         shutil.rmtree(linkage_dir)
+    _remove(linkage_out / "linkage_report.json")
     linkage_dir.mkdir(parents=True)
     (linkage_dir / "Linkage.ndjson").write_text("")
     (linkage_dir / "crosswalk.json").write_text(
@@ -353,6 +408,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     print(f"snapshot: {summary['snapshot_counts']}")
+    if summary["previous_snapshot"]:
+        print(f"last verified snapshot: {summary['previous_snapshot']}")
     return 0 if summary["ok"] else 1
 
 
