@@ -401,7 +401,9 @@ def _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corru
     if model == "seed-complement":
         stage.note("the gold's negative controls are the seed complement (every patient not targeted is a negative): natural data defects can be counted as false positives (AMUX-352); re-prepare the tier for source-predicate controls")
     expansions = gold.checkout_valuesets(_repo_root())
-    derived = gold.derive(rows, clean, scope, expansions, gold.detections(defects, log, clean, scope, model=model))
+    derived = gold.derive(
+        rows, clean, scope, expansions, gold.detections(defects, log, clean, scope, model=model), repo_root=_repo_root()
+    )
     differences = gold.differences(expected, derived)
     stage.check("the committed gold equals what the sources derive", differences == [], differences[:12])
     stage.counts["gold_digest"] = digest.digest_of(derived)

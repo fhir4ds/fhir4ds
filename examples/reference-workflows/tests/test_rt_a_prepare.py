@@ -78,7 +78,7 @@ def test_gold_populations_are_the_independent_derivation_with_their_numbers(two_
     # the checkout's own expansions: a fact the sources decide is a value, not a null (review F-05)
     expansions = gold.checkout_valuesets(ROOT.parents[1])
     assert gold.valueset_status(expansions)["known"] == 35 and gold.valueset_status(expansions)["unknown"] == []  # every suite value set has an expansion here
-    again = gold.derive(rows, resources, sorted(PATIENTS), expansions, committed["defects"])
+    again = gold.derive(rows, resources, sorted(PATIENTS), expansions, committed["defects"], repo_root=ROOT.parents[1])
     assert again == committed and digest.digest_of(again) == prepared["gold_digest"]
     # the same derivation on the corrupted variant keeps the populations (every impact is none)
     corrupted = variants.apply_defects(digest.load_bundles(FIXTURE / "fhir"), sorted(PATIENTS), variants.load_defects(ROOT / "scenarios" / "defects.json"))[0]

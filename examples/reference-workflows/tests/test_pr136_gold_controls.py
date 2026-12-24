@@ -164,11 +164,21 @@ def test_the_committed_gold_states_the_model_and_its_populations_did_not_move(ti
     # remediation branch alone pinned 14222e9897cc…: the same flags except two mammography cells, which the us-core
     # suite's Mammography expansion turned from unknown to false, and other wording of the not-derived notes.
     two = {m: committed["populations"][m] for m in ("CMS125", "CMS50")}
-    assert digest.digest_of(two) == "1029e4f3fa58d4c092dd382cd2e87fd71c773e6db466cf0545b4843c89c6c14f"
+    assert digest.digest_of(two) == "1ddb9284f70b0656af695bc60fef0b0592d15b452ee4af46aeaa6b444da97843"
     # and the same two blocks WITHOUT the attribution layer (added 2026-12-24: `attributed_*`, `attribution_*`,
-    # `denominator_exception`, `denominator_final`) are exactly the blocks both sides of the merge carried: on this
-    # tier no Numerator definition is true, so removing the initial-population conjunct changed no flag
-    without_layer = {m: {k: v for k, v in block.items() if not k.startswith(("attribut", "denominator_exception", "denominator_final"))} for m, block in two.items()}
+    # `denominator_exception`, `denominator_final`) and without CMS50's `first_referral_id` fact (added with its
+    # derivation fix) are exactly the blocks both sides of the merge carried: on this tier no Numerator definition
+    # is true and there is no referral, so neither change moved a flag
+    added = ("attribut", "denominator_exception", "denominator_final", "first_referral_id")
+
+    def strip(value):
+        if isinstance(value, dict):
+            return {k: strip(v) for k, v in value.items() if not k.startswith(added)}
+        if isinstance(value, list):
+            return [strip(v) for v in value]
+        return value
+
+    without_layer = {m: strip(block) for m, block in two.items()}
     assert digest.digest_of(without_layer) == "ceb49b57a11fb121488b20b8565e7f0812fa094c50cac53f7d0855e6a21c68af"
     for measure in ("CMS125", "CMS50", "CMS69", "CMS130", "CMS124"):
         block = committed["populations"][measure]

@@ -298,7 +298,7 @@ def prepare(dataset_root: Path, tier: str, out: Path, *, count: int | None = Non
     # the checkout's own expansions (every suite it carries) unless a directory was named
     expansions = gold.load_valuesets(valuesets) if valuesets is not None else gold.checkout_valuesets(REPO) if use_checkout_valuesets else gold.load_valuesets(None)
     detections = gold.detections(defects, log, clean_resources, scope)
-    gold_doc = gold.derive(rows, clean_resources, scope, expansions, detections)
+    gold_doc = gold.derive(rows, clean_resources, scope, expansions, detections, repo_root=REPO)
     dump(out / "gold.json", gold_doc)
 
     prepared = {

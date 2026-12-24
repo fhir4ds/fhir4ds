@@ -413,33 +413,66 @@ def cms125(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Mem
 
 
 def cms50(owned: list[dict[str, Any]], membership: Membership) -> dict[str, Any]:
+    """CMS50 Receipt of Specialist Report (CMS50FHIRCRLReceiptofSpecialistReport.cql:33-134, 135-137)."""
     has_encounter = False
-    encounters = _finished_in_period([r for r in owned if r.get("resourceType") == "Encounter"])
+    encounters = _finished_in_period(_typed(owned, "Encounter"))
     if encounters:
         has_encounter = membership.any(_codings(encounters, "type"), "CMS50", "encounter")
-    # A procedure counts when it is performed; Synthea writes no status on Procedure.
-    procedures = [p for p in owned if p.get("resourceType") == "Procedure" and _during_period(*_event_dates(p, "performedPeriod", "performedDateTime")) is True]
+    # Has Intervention during Measurement Period (99-109): procedures performed in the period. Synthea writes no
+    # status on Procedure, so a procedure without one is read as performed (the fixture cases all carry `completed`).
+    procedures = [p for p in _typed(owned, "Procedure") if p.get("status") in (None, "completed") and _during_period(*_event_dates(p, "performedPeriod", "performedDateTime")) is True]
     codings = _codings(procedures, "code")
     literal = any(c.get("system") == _CPT and c.get("code") in _CMS50_LITERAL_CPT for c in codings)
     intervention: bool | None = True if literal else (False if not procedures else membership.any(codings, "CMS50", "intervention"))
-    requests = []
-    for request in owned:
-        if request.get("resourceType") != "ServiceRequest" or request.get("status") not in ("active", "completed") or request.get("intent") != "order":
+    # First Referral during First 10 Months of Measurement Period (111-121): the earliest by authoredOn of the
+    # ServiceRequests in "Referral", active or completed, intent order, authoredOn in [start, Oct 31]
+    referrals: list[dict[str, Any]] = []
+    for request in _typed(owned, "ServiceRequest"):
+        if request.get("status") not in ("active", "completed") or request.get("intent") != "order":
             continue
         authored = _day(request.get("authoredOn"))
-        if authored is not None and _PERIOD[0] <= authored <= _REFERRAL_LAST_DAY:
-            requests.append(request)
-    referral = False if not requests else membership.any(_codings(requests, "code"), "CMS50", "referral")
-    tasks = _finished_in_period([r for r in owned if r.get("resourceType") == "Task"])
-    # Closing the loop needs the report to answer the FIRST referral and to end after
-    # its authorship; with no referral there is nothing to close. With a referral and a
-    # report the pairing is not derived here: unknown, never assumed.
-    report = and3(referral, None if tasks else False)
+        if authored is None or not _PERIOD[0] <= authored <= _REFERRAL_LAST_DAY:
+            continue
+        inside = membership.one(_codings([request], "code"), "CMS50", "referral")
+        if inside is None:
+            referrals.append({"request": request, "day": authored, "unknown": True})
+        elif inside:
+            referrals.append({"request": request, "day": authored, "unknown": False})
+    unknown_referral = any(r["unknown"] for r in referrals)
+    known = [r for r in referrals if not r["unknown"]]
+    referral = None if (unknown_referral and not known) else bool(known)
+    first = min(known, key=lambda r: (r["day"], str(r["request"].get("id")))) if known else None
+    # Referring Clinician Receives Consultant Report to Close Referral Loop (126-133): a Task in
+    # "Consultant Report", status completed, whose basedOn names the FIRST referral (TaskGetRequestID, 135-137),
+    # whose executionPeriod ends after that referral's authoredOn and during the measurement period
+    report: bool | None = False if first is None else None
+    first_id = str(first["request"].get("id")) if first else None
+    report_known = False
+    if first is not None:
+        report = False
+        for task in _typed(owned, "Task"):
+            if task.get("status") != "completed":
+                continue
+            based_on = [str((b or {}).get("reference", "")).split("/")[-1] for b in task.get("basedOn") or [] if isinstance(b, dict)]
+            if first_id not in based_on:
+                continue
+            ended = _day(_event_dates(task, "executionPeriod", "")[1])
+            if ended is None or not _PERIOD[0] <= ended <= _PERIOD[1]:
+                continue
+            inside = membership.one(_codings([task], "code"), "CMS50", "consultant_report")
+            if inside is None:
+                report = None if report is False else report
+                continue
+            if inside and ended > first["day"]:
+                report_known = True
+        if report_known:
+            report = True
     ip = and3(or3(has_encounter, intervention), referral)
     return {
         "has_encounter_in_period": has_encounter,
         "has_intervention_in_period": intervention,
         "first_referral_in_first_10_months": referral,
+        "first_referral_id": first_id,
         "report_closing_referral": report,
         # each population flag is the truth of that population's OWN definition (CMS50FHIR…:33-34, 48-52, 123-132)
         "initial_population": ip,
@@ -449,9 +482,16 @@ def cms50(owned: list[dict[str, Any]], membership: Membership) -> dict[str, Any]
     }
 
 
-def populations_inputs() -> dict[str, Any]:
-    """What the populations are derived with: the measurement period and, per measure, the value sets by criterion."""
-    return {"measurement_period": PERIOD, "value_sets": {m: {c: list(o) for c, o in g.items()} for m, g in VALUESETS.items()}}
+def populations_inputs(repo_root: Path | None = None) -> dict[str, Any]:
+    """What the populations are derived with: the measurement period, per measure the value sets by criterion, and
+    the library file each derivation restates (its repository path and sha256 when the checkout has it)."""
+    inputs: dict[str, Any] = {"measurement_period": PERIOD, "value_sets": {m: {c: list(o) for c, o in g.items()} for m, g in VALUESETS.items()}}
+    if repo_root is not None:
+        inputs["libraries"] = {
+            measure: {"file": sources["library"].relative_to(repo_root).as_posix() if sources["library"].is_file() else None, "sha256": hashlib.sha256(sources["library"].read_bytes()).hexdigest() if sources["library"].is_file() else None}
+            for measure, sources in measure_sources(repo_root).items()
+        }
+    return inputs
 
 
 def populations(resources: list[dict[str, Any]], scope: list[str], expansions: dict[str, frozenset[tuple[str, str]] | None]) -> dict[str, Any]:
@@ -1053,12 +1093,12 @@ def detections(defects: list[dict[str, Any]], log: list[dict[str, Any]], resourc
     return {"expected_detections": expected, "negative_controls": controls, "negative_control_model": model}
 
 
-def derive(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]], scope: list[str], expansions: dict[str, frozenset[tuple[str, str]] | None], detections_in: dict[str, Any] | None = None) -> dict[str, Any]:
+def derive(csv_rows: dict[str, list[list[str]]], resources: list[dict[str, Any]], scope: list[str], expansions: dict[str, frozenset[tuple[str, str]] | None], detections_in: dict[str, Any] | None = None, repo_root: Path | None = None) -> dict[str, Any]:
     """The gold document of one tier (or of one of its variants)."""
     gold: dict[str, Any] = {
         "format_version": 1,
         "derivation": "rt_a.gold over the SOURCE files only (raw CSV and the generator's FHIR); never DQM or converter output",
-        "inputs": populations_inputs(),
+        "inputs": populations_inputs(repo_root) if repo_root is not None else populations_inputs(),
         "facts": facts(csv_rows, resources, scope),
         "populations": populations(resources, scope, expansions),
     }

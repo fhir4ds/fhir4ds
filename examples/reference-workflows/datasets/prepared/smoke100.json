@@ -1298,7 +1298,7 @@
   },
   "fhir_bytes": "69f66967819ab2bff3c8c1716f8787d29abf0850386f0bcc51e0d94c476e60bd",
   "format_version": 1,
-  "gold_digest": "cddf1f517ab640c25444067527ebe6233b965cee7e5ee5506fa9b45a767ca9e7",
+  "gold_digest": "9c4b453fa2b4a48468430543339d726776f4765946f8fcc389458c22240e6e11",
   "patient_ids_digest": "e36c1fbbd3a30a53875f15a3b05c7a88a18ee795f17135cccdb05b0937898bdb",
   "patients": 100,
   "scope_rule": "first 100 of the sorted patient ids",

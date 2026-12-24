@@ -941,7 +941,7 @@
         "run_metadata": "2026_12_23T19_18_02Z_1000_Massachusetts_e753117b_feaf_4655_8976_ec90c1905673.json"
       },
       "gold": null,
-      "gold_digest": "4f8435f1a98d9fe5b6c368f71b4e823f3ec62ccb341f5b92ce7530e25258dba8",
+      "gold_digest": "245c39a2fa4b68f9fee6d9631030f62e592cec06af0738b2093924e3e3cbbb55",
       "gold_reason": "the gold file is 2.5 MB; its digest is recorded in datasets/prepared/scale1000.json and the file stays under the data root (<data_root>/scale1000/prepared/gold.json)",
       "location": "data_root",
       "patient_count": 1000,
@@ -1011,7 +1011,7 @@
         "run_metadata": "the one 2026_*.json under <data_root>/smoke100/source/output/metadata (generation.json beside, in <data_root>/smoke100/source)"
       },
       "gold": "examples/reference-workflows/expected/gold/smoke100.json (committed, 259 KB)",
-      "gold_digest": "cddf1f517ab640c25444067527ebe6233b965cee7e5ee5506fa9b45a767ca9e7",
+      "gold_digest": "9c4b453fa2b4a48468430543339d726776f4765946f8fcc389458c22240e6e11",
       "location": "data_root",
       "patient_count": 100,
       "patient_ids_digest": "e36c1fbbd3a30a53875f15a3b05c7a88a18ee795f17135cccdb05b0937898bdb",
@@ -1074,7 +1074,7 @@
         "patients_requested": 40,
         "run_metadata": "2026_12_22T19_59_01Z_40_Massachusetts_4e530d37_35f5_4f92_9bc7_dcb6deee4846.json"
       },
-      "gold_digest": "af7702d482fb1f706d469c1c7bbf3b46b9c26eb1d99ab08dcc93b3af3da18fb2",
+      "gold_digest": "94a4ff3c1c3c4f84b0b330d55b592c6672f3fe3429290c1cb20d5de619e6d52f",
       "location": "committed",
       "patient_count": 3,
       "patient_ids_digest": "66b60e42077ec24b4f0d67c1755b5061e1998968a91431720e11bd2ac659e2bc",

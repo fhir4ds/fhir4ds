@@ -1,4 +1,4 @@
-"""CMS69, CMS130 and CMS124 derived from source files, refereed by the official cases.
+"""CMS69, CMS130, CMS124, CMS125 and CMS50 derived from source files, refereed by the official cases.
 
 `rt_a.gold` reads the CQL's requirements off the resources; nothing here consults the engine.
 For every official case of each measure the derived initial-population and numerator flags
@@ -16,9 +16,16 @@ from rt_a import crosswalk, gold
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[1]
-CASES = REPO / "tests/data/dqm-content-cms-2025/input/tests/measure"
-MEASURES = {"CMS69": "CMS69FHIRPCSBMIScreenAndFollowUp", "CMS130": "CMS130FHIRColorectalCancerScrn", "CMS124": "CMS124FHIRCervicalCancerScreen"}
-CASE_COUNTS = {"CMS69": 63, "CMS130": 64, "CMS124": 34}
+US_CORE = REPO / "tests/data/dqm-content-cms-2025/input/tests/measure"
+QI_CORE = REPO / "tests/data/ecqm-content-qicore-2025/input/tests/measure"
+# measure -> (library its cases are filed under, the directory of those cases, how many cases)
+MEASURES = {
+    "CMS69": ("CMS69FHIRPCSBMIScreenAndFollowUp", US_CORE, 63),
+    "CMS130": ("CMS130FHIRColorectalCancerScrn", US_CORE, 64),
+    "CMS124": ("CMS124FHIRCervicalCancerScreen", US_CORE, 34),
+    "CMS125": ("CMS125FHIRBreastCancerScreening", QI_CORE, 66),
+    "CMS50": ("CMS50FHIRCRLReceiptofSpecialistReport", QI_CORE, 33),
+}
 SNOMED = "http://snomed.info/sct"
 LOINC = "http://loinc.org"
 
@@ -30,29 +37,51 @@ def membership():
     return gold.Membership(gold.checkout_valuesets(REPO))
 
 
+def _flatten(document: dict) -> list[dict]:
+    """A resource, or every resource of a (nested) Bundle; a MeasureReport is returned separately."""
+    kind = document.get("resourceType")
+    if kind == "Bundle":
+        found: list[dict] = []
+        for entry in document.get("entry", []):
+            found.extend(_flatten(entry["resource"]))
+        return found
+    return [document]
+
+
 def _case(case: Path) -> tuple[list[dict], dict[str, int]]:
+    """The case's resources and its expected population counts, read the way the referee reads them.
+
+    `fhir4ds/dqm/tests/conformance/database.py` reads `tests-<case>-bundle.json` when the measure directory
+    holds one (every non-Patient resource of the case under the case's patient id), else the case directory.
+    """
+    bundle = case.parent / f"tests-{case.name}-bundle.json"
+    documents = [json.loads(path.read_text()) for path in ([bundle] if bundle.is_file() else sorted(case.glob("*.json")))]
     resources, expected = [], {}
-    for path in sorted(case.glob("*.json")):
-        document = json.loads(path.read_text())
-        if document["resourceType"] == "MeasureReport":
-            expected = {p["code"]["coding"][0]["code"]: p["count"] for g in document["group"] for p in g["population"]}
-        else:
-            resources.append(document)
+    for document in documents:
+        for item in _flatten(document):
+            if item["resourceType"] == "MeasureReport":
+                expected = {p["code"]["coding"][0]["code"]: p["count"] for g in item["group"] for p in g["population"]}
+            else:
+                resources.append(item)
     return resources, expected
 
 
 def _derive(measure: str, resources: list[dict], membership: gold.Membership) -> dict:
     patient = next(r for r in resources if r["resourceType"] == "Patient")
-    owned = [r for r in resources if crosswalk.patient_id_of(r) == patient["id"] or r["resourceType"] == "Patient"]
+    # the referee's convention (fhir4ds/dqm/tests/conformance/database.py loads every non-Patient resource of a
+    # case under the case's patient id): six CMS50 cases carry subject references to a patient that is not in the
+    # case, so grouping by the reference would drop their evidence
+    owned = [r for r in resources if r["resourceType"] != "Patient"]
     return gold.MEASURES[measure]["derive"](patient, owned, membership)
 
 
 @pytest.mark.parametrize("measure", sorted(MEASURES))
 def test_every_official_case_agrees_with_the_derivation(measure, membership):
-    directory = CASES / MEASURES[measure]
+    library, directory, count = MEASURES[measure]
     assert directory.is_dir(), f"{directory} is missing: initialise tests/data/dqm-content-cms-2025"
-    cases = sorted(p for p in directory.iterdir() if p.is_dir())
-    assert len(cases) == CASE_COUNTS[measure]
+    assert (directory / library).is_dir(), directory / library
+    cases = sorted(p for p in (directory / library).iterdir() if p.is_dir())
+    assert len(cases) == count
     compared = agreed = 0
     positives = 0
     for case in cases:
@@ -213,3 +242,62 @@ def test_every_value_set_of_the_three_measures_has_an_expansion_here(membership)
     missing = [oid for groups in gold.VALUESETS.values() for oids in groups.values() for oid in oids if membership.expansion(oid) is None]
     assert missing == []
     assert set(gold.MEASURES) == {"CMS125", "CMS50", "CMS69", "CMS130", "CMS124"}
+
+
+def _cms50_resources(tasks_spec):
+    """A patient with a qualifying office visit, two referrals (January and June 2026) and the given tasks.
+
+    ``tasks_spec``: (based-on referral, status, executionPeriod end)."""
+    patient = _patient("p1", "1980-05-01")
+    encounter = {"resourceType": "Encounter", "id": "enc", "status": "finished", "class": {"code": "AMB"}, "type": [{"coding": [{"system": SNOMED, "code": "185349003"}]}], "subject": {"reference": "Patient/p1"}, "period": {"start": "2026-04-01T10:00:00Z", "end": "2026-04-01T11:00:00Z"}}
+    referral_code = {"coding": [{"system": SNOMED, "code": "103696004"}]}
+    early = {"resourceType": "ServiceRequest", "id": "ref-early", "status": "active", "intent": "order", "code": referral_code, "authoredOn": "2026-01-09T08:00:00Z", "subject": {"reference": "Patient/p1"}}
+    late = {"resourceType": "ServiceRequest", "id": "ref-late", "status": "active", "intent": "order", "code": referral_code, "authoredOn": "2026-06-06T08:00:00Z", "subject": {"reference": "Patient/p1"}}
+    tasks = [{"resourceType": "Task", "id": f"task-{index}", "status": status, "intent": "order", "code": {"coding": [{"system": LOINC, "code": "11488-4"}]}, "basedOn": [{"reference": f"ServiceRequest/{based_on}"}], "for": {"reference": "Patient/p1"}, "executionPeriod": {"start": "2026-01-10T08:00:00Z", "end": f"{end}T08:15:00Z"}} for index, (based_on, status, end) in enumerate(tasks_spec)]
+    return [patient, encounter, early, late, *tasks]
+
+
+def test_cms50_the_report_must_close_the_first_referral(membership):
+    """CMS50FHIR…:111-137: the earliest referral is the one to close; the task must name it (basedOn), be
+    completed, and end after that referral was authored and within the period."""
+    assert membership.one([{"system": SNOMED, "code": "103696004"}], "CMS50", "referral") is True
+
+    def run(*tasks_spec):
+        resources = _cms50_resources(tasks_spec)
+        patient = resources[0]
+        return gold.cms50([r for r in resources if r is not patient], membership)
+
+    none = run()
+    assert (none["initial_population"], none["first_referral_id"], none["numerator"]) == (True, "ref-early", False), "a referral with no report closes nothing"
+    closed = run(("ref-early", "completed", "2026-06-09"))
+    assert (closed["first_referral_in_first_10_months"], closed["report_closing_referral"], closed["numerator"]) == (True, True, True)
+    assert run(("ref-late", "completed", "2026-06-09"))["numerator"] is False, "a report on the later referral does not close the first one"
+    assert run(("ref-early", "failed", "2026-06-09"))["numerator"] is False, "CMS50FHIR…:129: ConsultantReportObtained.status = 'completed' (a finished task is not enough)"
+    assert run(("ref-early", "completed", "2026-01-09"))["numerator"] is False, ":128 executionPeriod ends AFTER FirstReferral.AuthorDate; ending on the authorship day is not after"
+    assert run(("ref-early", "completed", "2026-12-31"))["numerator"] is True and run(("ref-early", "completed", "2027-01-01"))["numerator"] is False, ":130 ends during day of the Measurement Period"
+    assert run(("ref-early", "completed", "2026-06-09"), ("ref-late", "completed", "2026-06-10"))["numerator"] is True
+
+
+def test_cms50_official_cases_with_a_stale_subject_reference_are_still_scored_for_their_patient(membership):
+    """Two CMS50 cases (2feec6c6…, 648157ed…) carry subject references to a patient that is not in the case, in the
+    bundle the referee reads and in the loose files alike; the referee loads every resource of a case under the
+    case's patient (fhir4ds/dqm/tests/conformance/database.py). Grouping the evidence by its reference drops it and
+    answers False where the case says True. The other four cells the CMS50 cross-check once got wrong were a
+    derivation defect (a `finished` task where the CQL says `completed`, no `basedOn` pairing): those cases name
+    their patient correctly."""
+    library, directory, _ = MEASURES["CMS50"]
+    stale = []
+    for case in sorted(p for p in (directory / library).iterdir() if p.is_dir()):
+        resources, expected = _case(case)
+        patient = next(r for r in resources if r["resourceType"] == "Patient")
+        if any(crosswalk.patient_id_of(r) not in (None, patient["id"]) for r in resources):
+            stale.append((case.name, resources, expected))
+    assert [name[:8] for name, _, _ in stale] == ["2feec6c6", "648157ed"]
+    for name, resources, expected in stale:
+        mine = _derive("CMS50", resources, membership)
+        assert expected == {"initial-population": 1, "denominator": 1, "numerator": 1}
+        assert (mine["initial_population"], mine["numerator"]) == (True, True), name
+        # grouping by the reference instead (what the cross-check did before) loses the case's evidence
+        patient = next(r for r in resources if r["resourceType"] == "Patient")
+        by_reference = [r for r in resources if crosswalk.patient_id_of(r) == patient["id"]]
+        assert gold.MEASURES["CMS50"]["derive"](patient, by_reference, membership)["initial_population"] is False

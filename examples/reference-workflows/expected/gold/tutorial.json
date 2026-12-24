@@ -304,6 +304,28 @@
   },
   "format_version": 1,
   "inputs": {
+    "libraries": {
+      "CMS124": {
+        "file": "tests/data/dqm-content-cms-2025/input/cql/CMS124FHIRCervicalCancerScreen.cql",
+        "sha256": "940be5e1947230d85e638d1d4750283e08294566c1e3f338a0059fe35a7ae4aa"
+      },
+      "CMS125": {
+        "file": "tests/data/ecqm-content-qicore-2025/input/cql/CMS125FHIRBreastCancerScreening.cql",
+        "sha256": "1bbc218970cbf9a4bf4d8aa6598e6664ee619452b1667265fc0ec7a4caa595b3"
+      },
+      "CMS130": {
+        "file": "tests/data/dqm-content-cms-2025/input/cql/CMS130FHIRColorectalCancerScrn.cql",
+        "sha256": "faf085eecc4d34675a79418c2d4ed3a0ac78d78a0e16ee95c5db227b91f9b465"
+      },
+      "CMS50": {
+        "file": "tests/data/ecqm-content-qicore-2025/input/cql/CMS50FHIRCRLReceiptofSpecialistReport.cql",
+        "sha256": "0c252d7771c48fb962886ad5f3484990d7987185f283c7c4417996c62ecb528e"
+      },
+      "CMS69": {
+        "file": "tests/data/dqm-content-cms-2025/input/cql/CMS69FHIRPCSBMIScreenAndFollowUp.cql",
+        "sha256": "bc563e7e6b54a0ae8255a2695a62ddb418276dc776dff56a8b4e27c46e200803"
+      }
+    },
     "measurement_period": {
       "end": "2026-12-31T00:00:00.0",
       "rule": "Measurement Period parameter given to every run of this tier",
@@ -843,6 +865,7 @@
         {
           "denominator": false,
           "denominator_exclusions": null,
+          "first_referral_id": null,
           "first_referral_in_first_10_months": false,
           "has_encounter_in_period": false,
           "has_intervention_in_period": false,
@@ -854,6 +877,7 @@
         {
           "denominator": false,
           "denominator_exclusions": null,
+          "first_referral_id": null,
           "first_referral_in_first_10_months": false,
           "has_encounter_in_period": false,
           "has_intervention_in_period": false,
@@ -865,6 +889,7 @@
         {
           "denominator": false,
           "denominator_exclusions": null,
+          "first_referral_id": null,
           "first_referral_in_first_10_months": false,
           "has_encounter_in_period": false,
           "has_intervention_in_period": false,
