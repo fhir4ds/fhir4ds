@@ -132,6 +132,17 @@ a tier that changed while the run was in progress fails the run. The crosswalk d
 regenerates the crosswalk (the ingest stage); otherwise it is reported `unverified` and, being the one
 as-available check, does not decide the tier's status.
 
+**The quality stage verifies the published variants, not their description** (PR136-R02). It materialises the
+committed (or prepared) `corrupted/` overlay onto the clean FHIR files with `rt_a.prepare.materialise_variant`,
+hashes every resource of the result and requires that digest to equal both what the defects produce when applied
+here and what `variant.json` (and the manifest) declares. It then checks that the overlay holds exactly the files
+`variant.json` lists and exactly the files the defects change, that each differs from the clean file it replaces and
+that nothing else is in the overlay; that the persisted `repair_log.json` names the clean digest, belongs to the tier
+and carries exactly the inverse operation of each defect; that applying those repairs to the *published* overlay
+restores the clean content; and that every required variant directory is present (`corrupted`, `repaired` and every
+delivery of `scenarios/deliveries.json`). A missing overlay, repair log or delivery is a failed check; the checks
+that depend on it do not run.
+
 An intentionally alternate input is either a newly prepared manifest or a labelled exploratory run:
 `--allow-unverified-identity` runs the stages, stamps `identity.exploratory: true` in `run_manifest.json`, and the
 run is never a complete verification (its exit status is non-zero). Value-set files are recorded as the manifest

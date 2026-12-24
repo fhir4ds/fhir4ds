@@ -65,6 +65,10 @@ RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-share
     from the files. A `mismatch` refuses the tier; an `unverified` field (the manifest declares nothing) blocks it;
     neither is skipped. `--allow-unverified-identity` is a labelled exploratory mode, stamped into
     `run_manifest.json`, that can never be a complete verification. The sources are measured again after the stages.
+15. **A published variant is verified on its files.** The quality stage materialises the corrupted overlay with
+    `rt_a.prepare.materialise_variant` and compares the digest of the result with the defects applied here, with
+    `variant.json` and with the manifest; it checks the overlay inventory, the persisted repair log (digest and
+    operations) and the presence of every required variant. A missing one is a failed check (PR136-R02).
 
 ## How to check
 

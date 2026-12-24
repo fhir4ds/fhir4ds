@@ -43,6 +43,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from rt_a import binding, crosswalk, digest, gold, schema, variants  # noqa: E402
-from rt_a.prepare import resolve_dataset_root  # noqa: E402
+from rt_a.prepare import materialise_variant, resolve_dataset_root  # noqa: E402
 from rt_b import reconcile, reference_run, synthea  # noqa: E402
 
 ALL_STAGES = ("ingest", "identity", "quality", "measures", "workload", "enrichment")
@@ -257,12 +258,20 @@ def run_identity(summary: dict[str, Any], stage: Stage, work: Path) -> None:
     stage.counts["crosswalk_linked"] = identity["crosswalk_linked"]
 
 
-def run_quality(root: Path, tier: str, gold_path: Path, out: Path, stage: Stage) -> dict[str, Any]:
-    """The reference material checks itself: variants, repairs, and gold against its sources."""
+# every variant the preparation materialises for a tier (scenarios/deliveries.json plus the two overlays)
+REQUIRED_VARIANTS = ("corrupted", "repaired") + tuple(json.loads((HERE / "scenarios" / "deliveries.json").read_text())["deliveries"])
+
+
+def run_quality(root: Path, tier: str, gold_path: Path, out: Path, stage: Stage, *, defects: list[dict[str, Any]] | None = None, declared: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The reference material checks itself: variants, repairs, and gold against its sources.
+
+    ``defects`` is the list the tier's corrupted variant was built with (the manifest's, by default the
+    whole vocabulary); ``declared`` is the manifest's digest block of the tier, when the run has one.
+    """
     rows = crosswalk.read_csv_dir(root / "csv")
     scope = sorted(crosswalk.csv_patients(rows))
     bundles = digest.load_bundles(root / "fhir")
-    defects = variants.load_defects(HERE / "scenarios" / "defects.json")
+    defects = defects if defects is not None else variants.load_defects(HERE / "scenarios" / "defects.json")
     clean = digest.resources_of(bundles)
     clean_digest = reconcile.normalized_digest(clean)
     corrupted, log = variants.apply_defects(bundles, scope, defects)
@@ -280,15 +289,78 @@ def run_quality(root: Path, tier: str, gold_path: Path, out: Path, stage: Stage)
     variants_dir = _variants_dir(root)
     if variants_dir is None:
         raise SystemExit(f"no variants directory beside {root}: prepare the tier first (rt_a.prepare)")
-    if not (variants_dir / "corrupted").is_dir():
-        return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corrupted_digest, repaired_count, defects, log)
-    committed = json.loads((variants_dir / "corrupted" / "variant.json").read_text())
-    stage.check("the committed corrupted overlay has the digest the defects produce", committed["digests"]["corrupted"] == corrupted_digest)
     stage.counts["defects"] = len(defects)
     stage.counts["resources_clean"] = len(clean)
     stage.counts["resources_corrupted"] = len(digest.resources_of(corrupted))
     stage.counts["resources_repaired"] = repaired_count
+    _verify_published_variants(root, tier, out, stage, bundles, clean, defects, corrupted, log, declared)
     return _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corrupted_digest, repaired_count, defects, log)
+
+
+def _verify_published_variants(root, tier, out, stage, bundles, clean, defects, corrupted, log, declared):
+    """The PUBLISHED variants are what they say they are — measured on the files, not on their description.
+
+    The committed (or prepared) corrupted overlay is materialised onto the clean files with
+    ``rt_a.prepare.materialise_variant``; every resource of the result is hashed and the digest is compared
+    with the digest the defects produce here AND with the one ``variant.json`` declares. Then the overlay
+    inventory, the persisted repair log and the presence of every required delivery variant (PR136-R02).
+    """
+    variants_dir = _variants_dir(root)
+    overlay = variants_dir / "corrupted"
+    if not (overlay.is_dir() and (overlay / "variant.json").is_file()):
+        stage.check("the published corrupted overlay exists", False, f"{overlay} or its variant.json is missing")
+        _require_delivery_variants(variants_dir, stage)
+        return
+    committed = json.loads((overlay / "variant.json").read_text())
+    stage.check("the corrupted overlay belongs to this tier", committed["of_tier"] == tier, {"of_tier": committed["of_tier"], "tier": tier})
+    clean_digest = reconcile.normalized_digest(clean)
+    regenerated = reconcile.normalized_digest(digest.resources_of(corrupted))
+    changed = sorted({c["file"] for record in log for c in record["changes"]})
+    (out / "quality").mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="published-overlay-", dir=out / "quality") as scratch:
+        # the scratch copy is outside the clean tier, which materialise_variant requires
+        materialise_variant(root / "fhir", overlay, Path(scratch) / "corrupted")
+        published = digest.load_bundles(Path(scratch) / "corrupted" / "fhir")
+        published_resources = digest.resources_of(published)
+        published_digest = reconcile.normalized_digest(published_resources)
+        stage.counts["published_overlay_files"] = len(list((overlay / "fhir").glob("*.json"))) if (overlay / "fhir").is_dir() else 0
+    stage.check("the published corrupted overlay IS what the defects produce", published_digest == regenerated, {"published": published_digest, "regenerated": regenerated})
+    stage.check("...and has the digest its variant.json declares", published_digest == committed["digests"]["corrupted"], {"published": published_digest, "declared": committed["digests"]["corrupted"]})
+    if declared is not None:
+        stage.check("...and the digest the manifest declares", published_digest == declared["corrupted"], {"published": published_digest, "manifest": declared["corrupted"]})
+    stage.check("the committed variant.json states the clean digest of this tier", committed["digests"]["clean"] == clean_digest, {"declared": committed["digests"]["clean"], "clean": clean_digest})
+    files = sorted(p.name for p in (overlay / "fhir").iterdir()) if (overlay / "fhir").is_dir() else []
+    stage.check("the overlay holds exactly the files its variant.json says changed", files == sorted(committed["changed_files"]), {"overlay": files, "changed_files": committed["changed_files"]})
+    stage.check("...which are exactly the files the defects change", files == changed, {"overlay": files, "defects_change": changed})
+    unexpected = sorted(set(files) - set(committed["changed_files"]))
+    stage.check("no overlay file is unexpected (every one is a changed file of this tier, and none is a directory)", not unexpected and all((overlay / "fhir" / name).is_file() for name in files), unexpected)
+    unchanged = sorted(name for name in files if name in {b["file"] for b in bundles} and digest.sha256_file(overlay / "fhir" / name) == digest.sha256_file(root / "fhir" / name))
+    stage.check("every overlay file differs from the clean file it replaces", files and not unchanged, {"identical_to_clean": unchanged})
+    # the persisted repair artifact: its digest, and operations that are the inverse of what was applied
+    repair_path = variants_dir / "repaired" / "repair_log.json"
+    if not repair_path.is_file():
+        stage.check("the published repair log exists", False, str(repair_path))
+    else:
+        repair = json.loads(repair_path.read_text())
+        repaired_digest = reconcile.normalized_digest(digest.resources_of(variants.apply_repairs(corrupted, log)))
+        stage.check("the published repair log names the clean digest, which is the digest the repairs produce", repair["digest"] == clean_digest == repaired_digest and repair["equals_clean"] is True, {"repair_log": repair["digest"], "clean": clean_digest, "repaired": repaired_digest})
+        if declared is not None:
+            stage.check("...and the repaired digest the manifest declares", repair["digest"] == declared["repaired"], {"repair_log": repair["digest"], "manifest": declared["repaired"]})
+        stage.check("the published repair log belongs to this tier", repair["of_tier"] == tier, {"of_tier": repair["of_tier"], "tier": tier})
+        stage.check("the published repair operations are the inverse of each defect applied to this tier", repair["operations"] == variants.repair_operations(log), {"published": repair["operations"], "regenerated": variants.repair_operations(log)})
+        try:
+            restored = reconcile.normalized_digest(digest.resources_of(variants.apply_repairs(published, log))) == clean_digest
+            detail = None
+        except ValueError as error:  # a repair refuses to touch a resource that is not the one it expects
+            restored, detail = False, str(error)
+        stage.check("applying the repairs to the PUBLISHED overlay restores the clean content", restored, detail)
+    _require_delivery_variants(variants_dir, stage)
+
+
+def _require_delivery_variants(variants_dir: Path, stage: Stage) -> None:
+    """Every variant the preparation materialises is present; a missing one is a failed check, never a skip."""
+    missing = [name for name in REQUIRED_VARIANTS if not (variants_dir / name).is_dir()]
+    stage.check(f"every required variant is present ({', '.join(REQUIRED_VARIANTS)})", not missing, {"missing": missing})
 
 
 def _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corrupted_digest, repaired_count, defects, log):
@@ -304,7 +376,7 @@ def _gold_and_deliveries(root, tier, gold_path, rows, clean, scope, stage, corru
         stage.counts[f"gold_{measure}"] = derived["populations"][measure]["counts"]
     variants_dir = _variants_dir(root)
     if variants_dir is None or not (variants_dir / "delivery_1").is_dir():
-        return derived
+        return derived  # its absence is a failed check already (see _require_delivery_variants)
     source = digest.csv_content_digest(root / "csv")
     one = digest.csv_content_digest(variants_dir / "delivery_1" / "csv")
     two = digest.csv_content_digest(variants_dir / "delivery_2" / "csv")
@@ -563,6 +635,17 @@ def _repo_root() -> Path:
 
 
 
+def tier_defects(manifest: dict[str, Any], tier: str) -> list[dict[str, Any]]:
+    """The defects the tier's corrupted variant was built with, out of the vocabulary, in vocabulary order.
+
+    The manifest records the list per tier; ``null`` means the whole vocabulary. Defects the vocabulary
+    defines that this tier's variant does not carry are reported by the run, never applied silently.
+    """
+    vocabulary = variants.load_defects(HERE / "scenarios" / "defects.json")
+    ids = manifest["tiers"][tier]["defects"]
+    return [d for d in vocabulary if ids is None or d["id"] in ids]
+
+
 # --- the run -----------------------------------------------------------------------------------
 
 
@@ -603,7 +686,7 @@ def run(manifest_path: Path, tier: str, out: Path, stages: list[str], data_root:
                 if name == "identity":
                     run_identity(summary, stage, out / "ingest")
             elif name == "quality":
-                derived_gold = run_quality(root, tier, gold_path, out, stage)
+                derived_gold = run_quality(root, tier, gold_path, out, stage, defects=tier_defects(manifest, tier), declared=manifest["tiers"][tier]["digests"])
             elif name == "measures":
                 if derived_gold is None:
                     derived_gold = json.loads(gold_path.read_text())
