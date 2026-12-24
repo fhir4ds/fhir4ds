@@ -79,6 +79,12 @@ RT-A (AMUX-334) adds four, on the same footing ([ADR 0016](../adr/0016-the-share
     `python -m fhir4ds.cli enrich run`; `off` invokes nothing; an existing output directory is refused; every artifact
     must be newer than the call; every original field and coding must be preserved and each added coding must be
     provenanced and admitted by the policy. The service's version and source are recorded (PR136-R04).
+18. **Execution success is not complete acceptance.** Stages run in dependency order (`identity` implies
+    `ingest`; `measures` needs a passed `quality` when one was requested; `workload` needs the `measures`
+    database) and never on a failed or unavailable upstream. The aggregate `verdict` over the requested stages
+    is `passed` (exit 0), `failed` (1) or `blocked` (2: a requested stage `unavailable`, an identity field
+    unverified, or exploratory); `not_requested` stages do not count. Measures evaluate the committed,
+    digest-verified gold only (PR136-R05; `unmet_prerequisites`, `aggregate_verdict`).
 
 ## How to check
 
