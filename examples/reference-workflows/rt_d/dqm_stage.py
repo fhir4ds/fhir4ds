@@ -38,33 +38,70 @@ def measure_dir(repo_root: Path, measure_id: str) -> Path:
 def compare_populations(actual_rows: list[dict], expected: dict[str, dict[str, bool]]) -> dict:
     """Pure comparison of actual flags (conformance CSV rows) with expected flags.
 
-    A population the report does not list is expected false (a report lists the
-    populations it measured); how often that happens is reported, not hidden. A population the
-    reports expect that is missing from the results is a disagreement: an expected population
-    that was never evaluated is not a pass.
+    The gate passes only on the WHOLE matrix, so everything is reported independently (PR133-R01):
+
+    * **Identity.** Exactly one row per expected patient. A repeated id is ``patient-duplicate``,
+      an expected patient without a row is ``patient-missing``, a row for nobody's report is
+      ``patient-not-in-reports``. Equal row counts prove nothing: every id is checked.
+    * **Populations.** The measure's populations are the names of the expected matrix (the union
+      over its patients). EVERY one of them is verified for EVERY patient, false as much as true.
+      A cell the row does not hold is ``not-evaluated``: a population that was not evaluated is
+      not a false one. A cell that is not exactly ``True`` or ``False`` (empty, null, unavailable,
+      a short or long row) is ``unavailable-value``; it is never read as false.
+    * **Extra columns.** A column that no MeasureReport defines is not a population this oracle
+      knows, so nothing independent can verify it: it is reported once as ``column-not-in-reports``
+      and fails the gate. It is not ignored, and its cells are not compared to a made-up false.
     """
     disagreements = []
-    absent = 0
+    seen: dict[str, int] = {}
+    populations = sorted({name for flags in expected.values() for name in flags})
+    for name in sorted({name for row in actual_rows for name in row} - {"patient_id"} - set(populations)):
+        disagreements.append({"population": name, "kind": "column-not-in-reports"})
     if len(actual_rows) != len(expected):
         disagreements.append({"kind": "patient-count", "actual": len(actual_rows), "expected": len(expected)})
+    absent = 0
     for row in actual_rows:
-        patient_id = row["patient_id"]
+        patient_id = row.get("patient_id")
+        if not isinstance(patient_id, str) or not patient_id:
+            disagreements.append({"patient_id": patient_id, "kind": "unavailable-patient-id"})
+            continue
+        if patient_id in seen:
+            disagreements.append({"patient_id": patient_id, "kind": "patient-duplicate"})
+        seen[patient_id] = seen.get(patient_id, 0) + 1
         if patient_id not in expected:
             disagreements.append({"patient_id": patient_id, "kind": "patient-not-in-reports"})
             continue
         want = expected[patient_id]
-        for name in sorted(set(row) | set(want)):
-            if name == "patient_id":
-                continue
+        for name in populations:
             if name not in row:
-                if want[name]:
-                    disagreements.append({"patient_id": patient_id, "population": name, "kind": "not-evaluated"})
-                continue
-            if name not in want:
                 absent += 1
-            if common.parse_bool(row[name]) is not want.get(name, False):
+                disagreements.append({"patient_id": patient_id, "population": name, "kind": "not-evaluated"})
+                continue
+            actual = _flag(row[name])
+            if actual is None:
+                disagreements.append({"patient_id": patient_id, "population": name, "kind": "unavailable-value",
+                                      "value": row[name]})
+            elif actual is not _expected_flag(want.get(name, False), patient_id, name):
                 disagreements.append({"patient_id": patient_id, "population": name, "kind": "flag"})
-    return {"patients": len(actual_rows), "disagreements": disagreements, "flags_absent_in_report": absent}
+    for patient_id in sorted(set(expected) - set(seen)):
+        disagreements.append({"patient_id": patient_id, "kind": "patient-missing"})
+    return {"patients": len(actual_rows), "expected_patients": len(expected), "disagreements": disagreements,
+            "flags_absent_in_report": absent}
+
+
+def _flag(value: object) -> bool | None:
+    """The two spellings of a population flag; ``None`` for any other cell (never a false)."""
+    if value == "True":
+        return True
+    if value == "False":
+        return False
+    return None
+
+
+def _expected_flag(value: object, patient_id: str, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise common.StageProblem(f"the expected matrix holds {value!r} for {patient_id}/{name}, not a Boolean")
+    return value
 
 
 def read_actual(path: Path) -> list[dict]:
@@ -110,6 +147,7 @@ def run_measures(repo_root: Path, out_dir: Path, measure_ids: list[str]) -> dict
         common.write_json(out_dir / f"populations_{measure_id}.json", record)
         summary["measures"][measure_id] = {
             "patients": comparison["patients"],
+            "expected_patients": comparison["expected_patients"],
             "disagreements": len(comparison["disagreements"]),
             "digest_normalised": digests[measure_id]["digest_normalised"],
             "gate_digest_equal": record["gate_digest_equal"],

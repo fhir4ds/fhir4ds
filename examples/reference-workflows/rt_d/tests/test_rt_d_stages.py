@@ -59,7 +59,7 @@ def test_two_groups_or_a_missing_count_are_errors():
     one = {"resourceType": "MeasureReport", "group": [{"population": []}]}
     with pytest.raises(expected.ExpectedReportError, match="exactly one group"):
         expected.flags_from_measure_report({**one, "group": [one["group"], one["group"]]})
-    with pytest.raises(expected.ExpectedReportError, match="no count"):
+    with pytest.raises(expected.ExpectedReportError, match="integer count: None"):
         expected.flags_from_measure_report({"resourceType": "MeasureReport", "group": [
             {"population": [{"code": {"coding": [{"code": "denominator"}]}}]}]})
 
@@ -86,15 +86,18 @@ def test_compare_populations_reports_a_wrong_flag_and_an_unknown_patient():
     assert kinds == {("a", "flag"), (None, "patient-count"), ("zzz", "patient-not-in-reports")}
 
 
-def test_compare_populations_is_empty_on_agreement_and_counts_absent_flags():
-    rows = [{"patient_id": "a", "Initial Population": "True", "Denominator": "False"}]
-    want = {"a": {"Initial Population": True}}
-    result = dqm_stage.compare_populations(rows, want)
-    assert result["disagreements"] == [] and result["flags_absent_in_report"] == 1
+def test_compare_populations_is_empty_on_agreement_and_refuses_a_column_no_report_defines():
+    rows = [{"patient_id": "a", "Initial Population": "True"}]
+    assert dqm_stage.compare_populations(rows, {"a": {"Initial Population": True}})["disagreements"] == []
+    # a column no MeasureReport defines cannot be verified: reported once, never ignored
+    extra = dqm_stage.compare_populations([{"patient_id": "a", "Initial Population": "True", "Denominator": "False"}],
+                                          {"a": {"Initial Population": True}})
+    assert extra["disagreements"] == [{"kind": "column-not-in-reports", "population": "Denominator"}]
     # a population the reports expect that the results do not hold at all was never evaluated
     gone = dqm_stage.compare_populations([{"patient_id": "a", "Denominator": "False"}],
                                          {"a": {"Initial Population": True, "Denominator": False}})
     assert gone["disagreements"] == [{"patient_id": "a", "population": "Initial Population", "kind": "not-evaluated"}]
+    assert gone["flags_absent_in_report"] == 1
 
 
 def test_read_actual_drops_the_engine_match_column(tmp_path):
@@ -208,11 +211,15 @@ def test_population_flags_read_both_cell_shapes_and_audit_agrees_lists_differenc
 
 
 def test_check_refusal_and_untrusted_runs():
-    assert profile_stage.check_refusal({"exit": 2}) == []
-    assert profile_stage.check_refusal({"exit": 0}) == ["expected exit 2, got 0"]
+    refused = "fhir4ds profile compare: REFUSED, input_identity.libraries QICore: the two profiles ran on a different library text: a vs b"
+    assert profile_stage.check_refusal({"exit": 2, "refusal": refused}) == []
+    assert profile_stage.check_refusal({"exit": 0}) == ["expected exit 2, got 0",
+                                                        "the product printed no REFUSED line (exit 2 also covers a missing or malformed input)"]
     runs = [{"measure": "CMS130", "engine": "native", "exit": 0, "sha256": "x"},
             {"measure": "CMS130", "engine": "fallback", "exit": 1, "sha256": "y"}]
-    assert profile_stage.check_runs(runs) == ["CMS130/fallback"]
+    # a run without a profile (no facts) is untrusted too, not only one that exited non-zero
+    assert profile_stage.check_runs(runs) == ["CMS130/native: no profile artifact was written",
+                                              "CMS130/fallback: the process exited 1"]
 
 
 def test_assessment_summary_keeps_unavailable_reasons_and_qualifies_by_rule():
@@ -252,7 +259,7 @@ def test_cohort_files_refuse_an_empty_cohort(tmp_path):
 def test_dqm_stage_reproduces_the_official_populations(tmp_path):
     summary = dqm_stage.run_measures(REPO, tmp_path, ["CMS50"])
     assert summary["measures"]["CMS50"] == {
-        "patients": 33, "disagreements": 0, "digest_normalised": "9a2d7f8ed089b892e6aec5a2e25d6df6",
+        "patients": 33, "expected_patients": 33, "disagreements": 0, "digest_normalised": "9a2d7f8ed089b892e6aec5a2e25d6df6",
         "gate_digest_equal": {"exact": True, "normalised": True} if summary["gate_record"] else None}
 
 
@@ -293,27 +300,47 @@ def test_profile_stage_is_blocked_not_silent_when_the_profiler_is_absent(tmp_pat
     assert run.classify({"profile": code})[0] == "BLOCKED"
 
 
-def _fake_profile(measure, engine, error=None):
-    return {"measure": measure, "engine": engine, "translate_only": False, "exit": 0, "sha256": "x",
-            "facts": {"error": error}}
+def _comparable():
+    return {"schema_version": "2", "before": "b", "after": "a", "refusal": None, "warnings": [], "not_comparable": None,
+            "input_warnings": [], "input_refusals": [], "inputs_unverified": False, "costs": {"stages": []},
+            "equivalence": {"cls": "same", "comparable": True}, "exit_code": 0}
+
+
+def _executed(requested_engine):
+    return {"error": None, "identity": {"run": {"mode": "execute", "requested_engine": requested_engine}},
+            "stages": {"execute_ms": {"completion": "complete", "samples_completed": 5, "samples_requested": 5},
+                       "execute_prepared_ms": {"completion": "complete"}},
+            "results": {"stable_across_samples": True}, "sql": "select 1"}
 
 
 def test_profile_stage_exit_code_follows_everything_it_records(tmp_path, monkeypatch):
     runs = []
     monkeypatch.setattr(profile_stage, "profiler_available", lambda root: True)
     monkeypatch.setattr(profile_stage, "_tree_commit", lambda root: "deadbeef")
-    state = {"run_error": None, "compare_exit": 0, "report_exit": 0, "plain_exit": 0}
+    state = {"run_error": None, "compare_exit": 0, "refusal": None, "report_exit": 0, "plain_exit": 0}
 
-    def fake_run(root, measure_id, out, **kwargs):
+    def fake_run(root, measure_id, out, *, engine="native", translate_only=False, **kwargs):
         runs.append(measure_id)
         out.write_text("{}", encoding="utf-8")
-        return _fake_profile(measure_id, "native", state["run_error"])
+        if translate_only:
+            document = {"identity": {"run": {"mode": "translate-only"}}}
+        else:
+            document = _executed(engine) | {"error": state["run_error"]}
+        return {"measure": measure_id, "engine": None if translate_only else engine, "translate_only": translate_only,
+                "exit": 0, "sha256": "x", "profile": str(out), "facts": profile_stage.profile_facts(document),
+                "sql_file": None, "sql_bytes": 0}
 
     def fake_compare(root, before, after, out):
         out.mkdir(parents=True, exist_ok=True)
-        exit_code = state["compare_exit"] if "fallback" in str(after) else 2
-        (out / "compare.json").write_text("{}", encoding="utf-8")
-        return {"exit": exit_code}
+        (out / "compare.json").unlink(missing_ok=True)
+        if state["refusal"] is not None or "fallback" not in str(after):  # the mismatched-input comparison
+            return {"exit": 2, "before": str(before), "after": str(after), "compare_fresh": False,
+                    "refusal": state["refusal"] or "fhir4ds profile compare: REFUSED, input_identity.fixture: the inputs that ran differ: x vs y"}
+        if state["compare_exit"] == 0:
+            common.write_json(out / "compare.json", _comparable() | {"before": str(before), "after": str(after)})
+        return {"exit": state["compare_exit"], "before": str(before), "after": str(after),
+                "compare_fresh": state["compare_exit"] == 0,
+                "compare": common.read_json(out / "compare.json") if state["compare_exit"] == 0 else None}
 
     monkeypatch.setattr(profile_stage, "profile_run", fake_run)
     monkeypatch.setattr(profile_stage, "compare", fake_compare)
@@ -326,7 +353,9 @@ def test_profile_stage_exit_code_follows_everything_it_records(tmp_path, monkeyp
     monkeypatch.setattr(common, "run_command", fake_report)
     summary, code = profile_stage.run_stage(REPO, tmp_path)
     assert code == 0 and summary["status"] == "ok" and sorted(runs) == sorted(["CMS130", "CMS130", "CMS133", "CMS0334"])
-    for key, bad in (("run_error", "evaluation failed"), ("compare_exit", 1), ("report_exit", 1), ("plain_exit", 1)):
+    assert summary["refused_fields"] == [("input_identity.fixture", "the inputs that ran differ")]
+    for key, bad in (("run_error", "evaluation failed"), ("compare_exit", 1), ("refusal", "cannot open input"),
+                     ("report_exit", 1), ("plain_exit", 1)):
         before = state[key]
         state[key] = bad
         summary, code = profile_stage.run_stage(REPO, tmp_path)
