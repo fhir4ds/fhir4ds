@@ -5,11 +5,11 @@
       "id": "wasm-only-coalesce",
       "kind": "WASM_ONLY_MACRO",
       "target": "coalesce",
-      "reason": "The reference bundle registers a 2-argument Coalesce macro while desktop has no such macro: CQL Coalesce is a variadic Python UDF (CQL-08 removed the arity cap). This is the one place the browser has a macro desktop lacks. Removes when a native variadic Coalesce ships in the C++ extension and the TS macro is deleted.",
+      "reason": "The reference bundle registers a 2-argument Coalesce macro while desktop has no such macro: CQL Coalesce is a variadic Python UDF (CQL-08 removed the arity cap), so a same-name desktop macro is not an option without displacing it. The gap is unchanged and still reproduces (Step 0 on dev 8e87a218eb5). It is NOT accepted: the fix is carded as FHIR4-194 - port a native variadic Coalesce into the C++ extension and delete the TS macro - and this entry is removed when that lands.",
       "owner": "fhir4ds lane",
       "since": "2026-11-24",
-      "expires": "2026-12-24",
-      "approved_by": "Joel Montavon, 2026-11-24: build the test infrastructure first; not a fix-everything pass"
+      "expires": "2027-02-22",
+      "approved_by": "Joel Montavon, 2026-12-25: expiry aligned with the other open parity registrations at his request ('update the date to be consistent with the other open gaps'); he does not accept the gap - the fix is carded as FHIR4-194"
     },
     {
       "id": "missing-in-browser-setvariable",
@@ -69,10 +69,10 @@
         "CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval",
         "CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2"
       ],
-      "reason": "Fail on BOTH surfaces against the official corpus (first seen at f724ee4, re-triaged at 0a8f7d3): desktop conformance defects, not parity gaps. In flight with the fhir4ds test fixes (Joel, 2026-11-24). CoalesceMoreThanFiveArgs left this list when FHIR4-44 made it a translation error. The three ~ / !~ signature cells left this list when WP-53 made them translation errors.",
+      "reason": "Fail on BOTH surfaces against the official corpus (first seen at f724ee4, re-triaged at 0a8f7d3). UPSTREAM FIXTURE LAG, not an engine fault (diagnosis corrected 2026-12-25; the first registration of 2026-11-24 called these desktop conformance defects in flight with test fixes). Each cell is listed in conformance/scripts/run_cql.py::UPSTREAM_PENDING_FIXTURES against the cql-tests PR that carries the correction (#183 'Count duration uncertainties from the end of an imprecise start'; #184 'Compare a value without milliseconds as .000 in interval includes'), and that ledger records that the engine already answers the corrected value. Covered here until the corpus pin moves past those PRs (FHIR4-135, parked by Joel's ruling). A cell shown to fail for another reason becomes its own product card. Re-registered 2026-12-25 after the first registration expired.",
       "owner": "fhir4ds lane",
       "since": "2026-11-24",
-      "expires": "2026-12-24"
+      "expires": "2027-01-24"
     },
     {
       "id": "cql-desktop-defects-strict-boolean-fhir4-33",
@@ -82,10 +82,10 @@
         "CqlIntervalOperatorsTest.xml::TimeProperContainsNull",
         "CqlIntervalOperatorsTest.xml::TimeProperInNull"
       ],
-      "reason": "In flight in the fhir4ds lane. Dev landed the strict Boolean comparison in the official CQL gate (FHIR4-33) before the engine changes that satisfy it. Seven of the nine first registered no longer reproduce after FHIR4-34/38/39/40 and were removed from this entry. These two still fail on the desktop surface: properly includes / properly in over Time bounds with second-vs-millisecond precision (the AMUX-171 remaining gap). Removes when that fix merges (this registration then goes stale and must be deleted).",
+      "reason": "Registered 2026-11-24 when dev landed the strict Boolean comparison in the official CQL gate (FHIR4-33); seven of the nine cases first registered no longer reproduce after FHIR4-34/38/39/40. The two that remain: UPSTREAM FIXTURE LAG, not an engine fault (diagnosis corrected 2026-12-25; the first registration of 2026-11-24 called these desktop conformance defects in flight with test fixes). Each cell is listed in conformance/scripts/run_cql.py::UPSTREAM_PENDING_FIXTURES against the cql-tests PR that carries the correction (#183 'Count duration uncertainties from the end of an imprecise start'; #184 'Compare a value without milliseconds as .000 in interval includes'), and that ledger records that the engine already answers the corrected value. Covered here until the corpus pin moves past those PRs (FHIR4-135, parked by Joel's ruling). A cell shown to fail for another reason becomes its own product card. Re-registered 2026-12-25 after the first registration expired.",
       "owner": "fhir4ds lane",
       "since": "2026-11-24",
-      "expires": "2026-12-24"
+      "expires": "2027-01-24"
     },
     {
       "id": "cql-engine-diff-duckdb-2-0-1",
