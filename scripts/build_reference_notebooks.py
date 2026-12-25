@@ -39,7 +39,9 @@ RUNNABLE = {
     "claims-to-fhir": "runnable draft: the RT-B claims workflow is merged; expected values come from "
                       "expected/synthea_v4_tutorial.json (derived from the source CSV by separate code)",
     "clinical-test-generation": "runnable draft: calls `fhir4ds testgen coverage` directly on the CMS125 official "
-                                "seeds (the CMS130 case directory is not yet confirmed); asserts no measure result",
+                                "seeds; asserts no measure result. The tutorial measure is CMS130 (US-Core 2025), but "
+                                "testgen cannot yet run on it (FHIR4-197: it reads every .cql in an include directory "
+                                "and does not resolve includes named by their qualified name)",
 }
 EXISTING = ["fhirpath", "cql", "viewdef", "dqm", "omop-mapping"]
 
@@ -254,7 +256,11 @@ def clinical_test_generation() -> dict:
            "* Generated candidate cases (`testgen generate` / `replay`): a candidate is only ever *observed*; "
            "nothing it produces is an expected result until a person reviews it.\n"
            "* The `--period-start` / `--period-end` flags: on this version `testgen coverage` builds the measurement "
-           "period only from `--parameters` (FHIR4-174), which is why the period is passed that way here."),
+           "period only from `--parameters` (FHIR4-174), which is why the period is passed that way here.\n"
+           "* **The tutorial measure, CMS130.** Its US-Core 2025 library cannot be run through `testgen` yet: testgen "
+           "reads every `.cql` file in an include directory (one is an official negative test fixture) and does not "
+           "resolve includes that are named by their qualified name (FHIR4-197). That is why this notebook uses the "
+           "CMS125 cases; it changes to CMS130 when that is fixed."),
         PROVENANCE,
     ]
     return notebook(cells)

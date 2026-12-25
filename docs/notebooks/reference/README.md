@@ -7,7 +7,7 @@ nothing here is public before the release that contains the demonstrated APIs.
 | Notebook | Shows | Status | Waits on |
 |---|---|---|---|
 | `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable draft | review only. Needs a CLONE: it uses the reference workflow's own `rt_b.synthea` module and reads the mapping, SQL and expected values from `examples/reference-workflows/`, none of which is in the package |
-| `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS125 official cases; asserts no measure result | runnable draft | the CMS130 case directory confirmed; FHIR4-182 on DuckDB 2.x |
+| `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS125 official cases; asserts no measure result | runnable draft | CMS130 itself: `testgen` cannot run on its US-Core library yet (FHIR4-197); FHIR4-182 on DuckDB 2.x |
 | `reference-aco` | the whole workflow and CMS130 on the shared cohort | scaffold | RT-A (PR #136) merged and re-verified; PR #140 and #141 merged; CMS130 run through the engine against its independently derived populations (not done yet); the release |
 | `terminology-enrichment` | `fhir4ds enrich` on the synthetic terminology fixture | scaffold | a compatible released medterm4ds and authorized terminology |
 | `data-quality-workloads` | workload contract, assessment, findings | scaffold | RT-A: `rt_c` reads RT-A's bundles, its `gold.json` and RT-B's combined snapshot |
