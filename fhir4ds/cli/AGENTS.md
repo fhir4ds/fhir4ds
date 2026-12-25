@@ -7,7 +7,8 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
 
 - `main.py` defines the top-level `fhir4ds` parser and dispatches subcommands.
 - `dqm.py` defines the `fhir4ds dqm` command group.
-- `workload.py` defines `fhir4ds workload extract|assess|baseline|replay` (plan
+- `workload.py` defines `fhir4ds workload extract|assess|baseline|replay|candidates` (ADR 0017
+  for `candidates` and `replay --candidates`; plan
   FEATURE_WORKLOAD_AWARE_QUALITY_REPORTING §5.1); `python -m fhir4ds.workload`
   is the same command (`fhir4ds/workload/__main__.py`).
 - `profile.py` defines `fhir4ds profile run|compare|report` (AMUX-312): a profile of a
@@ -74,6 +75,12 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   `--parameter NAME=START..END`, `--valuesets`; `replay` also `--findings
   findings.json --edits EDITS.json --workload-id ID`. Their loaders return a
   parsed library (`_parsed_library_loader`).
+- `candidates --contract --db --output [--source-table] [--valuesets ...] [--baseline]`
+  writes `CANDIDATES.json` (schema 1: `observed`, `candidates`, never `confirmed`) on
+  the `assess` bindings. `replay` needs at least one of `--edits` (with
+  `--findings`) and `--candidates`; the candidates' envelope is verified against the
+  replay's own (exit 2, the field named); the output is `IMPACTS.json` schema 2
+  and the summary line prints the three counts separately.
 - `baseline` / `replay` exit `2` when the CQL references a value set that is
   neither in the snapshot nor in `--valuesets` (membership would be unknown,
   so the baseline would not be ground truth); `--allow-unloaded-valuesets`

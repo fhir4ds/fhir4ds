@@ -96,6 +96,18 @@
   adds `membership` = `{population: in_population|not_in_population}` to every
   matched `workloads` item; without a baseline run, or for a patient with no
   baseline row, it is `None`. It is a separate field: `relevance` never changes.
+- With `--candidates CANDIDATES.json` (ADR 0017) the report keeps OBSERVED,
+  CANDIDATE and CONFIRMED apart: `Finding.workload_candidates` is the LAST
+  column and exists only when the report has candidates (the CSV header is
+  otherwise exactly the 15 columns of the baseline), `findings.json` gains
+  `evidence` (`observed`, `candidates`, `confirmed`, `not_confirmed`, `counts`
+  = three objects never summed), the HTML page gains Observed / Proposed /
+  Confirmed sections. An added value is always called a witness; an observed or
+  proposed sentence never says found / recovered / corrected / should be /
+  caused outside the bound stem `Proposed — not found in the data: `.
+  `read_measure_impacts` reads `IMPACTS.json` schema 2 or the unversioned v1
+  mapping and gives the finding's `measure_impact` column the legacy four keys
+  either way.
 - Relevance states: `potential`, `no_matching_record`, `unscoped`, `unavailable`.
   `potential` means the patient has a record satisfying the requirement ALONE on
   the same resource type with a related element path; it is not population

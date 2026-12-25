@@ -3,6 +3,7 @@
 Rules for editing `fhir4ds/workload` (what FHIR data a CQL workload requires).
 Module map: [docs/architecture/fhir4ds__workload.md](../../docs/architecture/fhir4ds__workload.md).
 Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-the-finding-model.md).
+Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-value-is-a-candidate-and-only-a-replay-confirms.md).
 
 ## Rules to keep
 
@@ -30,7 +31,13 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   names is a pinned set (INV-10): `birthDate` (CQL 1.5 §8.2), the
   `_PREDICATE_KIND_BY_ELEMENT` elements, the `meta.profile` / `coding` / `system`
   / `code` / `reference` JSON shape and the snapshot columns in `assess.py`.
-  `test_inv10_...` pins it exactly; another element name fails it first.
+  `test_inv10_...` pins it exactly; another element name fails it first. ADR
+  0017 adds NO element: it adds a pinned table of FHIR TYPE codes and their JSON
+  shapes (`field_values.FIELD_VALUE_SHAPES`), the `Coding` / `CodeableConcept`
+  JSON keys and the `valueset_codes` columns
+  (`test_evidence_categories.py::test_inv10_extension_...`). A field's type is
+  READ from `FHIRSchemaRegistry` by `(resource_type, element_path)`;
+  `registry.load_resource` must run before a choice element can be seen.
 - A predicate is evaluated only for the (operator, value type) pairs in
   `contract.EVALUABLE_PREDICATE_OPERATORS`: a literal scalar, a non-empty list of
   literal scalars with `in` / `~in`, ONE named value set with `in` / `~in`, ONE
@@ -211,7 +218,8 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   site) and only the second hop proves the rule — an alias-chain loop or a chain
   past 32 is a `ReplayError`, never a skipped name.
 - Edit vocabulary (`EDIT_OPS`): `set_field` (the field must exist), `add_coding`,
-  `delete_field`, `add_resource` (must not exist, same patient), `remove_resource`;
+  `delete_field`, `add_resource` (must not exist, same patient), `remove_resource`,
+  `add_field` (the field must be ABSENT, appended last: the order is pinned);
   an edit on another patient's resource, or any other op, is `EditError`.
 - After an edit the resource must keep its identity (type, id) and stay with its
   patient, re-derived with the loader's attribution (PR119-R06): a change of
@@ -235,6 +243,53 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   raises (`ReplayError`); a failing replay is a state.
 - SQL in `replay.py` names fixed, quoted identifiers and binds every value.
 
+## Missing fields (ADR 0017, FHIR4-191)
+
+- A missing required field is OBSERVED, a value derived from the requirement's
+  expected value is a CANDIDATE (`basis: added_value`, labelled proposed, never
+  found), and only a replay that moves the flags writes CONFIRMED; three
+  separate objects, counts never summed, no candidate for a `partial`
+  requirement. `add_field` adds one absent field, validates the value against
+  the field's FHIR type and never creates a parent.
+- INV-11 (three categories, never blended): a candidates file has no
+  `confirmed` key; an impact says `confirmed` only after a replay and only as
+  predicted; no count is a sum across categories.
+- INV-12 (`add_field` adds ONE absent field): present -> refused, parent absent
+  -> refused, type unknown or unsupported -> refused, value valid for the
+  field's type -> else refused.
+- INV-13 (a candidate's value has one source): the requirement's typed
+  `PredicateValue` or a LOADED expansion; `text` is never parsed; an unloaded
+  or empty expansion proposes nothing.
+- OBSERVED is per (record, requirement): `record_evidence` is the record-level
+  twin of the grouped query (same row set plus `id`; the grouped text is
+  golden-pinned), keeping only records where an eligible path is not
+  populated. A patient is failing a requirement only when the ASSESSMENT does
+  not list them in `matching_patients`: unflagged records count too.
+- `candidates.py` runs on an UNREGISTERED connection (the `assess` shape): the
+  record query reads `trim`, which is the CQL `Trim` macro on a registered one
+  (AMUX-353). RT-C builds candidates on its assessment connection, never on
+  `report()`'s.
+- A candidate is never suppressed because of a sibling; it states
+  `sufficiency`. A sibling is another supported requirement of the type that
+  shares a `(library, definition)` path. A spelling of a CHOICE element the
+  record lacks is not another absent field (`effectiveDateTime` when
+  `effectivePeriod` is present); a spelling the record holds is judged on its
+  own value. Sufficiency is a label, the replay is the arbiter: on CMS125 the
+  numerator's status candidate is `blocked_by_present_values` and replays
+  `confirmed` (see the trap on `assess._system_test`).
+- A value-set witness is the first member in SORTED `(system, code)` order.
+- `predicted` is empty without a baseline: flags that move are then
+  `flags_changed_not_as_predicted`, never `confirmed`.
+- `ReplayResult.measure_impacts()` returns ONLY the four legacy keys;
+  `ReplayResult.to_dict()` writes schema 2. The report's `measure_impact`
+  column reads the legacy mapping whatever the file's version.
+- TRAP (pre-existing, NOT fixed by ADR 0017 — it is the relevance model):
+  `assess._system_test` lowercases the coding's system but compares it with the
+  literal unlowercased, so a named-code `~` / `~in` never matches a system URL
+  that contains uppercase letters (e.g. `.../CodeSystem/observation-category`).
+  It makes the assessment answer 0 for `ObservationCategory ~ "imaging"` on a
+  record that carries it.
+
 ## Traps
 
 - `replay.py` calls the loader's PRIVATE members
@@ -249,3 +304,5 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
 ## Tests
 
 `PYTHONPATH=$PWD TZ=UTC python3 -m pytest fhir4ds/workload fhir4ds/piqi fhir4ds/cli -q -p no:cacheprovider`
+
+RT-C: `PYTHONPATH="$PWD:$PWD/examples/reference-workflows" python3 -m pytest examples/reference-workflows/tests/test_rt_c_workload.py -q`.

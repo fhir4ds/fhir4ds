@@ -20,10 +20,13 @@ model.
 |---|---|---|
 | `contract.py` | Schema version 3 of the contract: requirements, gaps, coverage summary; content-addressed ids; typed predicate values; JSON round trip (a schema-1 or schema-2 file is refused with its version named) | `WorkloadContract`, `Requirement`, `PredicateValue`, `Scalar`, `CoverageGap`, `RequirementKind`, `GapReason`, `Dependency`, `requirement_id`, `contract_from_dict` |
 | `extract.py` | Pure extractor: CQL sources -> contract. One AST walker dispatched by node class, with function inlining, conservation and determinism checks | `extract_workload`, `ConservationError`, `LibraryLoader` |
-| `assess.py` | Assessment on a snapshot table: one grouped query per resource type, per-requirement status and counts, optional population flags | `assess_workload`, `WorkloadAssessment`, `RequirementAssessment`, `AssessmentStatus`, `InputReason`, `UnavailableInput`, `build_grouped_query` |
+| `assess.py` | Assessment on a snapshot table: one grouped query per resource type, per-requirement status and counts, optional population flags; the record-level twin of that query for the per-record evidence (ADR 0017) | `assess_workload`, `WorkloadAssessment`, `RequirementAssessment`, `AssessmentStatus`, `InputReason`, `UnavailableInput`, `build_grouped_query`, `build_record_query`, `record_evidence`, `RecordEvidence`, `patient_record_counts`, `requirement_is_absence_eligible` |
 | `compare.py` | Comparison of a contract with the agent-written expected requirements (adjudicated in the loop's `m2_adjudication.md`; human review pending) | `compare_requirements`, `Comparison`, `Match`, `Disagreement` |
 | `listing.py` | The contract rendered for a measure author (Markdown or HTML) | `render_listing`, `LISTING_FORMATS` |
-| `replay.py` | Baseline population flags on the original snapshot; replay of proposed edits on an in-memory copy; the edit vocabulary | `run_baseline`, `run_replay`, `PopulationRun`, `ReplayFinding`, `ReplayResult`, `ReplayError`, `EditError`, `EDIT_OPS`, `REPLAY_STATES`, `read_edits`, `load_valueset_resources` |
+| `replay.py` | Baseline population flags on the original snapshot; replay of proposed edits (authored, or candidates) on an in-memory copy; the edit vocabulary (`add_field` since ADR 0017); the `IMPACTS.json` artifact (schema 2; `measure_impacts()` stays the legacy mapping) | `run_baseline`, `run_replay`, `PopulationRun`, `ReplayFinding`, `ReplayResult`, `ReplayError`, `EditError`, `EDIT_OPS`, `REPLAY_STATES`, `IMPACTS_SCHEMA_VERSION`, `read_edits`, `load_valueset_resources` |
+| `evidence.py` | The typed model of the three evidence categories (ADR 0017): an OBSERVED `AbsentField`, a CANDIDATE `MissingFieldCandidate` with its `ValueProvenance`, `SiblingSet` and `Sufficiency`, the fixed `CandidateRefusal` vocabulary | `EvidenceCategory`, `CandidateBasis`, `CandidateStatus`, `CandidateRefusal`, `Sufficiency`, `AbsentField`, `MissingFieldCandidate`, `ValueProvenance`, `SiblingSet`, `candidate_id` |
+| `field_values.py` | The value of a field validated against the field's FHIR type, read from `FHIRSchemaRegistry`: a pinned table of type codes and JSON shapes; everything else refused with a typed error | `validate_field_value`, `field_type_code`, `FIELD_VALUE_SHAPES`, `FIELD_VALUE_TYPES`, `FieldValueError`, `UnknownFieldType`, `UnsupportedFieldType`, `InvalidFieldValue` |
+| `candidates.py` | OBSERVED absences (per record and requirement) and CANDIDATE values derived only from the requirement's typed value or a loaded expansion; sufficiency over the sibling requirements; the `CANDIDATES.json` artifact (schema 1) under a `WorkloadIdentity` | `build_candidates`, `observe_absent_fields`, `propose_missing_fields`, `candidates_from_dict`, `candidates_to_dict`, `CandidateSet`, `CANDIDATES_SCHEMA_VERSION`, `WITNESS_OPERATORS` |
 | `__main__.py` | `python -m fhir4ds.workload` = `fhir4ds workload` (`fhir4ds/cli/workload.py`) | — |
 | `tests/` | Extractor (table-driven CQL snippets, the two QI-Core measures), assessment on synthetic rows and a 200k-row scale bound, comparison against the agent-written expected files, listing, replay | `test_extract_workload_contract.py`, `test_assess_workload.py`, `test_assess_scale.py`, `test_compare_expected_requirements.py`, `test_listing.py`, `test_replay.py` |
 
@@ -204,9 +207,9 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
 
 ## Open questions
 
-- Whether a "fill a missing field" edit (set a field that is absent) belongs in
-  the vocabulary; today `set_field` replaces only, and `add_resource` after
-  `remove_resource` is the way to supply a whole corrected resource.
+- (closed by ADR 0017) A "fill a missing field" edit belongs in the vocabulary:
+  `add_field` adds one absent field, and `fhir4ds workload candidates` derives
+  the value from the requirement.
 - Whether the assessment should split a resource type's conditions across
   several queries when the row count is large (measured in the M5 note, no
   target set — AC7).
