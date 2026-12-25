@@ -106,3 +106,19 @@ def test_build_grouped_query_text_is_unchanged():
     recorded = [s for s in recorder.statements
                 if s.startswith('WITH "fhir4ds_workload_rows" AS MATERIALIZED')]
     assert recorded == json.loads(case.GROUPED_QUERY_GOLDEN.read_text(encoding="utf-8"))
+
+
+def test_a_result_built_with_the_public_two_argument_constructor_still_serialises(db):
+    """FHIR4-191 review CR-04: ``ReplayResult(baseline, impacts)`` (no details)
+    must not raise from ``to_dict()``; its items are the legacy keys plus the
+    defaults of the added ones, and nothing in it is a candidate or confirmed."""
+    result = _replay(db)
+    plain = replay.ReplayResult(result.baseline, result.measure_impacts())
+    document = plain.to_dict()
+    assert document["counts"]["candidate"] == {"proposed": 0, "not_proposed": 0}
+    assert document["confirmed"] == []
+    for key, item in document["impacts"].items():
+        assert item["replayed"] is False and "confirmation" not in item
+        assert {k: item[k] for k in ("state", "before", "after")} == {
+            k: result.measure_impacts()[key][k] for k in ("state", "before", "after")}
+    assert plain.measure_impacts() == result.measure_impacts()

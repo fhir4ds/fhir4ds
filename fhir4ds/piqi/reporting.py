@@ -1084,8 +1084,9 @@ def _finding_ids(
 def _replayed(item: Mapping[str, Any]) -> bool:
     """Whether a replay item applied an operation (a ``not_proposed`` candidate
     and a finding without an edit were not replayed)."""
-    return bool(item.get("ops_proposed", True)) and item.get("state") in (
-        "replay_confirmed", "no_change", "undetermined")
+    if "replayed" in item:
+        return bool(item["replayed"])  # schema 2 says it per item
+    return item.get("state") in ("replay_confirmed", "no_change", "undetermined")  # a v1 item
 
 
 def _evidence(

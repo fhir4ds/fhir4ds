@@ -287,7 +287,7 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys, monkeypa
         "state": "replay_confirmed", "before": {"IP": True}, "after": {"IP": False},
         # the keys schema 2 adds beside the four legacy ones
         "source": "finding", "category": "confirmed", "edit_basis": "replaced_value",
-        "predicted": [], "confirmation": "confirmed",
+        "replayed": True, "predicted": [], "confirmation": "confirmed",
         "changed": [{"population": "IP", "before": True, "after": False}]}}
     assert document["confirmed"] == [finding["finding_id"]]
     assert document["counts"] == {"observed": {"findings_or_candidates": 1},

@@ -213,8 +213,11 @@ class ReplayResult:
         for key in sorted(self.impacts):
             item = dict(self.impacts[key])
             item["source"] = "finding"
-            item.update(self.details.get(key, {}))
-            item.pop("ops_proposed")  # counted in ``counts.candidate``, not written per item
+            # a result built with the two-argument constructor has no details: its
+            # items are then the legacy keys and the defaults of the added ones
+            details = self.details.get(key, {})
+            item.update({name: value for name, value in details.items() if name != "ops_proposed"})
+            item["replayed"] = bool(details.get("ops_proposed", False))  # an operation was applied
             items[key] = item
         confirmed = [key for key, item in items.items() if item.get("confirmation") == "confirmed"]
         candidates = [key for key, item in items.items() if item["source"] == "candidate"]
@@ -226,9 +229,8 @@ class ReplayResult:
             "counts": {
                 "observed": {"findings_or_candidates": len(items) - len(candidates)},
                 "candidate": {
-                    "proposed": sum(1 for key in candidates if self.details[key]["ops_proposed"]),
-                    "not_proposed": sum(
-                        1 for key in candidates if not self.details[key]["ops_proposed"]),
+                    "proposed": sum(1 for key in candidates if items[key]["replayed"]),
+                    "not_proposed": sum(1 for key in candidates if not items[key]["replayed"]),
                 },
                 "confirmed": {
                     "as_predicted": len(confirmed),
