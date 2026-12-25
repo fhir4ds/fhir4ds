@@ -106,7 +106,24 @@ never hand-edit (staleness guard in `fhir4ds/piqi/tests/test_amux152_batch4.py`)
    population (`membership`: `in_population` / `not_in_population`) — and the
    report gains `workload_coverage.csv` / `.json` and a "Workload coverage"
    HTML section. `measure_impacts` (from `fhir4ds workload replay`) fills each
-   finding's `measure_impact` column.
+   finding's `measure_impact` column; `read_measure_impacts` reads the replay's
+   `IMPACTS.json` schema 2 or the unversioned per-finding mapping and gives the
+   column the four legacy keys either way. With `candidates_document` (the
+   `CANDIDATES.json` of `fhir4ds workload candidates`; ADR 0017) the report
+   keeps three categories apart: OBSERVED (a field a requirement names is
+   absent on a record), CANDIDATE (a value derived only from the requirement's
+   expected value, labelled proposed) and CONFIRMED (a replay that moved
+   population flags, only as a candidate predicted). A finding then gains the
+   last column `workload_candidates` (the column exists only with a candidates
+   file), `findings.json` gains `evidence` (`observed`, `candidates`,
+   `confirmed`, `not_confirmed`, and `counts` = `observed`, `candidate`,
+   `replay_outcomes`, never summed across categories; a stored candidate holds
+   only what was proposed plus `replay_id`, a reference), and the HTML page
+   gains Observed / Proposed / Confirmed sections. An added value is always
+   called a witness; an observed or proposed sentence never says found /
+   recovered / corrected / should be / caused outside the bound stem
+   `Proposed — not found in the data: `. Without a candidates file every output
+   is byte-identical.
 
 ## Dependencies
 
