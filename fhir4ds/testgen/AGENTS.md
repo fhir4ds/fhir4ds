@@ -16,6 +16,7 @@ See [architecture](../../docs/architecture/fhir4ds__testgen.md).
 ## Rules to keep
 
 - Never label an expectation. The engine's result is recorded as `observed`; every candidate is `needs_review` with `proposed_expected = None` (INV-F).
+- Includes resolve through the product's rule, never by reading a directory: `testgen` loads only the main library's include closure (transitive), each by the identifier the include names, qualified (`hl7.fhir.uv.cql.FHIRHelpers`) or not, as a `<Name>.cql` file in the `--include-dir`s (first directory wins) and then as a bundled library. An unreferenced file in an include directory is not read; a referenced include that does not parse, or cannot be found, is an error (exit 2) naming the file or the names looked for.
 - Evaluation failures are surfaced (`errors` in every result and report; CLI exit 1), never reported as "not exercised".
 - An unknown population define is invalid input: fail fast in `RunEvaluator` (CLI exit 2).
 - Seed fixtures are read-only: deep-copy before mutating; candidates get a new patient id (`<seed>-tg<n>`) with references rewritten.

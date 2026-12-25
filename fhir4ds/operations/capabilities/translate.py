@@ -8,7 +8,7 @@ from typing import Any
 
 from ..envelopes import Diagnostics, LibraryText, _EnvelopeFields
 from ..errors import OperationError, diagnostic_from_exception
-from ..library_sources import LibraryResolver
+from ..library_sources import LibraryResolver, library_name_candidates
 
 
 @dataclass(frozen=True)
@@ -99,7 +99,11 @@ def _resolve_all(resolver: LibraryResolver, library, main_name: str):
             if not alias or alias in seen:
                 continue
             path = getattr(inc, "path", None) or alias
-            resolved = resolver.resolve(path)
+            # The identifier as written, then its unqualified form: the translator's own
+            # include retry (`_load_required_library`), applied before the translator exists.
+            resolved = next(
+                (lib for lib in map(resolver.resolve, library_name_candidates(path)) if lib), None
+            )
             if resolved is None:
                 diags.append(resolver.unresolved_diagnostic(alias, path=path))
                 continue
@@ -114,7 +118,7 @@ def _resolve_all(resolver: LibraryResolver, library, main_name: str):
 # failures re-run so diagnostics stay live. Keyed on every input that
 # affects the SQL: library texts, mode, output_columns, parameters,
 # patient_ids. Bounded at 32 entries (an entry is one SQL string).
-_TRANSLATE_CACHE: "OrderedDict[tuple, TranslateResult]" = OrderedDict()
+_TRANSLATE_CACHE: OrderedDict[tuple, TranslateResult] = OrderedDict()
 _TRANSLATE_CACHE_MAX = 32
 
 

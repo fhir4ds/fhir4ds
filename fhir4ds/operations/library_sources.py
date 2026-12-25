@@ -7,10 +7,11 @@ library of the same name.
 
 An include names its library by an identifier that may be qualified
 (CQL 1.5 Developer's Guide 2 "Libraries": "Library identifiers may be
-qualified to any degree"). Every tier answers for the identifier as
-written and then for its unqualified form, which is the convention the
-translator's include loader and the ``<Name>.cql`` include directories
-already follow.
+qualified to any degree"). ``resolve`` answers for exactly the name it is
+given; callers that walk an include graph try ``library_name_candidates``
+(the identifier as written, then its unqualified form) so that a
+``<Name>.cql`` file answers an include that names ``ns.Name`` — the same
+retry the translator's include loader makes.
 """
 
 from __future__ import annotations
@@ -181,31 +182,24 @@ class LibraryResolver:
     def resolve(self, alias: str) -> object | None:
         """Return a parsed Library for ``alias`` or None (caller emits NOT_FOUND)."""
         self.consulted = []
-        for name in library_name_candidates(alias):
-            library = self._resolve_name(name)
-            if library is not None:
-                return library
-        return None
-
-    def _resolve_name(self, name: str) -> object | None:
         # Tier 1: inline (explicit beats implicit).
-        lib = self._inline.get(name)
+        lib = self._inline.get(alias)
         if lib is not None:
-            self.consulted.append(f"inline:{name}")
-            if name not in self._inline_cache:
-                self._inline_cache[name] = parse_cql(lib.text)
-            return self._inline_cache[name]
+            self.consulted.append(f"inline:{alias}")
+            if alias not in self._inline_cache:
+                self._inline_cache[alias] = parse_cql(lib.text)
+            return self._inline_cache[alias]
         # Tier 2: bundled standards (dynamic index — see _bundled_index).
-        if name in _bundled_index():
-            library = _load_bundled(name)
+        if alias in _bundled_index():
+            library = _load_bundled(alias)
             if library is not None:
-                self.consulted.append(f"bundled:{name}")
+                self.consulted.append(f"bundled:{alias}")
                 return library
         # Tier 3: adapter extras.
         for loader in self._extra_loaders:
-            library = loader(name)
+            library = loader(alias)
             if library is not None:
-                self.consulted.append(f"adapter:{name}")
+                self.consulted.append(f"adapter:{alias}")
                 return library
         return None
 
