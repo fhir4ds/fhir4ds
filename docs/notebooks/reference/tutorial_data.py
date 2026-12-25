@@ -118,12 +118,44 @@ def tutorial_data(name: str, *, download_dir: Path | None = None) -> Path:
     return _download(name, base)
 
 
+def _is_pinned(name: str, relative: str) -> bool:
+    return relative in _checksums().get(name, {})
+
+
 def fixture(name: str, *parts: str, download_dir: Path | None = None) -> Path:
-    """One file of a dataset, e.g. ``fixture("synthea_v4_tutorial", "csv", "patients.csv")``."""
-    path = tutorial_data(name, download_dir=download_dir).joinpath(*parts)
+    """One PINNED file of a dataset, e.g. ``fixture("synthea_v4_tutorial", "csv", "patients.csv")``.
+
+    Only a file listed in ``_checksums.json`` is served here, so nothing a notebook reads through this
+    function is unverified. A file that is not pinned raises: ask for it with ``variant``.
+    """
+    directory = tutorial_data(name, download_dir=download_dir)
+    path = directory.joinpath(*parts)
+    relative = str(Path(*parts))
+    if not _is_pinned(name, relative):
+        raise TutorialDataError(f"{relative} is not a pinned file of {name!r} (the pinned files are in "
+                                f"_checksums.json). A file the reference workflow adds beside the dataset is read "
+                                f"with variant(), which returns the sha256 of what was read.")
     if not path.is_file():
         raise TutorialDataError(f"{path} does not exist")
     return path
+
+
+def variant(name: str, *parts: str, download_dir: Path | None = None) -> tuple[Path, str]:
+    """An UNPINNED file beside a dataset (today the reference workflow's ``variants/`` trees), read
+    explicitly: returns the path and the sha256 of the file as read, so a notebook can state it.
+    Not available from a download, which fetches the pinned files only."""
+    directory = tutorial_data(name, download_dir=download_dir)
+    path = directory.joinpath(*parts)
+    if not path.is_file():
+        raise TutorialDataError(f"{path} does not exist (variants ship with a checkout, not with a download)")
+    return path, _sha256(path)
+
+
+def unpinned_files(name: str, download_dir: Path | None = None) -> list[Path]:
+    """Files beside a dataset that the pin does not cover. Their presence is not an error."""
+    directory = tutorial_data(name, download_dir=download_dir)
+    pinned = _checksums().get(name, {})
+    return sorted(p for p in directory.rglob("*") if p.is_file() and str(p.relative_to(directory)) not in pinned)
 
 
 def repo_path(*parts: str) -> Path:
@@ -141,7 +173,7 @@ def repo_path(*parts: str) -> Path:
 
 
 def _verify(directory: Path, name: str) -> Path:
-    """Check every listed file: present and matching its sha256; no file outside the list."""
+    """Every pinned file: present and matching its sha256. Files outside the pin are left alone."""
     expected = _checksums().get(name, {})
     if not directory.is_dir():
         raise TutorialDataError(f"tutorial dataset {name!r}: no directory at {directory}")
@@ -155,9 +187,8 @@ def _verify(directory: Path, name: str) -> Path:
         actual = _sha256(directory / relative)
         if actual != digest:
             problems.append(f"{relative}: sha256 {actual} != pinned {digest}")
-    extra = sorted(present - set(expected))
-    if extra:
-        problems.append("not in the pinned list: " + ", ".join(extra[:5]))
+    # Files that are not pinned (the reference workflow's variants/) do not violate anything by
+    # existing: only the pinned files are verified here, and fixture() serves pinned files only.
     if problems:
         raise TutorialDataError(f"tutorial dataset {name!r} at {directory} does not match _checksums.json: "
                                 + "; ".join(problems[:8])
