@@ -262,12 +262,51 @@ def narrow_valuesets(valuesets: list[dict[str, Any]], urls: set[str]) -> list[di
     return [v for v in valuesets if str(v.get("url", "")).split("|", 1)[0] in urls]
 
 
-def _load_include_sources(include_dirs: list[str] | None) -> dict[str, str]:
-    sources: dict[str, str] = {}
-    for directory in include_dirs or []:
-        for path in sorted(Path(directory).glob("*.cql")):
-            sources[path.stem] = path.read_text(encoding="utf-8")
-    return sources
+def _load_include_sources(main_text: str, main_name: str, include_dirs: list[str]) -> list[Any]:
+    """The libraries of ``main``'s include closure, transitive, as the product resolves them.
+
+    Each include is resolved by the identifier the library names (qualified or
+    not): the include directories' ``<Name>.cql`` files first, as explicit
+    copies; then the bundled standard libraries. Only referenced libraries are
+    read, so an unrelated file in a directory is never parsed. A referenced
+    include that does not parse or cannot be found is an error naming it.
+    """
+    from fhir4ds.cql.parser import parse_cql
+    from fhir4ds.operations.library_sources import (
+        DirectoryLibrarySource,
+        LibraryParseError,
+        _load_bundled,
+        library_name_candidates,
+    )
+
+    source = DirectoryLibrarySource(include_dirs)
+    seen: set[str] = set()
+    stack = [(parse_cql(main_text), main_name)]
+    while stack:
+        library, includer = stack.pop()
+        for include in library.includes:
+            alias = include.alias or include.path
+            if alias in seen:
+                continue
+            seen.add(alias)
+            try:
+                resolved = source(include.path)
+            except LibraryParseError as exc:
+                raise ValueError(f"{includer!r}: {exc}") from exc
+            if resolved is None:
+                resolved = next(
+                    (lib for lib in map(_load_bundled, library_name_candidates(include.path)) if lib),
+                    None,
+                )
+            if resolved is None:
+                names = ", ".join(f"{n}.cql" for n in library_name_candidates(include.path))
+                raise ValueError(
+                    f"{includer!r} includes library '{include.path}' (alias '{alias}') but it "
+                    f"was not found: looked for {names} in {[str(d) for d in source.directories]} "
+                    "and among the bundled libraries"
+                )
+            stack.append((resolved, alias))
+    return list(source.texts.values())
 
 
 def _json_object(raw: str | None, name: str) -> dict[str, Any] | None:
@@ -353,13 +392,12 @@ class _Setup:
         library_path = Path(args.library)
         if not library_path.exists():
             raise ValueError(f"library not found: {args.library}")
-        self.main = LibraryText(
-            name=library_path.stem, text=library_path.read_text(encoding="utf-8")
+        main_text = library_path.read_text(encoding="utf-8")
+        self.main = LibraryText(name=library_path.stem, text=main_text)
+        self.includes = sorted(
+            _load_include_sources(main_text, self.main.name, args.include_dir),
+            key=lambda lib: lib.name,
         )
-        self.includes = [
-            LibraryText(name=name, text=text)
-            for name, text in sorted(_load_include_sources(args.include_dir).items())
-        ]
         self.points: DecisionPointSet = extract_from_measure_workspace(
             self.main.text,
             {lib.name: lib.text for lib in self.includes},
