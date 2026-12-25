@@ -82,6 +82,36 @@ def test_unreferenced_unparsable_file_in_include_dir_is_ignored(tmp_path):
     assert report["errors"] == []
 
 
+def test_unreferenced_file_is_never_opened_even_if_unreadable(tmp_path):
+    """Mode 0: opening it would raise, so exit 0 proves it is not read."""
+    args = _workspace(tmp_path)
+    locked = tmp_path / "inc" / "Locked.cql"
+    locked.write_text("library Locked version '1.0.0'\n", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        assert main(args) == 0
+        assert _report(tmp_path)["header"]["patients_observed"] == 2
+    finally:
+        locked.chmod(0o600)
+
+
+def test_unreadable_file_fails_when_it_is_the_referenced_include(tmp_path, capsys):
+    """The control for the test above: the same mode-0 file, referenced, fails by name."""
+    cql = CQL.replace(
+        "context Patient", "include Locked version '1.0.0' called Locked\ncontext Patient"
+    )
+    args = _workspace(tmp_path, cql=cql)
+    locked = tmp_path / "inc" / "Locked.cql"
+    locked.write_text("library Locked version '1.0.0'\n", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        assert main(args) == 2
+    finally:
+        locked.chmod(0o600)
+    assert str(locked) in capsys.readouterr().err
+    assert not (tmp_path / "coverage.json").exists()
+
+
 def test_only_the_include_closure_is_loaded_not_every_file(tmp_path, monkeypatch):
     """Control for the unqualified path: the includes handed to the evaluator."""
     args = _workspace(tmp_path)
