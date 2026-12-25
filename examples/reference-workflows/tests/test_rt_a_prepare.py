@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,26 @@ from rt_a import crosswalk, digest, gold, prepare, variants
 from rt_b import reconcile, synthea
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = ROOT.parents[1]
+
+
+def entry_point_env() -> dict[str, str]:
+    """The environment of a spawned entry point: THIS checkout's ``fhir4ds`` first, then ``rt_a``.
+
+    The examples directory alone (PR #136 before this fix) lets the subprocess import whichever
+    ``fhir4ds`` is installed on the machine instead of the one under test - the WP-71 defect,
+    which #141 closed for ``rt_b``. The inherited ``PYTHONPATH`` stays, after the checkout.
+    """
+    pythonpath = os.pathsep.join([str(REPO_ROOT), str(ROOT), os.environ.get("PYTHONPATH", "")])
+    return {**os.environ, "PYTHONPATH": pythonpath.rstrip(os.pathsep), "TZ": "UTC"}
+
+
+def prepare_command(out: Path) -> list[str]:
+    """The entry point as the README runs it on the committed tutorial tier."""
+    return [
+        sys.executable, "-m", "rt_a.prepare", "--dataset-root", str(FIXTURE), "--tier", "tutorial",
+        "--out", str(out), "--skip-claims", *[a for pid in PATIENTS for a in ("--patient", pid)],
+    ]
 FIXTURE = ROOT / "fixtures" / "synthea_v4_tutorial"
 PATIENTS = json.loads((ROOT / "expected" / "gold" / "tutorial.json").read_text())["facts"]["birth_dates"]
 
@@ -150,12 +171,37 @@ def test_a_planted_wrong_expected_fact_is_reported_not_absorbed():
 
 def test_the_command_line_entry_point_runs(tmp_path):
     proc = subprocess.run(
-        [sys.executable, "-m", "rt_a.prepare", "--dataset-root", str(FIXTURE), "--tier", "tutorial", "--out", str(tmp_path / "out"), "--skip-claims", *[a for pid in PATIENTS for a in ("--patient", pid)]],
+        prepare_command(tmp_path / "out"),
         capture_output=True,
         text=True,
         check=False,
-        env={"PYTHONPATH": str(ROOT), "TZ": "UTC", "PATH": "/usr/bin:/bin"},
+        env=entry_point_env(),
     )
     assert proc.returncode == 0, proc.stderr[-800:]
     prepared = json.loads((tmp_path / "out" / "prepared.json").read_text())
     assert prepared["crosswalk"]["skipped"] and prepared["gold_digest"] == digest.digest_of(json.loads((ROOT / "expected" / "gold" / "tutorial.json").read_text()))
+
+
+def test_the_entry_point_subprocess_imports_the_fhir4ds_the_tests_import(tmp_path, monkeypatch):
+    """With another copy of ``fhir4ds`` on the inherited PYTHONPATH, the checkout under test wins.
+
+    Fails if ``entry_point_env`` ever drops the repository root again: the shadow copy, or an
+    installed one, would then answer instead.
+    """
+    import fhir4ds
+
+    shadow = tmp_path / "shadow" / "fhir4ds"
+    shadow.mkdir(parents=True)
+    (shadow / "__init__.py").write_text("__version__ = '0.0.0-shadow'\n")
+    monkeypatch.setenv("PYTHONPATH", str(shadow.parent))
+    proc = subprocess.run(
+        [sys.executable, "-c", "import fhir4ds, rt_a.prepare; print(fhir4ds.__file__)"],
+        capture_output=True, text=True, check=True, env=entry_point_env(), cwd=tmp_path,
+    )
+    assert Path(proc.stdout.strip()).resolve() == Path(fhir4ds.__file__).resolve()
+    # and the entry point itself still runs under that environment, from any working directory
+    run = subprocess.run(
+        prepare_command(tmp_path / "out"),
+        capture_output=True, text=True, check=False, env=entry_point_env(), cwd=tmp_path,
+    )
+    assert run.returncode == 0, run.stderr[-800:]
