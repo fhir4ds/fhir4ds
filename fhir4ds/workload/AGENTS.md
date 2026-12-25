@@ -181,6 +181,14 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   coding is equivalent and never null (§9.7); `!=` is null when `=` is (§9.2).
   The engine's dynamic `coding_matches` answers FALSE where CQL says null and
   compares case-sensitively; the assessment follows CQL, pinned by hand.
+  The equivalence key is applied to BOTH sides of the system comparison — the
+  record's system AND every declared spelling (URL, OID, the SNOMED module
+  pattern), through `_equivalence_key_sql` / `_equivalence_key`. Trap: folding
+  the record's system while quoting the declared one verbatim can never match
+  a system URL with an upper-case letter, and every
+  `terminology.hl7.org/CodeSystem/...` URL has them (FHIR4-198). The
+  operator-table test must be able to FAIL on a cell whose SQL cannot match:
+  its rows and literals carry mixed-case systems, not only `http://s`.
 - A scalar String `~` / `!~` / `~in` is CQL String equivalence: the same
   equivalence key the named-code path uses. Scalar strings compare by
   `_equivalence_key_sql` and nothing else (CR-003: the base read
