@@ -2,7 +2,6 @@
 is invoked explicitly with a supported medterm4ds checkout, outside pytest.
 """
 
-import pytest
 from rt_c.enrichment import CASES, fixture_score, response_atomicity, score_table
 
 
