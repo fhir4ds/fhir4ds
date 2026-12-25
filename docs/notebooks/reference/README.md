@@ -60,20 +60,21 @@ python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
 
 ## Measured runtime (2026-12-24, `scripts/capped.sh 100 6`, this machine)
 
-| Notebook | Python 3.10 / DuckDB 1.5.6 | Python 3.11 / DuckDB 2.0.1 | Notes |
-|---|---|---|---|
-| fhirpath | 4.7 s | 3.6 s | existing notebook |
-| cql | 4.6 s | 3.4 s | existing notebook |
-| viewdef | 4.7 s | 3.3 s | existing notebook |
-| dqm | 4.7 s | 3.4 s | existing notebook |
-| omop-mapping | 50.5 s | 37.6 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
-| claims-to-fhir | 5.1 s | 2.8 s | runnable draft |
-| clinical-test-generation | 46.9 s | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
-| runner exit | 0 (expected 7, executed 7, passed 7) | 3 (passed 6, blocked 1) | |
+| Notebook | 3.10 / 1.5.6 local | 3.11 / 2.0.1 local | 3.10 / 1.5.6 CI runner | 3.11 / 2.0.1 CI runner | Notes |
+|---|---|---|---|---|---|
+| fhirpath | 4.7 s | 3.6 s | 6.2 s | 3.3 s | existing notebook |
+| cql | 4.6 s | 3.4 s | 6.4 s | 3.2 s | existing notebook |
+| viewdef | 4.7 s | 3.3 s | 6.2 s | 3.0 s | existing notebook |
+| dqm | 4.7 s | 3.4 s | 6.5 s | 3.3 s | existing notebook |
+| omop-mapping | 50.5 s | 37.6 s | 67.3 s | 24.1 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
+| claims-to-fhir | 5.1 s | 2.8 s | 3.9 s | 2.3 s | runnable draft |
+| clinical-test-generation | 46.9 s | BLOCKED (FHIR4-182) | 160.7 s | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
+| runner exit | 0 (7 of 7) | 3 (6 passed, 1 blocked) | 0 (7 of 7) | 3 (6 passed, 1 blocked) | |
 
-Every notebook is under the 5-minute target after dependencies. The CI runner figures go in this
-table when the job has run (`notebook-results-<python>` artifacts hold `notebook_results.json`).
-Each notebook installs `fhir4ds-v2[measures]==0.0.31`.
+Local: this machine under `scripts/capped.sh 100 6`, 2026-12-24. CI runner: GitHub `ubuntu-latest`
+(4 vCPU), job `reference-notebooks` at commit b9033c94a62, 2026-12-25. Every notebook is under the
+5-minute target after dependencies; the slowest is `clinical-test-generation` on the CI runner, at
+161 s of its 300 s bound.
 
 ## Registered defect
 
