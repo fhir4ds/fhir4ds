@@ -5,11 +5,11 @@
       "id": "wasm-only-coalesce",
       "kind": "WASM_ONLY_MACRO",
       "target": "coalesce",
-      "reason": "The reference bundle registers a 2-argument Coalesce macro while desktop has no such macro: CQL Coalesce is a variadic Python UDF (CQL-08 removed the arity cap). This is the one place the browser has a macro desktop lacks. Removes when a native variadic Coalesce ships in the C++ extension and the TS macro is deleted.",
+      "reason": "The reference bundle registers a 2-argument Coalesce macro while desktop has no such macro: CQL Coalesce is a variadic Python UDF (CQL-08 removed the arity cap), so a same-name desktop macro is not an option without displacing it. The gap is unchanged and still reproduces (Step 0 on dev 8e87a218eb5). It is NOT accepted: the fix is carded as FHIR4-194 - port a native variadic Coalesce into the C++ extension and delete the TS macro - and this entry is removed when that lands.",
       "owner": "fhir4ds lane",
       "since": "2026-11-24",
-      "expires": "2026-12-24",
-      "approved_by": "Joel Montavon, 2026-11-24: build the test infrastructure first; not a fix-everything pass"
+      "expires": "2027-02-22",
+      "approved_by": "Joel Montavon, 2026-12-25: expiry aligned with the other open parity registrations at his request ('update the date to be consistent with the other open gaps'); he does not accept the gap - the fix is carded as FHIR4-194"
     },
     {
       "id": "missing-in-browser-setvariable",
