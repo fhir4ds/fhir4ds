@@ -34,10 +34,17 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 - Idempotency key of an appended coding: `(system, code, terminology release, policy digest)`.
   Codings that carry the enrichment extension are never re-submitted as source.
 - Every answer is validated before anything is written (`apply._plan` builds every coding to
-  add first): a missing, duplicated or unrequested answer, two releases or two policy digests
-  in one batch, or an automatic target outside the automatic relationship set (default
-  `{"equivalent"}`, a parameter) is `EnrichmentContractError` and applies nothing. A target
-  without `system_uri` is recorded, never a coding, and is not an error.
+  add first): a missing, duplicated or unrequested answer, two releases, two policy digests
+  or two release verification states in one batch, or an automatic target outside the
+  automatic relationship set (default `{"equivalent"}`, a parameter) is
+  `EnrichmentContractError` and applies nothing. A target without `system_uri` is recorded,
+  never a coding, and is not an error.
+- The producer's `release_verification` (`manifest_verified`/`manifest_mismatch`/
+  `unverified`, AMUX-349) is preserved through the typed answer, the run record (replay
+  via `EnrichmentRun.from_dict`) and the ConceptMap extension
+  (`terminology-release-verification`). Absence on the wire means `unverified` (an older
+  producer); a `manifest_mismatch` batch is refused before anything is written
+  (`apply.refused_verifications`, default `{"manifest_mismatch"}`).
 - Request identity is the normalised lookup key: `enrich_tuples` normalises, then
   deduplicates; keys with a `None` version sort through `normalize.nullable_sort_key`, never
   as raw tuples.

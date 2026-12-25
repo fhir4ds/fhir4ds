@@ -43,11 +43,19 @@ the contract version, the terminology release, the policy digest, the relationsh
 source coding and the engine's provenance steps.
 
 Every answer is validated before anything is written: the batch must answer each collected
-coding exactly once and nothing else, carry one terminology release and one policy digest,
-name a known relationship and a FHIR equivalence that means the same thing, and an
-automatic answer must relate to each target as `equivalent` (the v0 policy; the set is a
-parameter of `apply_enrichment`) with provenance and an absolute `system_uri`. A malformed
-answer anywhere leaves every resource byte-identical.
+coding exactly once and nothing else, carry one terminology release, one policy digest and
+one release verification state, name a known relationship and a FHIR equivalence that means
+the same thing, and an automatic answer must relate to each target as `equivalent` (the v0
+policy; the set is a parameter of `apply_enrichment`) with provenance and an absolute
+`system_uri`. A malformed answer anywhere leaves every resource byte-identical.
+
+The release label travels with its verification state (`manifest_verified`,
+`manifest_mismatch`, `unverified`; an older answer without the field reads as `unverified`):
+it is preserved on the typed answer, the run record and the ConceptMap (a
+`terminology-release-verification` extension next to `version`). A batch whose release the
+producer's manifest contradicts (`manifest_mismatch`) is refused before anything is
+written — the appended codings' provenance would record a known-wrong release; pass
+`refused_verifications` to `apply_enrichment` where policy requires otherwise.
 
 Running the same enrichment twice adds nothing. A different terminology release or policy
 adds a second, distinguishable coding — that is how a terminology change becomes visible.
@@ -55,10 +63,11 @@ adds a second, distinguishable coding — that is how a terminology change becom
 ## Artifacts
 
 `enrich run` writes `enriched.ndjson`, `enrichment_run.json` (the run record: one entry per
-source coding), `conceptmap.json` (a FHIR R4 ConceptMap of the applied mappings, `version` =
-the terminology release) and `findings.json`. The claims stage writes the run record and the
-ConceptMap next to its NDJSON and adds the findings to `conversion_report.json` at MEDIUM or
-LOW — an unresolvable code never fails a feed.
+source coding, with the release verification state), `conceptmap.json` (a FHIR R4 ConceptMap
+of the applied mappings, `version` = the terminology release, plus the
+`terminology-release-verification` extension) and `findings.json`. The claims stage writes
+the run record and the ConceptMap next to its NDJSON and adds the findings to
+`conversion_report.json` at MEDIUM or LOW — an unresolvable code never fails a feed.
 
 ## Code formats and policy
 

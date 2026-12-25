@@ -14,6 +14,7 @@ from fhir4ds.enrichment.collect import collect_codings, concept_at
 from fhir4ds.enrichment.contract import EnrichedCoding, EnrichedTarget, EnrichmentContractError
 from fhir4ds.enrichment.findings import neutral_findings, to_claims_findings, to_piqi_findings
 from fhir4ds.enrichment.provenance import ENRICHMENT_EXTENSION_URL, has_enrichment
+from fhir4ds.enrichment.records import EnrichmentRun
 from fhir4ds.enrichment.service import EnrichmentUnavailable, enrich_tuples
 
 from .test_enrichment_contract import DIGEST, RELEASE, wire
@@ -41,7 +42,8 @@ def target(
     return EnrichedTarget(**fields)
 
 
-def answer(system, code, outcome, targets=(), findings=(), version=None, release=RELEASE):
+def answer(system, code, outcome, targets=(), findings=(), version=None, release=RELEASE,
+           release_verification="unverified"):
     return EnrichedCoding(
         system=system,
         code=code,
@@ -53,6 +55,7 @@ def answer(system, code, outcome, targets=(), findings=(), version=None, release
         contract_version="1.0.0",
         findings=tuple(findings),
         policy_digest=DIGEST,
+        release_verification=release_verification,
     )
 
 
@@ -589,3 +592,66 @@ def test_the_automatic_relationship_set_is_an_explicit_parameter():
         automatic_relationships={"equivalent", "related-to"},
     )
     assert run.applied == 1
+
+
+# -- AMUX-349: release verification on the apply and run-record surface ----------
+
+
+def test_a_manifest_mismatch_batch_is_refused_before_anything_is_written_amux_349():
+    """A release whose manifest names a different release is a known-wrong release
+    label: applying codings whose provenance would record it is refused by default,
+    before any resource is touched; the refusal set is an explicit parameter."""
+    resources = [condition()]
+    before = copy.deepcopy(resources)
+    mismatch = [answer(ICD, "E11.9", "auto_enriched", [target()], release_verification="manifest_mismatch")]
+    with pytest.raises(EnrichmentContractError, match="manifest_mismatch"):
+        apply_enrichment(resources, mismatch)
+    assert resources == before
+    run = apply_enrichment(resources, mismatch, refused_verifications=())
+    assert run.applied == 1 and run.release_verification == "manifest_mismatch"
+
+
+def test_a_batch_mixed_on_release_verification_is_refused_amux_349():
+    """One engine call has one manifest state: answers mixing verification states are
+    as incoherent as two releases and are refused before anything is written."""
+    resources = [
+        {
+            "resourceType": "Condition",
+            "id": "c1",
+            "code": {"coding": [{"system": ICD, "code": "E11.9"}]},
+        },
+        {
+            "resourceType": "Condition",
+            "id": "c2",
+            "code": {"coding": [{"system": ICD, "code": "I10"}]},
+        },
+    ]
+    before = copy.deepcopy(resources)
+    answers = [
+        answer(ICD, "E11.9", "validated", release_verification="manifest_verified"),
+        answer(ICD, "I10", "validated"),
+    ]
+    with pytest.raises(EnrichmentContractError, match="release verification"):
+        apply_enrichment(resources, answers)
+    assert resources == before
+
+
+def test_the_run_record_carries_release_verification_and_replays_amux_349():
+    resources = [condition()]
+    run = apply_enrichment(
+        resources,
+        [answer(ICD, "E11.9", "auto_enriched", [target()], release_verification="manifest_verified")],
+    )
+    assert run.release_verification == "manifest_verified"
+    payload = run.to_dict()
+    assert payload["release_verification"] == "manifest_verified"
+    replayed = EnrichmentRun.from_dict(json.loads(json.dumps(payload)))
+    assert replayed.release_verification == "manifest_verified" and replayed == run
+
+
+def test_an_unknown_refused_verification_state_is_a_usage_error_amux_349():
+    resources = [condition()]
+    with pytest.raises(ValueError, match="refused_verifications"):
+        apply_enrichment(
+            resources, [answer(ICD, "E11.9", "validated")], refused_verifications=("nonsense",)
+        )
