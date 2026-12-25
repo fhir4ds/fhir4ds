@@ -569,3 +569,13 @@ def test_a_same_path_sibling_is_satisfied_only_if_the_proposed_value_satisfies_i
     outcome = replay(db, with_baseline, agreeing)
     items = [outcome.to_dict()["impacts"][c.id] for c in agreeing_candidates]
     assert all(i["confirmation"] == "confirmed" and i["after"]["Numerator"] is True for i in items)
+
+
+def test_an_absence_whose_record_the_evidence_lacks_is_an_error_not_a_candidate(tmp_path):
+    """FHIR4-191 review CR-07: the typed refusal must say what the text says. A
+    record the evidence does not hold is an inconsistent call, never a
+    `parent_absent` proposal."""
+    observed = case.candidates(case.snapshot(tmp_path / "s.duckdb", [
+        case.patient("p1"), case.observation("o1")])).observed
+    with pytest.raises(ValueError, match="the evidence holds no record 'Observation/o1'"):
+        workload.propose_missing_fields(case.contract(), observed, {})

@@ -223,10 +223,6 @@ def locate_absence(resource: _t.Any, element_path: str) -> Absence | _Named:
     return _Named(CandidateRefusal.REPEATED_ELEMENT, "the path holds a value")  # unreachable on an absence
 
 
-def _holds_value(value: _t.Any) -> bool:
-    return value is not None and value not in ("", [], {})
-
-
 # ---------------------------------------------------------------------------
 # CANDIDATE
 # ---------------------------------------------------------------------------
@@ -273,11 +269,12 @@ def _propose(
 ) -> MissingFieldCandidate:
     requirement = contract.requirement(item.requirement_id)
     cid = candidate_id(contract.contract_hash, item.patient_id, item.resource_id, item.requirement_id)
-    if record is None:  # the record is not among the flagged ones: nothing is invented
-        return MissingFieldCandidate(
-            cid, CandidateStatus.NOT_PROPOSED, item, None, None, Sufficiency.UNKNOWN,
-            SiblingSet((), (), (), (), ()), (), CandidateRefusal.PARENT_ABSENT,
-            "the record is not among the records this run flagged", (),
+    if record is None:
+        # an observed absence is built from a record the evidence holds (see
+        # observe_absent_fields): a caller passing any other record is inconsistent
+        raise ValueError(
+            f"the evidence holds no record {item.resource_id!r}: the observed absence of "
+            f"{item.element_path!r} cannot be read; pass the evidence the absences were observed from"
         )
     siblings, sufficiency, merged = _siblings(
         contract, requirement, record, item.resource_id, registry, terms, reader, loaded)
