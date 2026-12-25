@@ -207,7 +207,9 @@ def test_edits_for_unknown_findings_and_malformed_edit_files_are_rejected(db: Pa
                 [{"finding_id": "a", "ops": []}, {"finding_id": "a", "ops": []}]):
         with pytest.raises(ValueError):
             read_edits(bad)
-    assert EDIT_OPS == ("set_field", "add_coding", "delete_field", "add_resource", "remove_resource")
+    # the existing order is untouched; ``add_field`` is appended LAST (FHIR4-191)
+    assert EDIT_OPS == (
+        "set_field", "add_coding", "delete_field", "add_resource", "remove_resource", "add_field")
 
 
 def test_a_snapshot_table_with_patient_ref_and_a_read_only_file(db: Path):

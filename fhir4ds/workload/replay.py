@@ -21,6 +21,9 @@ The edit vocabulary (``EDIT_OPS``):
 ``delete_field``   delete a field: ``resource``, ``path``
 ``add_resource``   add a resource that must not exist: ``resource`` (a FHIR resource)
 ``remove_resource`` remove a resource that must exist: ``resource``
+``add_field``      add ONE absent field: ``resource``, ``path``, ``value``
+                   (the field must be absent, its parent present; the value is
+                   validated against the field's FHIR type; FHIR4-191)
 
 ``resource`` is ``Type/id``. Anything else — an unknown op, a missing or
 unknown key, a wrong type, a path or resource that is not there — is an
@@ -34,19 +37,21 @@ import json
 import typing as _t
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..sources.base import quote_identifier as quote_sql_identifier
 from ..sources.base import quote_sql_literal
 from .contract import WorkloadContract
 from .extract import extract_workload, iter_nodes
+from .field_values import FieldValueError, validate_field_value
 from .identity import (
     IdentityError,
     LibraryLoader,
     WorkloadIdentity,
     file_snapshot_identity,
     population_definitions,
+    verify_identity,
 )
 
 if _t.TYPE_CHECKING:
@@ -58,6 +63,7 @@ __all__ = [
     "REPLAY_STATES",
     "EditError",
     "IdentityError",
+    "IMPACTS_SCHEMA_VERSION",
     "LibraryLoader",
     "PopulationRun",
     "ReplayError",
@@ -70,7 +76,18 @@ __all__ = [
     "run_replay",
 ]
 
-EDIT_OPS = ("set_field", "add_coding", "delete_field", "add_resource", "remove_resource")
+#: ``add_field`` is appended LAST (FHIR4-191): the existing order is pinned
+EDIT_OPS = ("set_field", "add_coding", "delete_field", "add_resource", "remove_resource", "add_field")
+#: schema 2 wraps the per-id mapping of schema 1 (``{finding_id: {state, before,
+#: after[, error]}}``, which had no version key) in ``{schema_version, identity,
+#: impacts, confirmed, counts}`` and adds keys BESIDE the four legacy ones in
+#: every item; ``ReplayResult.measure_impacts()`` still returns the legacy mapping
+IMPACTS_SCHEMA_VERSION = "2"
+#: ``confirmation`` of a version-2 impact item
+CONFIRMATIONS = (
+    "confirmed", "not_confirmed_no_change", "flags_changed_not_as_predicted",
+    "not_confirmable_by_this_operation", "not_applied",
+)
 REPLAY_STATES = ("potential", "replay_confirmed", "no_change", "undetermined")
 
 _OP_KEYS: dict[str, frozenset[str]] = {
@@ -79,6 +96,7 @@ _OP_KEYS: dict[str, frozenset[str]] = {
     "delete_field": frozenset({"op", "resource", "path"}),
     "add_resource": frozenset({"op", "resource"}),
     "remove_resource": frozenset({"op", "resource"}),
+    "add_field": frozenset({"op", "resource", "path", "value"}),
 }
 _SNAPSHOT = "fhir4ds_replay_snapshot"
 #: The ONE relation everything in a session reads and writes: the name the
@@ -174,9 +192,49 @@ class ReplayResult:
     baseline: PopulationRun
     #: ``finding_id -> {state, before, after[, error]}``, the report's ``measure_impacts``
     impacts: dict[str, dict[str, _t.Any]]
+    #: per id, the keys schema 2 ADDS beside the legacy four (``ReplayResult.to_dict``):
+    #: ``source`` (``finding`` | ``candidate``), ``category``, ``edit_basis``,
+    #: ``predicted``, ``changed``, ``confirmation``, ``sufficiency``
+    details: dict[str, dict[str, _t.Any]] = field(default_factory=dict)
 
     def measure_impacts(self) -> dict[str, dict[str, _t.Any]]:
-        return dict(self.impacts)
+        """The legacy mapping (schema 1): ONLY ``state``, ``before``, ``after``
+        and ``error``. Unchanged by schema 2 (FHIR4-191)."""
+        return {key: dict(item) for key, item in self.impacts.items()}
+
+    def to_dict(self) -> dict[str, _t.Any]:
+        """The version-2 impacts file. Every item carries the legacy keys with
+        the values ``measure_impacts()`` gives, then the added keys. ``confirmed``
+        and ``counts.confirmed.as_predicted`` hold ONLY the items whose
+        ``confirmation`` is ``confirmed``: a replay moved a flag, and for a
+        candidate exactly as the proposal predicted. The three ``counts``
+        objects each count their own category; nothing is summed across them."""
+        items: dict[str, dict[str, _t.Any]] = {}
+        for key in sorted(self.impacts):
+            item = dict(self.impacts[key])
+            item["source"] = "finding"
+            item.update(self.details.get(key, {}))
+            items[key] = item
+        confirmed = [key for key, item in items.items() if item.get("confirmation") == "confirmed"]
+        candidates = [key for key, item in items.items() if item["source"] == "candidate"]
+        return {
+            "schema_version": IMPACTS_SCHEMA_VERSION,
+            "identity": self.baseline.identity.to_dict(),
+            "impacts": items,
+            "confirmed": confirmed,
+            "counts": {
+                "observed": {"findings_or_candidates": len(items) - len(candidates)},
+                "candidate": {
+                    "proposed": sum(1 for key in candidates if key in self.details),
+                    "not_proposed": sum(1 for key in candidates if key not in self.details),
+                },
+                "confirmed": {
+                    "as_predicted": len(confirmed),
+                    "no_change": sum(1 for item in items.values() if item["state"] == "no_change"),
+                    "undetermined": sum(1 for item in items.values() if item["state"] == "undetermined"),
+                },
+            },
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -321,12 +379,17 @@ class _Session:
         value_set_paths: _t.Sequence[Path],
         allow_unloaded_valuesets: bool = False,
         library_loader: LibraryLoader | None = None,
+        schema_registry: _t.Any | None = None,
     ) -> None:
         import duckdb
 
         import fhir4ds
 
+        from ..cql.translator.fhir_schema import FHIRSchemaRegistry
+
         self.snapshot = Path(snapshot)
+        #: where ``add_field`` reads a field's type (injectable as ``extract_workload`` takes it)
+        self.schema_registry = schema_registry if schema_registry is not None else FHIRSchemaRegistry()
         self.source_table = source_table
         self.connection = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
         fhir4ds.register(self.connection)
@@ -548,11 +611,11 @@ def _validate(op: _t.Any) -> dict[str, _t.Any]:
         if not isinstance(coding, dict) or not isinstance(coding.get("system"), str) \
                 or not isinstance(coding.get("code"), str):
             raise EditError("add_coding needs a coding object with string system and code")
-    if op["op"] == "set_field":
+    if op["op"] in ("set_field", "add_field"):
         try:
             json.dumps(op["value"])
         except TypeError as exc:
-            raise EditError(f"set_field value is not JSON: {exc}") from exc
+            raise EditError(f"{op['op']} value is not JSON: {exc}") from exc
     return op
 
 
@@ -634,6 +697,10 @@ def _apply(session: _Session, op: dict[str, _t.Any], patient_id: str | None) -> 
         del parent[last]
         _write_kept(session, kind, rid, resource, attributed, owner)
         return f"deleted {'.'.join(str(s) for s in segments)} on {kind}/{rid}"
+    if name == "add_field":
+        _add_field(session, kind, rid, resource, segments, op["value"])
+        _write_kept(session, kind, rid, resource, attributed, owner)
+        return f"added {'.'.join(str(s) for s in segments)} on {kind}/{rid}"
     if name == "set_field":
         _locate(resource, segments)  # replace: the field must be there
         parent, last = _locate_parent(resource, segments)
@@ -647,6 +714,58 @@ def _apply(session: _Session, op: dict[str, _t.Any], patient_id: str | None) -> 
     concept["coding"].append(dict(op["coding"]))
     _write_kept(session, kind, rid, resource, attributed, owner)
     return f"added a coding to {'.'.join(str(s) for s in segments)} on {kind}/{rid}"
+
+
+def _add_field(
+    session: _Session, kind: str, rid: str, resource: dict[str, _t.Any],
+    segments: list[str | int], value: _t.Any,
+) -> None:
+    """Add ONE absent field to ``resource`` in place (FHIR4-191 §4.2).
+
+    Every step of the parent path must exist (a parent is never created: a
+    backbone element holding one child would be structure whose own cardinality
+    this tool does not check); the last segment is a field name; the field must
+    be absent (a JSON ``null`` value is a present key: ``set_field`` repairs
+    it); the value must be valid for the field's FHIR type. A repeated element
+    stores ``[value]``: FHIR JSON writes repeated elements as arrays and the op
+    never carries the array."""
+    if not segments:
+        raise EditError("add_field names a field: the path names the resource itself")
+    shown = ".".join(str(s) for s in segments)
+    if isinstance(segments[-1], int):
+        raise EditError(f"add_field names a field: path {shown!r} does not (it ends in an index)")
+    parent_segments, last = segments[:-1], str(segments[-1])
+    node: _t.Any = resource
+    walked: list[str | int] = []
+    for segment in parent_segments:
+        walked.append(segment)
+        if not isinstance(node, dict if isinstance(segment, str) else list):
+            raise EditError(
+                f"path {shown!r} names a field inside a non-object "
+                f"(at {'.'.join(str(s) for s in walked)!r})"
+            )
+        if segment not in range(len(node)) if isinstance(segment, int) else segment not in node:
+            if isinstance(segment, int):
+                raise EditError(f"index {segment} is outside the array at {'.'.join(str(s) for s in walked)!r}")
+            raise EditError(
+                f"parent path {'.'.join(str(s) for s in walked)!r} is not present on {kind}/{rid}; "
+                "add_field adds one absent field and never creates a parent"
+            )
+        node = node[segment]
+    parent = node
+    if not isinstance(parent, dict):
+        raise EditError(f"path {shown!r} names a field inside a non-object")
+    if last in parent:
+        raise EditError(
+            f"field {shown!r} is present on {kind}/{rid}; use set_field to replace it"
+        )
+    element_path = ".".join(str(s) for s in segments if isinstance(s, str))
+    try:
+        validate_field_value(kind, element_path, value, session.schema_registry)
+    except FieldValueError as exc:
+        raise EditError(str(exc)) from exc
+    repeated = session.schema_registry.is_multi_valued_element(kind, element_path)
+    parent[last] = [value] if repeated else value
 
 
 def _write_kept(session: _Session, kind: str, rid: str, resource: dict[str, _t.Any],
@@ -677,6 +796,7 @@ def run_baseline(
     source_table: str = "resources",
     value_set_paths: _t.Sequence[Path] = (),
     allow_unloaded_valuesets: bool = False,
+    schema_registry: _t.Any | None = None,
 ) -> PopulationRun:
     """Evaluate ``contract``'s workload on the original snapshot (opened
     read-only) and return per-patient population flags with their identity
@@ -694,7 +814,7 @@ def run_baseline(
     selected = _check_contract(contract, cql_text, library_loader, populations)
     with _session(
         snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters,
-        allow_unloaded_valuesets,
+        allow_unloaded_valuesets, schema_registry,
     ) as (session, evaluator):
         return _baseline(
             session, evaluator, selected, parameters or {},
@@ -955,9 +1075,11 @@ def _session(
     populations: _t.Mapping[str, str | _t.Sequence[str]] | None = None,
     parameters: _t.Mapping[str, _t.Any] | None = None,
     allow_unloaded_valuesets: bool = False,
+    schema_registry: _t.Any | None = None,
 ) -> Iterator[tuple[_Session, _Evaluator | None]]:
     session = _Session(snapshot, source_table=source_table, value_set_paths=value_set_paths,
-                       allow_unloaded_valuesets=allow_unloaded_valuesets, library_loader=library_loader)
+                       allow_unloaded_valuesets=allow_unloaded_valuesets, library_loader=library_loader,
+                       schema_registry=schema_registry)
     try:
         evaluator = (
             _Evaluator(session.connection, cql_text=cql_text, library_loader=library_loader,
@@ -1011,6 +1133,9 @@ def run_replay(
     source_table: str = "resources",
     value_set_paths: _t.Sequence[Path] = (),
     allow_unloaded_valuesets: bool = False,
+    candidates: _t.Sequence[_t.Any] = (),
+    candidates_identity: WorkloadIdentity | None = None,
+    schema_registry: _t.Any | None = None,
 ) -> ReplayResult:
     """Baseline on the original, then one replay per edited finding on a scratch copy.
 
@@ -1023,38 +1148,82 @@ def run_replay(
     ``potential`` when it is potentially relevant, else ``undetermined``.
     The snapshot file is attached read-only; edits go to an in-memory copy
     and are rolled back after each replay. The run raises only when the
-    baseline fails (``ReplayError``)."""
+    baseline fails (``ReplayError``).
+
+    ``candidates`` (FHIR4-191) are
+    :class:`fhir4ds.workload.evidence.MissingFieldCandidate` objects, with
+    ``candidates_identity`` the envelope of the file they were read from: it is
+    verified against this replay's own (workload, contract hash, snapshot,
+    terminology) and refused by field name. Each is replayed on its own scratch
+    copy under its own id; an id that is also a findings-file id is a
+    ``ValueError``. A candidate with no ops is ``not_proposed`` and gets the
+    no-edit answer. Only a candidate whose flags moved as it predicted is
+    ``confirmed``; ``measure_impacts()`` still returns the legacy mapping."""
+    if candidates and candidates_identity is None:
+        raise ValueError(
+            "candidates need candidates_identity (the envelope of the CANDIDATES.json they were read "
+            "from): the replay verifies it against its own before applying anything"
+        )
+    candidate_ids = [str(candidate.id) for candidate in candidates]
+    if len(set(candidate_ids)) != len(candidate_ids):
+        raise ValueError("candidates name the same id twice")
     unknown = sorted(set(edits) - {f.finding_id for f in findings})
     if unknown:
         raise ValueError(f"edits name findings the run was not given: {unknown}")
+    clash = sorted(set(candidate_ids) & {f.finding_id for f in findings})
+    if clash:
+        raise ValueError(f"candidate ids that are also ids of the findings given: {clash}")
 
     selected = _check_contract(contract, cql_text, library_loader, populations)
     with _session(
         snapshot, source_table, value_set_paths, cql_text, library_loader, populations, parameters,
-        allow_unloaded_valuesets,
+        allow_unloaded_valuesets, schema_registry,
     ) as (session, evaluator):
         before = file_digest(snapshot)
         baseline = _baseline(
             session, evaluator, selected, parameters or {},
             identity=_identity_of(contract, snapshot, session, selected, parameters),
         )
+        if candidates:
+            verify_identity(baseline.identity, candidates_identity, artifact="candidates file")
         session.materialise_scratch()
         impacts: dict[str, dict[str, _t.Any]] = {}
-        for finding in sorted(findings, key=lambda f: f.finding_id):
-            flags = baseline.flags.get(finding.patient_id) if finding.patient_id else None
-            ops = list(edits.get(finding.finding_id, ()))
+        details: dict[str, dict[str, _t.Any]] = {}
+        replayed = [
+            (f.finding_id, f.patient_id, list(edits.get(f.finding_id, ())), None)
+            for f in sorted(findings, key=lambda f: f.finding_id)
+        ]
+        replayed += [
+            (candidate.id, candidate.observed.patient_id, [dict(op) for op in candidate.ops], candidate)
+            for candidate in candidates
+        ]
+        for finding_id, patient_id, ops, candidate in replayed:
+            flags = baseline.flags.get(patient_id) if patient_id else None
             if not ops:
-                impacts[finding.finding_id] = {
-                    "state": "potential" if finding.potential else "undetermined",
+                # the no-edit answer: potential for a patient the baseline knows, else undetermined
+                impacts[finding_id] = {
+                    "state": "potential" if finding_id in {f.finding_id for f in findings}
+                    and any(f.finding_id == finding_id and f.potential for f in findings)
+                    and flags is not None else "undetermined",
                     "before": flags, "after": None,
                 }
-                if not finding.potential:
-                    impacts[finding.finding_id]["error"] = _no_edit_reason(finding, flags)
+                if impacts[finding_id]["state"] == "undetermined":
+                    impacts[finding_id]["error"] = _no_edit_reason(
+                        ReplayFinding(finding_id, patient_id, flags is not None), flags)
+                details[finding_id] = {
+                    "source": "candidate" if candidate is not None else "finding",
+                    "category": "candidate" if candidate is not None else "observed",
+                    "confirmation": "not_applied",
+                }
                 continue
-            impacts[finding.finding_id] = _replay_one(session, evaluator, finding, flags, ops)
+            impacts[finding_id], details[finding_id] = _replay_one(
+                session, evaluator, ReplayFinding(finding_id, patient_id, True), flags, ops,
+                predicted=tuple(candidate.predicted) if candidate is not None else None,
+                sufficiency=str(candidate.sufficiency) if candidate is not None else None,
+            )
         if file_digest(snapshot) != before:
             raise ReplayError("the snapshot file changed during the replay; it must be read-only")
-        return ReplayResult(baseline, impacts)
+        return ReplayResult(baseline, impacts, details)
 
 
 def _no_edit_reason(finding: ReplayFinding, flags: dict[str, bool] | None) -> str:
@@ -1075,18 +1244,67 @@ def file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _changed(before: dict[str, bool], after: dict[str, bool] | None) -> list[dict[str, _t.Any]]:
+    """Every population label whose flag differs, in label order."""
+    if after is None:
+        return []
+    return [
+        {"population": label, "before": before.get(label), "after": after.get(label)}
+        for label in sorted(set(before) | set(after))
+        if before.get(label) is not after.get(label)
+    ]
+
+
+#: the ops that reason a field value, and the basis each names
+_BASIS_OF_OP = {"set_field": "replaced_value", "add_coding": "replaced_value", "add_field": "added_value"}
+
+
+def _edit_basis(ops: _t.Sequence[_t.Mapping[str, _t.Any]]) -> str:
+    """How the replayed ops reasoned their values: ``replaced_value``
+    (``set_field`` / ``add_coding``), ``added_value`` (``add_field``) or
+    ``mixed``. A resource op reasons no value and contributes nothing; when
+    nothing does, the basis is ``replaced_value`` (nothing was added)."""
+    kinds = {_BASIS_OF_OP[op["op"]] for op in ops if op["op"] in _BASIS_OF_OP}
+    return "mixed" if len(kinds) > 1 else kinds.pop() if kinds else "replaced_value"
+
+
+def _origin(source: str) -> str:
+    """The evidence category of an item that confirms nothing: where its id
+    comes from (an observed finding, or a candidate)."""
+    return "observed" if source == "finding" else "candidate"
+
+
 def _replay_one(
     session: _Session, evaluator: _Evaluator, finding: ReplayFinding,
     flags: dict[str, bool] | None, ops: list[_t.Mapping[str, _t.Any]],
-) -> dict[str, _t.Any]:
+    *, predicted: tuple[str, ...] | None = None, sufficiency: str | None = None,
+) -> tuple[dict[str, _t.Any], dict[str, _t.Any]]:
+    """One replay: ``(the legacy item, the keys schema 2 adds)``.
+
+    ``predicted`` / ``sufficiency`` are ``None`` for an authored edit. An
+    authored edit is ``confirmed`` when any flag moved (the documented meaning
+    of ``replay_confirmed``). A candidate is ``confirmed`` only when flags
+    moved AND every label it predicted went False -> True (it predicted at
+    least one); flags that moved otherwise stay ``replay_confirmed`` with
+    ``flags_changed_not_as_predicted``. Nothing moved: ``not_confirmed_no_change``,
+    or ``not_confirmable_by_this_operation`` when the proposal itself said the
+    add is not known to be enough (``sufficiency`` is not ``alone``)."""
+    source = "finding" if predicted is None else "candidate"
+    details: dict[str, _t.Any] = {
+        "source": source, "edit_basis": _edit_basis(ops),
+        "predicted": list(predicted or ()), "changed": [],
+    }
     if finding.patient_id is None:
-        return _undetermined("the finding names no patient", None)
+        details |= {"category": _origin(source), "confirmation": "not_applied"}
+        return _undetermined("the finding names no patient", None), details
     if flags is None:
-        return _undetermined(f"patient {finding.patient_id!r} has no row in the baseline run", None)
+        details |= {"category": _origin(source), "confirmation": "not_applied"}
+        return _undetermined(f"patient {finding.patient_id!r} has no row in the baseline run", None), details
     try:
         validated = [_validate(dict(op)) for op in ops]
     except EditError as exc:
-        return _undetermined(f"edit outside the vocabulary: {exc}", flags)
+        details |= {"category": _origin(source), "confirmation": "not_applied"}
+        return _undetermined(f"edit outside the vocabulary: {exc}", flags), details
     connection = session.connection
     connection.execute("BEGIN TRANSACTION")
     try:
@@ -1098,9 +1316,30 @@ def _replay_one(
     except Exception as exc:  # every failure is RECORDED as undetermined, never defaulted
         connection.execute("ROLLBACK")
         kind = "edit outside the vocabulary" if isinstance(exc, EditError) else "evaluation failed"
-        return _undetermined(f"{kind}: {type(exc).__name__}: {exc}", flags)
+        details |= {"category": _origin(source), "confirmation": "not_applied"}
+        return _undetermined(f"{kind}: {type(exc).__name__}: {exc}", flags), details
     connection.execute("ROLLBACK")
-    return {
-        "state": "replay_confirmed" if after != flags else "no_change",
-        "before": flags, "after": after,
-    }
+    changed = _changed(flags, after)
+    details["changed"] = changed
+    if not changed:
+        details |= {"category": _origin(source), "confirmation": (
+            "not_confirmable_by_this_operation"
+            if source == "candidate" and sufficiency != "alone"
+            else "not_confirmed_no_change"
+        )}
+        return {"state": "no_change", "before": flags, "after": after}, details
+    if source == "finding":
+        confirmation = "confirmed"
+    else:
+        moved = {(item["population"], item["before"], item["after"]) for item in changed}
+        confirmation = (
+            "confirmed" if bool(predicted) and all(
+                (label, False, True) in moved for label in predicted or ()
+            )
+            else "flags_changed_not_as_predicted"
+        )
+    details |= {"category": "confirmed" if confirmation == "confirmed" else _origin(source),
+                "confirmation": confirmation}
+    if sufficiency is not None:
+        details["sufficiency"] = sufficiency
+    return {"state": "replay_confirmed", "before": flags, "after": after}, details

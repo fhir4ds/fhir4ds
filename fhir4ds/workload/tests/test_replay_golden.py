@@ -15,6 +15,7 @@ import pytest
 
 import fhir4ds.workload.assess as assess_module
 import fhir4ds.workload.replay as replay
+from fhir4ds.workload.replay import EDIT_OPS
 from fhir4ds.workload.tests import _golden_case as case
 from fhir4ds.workload.tests import test_replay as fixture
 
@@ -34,8 +35,15 @@ def test_wrong_value_impacts_are_byte_identical_to_the_base(db):
     answered at ``8e87a218eb5``."""
     assert case.GOLDEN_BASE == "8e87a218eb5"
     impacts = _replay(db).measure_impacts()
+    golden = case.MEASURE_IMPACTS_GOLDEN.read_text(encoding="utf-8")
+    # ONE sanctioned difference: the ``outside`` item's error text names the edit
+    # vocabulary, which now ends with ``add_field``. Nothing else may differ.
+    old_vocabulary = repr(replay.EDIT_OPS[:-1])
+    new_vocabulary = repr(replay.EDIT_OPS)
+    assert golden.count(old_vocabulary) == 1
     assert json.dumps(impacts, sort_keys=True, indent=1, ensure_ascii=False) + "\n" == \
-        case.MEASURE_IMPACTS_GOLDEN.read_text(encoding="utf-8")
+        golden.replace(old_vocabulary, new_vocabulary)
+    assert EDIT_OPS[-1] == "add_field"
 
 
 def test_v2_impacts_carry_the_legacy_keys_unchanged_for_authored_edits(db):
@@ -44,7 +52,9 @@ def test_v2_impacts_carry_the_legacy_keys_unchanged_for_authored_edits(db):
     assert replay.IMPACTS_SCHEMA_VERSION == "2"
     document = _replay(db).to_dict()
     assert document["schema_version"] == "2"
-    legacy = json.loads(case.MEASURE_IMPACTS_GOLDEN.read_text(encoding="utf-8"))
+    golden = case.MEASURE_IMPACTS_GOLDEN.read_text(encoding="utf-8").replace(
+        repr(replay.EDIT_OPS[:-1]), repr(replay.EDIT_OPS))  # the one sanctioned difference (see T01)
+    legacy = json.loads(golden)
     assert set(document["impacts"]) == set(legacy)
     for finding_id, item in document["impacts"].items():
         assert {key: item[key] for key in ("state", "before", "after")} | (
