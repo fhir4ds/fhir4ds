@@ -294,3 +294,59 @@ def test_rt_c_source_verified_natural_controls_are_not_false_positives_amux_352(
     scores_hard = score_gold(report, hard, "corrupted", run, records)
     row_hard = next(r for r in scores_hard["rules"] if r["rule"] == "quantity-unit-absent")
     assert (row_hard["TP"], row_hard["FP"], row_hard["natural"]) == (1, 1, 0), row_hard
+
+
+def test_rt_c_an_incomprehensible_or_unattributed_positive_control_is_refused_amux_352(tmp_path):
+    """AMUX-352 review hardening: the scorer names an expectation it does not
+    understand instead of guessing, and an explicit natural positive control (gold
+    ``expected: 'detected'``) carries the same attribution discipline as a seeded
+    detection — no gold target resources, no unattributed true positive."""
+    patients = [
+        {"resourceType": "Patient", "id": pid, "gender": "female", "birthDate": "1980-01-01"}
+        for pid in ("p", "n")
+    ]
+    records = patients + [
+        observation("missing-unit", "p", valueQuantity={"value": 10}),
+        observation("natural-unit-missing", "n", valueQuantity={"value": 10}),
+    ]
+    gold_base = {
+        "defects": {
+            "expected_detections": [
+                {
+                    "rule": "quantity-unit-absent",
+                    "defect_id": "quantity_unit_absent",
+                    "patients": ["p"],
+                    "resource_ids": ["missing-unit"],
+                }
+            ],
+            "negative_controls": [],
+        }
+    }
+    run = run_report(copy.deepcopy(records), tmp_path, variant="corrupted")
+    report = json.loads((tmp_path / "findings.json").read_text())
+    nonsense = copy.deepcopy(gold_base)
+    nonsense["defects"]["negative_controls"] = [
+        {"rule": "quantity-unit-absent", "patient_id": "n", "expected": "possibly"}
+    ]
+    with pytest.raises(ValueError, match="expectation the scorer does not understand"):
+        score_gold(report, nonsense, "corrupted", run, records)
+    unattributed = copy.deepcopy(gold_base)
+    unattributed["defects"]["negative_controls"] = [
+        {"rule": "quantity-unit-absent", "patient_id": "n", "expected": "detected"}
+    ]
+    scores = score_gold(report, unattributed, "corrupted", run, records)
+    case = next(c for c in scores["cases"] if c["patient"] == "n")
+    assert case["outcome"] == "unassessed" and "must name its gold target resources" in case["reason"]
+    assert scores["totals"]["TP"] == 1  # only the seeded, attributed detection
+    attributed = copy.deepcopy(gold_base)
+    attributed["defects"]["negative_controls"] = [
+        {
+            "rule": "quantity-unit-absent",
+            "patient_id": "n",
+            "expected": "detected",
+            "resource_ids": ["natural-unit-missing"],
+        }
+    ]
+    scores = score_gold(report, attributed, "corrupted", run, records)
+    case = next(c for c in scores["cases"] if c["patient"] == "n")
+    assert case["outcome"] == "TP" and scores["totals"]["TP"] == 2

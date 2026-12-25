@@ -365,11 +365,18 @@ def score_gold(report: dict, gold: dict, variant: str, run: dict, records: list[
         # source predicate found natural instances in the patient's own clean resources,
         # so the case is neither a negative nor a seeded positive (AMUX-352).
         expectation = row.get("expected", "not detected")
+        if expectation not in {"not detected", "unknown", "detected"}:
+            raise ValueError(
+                f"negative control for {row['rule']}/{row['patient_id']} states an "
+                f"expectation the scorer does not understand: {expectation!r}"
+            )
         cases.append(
             {
                 "rule": row["rule"],
                 "patient": row["patient_id"],
-                "resource_ids": [],
+                # an explicit natural positive (expected 'detected') names its target
+                # resources, or the case is refused as unattributable below
+                "resource_ids": list(row.get("resource_ids", ())),
                 "defect_id": None,
                 "expected": expectation == "detected",
                 "control_expectation": expectation,
@@ -414,13 +421,18 @@ def score_gold(report: dict, gold: dict, variant: str, run: dict, records: list[
             ):
                 reason = "Check has no assessable records."
             elif case["expected"]:
-                # Resolve every bare gold ID against the patient and expected resource type(s).
-                for resource_id in case["resource_ids"]:
-                    matches = {ref for ref in eligible if ref.rsplit("/", 1)[-1] == resource_id}
-                    if len(matches) != 1:
-                        reason = "Gold target absent, inapplicable or ambiguous in this variant."
-                        break
-                    targets.update(matches)
+                # an explicit natural positive control (expected 'detected') carries the
+                # same attribution discipline as a seeded detection: no gold targets, no TP
+                if case["defect_id"] is None and not case["resource_ids"]:
+                    reason = "An explicit natural positive control must name its gold target resources."
+                else:
+                    # Resolve every bare gold ID against the patient and expected resource type(s).
+                    for resource_id in case["resource_ids"]:
+                        matches = {ref for ref in eligible if ref.rsplit("/", 1)[-1] == resource_id}
+                        if len(matches) != 1:
+                            reason = "Gold target absent, inapplicable or ambiguous in this variant."
+                            break
+                        targets.update(matches)
         candidates = by_finding.get((finding_rule, patient), [])
         if case["expected"] and targets:
             if finding_rule == "duplicate-event":
