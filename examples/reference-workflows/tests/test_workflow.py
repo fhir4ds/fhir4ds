@@ -223,7 +223,10 @@ def test_a_corrupted_resource_fails_the_isolation_check(report):
 def test_the_workflow_imports_no_private_name_and_no_product_internals():
     """Public API only: a private import would be a patch around the product's contract."""
     offenders = []
-    for path in sorted((ROOT / "rt_b").glob("*.py")):
+    # RT-B and RT-A (AMUX-334) alike: every module and the runner script
+    sources = [*(ROOT / "rt_b").glob("*.py"), *(ROOT / "rt_a").glob("*.py"), ROOT / "run_reference_workflows.py"]
+    assert len(sources) > 10
+    for path in sorted(sources):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "fhir4ds":
                 offenders += [(path.name, a.name) for a in node.names if a.name.startswith("_")]

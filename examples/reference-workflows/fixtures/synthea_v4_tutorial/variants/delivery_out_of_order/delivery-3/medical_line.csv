@@ -1,0 +1,9 @@
+claim_id,claim_version,line_number,code,code_system,modifiers,service_date,quantity,charged_amount,paid_amount,rendering_provider_npi,place_of_service,revenue_code
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,1,710841007,cpt,,2024-03-13,1.0000,0.00,,,,
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,2,162673000,cpt,,2024-03-13,1.0000,136.80,,,,
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,3,171207006,cpt,,2024-03-13,1.0000,0.00,,,,
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,4,171207006,cpt,,2024-03-13,1.0000,0.00,,,,
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,5,710824005,cpt,,2024-03-13,1.0000,431.40,,,,
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,6,428211000124100,cpt,,2024-03-13,1.0000,0.00,,,,
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,7,140,cvx,,2024-03-13,1.0000,136.00,,,,
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,8,713106006,cpt,,2024-03-13,1.0000,0.00,,,,

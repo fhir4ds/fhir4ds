@@ -1,0 +1,73 @@
+{
+  "digest": "73b7c0283601c76bf3bc96800ea5e9c41aab3fc89fc2b1e33745a7cc06c74459",
+  "equals_clean": true,
+  "of_tier": "tutorial",
+  "operations": [
+    {
+      "changes": "1",
+      "defect_id": "observation_status_missing",
+      "mutation": "remove",
+      "repair": "restore removed element"
+    },
+    {
+      "changes": "1",
+      "defect_id": "encounter_period_invalid",
+      "mutation": "swap",
+      "repair": "swap back"
+    },
+    {
+      "changes": "1",
+      "defect_id": "quantity_unit_absent",
+      "mutation": "remove",
+      "repair": "restore removed element"
+    },
+    {
+      "changes": "1",
+      "defect_id": "quantity_usable_unit_absent",
+      "mutation": "remove_each",
+      "repair": "restore each removed element"
+    },
+    {
+      "changes": "1",
+      "defect_id": "duplicate_event",
+      "mutation": "duplicate",
+      "repair": "remove the added copy"
+    },
+    {
+      "changes": "1",
+      "defect_id": "duplicate_event_distinct_id",
+      "mutation": "duplicate_distinct",
+      "repair": "remove the added copy"
+    },
+    {
+      "changes": "1",
+      "defect_id": "referral_unresolved",
+      "mutation": "add",
+      "repair": "remove the added resource"
+    },
+    {
+      "changes": "1",
+      "defect_id": "coding_missing",
+      "mutation": "remove",
+      "repair": "restore removed element"
+    },
+    {
+      "changes": "1",
+      "defect_id": "system_mismatch",
+      "mutation": "set",
+      "repair": "restore recorded original"
+    },
+    {
+      "changes": "1",
+      "defect_id": "version_mismatch",
+      "mutation": "set",
+      "repair": "restore recorded original"
+    },
+    {
+      "changes": "8",
+      "defect_id": "resource_type_missing",
+      "mutation": "remove_type",
+      "repair": "restore the removed resources"
+    }
+  ]
+}

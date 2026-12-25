@@ -24,11 +24,6 @@ def test_rt_c_scoring_exposes_unsafe_addition_and_missing_record():
     assert all(row["precision"] == 0 and row["recall"] == 0 for row in score_table(rows))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="AMUX-347 duplicate enrichment per CodeableConcept",
-)
 def test_rt_c_duplicate_source_coding_appends_one_target():
     assert response_atomicity()["duplicate-source-coding"] == {
         "first_added": 1,
@@ -39,11 +34,6 @@ def test_rt_c_duplicate_source_coding_appends_one_target():
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="AMUX-348 distinct outcome agreement exceeds 100% on repeated occurrences",
-)
 def test_rt_c_public_measure_repeated_occurrences_are_one_distinct_code():
     from fhir4ds.enrichment import EnrichmentRun
     from fhir4ds.enrichment.measure import measure

@@ -82,12 +82,17 @@ four-CPU cap. The source file was unchanged.
 - AMUX-347. Two identical source codings within a single CodeableConcept
   produce two identical derived codings on the first application; one is
   expected. The second application produces none. The source codings survive.
+  Fixed in fhir4ds: the apply-plan dedup scope is now the containing
+  CodeableConcept, so the strict assertion is enabled rather than xfail.
 - AMUX-348. The public enrichment measurement's distinct outcome agreement
   exceeds 100% when a source occurs more than once. On the fixture ICD to
   SNOMED pair, the public unversioned gold projection reports two expected
   distinct codes and three agreeing occurrences, or 150%. The independent
   score table retains the independently specified occurrence and distinct
-  denominators.
+  denominators. Fixed in fhir4ds: ``outcome_agreement`` now counts distinct
+  gold keys (one unit with the denominator), and the occurrence-level ratio
+  is reported separately as ``outcome_agreement_occurrences``; the strict
+  assertion is enabled.
 - AMUX-349. A producer contract includes its release verification state.
   Parsing the payload in fhir4ds drops that state. The fixture is unmanifested
   and its recorded release label is therefore not proof of a verified release.
@@ -97,8 +102,8 @@ four-CPU cap. The source file was unchanged.
   measurements here use the explicitly identified dev source.
 
 The strict expected-failure assertions in the offline suite retain the
-correct expected behavior for the first three cards. No fixes to the engine
-or its expected values are included in this workflow.
+correct expected behavior for the remaining open cards. No fixes to the
+engine or its expected values are included in this workflow.
 
 ## Shared 100-patient rerun and local authorized sample
 
