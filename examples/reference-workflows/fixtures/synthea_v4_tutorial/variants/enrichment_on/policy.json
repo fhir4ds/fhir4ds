@@ -1,0 +1,14 @@
+{
+  "automatic_max_targets": 1,
+  "catalogue": [
+    {
+      "automatic_relationships": [
+        "equivalent"
+      ],
+      "mode": "automatic",
+      "source": "SNOMEDCT_US",
+      "target": "ICD10CM"
+    }
+  ],
+  "resolve_mode": "historical"
+}

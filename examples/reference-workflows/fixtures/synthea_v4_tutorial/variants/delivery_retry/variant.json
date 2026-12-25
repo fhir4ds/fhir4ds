@@ -1,0 +1,5 @@
+{
+  "expected": "invalid is refused for the declared reason and leaves the state intact; retry is accepted",
+  "of_tier": "tutorial",
+  "rt_b_scenario": "invalid_required_null"
+}
