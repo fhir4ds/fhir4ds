@@ -1,0 +1,26 @@
+{
+ "bcda_v3_tutorial": {
+  "v3_Coverage.ndjson": "dafa07ef6127a31f79702dcbc89589f59da4d57790177a5053ad2c9bdccf7a53",
+  "v3_ExplanationOfBenefit.ndjson": "a9db8cbe0e2fa86d6a927aef44f8869302a327deff2c101f94ffdc0f1eb94b39",
+  "v3_Patient.ndjson": "56391f4be285047c65f73fdbbef9471e106285090881e51e98f5fb7b08645f0d"
+ },
+ "desynpuf_inpatient_tutorial": {
+  "DE1_0_2008_Beneficiary_Summary_File_Sample_1.csv": "05d4c5bae4e3fa3cb735b055fa801c31637f3402dd54490c55068d2e4af073b1",
+  "DE1_0_2008_to_2010_Inpatient_Claims_Sample_1.csv": "4d5e66c8df525c692e7625208d91f05279dc9babd0f351b73e0bc997b6eb040e"
+ },
+ "synthea_v4_tutorial": {
+  "csv/claims.csv": "e643768029152648ec8e3165f5d064feeeb4407f3bdc62c10f80147d8acf1757",
+  "csv/claims_transactions.csv": "07294e7fabe625200743b27771fabc460296ccae445f39badb13bc302421e020",
+  "csv/encounters.csv": "d4fa72619b4f62207e7da493e019397eb716043c7068c0f36c08cfe4d4dad8af",
+  "csv/immunizations.csv": "0e23265ce21e9830546d9e7da39a9a8087a849e8fb7aad1ede1bc6404324ae10",
+  "csv/medications.csv": "3ff4dd6d6bbbbd52afcc563c135ee44d736174f40eec2f5d89de38c2c63eb2ed",
+  "csv/patients.csv": "c4baba7eadfc3ea5e3622a6d4317bdbac8504e271f972000a5525843fe661a97",
+  "csv/payer_transitions.csv": "51c7ab8e0c7f204418fa3e5d1fff7d07acd11f748246824886b3fcf221ed1927",
+  "csv/payers.csv": "effe31a3c68e2c94fcb521329654e87e569f341689a3d543d0d8277e87286743",
+  "fhir/Andrew29_Goldner995_e979ca69-2e85-004f-158d-668967396093.json": "583fcd8152ef36efd144c356fbcf2c1aa70cda88fea060f1537b1bb91d44633d",
+  "fhir/Arthur650_Schaden604_2153b6b7-d56d-5525-e894-8b6ba1b41720.json": "eae397c44277b59a51961fc1ccbd8f6332f5ff252f027f935ea48661e982c419",
+  "fhir/Teodoro374_Harber290_1c9e9871-0e53-ad22-c565-427d0a3cacf8.json": "7132e31151b2841555b1e55992104390861985ef090baa7d0a3586181aca76eb",
+  "fhir/hospitalInformation1797969541089.json": "11333cb839d11bd949613ea8357c7d7a5dd3b92785b02c9ae07cdd714f9b6589",
+  "fhir/practitionerInformation1797969541089.json": "b69ffbc8c2b63bb2e7ac12c043f658a3a257afb5a773266f8711d191b7b200df"
+ }
+}

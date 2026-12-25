@@ -1,0 +1,91 @@
+# Reference workflow tutorials (RT-F, AMUX-339) — status and how to run them
+
+Tutorials that follow one synthetic cohort through the reference workflow. **Phase 1** delivered
+the structure, the data helper, the runner and the CI job; no notebook is finished yet, and
+nothing here is public before the release that contains the demonstrated APIs.
+
+| Notebook | Shows | Status | Waits on |
+|---|---|---|---|
+| `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable draft | review only. Needs a CLONE: it uses the reference workflow's own `rt_b.synthea` module and reads the mapping, SQL and expected values from `examples/reference-workflows/`, none of which is in the package |
+| `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS125 official cases; asserts no measure result | runnable draft | CMS130 itself: `testgen` cannot run on its US-Core library yet (FHIR4-197); FHIR4-182 on DuckDB 2.x |
+| `reference-aco` | the whole workflow and CMS130 on the shared cohort | scaffold | RT-A (PR #136) merged and re-verified; PR #140 and #141 merged; CMS130 run through the engine against its independently derived populations (not done yet); the release |
+| `terminology-enrichment` | `fhir4ds enrich` on the synthetic terminology fixture | scaffold | a compatible released medterm4ds and authorized terminology |
+| `data-quality-workloads` | workload contract, assessment, findings | scaffold | RT-A: `rt_c` reads RT-A's bundles, its `gold.json` and RT-B's combined snapshot |
+
+`_notebooks.json` is the runner's declaration (existing, runnable, scaffolds, known defects).
+
+## Every notebook has
+
+a status banner; purpose, expected runtime, data origin and citation, the install line with the
+exact released version, and the expected result up front; a bootstrap cell that holds the text of
+`tutorial_data.py` (inlined by `scripts/build_reference_notebooks.py`, never downloaded as code);
+one meaningful assertion per section, against a value stated independently of the engine; a
+provenance cell; and a "what this does not show" section.
+
+## The data helper
+
+`tutorial_data(name)` returns a dataset's directory and `fixture(name, *parts)` one file. Lookup:
+`FHIR4DS_TUTORIAL_DATA_DIR` (a directory that CONTAINS the datasets), else the checkout the helper
+belongs to, else a download pinned to one commit and verified by sha256 (`_checksums.json`).
+
+## Run them
+
+```bash
+# from the repository root
+pip install nbclient jupyter_client ipykernel
+python scripts/run_notebooks.py --list
+python scripts/run_notebooks.py --timeout 600 --out /tmp/notebook-results
+python scripts/run_notebooks.py --only claims-to-fhir
+```
+
+The runner executes each notebook in a fresh kernel whose working directory is a fresh temporary
+directory, with `TZ=UTC`, the repository root first on `PYTHONPATH` and `FHIR4DS_REPO_ROOT` set, so
+the notebook imports the checkout under test. The install cell is gated: the kernel must have
+`pip` (create the environment with one), and the `fhir4ds` version in the provenance must equal the
+pin the notebooks install. A notebook also fails when its install cell changed the DuckDB version,
+or when its provenance is not inside the checkout. Exit codes: **0** every declared notebook passed ·
+**3** at least one is BLOCKED by a registered product defect and none failed · **1** a failure, or a
+registry entry that outlived its fix.
+
+**Exit 3 is a green CI job that does not mean "every notebook passed".** The job's step passes, and
+it leaves a warning annotation and the counts in the step summary (`expected 7, executed 7, passed
+6, blocked 1`). Read the counts.
+
+Regenerate the five reference notebooks after changing the generator or the helper:
+
+```bash
+python scripts/build_reference_notebooks.py          # --check fails when a committed notebook differs
+python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
+```
+
+## Measured runtime (2026-12-24, `scripts/capped.sh 100 6`, this machine)
+
+| Notebook | 3.10 / 1.5.6 local | 3.11 / 2.0.1 local | 3.10 / 1.5.6 CI runner | 3.11 / 2.0.1 CI runner | Notes |
+|---|---|---|---|---|---|
+| fhirpath | 4.7 s | 3.6 s | 6.2 s | 3.3 s | existing notebook |
+| cql | 4.6 s | 3.4 s | 6.4 s | 3.2 s | existing notebook |
+| viewdef | 4.7 s | 3.3 s | 6.2 s | 3.0 s | existing notebook |
+| dqm | 4.7 s | 3.4 s | 6.5 s | 3.3 s | existing notebook |
+| omop-mapping | 50.5 s | 37.6 s | 67.3 s | 24.1 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
+| claims-to-fhir | 5.1 s | 2.8 s | 3.9 s | 2.3 s | runnable draft |
+| clinical-test-generation | 46.9 s | BLOCKED (FHIR4-182) | 160.7 s | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
+| runner exit | 0 (7 of 7) | 3 (6 passed, 1 blocked) | 0 (7 of 7) | 3 (6 passed, 1 blocked) | |
+
+Local: this machine under `scripts/capped.sh 100 6`, 2026-12-24. CI runner: GitHub `ubuntu-latest`
+(4 vCPU), job `reference-notebooks` at commit b9033c94a62, 2026-12-25. Every notebook is under the
+5-minute target after dependencies; the slowest is `clinical-test-generation` on the CI runner: 161 s on
+one run and past 300 s on another (a slow runner is about twice a typical one), so the bound in CI is
+600 s.
+
+## Registered defect
+
+`clinical-test-generation` fails on DuckDB 2.x with `fixture load failed: TransactionContext Error:
+Current transaction is aborted` (FHIR4-182, the same defect RT-D registered). The runner reports it
+BLOCKED with the card, the CI job says so in its step summary, and the entry carries a review date
+(`review_by`) after which it covers nothing; once the notebook passes on that version the entry is a
+PROBLEM until it is removed. A blocked notebook keeps its own problems next to the card.
+
+## Not public
+
+Nothing here is linked from the website until the release that contains the demonstrated APIs.
+The website has one neutral sentence about tutorials being written.
