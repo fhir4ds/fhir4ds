@@ -87,9 +87,9 @@ def test_only_the_include_closure_is_loaded_not_every_file(tmp_path, monkeypatch
     args = _workspace(tmp_path)
     (tmp_path / "inc" / "ZzzExtra.cql").write_text(EXTRA_LIBRARY, encoding="utf-8")
     seen: list[list[str]] = []
-    real = cli.RunEvaluator
+    evaluator: type[cli.RunEvaluator] = cli.RunEvaluator
 
-    class Recorder(real):  # type: ignore[valid-type,misc]
+    class Recorder(evaluator):
         def __init__(self, points, main, includes, **kwargs):
             seen.append([lib.name for lib in includes])
             super().__init__(points, main, includes, **kwargs)
@@ -105,9 +105,9 @@ def test_closure_library_text_is_the_directory_file(tmp_path, monkeypatch):
     marker = FHIRHELPERS.read_text(encoding="utf-8") + "\n// directory-copy marker\n"
     (tmp_path / "inc" / "FHIRHelpers.cql").write_text(marker, encoding="utf-8")
     seen: list[list[str]] = []
-    real = cli.RunEvaluator
+    evaluator: type[cli.RunEvaluator] = cli.RunEvaluator
 
-    class Recorder(real):  # type: ignore[valid-type,misc]
+    class Recorder(evaluator):
         def __init__(self, points, main, includes, **kwargs):
             seen.append([lib.text for lib in includes])
             super().__init__(points, main, includes, **kwargs)
