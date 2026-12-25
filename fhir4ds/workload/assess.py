@@ -456,7 +456,10 @@ def _system_test(system: str, literal_system: str | None, *, equivalent: bool) -
     the engine's ``SystemResolver.normalize`` folds spellings: the canonical
     URL, its OID when one is known, a SNOMED module URL for SNOMED CT. Both
     sides null is equal; a system on one side alone is uncertain, not a match
-    (the callers test that first)."""
+    (the callers test that first). For the equivalent operators BOTH sides go
+    through the string-equivalence key (CQL 1.5 §5.3 / §12.6 state the rule
+    on the pair): a declared system with upper-case letters, as every
+    ``terminology.hl7.org/CodeSystem/...`` URL has, must still match."""
     # read-only reuse of the engine's UDF semantics (fhir4ds/cql is not modified)
     from ..cql.duckdb.udf.system_resolver import SystemResolver
 
@@ -466,9 +469,12 @@ def _system_test(system: str, literal_system: str | None, *, equivalent: bool) -
     oid = str(SystemResolver.to_oid(base))
     spellings = sorted({base, oid})
     key = _equivalence_key_sql if equivalent else (lambda expr: expr)
-    tests = [f"{key(system)} = {quote_sql_literal(k)}" for k in spellings]
+    literal_key = _equivalence_key if equivalent else (lambda text: text)
+    tests = [f"{key(system)} = {quote_sql_literal(literal_key(k))}" for k in spellings]
     if base == SNOMED:
-        tests.append(f"{system} ~ {_SNOMED_MODULE}")
+        # the module pattern is written in lower case: the record's system
+        # reaches it by the same key
+        tests.append(f"{key(system)} ~ {_SNOMED_MODULE}")
     return "(" + " OR ".join(tests) + ")"
 
 
