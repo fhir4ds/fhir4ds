@@ -28,9 +28,8 @@ from fhir4ds.workload import (
     WorkloadContract,
     WorkloadInfo,
 )
-from fhir4ds.workload.assess import AssessmentStatus
+from fhir4ds.workload.assess import AssessmentStatus, build_grouped_query
 from fhir4ds.workload.assess import assess_workload as _assess_workload
-from fhir4ds.workload.assess import build_grouped_query
 from fhir4ds.workload.contract import requirement_id
 
 from .test_extract_workload_contract import PREDICATE_VALUE_FORMS, _predicate_form_contract
@@ -421,6 +420,7 @@ def test_assessment_sql_runs_on_a_registered_fhir4ds_connection_amux_353():
     must answer identically on a normal registered connection and on plain
     DuckDB, while the CQL ``Trim`` macro keeps its one-argument semantics."""
     import fhir4ds
+
     from .test_pr119_r04_predicate_operators import S, named, obs
 
     # a named code with the CQL equivalence operator: the generated SQL compares
