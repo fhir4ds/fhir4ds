@@ -168,7 +168,7 @@ def test_a_rendered_report_never_blends_the_categories(tmp_path):
     items = json.loads(row["workload_candidates"])
     assert sorted(
         (i["category"], i["basis"], i["status"], i["value"], i["sufficiency"]) for i in items) == sorted([
-            ("candidate", "added_value", "not_proposed", None, "alone"),
+            ("candidate", "added_value", "not_proposed", None, "unknown"),  # no value: same-path sibling unreadable
             ("candidate", "added_value", "proposed", "final", "alone")])
     assert all(set(i) == {"category", "id", "basis", "status", "value", "provenance", "sufficiency",
                           "ops", "requirement_id", "element_path", "absent_as"} for i in items)

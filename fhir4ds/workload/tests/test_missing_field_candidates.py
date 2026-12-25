@@ -513,3 +513,59 @@ def test_a_baseline_of_another_snapshot_or_a_missing_identity_is_refused_by_name
         build_candidates(case.contract(), connection, snapshot_identity=None)
     with duckdb.connect() as connection, pytest.raises(workload.IdentityError, match="snapshot"):
         build_candidates(case.contract(), connection, snapshot_identity="")
+
+
+def test_a_same_path_sibling_is_satisfied_only_if_the_proposed_value_satisfies_it(tmp_path):
+    """FHIR4-191 review CR-03. ``status = 'final' and status = 'amended'`` with the
+    status absent: neither candidate alone can satisfy the requirement. Each
+    must READ the other (not presume it satisfied), say so in its sufficiency,
+    and the replay must answer not_confirmable rather than not_confirmed."""
+    cql = case.library('exists ([Observation] O where O.status = \'final\' and O.status = \'amended\')')
+    db = case.snapshot(tmp_path / "s.duckdb", [case.patient("p1"), case.observation("o1")])
+    document = case.candidates(db, cql)
+    candidates = predicates(document, cql)
+    assert len(candidates) == 2 and all(c.status is CandidateStatus.PROPOSED for c in candidates)
+    assert {c.value for c in candidates} == {"final", "amended"}
+    contract = case.contract(cql)
+    for candidate in candidates:
+        assert candidate.sufficiency is Sufficiency.BLOCKED_BY_PRESENT_VALUES, candidate.siblings
+        other = next(c for c in candidates if c is not candidate)
+        assert candidate.siblings.present_not_satisfying == (other.observed.requirement_id,)
+        assert other.observed.requirement_id not in candidate.siblings.satisfied
+        # the element requirement on the same path IS satisfied by any added value
+        element = [r for r in contract.requirements if r.element_path == "status"
+                   and r.predicate is None]
+        assert element and all(r.id in candidate.siblings.satisfied for r in element)
+    # the agreeing form: both requirements ask for the same value, so each is alone
+    agreeing = case.library(
+        'exists ([Observation] O where O.status = \'final\' and O.status in {\'final\', \'x\'})')
+    document = case.candidates(case.snapshot(tmp_path / "a.duckdb", [
+        case.patient("p1"), case.observation("o1")]), agreeing)
+    agreeing_candidates = predicates(document, agreeing)
+    assert len(agreeing_candidates) == 2
+    for candidate in agreeing_candidates:
+        assert candidate.sufficiency is Sufficiency.ALONE and candidate.siblings.present_not_satisfying == ()
+    # a list the value is NOT a member of: not satisfied
+    listed = case.library('exists ([Observation] O where O.status = \'final\' and O.status in {\'a\', \'b\'})')
+    document = case.candidates(case.snapshot(tmp_path / "l.duckdb", [
+        case.patient("p1"), case.observation("o1")]), listed)
+    (final,) = [c for c in predicates(document, listed) if c.value == "final"]
+    assert final.sufficiency is Sufficiency.BLOCKED_BY_PRESENT_VALUES
+    # the replay: nothing moves, and the answer is "not confirmable", not "no change"
+    with_baseline = case.candidates(db, cql, baseline=run_baseline(
+        db, contract=contract, cql_text=cql, library_loader=None,
+        populations=case.POPULATIONS).to_dict())
+    outcome = replay(db, with_baseline, cql)
+    items = [outcome.to_dict()["impacts"][c.id] for c in candidates]
+    assert all(i["state"] == "no_change" for i in items)
+    assert all(i["confirmation"] == "not_confirmable_by_this_operation" for i in items)
+    assert outcome.to_dict()["counts"]["confirmed"]["no_change"] == 2
+    assert outcome.to_dict()["confirmed"] == []
+    # the agreeing form replays confirmed as predicted (with a baseline: each predicted the numerator)
+    db = case.snapshot(tmp_path / "a2.duckdb", [case.patient("p1"), case.observation("o1")])
+    with_baseline = case.candidates(db, agreeing, baseline=run_baseline(
+        db, contract=case.contract(agreeing), cql_text=agreeing, library_loader=None,
+        populations=case.POPULATIONS).to_dict())
+    outcome = replay(db, with_baseline, agreeing)
+    items = [outcome.to_dict()["impacts"][c.id] for c in agreeing_candidates]
+    assert all(i["confirmation"] == "confirmed" and i["after"]["Numerator"] is True for i in items)

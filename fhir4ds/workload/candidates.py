@@ -35,6 +35,7 @@ from .assess import (
     _PATH_KINDS,
     DEFAULT_VALUESET_TABLE,
     RecordEvidence,
+    _equivalence_key,
     _valueset_urls,
     assess_workload,
     patient_record_counts,
@@ -330,6 +331,11 @@ def _propose(
                       f"the expected value {json.dumps(value, ensure_ascii=False)} is not valid for "
                       f"the field {item.resource_type}.{item.element_path}")
     assert located.field_path is not None  # locate_absence refuses when no single field can be named
+    # read again WITH the proposed value: a sibling on the very same path is
+    # satisfied only if that value satisfies it (``status = 'final'`` does not
+    # satisfy ``status = 'amended'``)
+    siblings, sufficiency, merged = _siblings(
+        contract, requirement, record, item.resource_id, registry, terms, reader, loaded, value)
     op = _field_op(item.resource_id, located, value)
     ops = _merge_ops(op, merged)
     shown = json.dumps(value, ensure_ascii=False)
@@ -524,6 +530,41 @@ def _choice_roots(path: str, resource_type: str, registry: _t.Any) -> set[str]:
     return roots
 
 
+def _scalar_equal(kind: str, value: _t.Any, expected: _t.Any, equivalent: bool) -> bool | None:
+    """Whether ``value`` equals a typed literal item's value (``None``: not a
+    literal of a comparable sort)."""
+    if kind in ("string", "datetime", "time"):
+        if not isinstance(value, str) or not isinstance(expected, str):
+            return None
+        return (_equivalence_key(value) == _equivalence_key(expected)) if equivalent else value == expected
+    if kind == "boolean":
+        return isinstance(value, bool) and value == expected
+    if kind in ("integer", "decimal"):
+        number = float(expected) if kind == "decimal" else expected
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and value == number
+    return None
+
+
+def _value_satisfies(other: Requirement, value: _t.Any) -> bool | None:
+    """Whether the proposed ``value`` would satisfy the same-path requirement
+    ``other``: ``True`` / ``False`` / ``None`` (cannot be judged: no value yet,
+    an operand that needs the data, or an operator with no witness)."""
+    predicate = other.predicate
+    if predicate is None:
+        return True if value is not None else None  # an element: the add supplies the field
+    if value is None or predicate.operator not in WITNESS_OPERATORS:
+        return None
+    items, kind = predicate.value.items, predicate.value.type
+    if kind in ("valueset", "code"):
+        return None  # a named terminology operand is judged by the assessment, not here
+    if kind == "list":
+        verdicts = [_scalar_equal(item.kind, value, item.value, predicate.operator == "~in") for item in items]
+        return True if True in verdicts else (False if None not in verdicts else None)
+    if len(items) != 1:
+        return None
+    return _scalar_equal(items[0].kind, value, items[0].value, predicate.operator == "~")
+
+
 def _populated_choices(record: RecordEvidence, registry: _t.Any, resource_type: str) -> set[str]:
     """The CHOICE elements the record carries a value for, by the choice's
     own path (``effective`` for ``effectivePeriod``): the other spellings of
@@ -544,19 +585,21 @@ def _shares_definition(requirement: Requirement, other: Requirement) -> bool:
 def _siblings(
     contract: WorkloadContract, requirement: Requirement, record: RecordEvidence, resource_id: str,
     registry: _t.Any, terms: _t.Mapping[tuple[str | None, str], _t.Any], reader: ExpansionReader,
-    loaded: set[str],
+    loaded: set[str], value: _t.Any = None,
 ) -> tuple[SiblingSet, Sufficiency, list[_Merged]]:
     """``(siblings, sufficiency, merged ops)`` for ``requirement`` on ``record``.
 
     A sibling is another requirement of the same resource type that names an
     element path and shares a ``(library, definition)`` path with
     ``requirement`` (a ``resource`` requirement is met by the record's
-    existence and names none). Each is ``satisfied`` (the record meets it, the
-    choice it spells carries a value, or it is the very field being added),
-    ``absent``, ``present_not_satisfying`` (a wrong value: the existing-but-
-    invalid case) or ``unevaluated`` (``partial``). The proposal is never
-    suppressed because of a sibling; ``sufficiency`` says whether the add is
-    known to be enough:
+    existence and names none). Each is ``satisfied`` (the record meets it, or
+    it is on the very path being added and the proposed ``value`` satisfies
+    it), ``absent``, ``present_not_satisfying`` (a wrong value: the
+    existing-but-invalid case; or a sibling on the path being added that the
+    proposed value does not satisfy) or ``unevaluated`` (``partial``, or a
+    same-path requirement the value's fit cannot be judged for). The proposal
+    is never suppressed because of a sibling; ``sufficiency`` says whether the
+    add is known to be enough:
 
         blocked_by_present_values  if any present_not_satisfying
         with_other_absent_fields   else if any absent
@@ -576,15 +619,22 @@ def _siblings(
         if other.status is RequirementStatus.PARTIAL:
             buckets["unevaluated"].append(other.id)
             continue
-        same_path = other.element_path == requirement.element_path
-        # a spelling of a choice the record LACKS, while the choice carries a value
-        alternative = (
-            record.populated.get(str(other.element_path)) is False
-            and bool(_choice_roots(str(other.element_path), str(requirement.resource_type), registry)
-                     & choices)
-        )
-        if record.satisfies.get(other.id) is True or same_path or alternative:
+        if record.satisfies.get(other.id) is True:
             buckets["satisfied"].append(other.id)
+            continue
+        if other.element_path == requirement.element_path:
+            # the very field being added: read the sibling, do not presume it
+            verdict = _value_satisfies(other, value)
+            buckets[{True: "satisfied", False: "present_not_satisfying", None: "unevaluated"}[verdict]].append(
+                other.id)
+            continue
+        if record.populated.get(str(other.element_path)) is False and (
+                _choice_roots(str(other.element_path), str(requirement.resource_type), registry)
+                & choices):
+            # another spelling of a CHOICE the record carries a value for: not
+            # another absent field, and not claimed satisfied either (its own
+            # predicate, if any, is not evaluated on this record)
+            buckets["unevaluated" if other.predicate is not None else "satisfied"].append(other.id)
             continue
         if record.populated.get(str(other.element_path)) is False:
             buckets["absent"].append(other.id)

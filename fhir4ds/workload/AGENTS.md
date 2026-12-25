@@ -274,7 +274,10 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
   shares a `(library, definition)` path. A spelling of a CHOICE element the
   record lacks is not another absent field (`effectiveDateTime` when
   `effectivePeriod` is present); a spelling the record holds is judged on its
-  own value. Sufficiency is a label, the replay is the arbiter: on CMS125 the
+  own value; a requirement on the candidate's OWN path is read, not presumed
+  satisfied: it is satisfied only if the proposed value satisfies it (else the
+  candidate is `blocked_by_present_values`; a named-terminology operand on the
+  same path is `unevaluated`). Sufficiency is a label, the replay is the arbiter: on CMS125 the
   numerator's status candidate is `blocked_by_present_values` and replays
   `confirmed` (see the trap on `assess._system_test`).
 - A value-set witness is the first member in SORTED `(system, code)` order.
