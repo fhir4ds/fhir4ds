@@ -20,7 +20,10 @@ automatic answer, ``"targets"``: the complete list of ``[source, code]`` pairs
 - ``unreviewed``: automatic for a code absent from the gold set: reported, never correct;
 - ``precision`` = ``tp / (tp + fp)``, ``coverage`` = ``tp / (tp + fn)``, each ``null``
   when its denominator is zero;
-- ``outcome_agreement``: share of the expectations whose outcome class was returned.
+- ``outcome_agreement``: share of the expectations whose outcome class was returned,
+  counted over distinct gold keys (a key agrees when any occurrence of it returned the
+  expected class; versioned identities are distinct keys). ``outcome_agreement_occurrences``
+  is the same judgement at occurrence granularity, separately labelled.
 """
 
 from __future__ import annotations
@@ -90,7 +93,9 @@ class _Scores:
     def __init__(self) -> None:
         self.expected = 0
         self.expected_auto = 0
-        self.agree = 0
+        self.agree = 0  # occurrences whose outcome matched their gold expectation
+        self.gold_occurrences = 0  # occurrences whose (system, code, version) is a gold key
+        self.agree_identities: set[_Identity] = set()  # gold keys whose outcome was returned
         self.outcomes: Counter[str] = Counter()
         self.unique: Counter[str] = Counter()
         self.occurrences: Counter[str] = Counter()
@@ -110,7 +115,10 @@ class _Scores:
         return {
             "expected": self.expected,
             "expected_auto": self.expected_auto,
-            "outcome_agreement": _ratio(self.agree, self.expected),
+            # Both ratios count their own unit end to end: the distinct one over gold
+            # keys, the occurrence one over run entries matched to gold (AMUX-348).
+            "outcome_agreement": _ratio(len(self.agree_identities), self.expected),
+            "outcome_agreement_occurrences": _ratio(self.agree, self.gold_occurrences),
             "outcomes": dict(sorted(self.outcomes.items())),
             "unique": self._counts(self.unique),
             "occurrences": self._counts(self.occurrences),
@@ -154,7 +162,10 @@ def measure(
             label = expected[2]
             counts = scores(label)
             counts.outcomes[entry.outcome] += 1
-            counts.agree += entry.outcome == expected[0]
+            counts.gold_occurrences += 1
+            if entry.outcome == expected[0]:
+                counts.agree += 1
+                counts.agree_identities.add(entry.key)
         else:
             automatic = entry.outcome == AUTOMATIC_OUTCOME
             label = _pair_label(entry.system, _target_set(entry) if automatic else frozenset())

@@ -275,3 +275,75 @@ def test_lookup_spellings_are_derived_conservatively(system, code, expected):
     from fhir4ds.enrichment.normalize import lookup_code
 
     assert lookup_code(system, code) == expected
+
+
+# -- AMUX-348: outcome agreement counts distinct gold keys ---------------------
+
+
+def test_repeated_occurrences_score_one_distinct_gold_key_amux_348():
+    """The AMUX-348 case: two distinct gold keys with one of them occurring twice.
+    The agreement denominator and numerator count the same unit (distinct gold keys),
+    so the ratio is 1.0, never 1.5; occurrence-level agreement is reported separately."""
+    run_ = run(
+        [
+            entry("E11.9", "auto_enriched", SNOMED_TARGET),
+            entry("E11.9", "auto_enriched", SNOMED_TARGET),
+            entry("E119", "auto_enriched", SNOMED_TARGET),
+        ]
+    )
+    snomed = measure(
+        run_, {"ICD10CM|E11.9": AUTO, "ICD10CM|E119": AUTO}
+    )["ICD10CM->SNOMEDCT_US"]
+    assert snomed["expected"] == 2
+    assert snomed["outcome_agreement"] == 1.0
+    assert snomed["outcome_agreement_occurrences"] == 1.0  # 3 of 3 occurrences
+    assert snomed["outcomes"] == {"auto_enriched": 3}  # the occurrence counter is unchanged
+
+
+def test_a_split_identity_agrees_once_and_occurrences_are_labelled_separately_amux_348():
+    """One gold key with two occurrences, only one of which returned the expected
+    class: the distinct expectation agrees, the occurrence-level ratio does not."""
+    run_ = run([entry("E11.9", "validated"), entry("E11.9", "unresolved")])
+    stats = measure(run_, {"ICD10CM|E11.9": {"outcome": "validated"}})["ICD10CM-(validation)"]
+    assert stats["expected"] == 1
+    assert stats["outcome_agreement"] == 1.0
+    assert stats["outcome_agreement_occurrences"] == 0.5
+
+
+def test_a_versioned_occurrence_does_not_satisfy_an_unversioned_expectation_amux_348():
+    """Versioned identities stay distinct: an occurrence carrying a version never
+    counts for the unversioned gold key, at either granularity."""
+    run_ = run([entry("E11.9", "auto_enriched", SNOMED_TARGET, version="2024")])
+    snomed = measure(run_, {"ICD10CM|E11.9": AUTO})["ICD10CM->SNOMEDCT_US"]
+    assert snomed["expected"] == 1
+    assert snomed["outcome_agreement"] == 0.0
+    assert snomed["outcomes"].get("missing") == 1
+
+
+def test_repeated_occurrences_agree_per_vocabulary_pair_amux_348():
+    """Duplicates in each of two pairs: agreement is reported per pair and never
+    exceeds 1.0 at either granularity."""
+    from dataclasses import replace
+
+    ndc = "http://hl7.org/fhir/sid/ndc"
+    run_ = run(
+        [
+            entry("E11.9", "auto_enriched", SNOMED_TARGET),
+            entry("E11.9", "auto_enriched", SNOMED_TARGET),
+            replace(entry("0781-1500-10", "validated"), system=ndc),
+            replace(entry("0781-1500-10", "validated"), system=ndc),
+        ]
+    )
+    numbers = measure(
+        run_,
+        {
+            "ICD10CM|E11.9": AUTO,
+            f"{ndc}|0781-1500-10": {"outcome": "validated"},
+        },
+    )
+    snomed = numbers["ICD10CM->SNOMEDCT_US"]
+    ndc_stats = numbers[f"{ndc}-(validation)"]
+    assert snomed["expected"] == 1 and snomed["outcome_agreement"] == 1.0
+    assert snomed["outcome_agreement_occurrences"] == 1.0
+    assert ndc_stats["expected"] == 1 and ndc_stats["outcome_agreement"] == 1.0
+    assert ndc_stats["outcome_agreement_occurrences"] == 1.0
