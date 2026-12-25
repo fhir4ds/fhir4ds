@@ -576,6 +576,18 @@ def test_inv10_the_fhir_knowledge_in_logic_is_the_sanctioned_set():
     assert set(re.findall(r"""quote_identifier\(['"](\w+)['"]\)""", assess_src)) == {
         "resource", "resourceType", "id", "patient",  # ``patient``: the CTE's alias of the patient column
     }
+    # FHIR4-191 (ADR 0017): the missing-field feature names no new ELEMENT. What
+    # it adds is a pinned set of FHIR TYPE codes and their JSON shapes, read by
+    # (resource_type, element_path) from FHIRSchemaRegistry, and the columns of
+    # the valueset_codes table (the table load_valuesets writes). The exact
+    # table and the JSON keys are pinned in
+    # test_evidence_categories.py::test_inv10_extension_the_new_modules_name_no_fhir_element_and_the_type_table_is_exact.
+    for name in ("candidates", "field_values", "evidence", "replay"):
+        src = (PKG_DIR / f"{name}.py").read_text()
+        for forbidden in ("ConditionEncounterDiagnosis", "USCore.Procedure", "us-core-procedure",
+                          "qicore-condition", "Office Visit", "Observation.status", "Patient.race",
+                          '"birthDate"'):
+            assert forbidden not in src, (name, forbidden)
 
 
 # ---------------------------------------------------------------------------

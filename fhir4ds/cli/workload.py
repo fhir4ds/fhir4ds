@@ -13,10 +13,12 @@
                                [--valuesets FILE_OR_DIR ...] [--allow-unloaded-valuesets] --output BASELINE.json
     fhir4ds workload replay LIBRARY.cql --db FILE --workload-id ID [--version V] [--canonical URL]
                                [--kind measure|library] --population LABEL=DEFINITION ...
-                               --findings FINDINGS.json --edits EDITS.json
+                               [--findings FINDINGS.json --edits EDITS.json] [--candidates CANDIDATES.json]
                                --output IMPACTS.json
                                [--measure FILE ...] [--include-dir DIR ...] [--parameter ...] [--valuesets ...]
                                [--allow-unloaded-valuesets] [--baseline-out BASELINE.json]
+    fhir4ds workload candidates --contract CONTRACT.json --db FILE --output CANDIDATES.json
+                               [--source-table NAME] [--valuesets FILE_OR_DIR ...] [--baseline BASELINE.json]
 
 ``baseline`` evaluates the workload on the snapshot (opened read-only) and
 records per-patient population flags; ``replay`` runs that baseline and then
@@ -54,6 +56,32 @@ the contract, the findings, the edits, ``--measure``, ``--valuesets``): the chec
 runs before anything is evaluated, so the snapshot is never replaced by its own
 output. Two outputs naming one file are refused the same way. JSON is published
 atomically (a temporary file in the target directory, then ``os.replace``).
+
+``candidates`` (FHIR4-191) writes ``CANDIDATES.json`` (schema 1): ``observed`` — the
+records where a requirement's element path is absent — and ``candidates`` — one
+proposed value per record, derived only from the requirement's expected value
+and validated against the field's FHIR type, with the ``add_field`` (or
+``set_field`` for a JSON-null key) op a replay applies. It never contains a
+confirmation. ``replay --candidates`` replays each candidate on its own and
+writes ``IMPACTS.json`` schema 2: the four legacy keys unchanged in every item,
+``confirmed`` only for a candidate whose flags moved as it predicted, and
+three ``counts`` objects that are never summed. At least one of ``--edits``,
+``--candidates`` is required; ``--findings`` is required with ``--edits``; a
+candidates file whose envelope names another contract, snapshot or terminology
+is refused (exit 2, the field named).
+
+``candidates`` (FHIR4-191) writes ``CANDIDATES.json`` (schema 1): ``observed``
+— the records where a requirement's element path is absent — and ``candidates``
+— one proposed value per record, derived only from the requirement's expected
+value and validated against the field's FHIR type, with the ``add_field`` (or
+``set_field`` for a JSON-null key) op a replay applies. It never contains a
+confirmation. ``replay --candidates`` replays each candidate on its own and
+writes ``IMPACTS.json`` schema 2: the four legacy keys unchanged in every item,
+``confirmed`` only for a candidate whose flags moved as it predicted, and three
+``counts`` objects that are never summed. At least one of ``--edits``,
+``--candidates`` is required; ``--findings`` is required with ``--edits``. A
+candidates file whose envelope names another contract, snapshot or terminology
+is refused (exit 2, the field named).
 
 Exit codes: ``0`` success · ``1`` the assessment ran with unavailable inputs
 (the file is still written; the reason is on every unavailable row), or the
@@ -118,6 +146,24 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
     assess.add_argument("--output", required=True, type=Path, help="Assessment JSON to write")
 
+    candidates = sub.add_parser(
+        "candidates", help="Propose values for missing required fields (observed and candidate, never confirmed)")
+    candidates.add_argument("--contract", required=True, type=Path, help="Contract JSON from `extract`")
+    candidates.add_argument("--db", required=True, type=Path,
+                            help="Snapshot database file (opened read-only): the candidates are bound to its sha256")
+    candidates.add_argument("--source-table", default="resources", help="Snapshot table name")
+    candidates.add_argument(
+        "--valuesets", action="append", default=[], type=Path, metavar="FILE_OR_DIR",
+        help="ValueSet resources to expand (a JSON file, an NDJSON file or a directory; repeatable)",
+    )
+    candidates.add_argument(
+        "--baseline", type=Path, metavar="BASELINE.json",
+        help="Per-patient population flags from `fhir4ds workload baseline` (gives each candidate the "
+             "populations it predicts; carried only when its workload, contract hash, snapshot and "
+             "terminology are this command's)",
+    )
+    candidates.add_argument("--output", required=True, type=Path, help="Candidates JSON to write")
+
     def measure_command(name: str, help_text: str) -> argparse.ArgumentParser:
         command = sub.add_parser(name, help=help_text)
         command.add_argument("cql", type=Path, help="The measure's main library")
@@ -164,8 +210,10 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     baseline = measure_command("baseline", "Record per-patient population flags on the original snapshot")
     baseline.add_argument("--output", required=True, type=Path, help="Baseline JSON to write")
     replay = measure_command("replay", "Apply proposed edits on a scratch copy and compare population flags")
-    replay.add_argument("--findings", required=True, type=Path, help="findings.json of the quality report")
-    replay.add_argument("--edits", required=True, type=Path, help="Proposed edits: [{finding_id, ops}]")
+    replay.add_argument("--findings", type=Path, help="findings.json of the quality report")
+    replay.add_argument("--edits", type=Path, help="Authored edits: [{finding_id, ops}]")
+    replay.add_argument("--candidates", type=Path, metavar="CANDIDATES.json",
+                        help="Candidates from `fhir4ds workload candidates`, each replayed under its own id")
     replay.add_argument("--output", required=True, type=Path, help="Impacts JSON (the report's --measure-impacts)")
     replay.add_argument("--baseline-out", type=Path, help="Also write the baseline run here")
 
@@ -224,7 +272,7 @@ def write_json_atomic(path: Path, text: str) -> None:
 def _inputs(args: argparse.Namespace) -> list[Path]:
     """Every file the command reads (``None`` and empty lists contribute nothing)."""
     paths: list[Path] = []
-    for name in ("db", "cql", "contract", "findings", "edits", "baseline"):
+    for name in ("db", "cql", "contract", "findings", "edits", "baseline", "candidates"):
         value = getattr(args, name, None)
         if value is not None:
             paths.append(value)
@@ -404,6 +452,14 @@ def _run_measure(args: argparse.Namespace) -> int:
     _check_paths(args)
     from fhir4ds.workload.replay import ReplayFinding, read_edits, run_replay
 
+    if args.workload_command == "replay":
+        if args.edits is None and args.candidates is None:
+            raise ValueError(
+                "replay needs --edits EDITS.json (with --findings FINDINGS.json), "
+                "--candidates CANDIDATES.json, or both"
+            )
+        if args.edits is not None and args.findings is None:
+            raise ValueError("--edits needs --findings: an authored edit is replayed for its finding")
     loader = _library_loader(args.include_dir)[0]
     if args.workload_command == "baseline":
         run = _run_baseline(args, loader)
@@ -415,45 +471,66 @@ def _run_measure(args: argparse.Namespace) -> int:
     populations = _populations(args.population, args.measure)
     contract = _contract(source, args, loader, populations)
     loader.warn_fallbacks(sys.stderr)
-    document = json.loads(args.findings.read_text(encoding="utf-8"))
-    if not isinstance(document, dict) or not isinstance(document.get("findings"), list):
-        raise ValueError(f"{args.findings} is not a findings.json (no 'findings' list)")
-    _check_findings_input(args, document)
-    named = 0
-    findings = []
-    for item in document["findings"]:
-        matches = [
-            match for match in json.loads(item.get("workloads") or "[]")
-            if match.get("workload") == args.workload_id
-        ]
-        _check_findings(args, contract, matches)
-        named += bool(matches)
-        findings.append(ReplayFinding(
-            item["finding_id"], item.get("patient_id"),
-            any(match.get("relevance") == "potential" for match in matches),
-        ))
-    if not named:
-        raise ValueError(
-            f"no finding in {args.findings} names workload {args.workload_id!r} in its `workloads` column; "
-            "pass the workload id the report was given (`--workload` on the reporting command)"
-        )
-    edits = read_edits(json.loads(args.edits.read_text(encoding="utf-8")))
+    findings: list[ReplayFinding] = []
+    if args.findings is not None:
+        document = json.loads(args.findings.read_text(encoding="utf-8"))
+        if not isinstance(document, dict) or not isinstance(document.get("findings"), list):
+            raise ValueError(f"{args.findings} is not a findings.json (no 'findings' list)")
+        _check_findings_input(args, document)
+        named = 0
+        for item in document["findings"]:
+            matches = [
+                match for match in json.loads(item.get("workloads") or "[]")
+                if match.get("workload") == args.workload_id
+            ]
+            _check_findings(args, contract, matches)
+            named += bool(matches)
+            findings.append(ReplayFinding(
+                item["finding_id"], item.get("patient_id"),
+                any(match.get("relevance") == "potential" for match in matches),
+            ))
+        if not named:
+            raise ValueError(
+                f"no finding in {args.findings} names workload {args.workload_id!r} in its `workloads` column; "
+                "pass the workload id the report was given (`--workload` on the reporting command)"
+            )
+    edits = (
+        read_edits(json.loads(args.edits.read_text(encoding="utf-8")))
+        if args.edits is not None else {}
+    )
+    candidates, candidates_identity = (
+        _read_candidates(args.candidates) if args.candidates is not None else ((), None)
+    )
     result = run_replay(
         args.db, contract=contract, cql_text=source,
         library_loader=loader,
         populations=populations, findings=findings, edits=edits,
         parameters=_parameters(args.parameter) or None, source_table=args.source_table,
         value_set_paths=args.valuesets, allow_unloaded_valuesets=args.allow_unloaded_valuesets,
+        candidates=candidates, candidates_identity=candidates_identity,
     )
-    write_json_atomic(args.output, json.dumps(result.measure_impacts(), sort_keys=True, indent=1) + "\n")
+    # IMPACTS.json is the version-2 file (the per-item legacy keys are unchanged)
+    write_json_atomic(args.output, json.dumps(result.to_dict(), sort_keys=True, indent=1) + "\n")
     if args.baseline_out is not None:
         write_json_atomic(
             args.baseline_out, json.dumps(result.baseline.to_dict(), sort_keys=True, indent=1) + "\n")
-    states: dict[str, int] = {}
-    for impact in result.impacts.values():
-        states[impact["state"]] = states.get(impact["state"], 0) + 1
-    print(" · ".join(f"{state}: {states[state]}" for state in sorted(states)))
-    return 1 if "undetermined" in states else 0
+    document = result.to_dict()
+    observed = document["counts"]["observed"]["findings_or_candidates"]
+    candidate = document["counts"]["candidate"]
+    confirmed = document["counts"]["confirmed"]
+    print(f"observed: {observed} · candidate: proposed {candidate['proposed']}, not_proposed "
+          f"{candidate['not_proposed']} · confirmed: {confirmed['as_predicted']}, no_change "
+          f"{confirmed['no_change']}, undetermined {confirmed['undetermined']}")
+    return 1 if any(item["state"] == "undetermined" for item in result.impacts.values()) else 0
+
+
+def _read_candidates(path: Path) -> tuple[list, object]:
+    """``(candidates, identity)`` of a CANDIDATES.json, as ``run_replay`` takes them."""
+    import fhir4ds.workload as workload
+    document = json.loads(path.read_text(encoding="utf-8"))
+    # read with the file named in every error; a ``confirmed`` key is refused here
+    read = workload.candidates_from_dict(document, artifact=str(path))
+    return list(read.candidates), read.identity
 
 
 def _check_findings_input(args: argparse.Namespace, document: dict[str, _t.Any]) -> None:
@@ -516,6 +593,51 @@ def _check_findings(args: argparse.Namespace, contract, matches: list[dict[str, 
                 "this workload's contract does not have: the report assessed another contract (other "
                 "CQL, includes or populations); replay the workload the report assessed"
             )
+
+
+def _run_candidates(args: argparse.Namespace) -> int:
+    """OBSERVED absences and CANDIDATE values on an UNREGISTERED connection (the
+    record query reads ``trim``; on a registered connection that is the CQL
+    ``Trim`` macro, AMUX-353). The same bindings as ``assess``."""
+    import duckdb
+
+    import fhir4ds.workload as workload
+    from fhir4ds.sources.base import quote_identifier as quote_sql_identifier
+    from fhir4ds.sources.base import quote_sql_literal
+    from fhir4ds.workload.identity import file_snapshot_identity
+    from fhir4ds.workload.replay import load_terminology, table_exists
+
+    _check_paths(args)
+    contract = workload.contract_from_dict(json.loads(args.contract.read_text(encoding="utf-8")))
+    snapshot_identity = file_snapshot_identity(args.db)
+    with duckdb.connect(config={"allow_unsigned_extensions": "true"}) as connection:
+        connection.execute(f"ATTACH {quote_sql_literal(str(args.db.resolve(strict=True)))} AS workload_snapshot (READ_ONLY)")
+        table = quote_sql_identifier(args.source_table)
+        original = f"workload_snapshot.main.{table}"
+        if not table_exists(connection, original):
+            raise ValueError(
+                f"the snapshot {args.db} has no table {args.source_table!r} in its main schema "
+                "(--source-table names the table of id, resourceType, resource, patient_id|patient_ref)"
+            )
+        connection.execute(f"CREATE VIEW {table} AS SELECT * FROM {original}")
+        snapshot_valueset_table = f"workload_snapshot.main.{quote_sql_identifier(workload.assess.DEFAULT_VALUESET_TABLE)}"
+        loaded = sorted(load_terminology(
+            connection, snapshot_valueset_table=snapshot_valueset_table,
+            value_set_paths=args.valuesets, valueset_table=workload.assess.DEFAULT_VALUESET_TABLE,
+        ))
+        baseline = (
+            json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline is not None else None
+        )
+        result = workload.build_candidates(
+            contract, connection, source_table=args.source_table, loaded_valuesets=loaded,
+            baseline=baseline, snapshot_identity=snapshot_identity,
+        )
+    write_json_atomic(args.output, result.to_json())
+    counts = result.counts()
+    print(f"{counts['observed']['absent_fields']} absent fields on {counts['observed']['patients']} patients · "
+          f"candidates: proposed {counts['candidate']['proposed']}, not_proposed "
+          f"{counts['candidate']['not_proposed']}")
+    return 0
 
 
 def _run_extract(args: argparse.Namespace) -> int:
@@ -598,6 +720,8 @@ def run(args: argparse.Namespace) -> int:
             return _run_extract(args)
         if args.workload_command == "assess":
             return _run_assess(args)
+        if args.workload_command == "candidates":
+            return _run_candidates(args)
         return _run_measure(args)
     except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError) as exc:
         print(f"fhir4ds workload: {exc}", file=sys.stderr)
