@@ -30,7 +30,7 @@ from fhir4ds.workload.contract import (
 
 from .test_assess_workload import assess_workload, connect, contract, requirement
 
-SYSTEM, CODE_URL, VS_URL = "http://s", "http://c", "http://vs/v"
+SYSTEM, CODE_URL, VS_URL = "http://S", "http://c", "http://vs/v"
 CODING = {"coding": [{"system": SYSTEM, "code": "C"}]}
 
 #: per value type: (element, the element's value in the record, the typed operand,
