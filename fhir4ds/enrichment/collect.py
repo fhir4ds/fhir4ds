@@ -57,6 +57,16 @@ class CodingRef:
     def key(self) -> tuple[str, str, str | None]:
         return (self.system, self.code, self.version)
 
+    @property
+    def concept_path(self) -> str:
+        """The containing CodeableConcept's location (this path minus the ``.coding[i]``).
+
+        The enrichment idempotency scope is the CONCEPT: two source codings in one
+        concept (repeated occurrences, or distinct sources sharing a target) append a
+        target once. Keying anything by :attr:`path` keys it per source coding.
+        """
+        return self.path.rsplit(".coding[", 1)[0]
+
 
 def _iter_concepts(node: Any, path: str, prefix: str) -> Iterator[tuple[Any, str]]:
     """Yield ``(CodeableConcept, location)`` for every match of ``path`` under ``node``."""

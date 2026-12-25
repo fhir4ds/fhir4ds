@@ -486,6 +486,96 @@ def test_missing_duplicate_and_extra_answers_all_apply_nothing():
     assert resources == before
 
 
+def test_a_repeated_source_coding_in_one_concept_appends_one_derived_coding_amux_347():
+    """Two identical source codings in one CodeableConcept are two occurrences of one
+    request: both authored codings are preserved, the distinct normalized target is
+    appended once, the audit keeps one entry per occurrence, and a rerun appends
+    nothing (AMUX-347)."""
+    resources = [
+        {
+            "resourceType": "Condition",
+            "id": "c1",
+            "code": {
+                "coding": [
+                    {"system": ICD, "code": "E11.9"},
+                    {"system": ICD, "code": "E11.9"},
+                ]
+            },
+        }
+    ]
+    before = copy.deepcopy(resources)
+    run = apply_enrichment(
+        resources, [answer(ICD, "E11.9", "auto_enriched", [target(uri=SNOMED, code="44054006")])]
+    )
+    codings = resources[0]["code"]["coding"]
+    assert run.applied == 1
+    # both source occurrences are preserved untouched, one derived coding appended
+    assert len(codings) == 3
+    assert codings[0] == codings[1] == before[0]["code"]["coding"][0]
+    assert not has_enrichment(codings[0]) and not has_enrichment(codings[1])
+    assert has_enrichment(codings[2])
+    assert (codings[2]["system"], codings[2]["code"]) == (SNOMED, "44054006")
+    # per-occurrence audit: one entry per source coding, applied on behalf of the first
+    assert len(run.entries) == 2
+    assert [e.applied_codes for e in run.entries] == [("44054006",), ()]
+    assert all(e.outcome == "auto_enriched" for e in run.entries)
+    # idempotent: a rerun (the derived coding is not source) appends nothing
+    again = apply_enrichment(
+        resources, [answer(ICD, "E11.9", "auto_enriched", [target(uri=SNOMED, code="44054006")])]
+    )
+    assert again.applied == 0 and len(resources[0]["code"]["coding"]) == 3
+
+
+def test_two_distinct_sources_in_one_concept_sharing_a_target_append_it_once_amux_347():
+    """The dedup scope is the containing concept: two different source codings whose
+    answers carry the same target still append that target once (AMUX-347)."""
+    resources = [
+        {
+            "resourceType": "Condition",
+            "id": "c1",
+            "code": {
+                "coding": [
+                    {"system": ICD, "code": "E11.9"},
+                    {"system": ICD, "code": "E11.9", "version": "2024"},
+                ]
+            },
+        }
+    ]
+    run = apply_enrichment(
+        resources,
+        [
+            answer(ICD, "E11.9", "auto_enriched", [target(uri=SNOMED, code="44054006")]),
+            answer(
+                ICD, "E11.9", "auto_enriched", [target(uri=SNOMED, code="44054006")], version="2024"
+            ),
+        ],
+    )
+    codings = resources[0]["code"]["coding"]
+    assert run.applied == 1 and len(codings) == 3
+    assert has_enrichment(codings[2]) and (codings[2]["code"]) == "44054006"
+
+
+def test_a_candidate_only_answer_for_repeated_sources_appends_nothing_amux_347():
+    resources = [
+        {
+            "resourceType": "Condition",
+            "id": "c1",
+            "code": {
+                "coding": [
+                    {"system": ICD, "code": "E11.9"},
+                    {"system": ICD, "code": "E11.9"},
+                ]
+            },
+        }
+    ]
+    before = copy.deepcopy(resources)
+    run = apply_enrichment(
+        resources, [answer(ICD, "E11.9", "candidate", [target(uri=SNOMED, code="44054006")])]
+    )
+    assert run.applied == 0 and resources == before
+    assert len(run.entries) == 2
+
+
 def test_the_automatic_relationship_set_is_an_explicit_parameter():
     resources = [condition()]
     before = copy.deepcopy(resources)

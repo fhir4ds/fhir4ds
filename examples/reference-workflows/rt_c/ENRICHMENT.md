@@ -82,6 +82,8 @@ four-CPU cap. The source file was unchanged.
 - AMUX-347. Two identical source codings within a single CodeableConcept
   produce two identical derived codings on the first application; one is
   expected. The second application produces none. The source codings survive.
+  Fixed in fhir4ds: the apply-plan dedup scope is now the containing
+  CodeableConcept, so the strict assertion is enabled rather than xfail.
 - AMUX-348. The public enrichment measurement's distinct outcome agreement
   exceeds 100% when a source occurs more than once. On the fixture ICD to
   SNOMED pair, the public unversioned gold projection reports two expected
@@ -97,8 +99,8 @@ four-CPU cap. The source file was unchanged.
   measurements here use the explicitly identified dev source.
 
 The strict expected-failure assertions in the offline suite retain the
-correct expected behavior for the first three cards. No fixes to the engine
-or its expected values are included in this workflow.
+correct expected behavior for the remaining open cards. No fixes to the
+engine or its expected values are included in this workflow.
 
 ## Shared 100-patient rerun and local authorized sample
 

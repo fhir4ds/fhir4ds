@@ -148,7 +148,7 @@ def _plan(
         answer = by_key[(ref.system, lookup, ref.version)]
         codings: list[dict[str, Any]] = []
         if answer.outcome == AUTOMATIC_OUTCOME:
-            location = (ref.resource_index, ref.path)
+            location = (ref.resource_index, ref.concept_path)
             codings = _planned_codings(
                 resources, ref, answer, lookup, automatic_relationships, planned, location
             )
@@ -180,7 +180,8 @@ def _planned_codings(
     """The codings an automatic answer adds at ``ref``, after its admissibility checks.
 
     ``planned[location]`` carries the identities already planned for the same
-    CodeableConcept, so two source codings in one concept cannot add one target twice.
+    CodeableConcept (``location`` is keyed by :attr:`CodingRef.concept_path`), so two
+    source codings in one concept cannot add one target twice.
     """
     unsafe = sorted({t.relationship for t in answer.targets} - automatic_relationships)
     if unsafe:
