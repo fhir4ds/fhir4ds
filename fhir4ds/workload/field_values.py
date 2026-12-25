@@ -24,7 +24,16 @@ import typing as _t
 
 from .contract import _ISO_DATETIME
 
-__all__ = ["FIELD_VALUE_SHAPES", "FIELD_VALUE_TYPES", "FieldValueError", "validate_field_value"]
+__all__ = [
+    "FIELD_VALUE_SHAPES",
+    "FIELD_VALUE_TYPES",
+    "FieldValueError",
+    "InvalidFieldValue",
+    "UnknownFieldType",
+    "UnsupportedFieldType",
+    "field_type_code",
+    "validate_field_value",
+]
 
 #: FHIR type code -> the JSON shape ``add_field`` accepts for it
 FIELD_VALUE_SHAPES: dict[str, str] = {
@@ -65,8 +74,22 @@ _CONCEPT_KEYS = frozenset({"coding", "text"})
 
 
 class FieldValueError(ValueError):
-    """A value that is not valid for the field's FHIR type (or a field whose
-    type is unknown or not supported)."""
+    """A value that is not valid for the field's FHIR type, or a field whose
+    type is unknown or not supported. The three subclasses say which, so a
+    caller branches on the TYPE of error, never on its text."""
+
+
+class UnknownFieldType(FieldValueError):
+    """The schema registry gives the element path no type (a choice path, or a
+    path inside a datatype it does not hold)."""
+
+
+class UnsupportedFieldType(FieldValueError):
+    """The field's type is known but is not in :data:`FIELD_VALUE_SHAPES`."""
+
+
+class InvalidFieldValue(FieldValueError):
+    """The field's type is supported; the value does not have its shape."""
 
 
 def _json_name(value: _t.Any) -> str:
@@ -115,6 +138,25 @@ def validate_field_value(resource_type: str, path: str, value: _t.Any, registry:
     does not have that type's shape. Unknown keys on a ``Coding`` or a
     ``CodeableConcept`` are refused: the tool writes only what it validated.
     """
+    type_code = field_type_code(resource_type, path, registry)
+    shape = FIELD_VALUE_SHAPES[type_code]
+    problem = _shape_problem(shape, value)
+    if problem is None and type_code in _INTEGER_RANGES:
+        low, high = _INTEGER_RANGES[type_code]
+        if not low <= value <= high:
+            problem = f"expected an integer in the {type_code} range {low} to {high}"
+    if problem is not None:
+        raise InvalidFieldValue(
+            f"value is not valid for {resource_type}.{path} ({type_code}): {problem}, got {_json_name(value)}"
+        )
+    return type_code
+
+
+def field_type_code(resource_type: str, path: str, registry: _t.Any) -> str:
+    """The FHIR type code of ``resource_type.path`` (``path`` without indexes),
+    read from ``FHIRSchemaRegistry``. Raises :class:`UnknownFieldType` when the
+    registry gives no type and :class:`UnsupportedFieldType` when the type is
+    not in :data:`FIELD_VALUE_SHAPES`; returns a code the table names."""
     from ..cql.translator.fhir_schema import FHIRSchemaRegistry
 
     if not isinstance(registry, FHIRSchemaRegistry):
@@ -122,23 +164,13 @@ def validate_field_value(resource_type: str, path: str, value: _t.Any, registry:
     registry.load_resource(resource_type)
     type_code = registry.get_element_type(resource_type, path)
     if type_code is None:
-        raise FieldValueError(
+        raise UnknownFieldType(
             f"the type of {resource_type}.{path} is unknown (the schema registry holds resource-level "
             f"elements and choice elements only); add_field cannot validate a value for it"
         )
-    shape = FIELD_VALUE_SHAPES.get(type_code)
-    if shape is None:
-        raise FieldValueError(
+    if type_code not in FIELD_VALUE_SHAPES:
+        raise UnsupportedFieldType(
             f"add_field does not support the type {type_code!r} of {resource_type}.{path}"
-        )
-    problem = _shape_problem(shape, value)
-    if problem is None and type_code in _INTEGER_RANGES:
-        low, high = _INTEGER_RANGES[type_code]
-        if not low <= value <= high:
-            problem = f"expected an integer in the {type_code} range {low} to {high}"
-    if problem is not None:
-        raise FieldValueError(
-            f"value is not valid for {resource_type}.{path} ({type_code}): {problem}, got {_json_name(value)}"
         )
     return type_code
 

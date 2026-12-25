@@ -214,6 +214,7 @@ class ReplayResult:
             item = dict(self.impacts[key])
             item["source"] = "finding"
             item.update(self.details.get(key, {}))
+            item.pop("ops_proposed")  # counted in ``counts.candidate``, not written per item
             items[key] = item
         confirmed = [key for key, item in items.items() if item.get("confirmation") == "confirmed"]
         candidates = [key for key, item in items.items() if item["source"] == "candidate"]
@@ -225,8 +226,9 @@ class ReplayResult:
             "counts": {
                 "observed": {"findings_or_candidates": len(items) - len(candidates)},
                 "candidate": {
-                    "proposed": sum(1 for key in candidates if key in self.details),
-                    "not_proposed": sum(1 for key in candidates if key not in self.details),
+                    "proposed": sum(1 for key in candidates if self.details[key]["ops_proposed"]),
+                    "not_proposed": sum(
+                        1 for key in candidates if not self.details[key]["ops_proposed"]),
                 },
                 "confirmed": {
                     "as_predicted": len(confirmed),
@@ -1200,26 +1202,28 @@ def run_replay(
         for finding_id, patient_id, ops, candidate in replayed:
             flags = baseline.flags.get(patient_id) if patient_id else None
             if not ops:
-                # the no-edit answer: potential for a patient the baseline knows, else undetermined
+                # the no-edit answer. A candidate is potentially relevant by construction
+                # (its requirement fails for this patient through this record)
+                potential = flags is not None and (candidate is not None or any(
+                    f.finding_id == finding_id and f.potential for f in findings))
                 impacts[finding_id] = {
-                    "state": "potential" if finding_id in {f.finding_id for f in findings}
-                    and any(f.finding_id == finding_id and f.potential for f in findings)
-                    and flags is not None else "undetermined",
+                    "state": "potential" if potential else "undetermined",
                     "before": flags, "after": None,
                 }
-                if impacts[finding_id]["state"] == "undetermined":
+                if not potential:
                     impacts[finding_id]["error"] = _no_edit_reason(
-                        ReplayFinding(finding_id, patient_id, flags is not None), flags)
+                        ReplayFinding(finding_id, patient_id, candidate is not None), flags)
                 details[finding_id] = {
                     "source": "candidate" if candidate is not None else "finding",
                     "category": "candidate" if candidate is not None else "observed",
                     "confirmation": "not_applied",
+                    "ops_proposed": False,
                 }
                 continue
             impacts[finding_id], details[finding_id] = _replay_one(
                 session, evaluator, ReplayFinding(finding_id, patient_id, True), flags, ops,
                 predicted=tuple(candidate.predicted) if candidate is not None else None,
-                sufficiency=str(candidate.sufficiency) if candidate is not None else None,
+                sufficiency=_enum_value(candidate.sufficiency) if candidate is not None else None,
             )
         if file_digest(snapshot) != before:
             raise ReplayError("the snapshot file changed during the replay; it must be read-only")
@@ -1268,6 +1272,12 @@ def _edit_basis(ops: _t.Sequence[_t.Mapping[str, _t.Any]]) -> str:
     return "mixed" if len(kinds) > 1 else kinds.pop() if kinds else "replaced_value"
 
 
+def _enum_value(value: _t.Any) -> _t.Any:
+    """An enum's value, or the value itself (``str`` of an enum class is not
+    its value on every Python this package supports)."""
+    return getattr(value, "value", value)
+
+
 def _origin(source: str) -> str:
     """The evidence category of an item that confirms nothing: where its id
     comes from (an observed finding, or a candidate)."""
@@ -1291,7 +1301,7 @@ def _replay_one(
     add is not known to be enough (``sufficiency`` is not ``alone``)."""
     source = "finding" if predicted is None else "candidate"
     details: dict[str, _t.Any] = {
-        "source": source, "edit_basis": _edit_basis(ops),
+        "source": source, "edit_basis": _edit_basis(ops), "ops_proposed": True,
         "predicted": list(predicted or ()), "changed": [],
     }
     if finding.patient_id is None:
