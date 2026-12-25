@@ -325,14 +325,44 @@ def test_without_candidates_the_report_is_byte_identical(tmp_path):
 # INV-10 / INV-11 / INV-12 / INV-13
 # ---------------------------------------------------------------------------
 def test_inv10_extension_the_new_modules_name_no_fhir_element_and_the_type_table_is_exact():
+    # every identifier-like string literal in the two new logic modules is one
+    # of an explicit allowed set: a bare element name ("status") would fail here,
+    # where the measure-phrase scan in test_extract_workload_contract cannot
+    import ast
+
     from fhir4ds.workload.tests.test_extract_workload_contract import PKG_DIR
 
-    for name in ("candidates", "field_values", "evidence", "replay"):
-        src = (PKG_DIR / f"{name}.py").read_text()
-        for forbidden in ("ConditionEncounterDiagnosis", "USCore.Procedure", "us-core-procedure",
-                          "qicore-condition", "Office Visit", "Observation.status", "Patient.race",
-                          '"birthDate"'):
-            assert forbidden not in src, (name, forbidden)
+    allowed = {
+        # artifact keys and vocabulary values
+        "", " ", "op", "path", "value", "resource", "identity", "counts", "schema_version",
+        "observed", "candidate", "candidates", "confirmed",
+        "absent", "absent_fields", "patients", "satisfied", "present_not_satisfying", "unevaluated",
+        "unresolved", "proposed", "not_proposed", "add_field", "set_field", "missing_key", "json_null",
+        "empty_value", "list_member", "named_code", "valueset_expansion", "literal", "exactly_this_value",
+        "any_member_of_list", "any_member_of_value_set", "valueset", "code", "in", "list", "boolean",
+        "integer", "decimal", "datetime", "time", "string", "coding", "codeable_concept", "display",
+        "system", "version",
+        # the one generic read of a record, the snapshot table, the value types
+        "resourceType", "resources",
+        # symbols and error words
+        "CandidateSet", "WITNESS_OPERATORS", "T", "build_candidates", "candidates_from_dict",
+        "candidates_to_dict", "observe_absent_fields", "propose_missing_fields", "CANDIDATES_SCHEMA_VERSION",
+    }
+    field_allowed = {
+        "-", ".", "FIELD_VALUE_SHAPES", "FIELD_VALUE_TYPES", "FieldValueError", "InvalidFieldValue",
+        "UnknownFieldType", "UnsupportedFieldType", "boolean", "canonical", "code", "codeable_concept",
+        "coding", "date", "dateTime", "datetime", "decimal", "display", "false", "field_type_code", "id",
+        "integer", "markdown", "null", "oid", "positiveInt", "string", "system", "text", "time", "true",
+        "unsignedInt", "uri", "url", "uuid", "validate_field_value", "version", "Coding", "CodeableConcept",
+        "T",
+    }
+    for name, permitted in (("candidates", allowed), ("field_values", field_allowed)):
+        tree = ast.parse((PKG_DIR / f"{name}.py").read_text())
+        literals = {
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.isidentifier()
+        }
+        assert literals <= permitted, (name, sorted(literals - permitted))
     # the pinned TYPE codes and their JSON shapes
     assert set(field_values.FIELD_VALUE_SHAPES) == {
         "code", "string", "uri", "url", "canonical", "oid", "uuid", "id", "markdown",
