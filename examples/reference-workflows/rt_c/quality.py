@@ -360,13 +360,21 @@ def score_gold(report: dict, gold: dict, variant: str, run: dict, records: list[
                 }
             )
     for row in gold["defects"]["negative_controls"]:
+        # The gold states the control's basis (PR136-R06): ``not detected`` (or the
+        # pre-R06 shape with no key) is a hard expected negative; ``unknown`` means a
+        # source predicate found natural instances in the patient's own clean resources,
+        # so the case is neither a negative nor a seeded positive (AMUX-352).
+        expectation = row.get("expected", "not detected")
         cases.append(
             {
                 "rule": row["rule"],
                 "patient": row["patient_id"],
                 "resource_ids": [],
                 "defect_id": None,
-                "expected": False,
+                "expected": expectation == "detected",
+                "control_expectation": expectation,
+                "natural_occurrences": row.get("natural_occurrences"),
+                "source_predicate": row.get("source_predicate"),
             }
         )
     scores = defaultdict(Counter)
@@ -423,6 +431,13 @@ def score_gold(report: dict, gold: dict, variant: str, run: dict, records: list[
             outcome = "unassessed"
         elif case["expected"]:
             outcome = "TP" if candidates else "FN"
+        elif case.get("control_expectation") == "unknown":
+            # Source-verified natural occurrence (AMUX-352): the gold says the rule MAY
+            # fire without any seeded defect, so firing is a correct detection of a real
+            # issue and not firing breaks no seeded contract. Neither FP nor TN: the
+            # case sits outside the labelled precision/recall denominators, reported in
+            # its own class so precision at scale can be asserted over decided cases.
+            outcome = "natural"
         else:
             outcome = "FP" if candidates else "TN"
         scores[rule][outcome] += 1
@@ -460,7 +475,9 @@ def score_gold(report: dict, gold: dict, variant: str, run: dict, records: list[
 
 
 def _score_row(rule: str, category: str, count: Counter) -> dict:
-    tp, fp, fn, tn, unavailable = (count[k] for k in ("TP", "FP", "FN", "TN", "unassessed"))
+    tp, fp, fn, tn, unavailable, natural = (
+        count[k] for k in ("TP", "FP", "FN", "TN", "unassessed", "natural")
+    )
     return {
         "rule": rule,
         "category": category,
@@ -469,7 +486,8 @@ def _score_row(rule: str, category: str, count: Counter) -> dict:
         "FN": fn,
         "TN": tn,
         "unassessed": unavailable,
-        "labelled": tp + fp + fn + tn + unavailable,
+        "natural": natural,
+        "labelled": tp + fp + fn + tn + unavailable + natural,
         "precision": tp / (tp + fp) if tp + fp else None,
         "recall": tp / (tp + fn) if tp + fn else None,
     }
