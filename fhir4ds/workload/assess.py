@@ -427,7 +427,10 @@ def _equivalence_key(value: str) -> str:
     """CQL string-equivalence key: case-folded, tab/LF/CR/space runs collapsed
     and end runs removed. The named-code path compares with it; the engine's
     Code ``~`` folds the same way on ASCII whitespace
-    (``udf/valueset._equivalence_key``)."""
+    (``udf/valueset._equivalence_key``). Same fold as the SQL key
+    (``_equivalence_key_sql``, ``lower``) for ASCII text only: the two differ
+    on non-ASCII case folding, which a system (a URI or an OID) never
+    carries."""
     return _CQL_WHITESPACE.sub(" ", value).strip(" \t\n\r").casefold()
 
 
