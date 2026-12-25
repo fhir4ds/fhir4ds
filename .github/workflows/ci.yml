@@ -681,7 +681,7 @@ jobs:
         run: python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q -p no:cacheprovider -o addopts=""
 
       - name: Execute the notebooks (300 s bound each)
-        run: python scripts/ci_reference_notebooks.sh
+        run: bash scripts/ci_reference_notebooks.sh
 
       - name: Keep the results
         if: always()

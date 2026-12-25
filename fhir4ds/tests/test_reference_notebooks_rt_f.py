@@ -398,3 +398,25 @@ def test_no_reference_notebook_or_website_text_carries_a_live_tutorial_link():
     page = (REPO / "web/website/docs/examples/notebooks.md").read_text(encoding="utf-8")
     assert "colab.research.google.com" not in page.split("## Reference workflow tutorials")[1].split("## Local Usage")[0]
     assert "Scaffold" not in page and "runnable draft" not in page.lower()
+
+
+def test_the_ci_job_invokes_its_step_script_with_bash():
+    """The job once ran the shell step script with `python`; the local proof had run `bash` directly
+    and never exercised the job's own invocation line."""
+    import yaml
+
+    workflow = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["reference-notebooks"]
+    step = next(s for s in job["steps"] if s["name"].startswith("Execute the notebooks"))
+    assert step["run"].strip() == "bash scripts/ci_reference_notebooks.sh"
+    assert job["defaults"]["run"]["shell"] == "bash"
+    assert sorted(str(m["python-version"]) for m in job["strategy"]["matrix"]["include"]) == ["3.10", "3.11"]
+    script = (REPO / "scripts/ci_reference_notebooks.sh").read_text(encoding="utf-8")
+    assert script.startswith("#!/usr/bin/env bash") and "set -uo pipefail" in script
+
+
+def test_the_website_links_added_by_this_work_use_the_site_s_trailing_slash():
+    for relative in ("web/website/docs/getting-started/quickstart.md", "web/website/docs/examples/notebooks.md"):
+        text = (REPO / relative).read_text(encoding="utf-8")
+        for link in re.findall(r"\]\((/docs/[^)#]+)\)", text):
+            assert link.endswith("/"), f"{relative}: {link} lacks the trailing slash the site requires"
