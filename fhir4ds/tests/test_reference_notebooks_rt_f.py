@@ -410,6 +410,9 @@ def test_the_ci_job_invokes_its_step_script_with_bash():
     step = next(s for s in job["steps"] if s["name"].startswith("Execute the notebooks"))
     assert step["run"].strip() == "bash scripts/ci_reference_notebooks.sh"
     assert job["defaults"]["run"]["shell"] == "bash"
+    # a slow runner took the same notebook from 161 s past 300 s (2026-12-25): the bound and the job budget must hold
+    assert job["timeout-minutes"] >= 120
+    assert '--timeout "${NOTEBOOK_TIMEOUT:-600}"' in (REPO / "scripts/ci_reference_notebooks.sh").read_text(encoding="utf-8")
     assert sorted(str(m["python-version"]) for m in job["strategy"]["matrix"]["include"]) == ["3.10", "3.11"]
     script = (REPO / "scripts/ci_reference_notebooks.sh").read_text(encoding="utf-8")
     assert script.startswith("#!/usr/bin/env bash") and "set -uo pipefail" in script

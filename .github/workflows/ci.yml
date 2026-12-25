@@ -643,7 +643,7 @@ jobs:
   reference-notebooks:
     name: Reference notebooks (executed in fresh kernels)
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 120   # 7 notebooks x 600 s bound + install, worst case
     strategy:
       fail-fast: false
       matrix:
@@ -680,7 +680,7 @@ jobs:
       - name: Notebook shape, helper and runner tests
         run: python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q -p no:cacheprovider -o addopts=""
 
-      - name: Execute the notebooks (300 s bound each)
+      - name: Execute the notebooks (600 s bound each)
         run: bash scripts/ci_reference_notebooks.sh
 
       - name: Keep the results

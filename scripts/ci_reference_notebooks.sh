@@ -9,13 +9,15 @@
 #           job that does not mean "every notebook passed" - read the counts.
 #   anything else                                      -> the step fails
 #
+# The per-notebook bound is 600 s: the same notebook took 161 s and then hit 300 s on two runs of the
+# same 4-vCPU runner class (2026-12-25), so a slow runner is roughly twice a typical one.
 # A shell script rather than inline YAML so the Python that writes the summary cannot break the
 # workflow's indentation (it did once).
 set -uo pipefail
 
 OUT="${RUNNER_TEMP:-/tmp}/notebook-results"
 mkdir -p "$OUT"
-python scripts/run_notebooks.py --timeout 300 --out "$OUT" 2>&1 | tee "$OUT/notebook-run.log"
+python scripts/run_notebooks.py --timeout "${NOTEBOOK_TIMEOUT:-600}" --out "$OUT" 2>&1 | tee "$OUT/notebook-run.log"
 code=${PIPESTATUS[0]}
 
 # The counts always go to the step summary; a BLOCKED run also leaves a warning annotation, so the
