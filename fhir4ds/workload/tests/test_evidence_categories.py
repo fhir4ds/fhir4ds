@@ -124,10 +124,17 @@ def test_counts_are_never_summed_across_categories(tmp_path):
     assert report.evidence["counts"] == {
         "observed": {"absent_fields": 2, "patients": 1},
         "candidate": {"proposed": 1, "not_proposed": 1},
-        "confirmed": {"as_predicted": 1, "authored_edits": 0, "not_confirmed": 0, "undetermined": 0},
+        "replay_outcomes": {"as_predicted": 1, "authored_edits": 0, "not_confirmed": 0, "undetermined": 0},
     }
     assert report.evidence["counts"]["observed"]["absent_fields"] == 2  # never + candidates
 
+
+def _no_confirmation(value) -> bool:
+    if isinstance(value, dict):
+        return "confirmation" not in value and all(_no_confirmation(v) for v in value.values())
+    if isinstance(value, list):
+        return all(_no_confirmation(v) for v in value)
+    return True
 
 def test_a_rendered_report_never_blends_the_categories(tmp_path):
     db = case.snapshot(tmp_path / "s.duckdb", [case.patient("p1"), case.observation("o1")])
@@ -136,10 +143,8 @@ def test_a_rendered_report_never_blends_the_categories(tmp_path):
     assert report.evidence["confirmed"] == []  # before a replay nothing is confirmed
     write_quality_report(report, tmp_path / "before")
     html = _html(tmp_path / "before")
-    headings = [m.start() for m in re.finditer("<h2>", html)]
     sections = re.findall(r"<h2>(.*?)</h2>", html)
     assert sections.index("Observed") < sections.index("Proposed") < sections.index("Confirmed")
-    del headings
     observed = html.split("<h2>Observed</h2>")[1].split("<h2>Proposed</h2>")[0]
     proposed = html.split("<h2>Proposed</h2>")[1].split("<h2>Confirmed</h2>")[0]
     assert "field 'status' is absent (missing key) on Observation/o1 for patient p1; 0 of p1's 1 " \
@@ -170,7 +175,11 @@ def test_a_rendered_report_never_blends_the_categories(tmp_path):
     payload = json.loads((tmp_path / "before" / "findings.json").read_text(encoding="utf-8"))
     # three category arrays; ``not_confirmed`` holds the replays that did not confirm
     assert set(payload["evidence"]) == {"observed", "candidates", "confirmed", "not_confirmed", "counts"}
+
     assert payload["evidence"]["confirmed"] == []
+    assert _no_confirmation(payload["evidence"]["candidates"])
+    assert _no_confirmation(payload["evidence"]["observed"])
+    assert all(c["replay_id"] is None for c in payload["evidence"]["candidates"])
     # after the replay: the confirmed sentence, with the witness caveat
     outcome = run_replay(
         db, contract=case.contract(), cql_text=case.SMOKE_CQL, library_loader=None,
@@ -188,6 +197,12 @@ def test_a_rendered_report_never_blends_the_categories(tmp_path):
             "not show it is the true value.") in confirmed
     proposed = html.split("<h2>Proposed</h2>")[1].split("<h2>Confirmed</h2>")[0]
     assert "was replayed; see Confirmed." in proposed and "has not been replayed" not in proposed
+    after = json.loads((tmp_path / "after" / "findings.json").read_text(encoding="utf-8"))["evidence"]
+    # CR-02: the stored candidate still holds only the proposal — a reference, never the confirmation
+    (stored,) = [c for c in after["candidates"] if c["status"] == "proposed"]
+    assert stored["replay_id"] == stored["id"] and "replay" not in stored
+    assert _no_confirmation(after["candidates"]) and _no_confirmation(after["observed"])
+    assert after["confirmed"][0]["confirmation"] == "confirmed"  # it lives HERE only
     # the finding's measure_impact column is the legacy mapping: the candidate's id is not the finding's
     (finding,) = report.findings
     assert finding.measure_impact == "undetermined"
@@ -419,3 +434,52 @@ def test_the_enums_are_the_documented_vocabularies():
     for module in (candidates_module, field_values, evidence_module):
         assert module.__file__ and inv.Path(module.__file__) in inv.LOGIC_FILES, module.__name__
     assert field_values.FIELD_VALUE_TYPES == tuple(field_values.FIELD_VALUE_SHAPES)
+
+
+def test_the_proposed_sentence_for_a_refused_op_and_the_confirmed_sentence_for_merged_ops(tmp_path):
+    """CR-05: a refused op was not replayed. CR-06: a confirmed sentence names
+    every field the replay added, the candidate's own first."""
+    # CR-06: two absent fields, both derivable: the candidate carries both ops
+    cql = case.library('exists ([Observation] O where O.status = \'final\' and O.valueBoolean = true)')
+    db = case.snapshot(tmp_path / "m.duckdb", [case.patient("p1"), case.observation("o1")])
+    document = _candidates_with_baseline(db, cql)
+    proposed = [c for c in document["candidates"] if c["status"] == "proposed"
+                and c["observed"]["element_path"] == "status"]
+    assert len(proposed) == 1 and [op["path"] for op in proposed[0]["ops"]] == ["status", "valueBoolean"]
+    outcome = run_replay(
+        db, contract=case.contract(cql), cql_text=cql, library_loader=None,
+        populations=case.POPULATIONS, findings=[], edits={},
+        candidates=[workload.MissingFieldCandidate.from_dict(c) for c in document["candidates"]
+                    if c["status"] == "proposed"],
+        candidates_identity=workload.WorkloadIdentity.from_dict(document["identity"]))
+    report = report_of(db, document, replay_items=outcome.to_dict()["impacts"], cql=cql)
+    write_quality_report(report, tmp_path / "merged")
+    confirmed = _html(tmp_path / "merged").split("<h2>Confirmed</h2>")[1]
+    assert ('Replay confirmed: adding status = "final" to Observation/o1 and valueBoolean = true to '
+            "Observation/o1 moved Numerator false → true for patient p1.") in confirmed, confirmed
+    assert "with 1 other field" not in confirmed  # both are add_field ops: both are named
+    # CR-05: the same candidate, replayed with an op the vocabulary refuses (the key is there)
+    db = case.snapshot(tmp_path / "r.duckdb", [case.patient("p1"), case.observation("o1", status=None)])
+    document = _candidates_with_baseline(db, cql)
+    stored = [c for c in document["candidates"] if c["status"] == "proposed"
+              and c["observed"]["element_path"] == "status"][0]
+    refused = dict(stored)
+    refused["ops"] = [{"op": "add_field", "resource": "Observation/o1", "path": "status", "value": "final"}]
+    outcome = run_replay(
+        db, contract=case.contract(cql), cql_text=cql, library_loader=None,
+        populations=case.POPULATIONS, findings=[], edits={},
+        candidates=[workload.MissingFieldCandidate.from_dict(refused)],
+        candidates_identity=workload.WorkloadIdentity.from_dict(document["identity"]))
+    (item,) = outcome.to_dict()["impacts"].values()
+    assert item["state"] == "undetermined" and item["confirmation"] == "not_applied"
+    document = document | {"candidates": [refused if c["id"] == refused["id"] else c
+                                          for c in document["candidates"]]}
+    report = report_of(db, document, replay_items={refused["id"]: item}, cql=cql)
+    write_quality_report(report, tmp_path / "refused")
+    proposed_html = _html(tmp_path / "refused").split("<h2>Proposed</h2>")[1].split("<h2>Confirmed</h2>")[0]
+    (own,) = [li for li in proposed_html.split("<li>") if li.startswith(reporting.PROPOSED_STEM + "add status")]
+    assert "It was not applied; see Confirmed." in own
+    assert "It was replayed" not in own and "has not been replayed" not in own
+    stored = json.loads((tmp_path / "refused" / "findings.json").read_text(encoding="utf-8"))
+    (kept,) = [c for c in stored["evidence"]["candidates"] if c["id"] == refused["id"]]
+    assert kept["replay_id"] == refused["id"] and _no_confirmation(kept)

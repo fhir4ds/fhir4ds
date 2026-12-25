@@ -95,8 +95,9 @@ class QualityReport:
     #: ``input``, so a consumer can refuse findings of another input (CR-005)
     input_identity: dict[str, Any] = field(default_factory=dict)
     #: OBSERVED / CANDIDATE / CONFIRMED kept apart (FHIR4-191, ADR 0017):
-    #: ``{observed: [...], candidates: [...], confirmed: [...], counts: {...}}``
-    #: when a candidates file was passed, else ``None`` (nothing changes)
+    #: ``{observed: [...], candidates: [...], confirmed: [...], not_confirmed: [...],
+    #: counts: {observed, candidate, replay_outcomes}}`` when a candidates file
+    #: was passed, else ``None`` (nothing changes)
     evidence: dict[str, Any] | None = None
 
 
@@ -1093,7 +1094,8 @@ def _evidence(
 ) -> tuple[dict[str, Any], dict[str, str | None]]:
     """``(evidence, {finding_id: the ``workload_candidates`` column})``: the
     three categories as separate arrays, each item with the findings that name
-    it, and the three count objects (never summed across categories)."""
+    it, and count objects that are never summed across categories (``observed``,
+    ``candidate``, and ``replay_outcomes``: what became of each replay)."""
     observed: list[dict[str, Any]] = []
     for item in candidates["observed"]:
         if item.get("category") != "observed":
@@ -1109,8 +1111,11 @@ def _evidence(
         absent = item.get("observed") or {}
         ids = _finding_ids(scopes, findings, absent.get("patient_id"), str(absent.get("resource_id")),
                            str(absent.get("resource_type")), str(absent.get("element_path")))
-        replay = replay_items.get(str(item.get("id")))
-        listed.append({**item, "finding_ids": ids, "replay": replay})
+        # the stored CANDIDATE holds only what was proposed; the replay's answer
+        # lives in ``confirmed`` / ``not_confirmed`` under this id (a reference,
+        # never the item: the three categories stay separate in every artifact)
+        replayed_id = str(item.get("id")) if str(item.get("id")) in replay_items else None
+        listed.append({**item, "finding_ids": ids, "replay_id": replayed_id})
         for finding_id in ids:
             column = columns.setdefault(finding_id, [])
             assert column is not None
@@ -1161,7 +1166,10 @@ def _evidence(
                 "proposed": sum(c.get("status") == "proposed" for c in listed),
                 "not_proposed": sum(c.get("status") == "not_proposed" for c in listed),
             },
-            "confirmed": counts,
+            # the REPLAY OUTCOMES: named apart from IMPACTS.json's own
+            # ``counts.confirmed`` ({as_predicted, no_change, undetermined}), which
+            # counts different things under the same word
+            "replay_outcomes": counts,
         },
     }
     return evidence, {fid: json.dumps(items, sort_keys=True) for fid, items in columns.items()}
@@ -1210,7 +1218,6 @@ def _evidence_html(evidence: Mapping[str, Any] | None) -> str:
         absent = item.get("observed") or {}
         where = (f"{escape(str(absent.get('element_path')))} on {escape(str(absent.get('resource_id')))} "
                  f"for patient {escape(str(absent.get('patient_id')))}")
-        replay = item.get("replay")
         if item.get("status") != "proposed":
             proposed.append(
                 f"<li>Not proposed: {where} — {escape(str(item.get('refusal')))} "
@@ -1226,7 +1233,17 @@ def _evidence_html(evidence: Mapping[str, Any] | None) -> str:
             shown_value = escape(json.dumps(op.get("value"), ensure_ascii=False))
             shown_resource = escape(str(op.get("resource")))
             lines.append(f"{action} {shown_path} = {shown_value} to {shown_resource}{note}")
-        replayed = "It was replayed; see Confirmed." if replay is not None else "It has not been replayed."
+        outcomes = {entry["id"] for entry in evidence["confirmed"]} | {
+            entry["id"] for entry in evidence["not_confirmed"]}
+        replayed_id = item.get("replay_id")
+        if replayed_id is None:
+            replayed = "It has not been replayed."
+        elif replayed_id in outcomes and next(
+                entry.get("confirmation") for entry in (*evidence["confirmed"], *evidence["not_confirmed"])
+                if entry["id"] == replayed_id) != "not_applied":
+            replayed = "It was replayed; see Confirmed."
+        else:
+            replayed = "It was not applied; see Confirmed."  # the op was refused, nothing ran
         proposed.append(
             f"<li>{escape(PROPOSED_STEM)}{'; '.join(lines)}. The value comes from the requirement's "
             f"expected value ({escape(_provenance_words(item.get('provenance')))}); it is a witness "
@@ -1236,18 +1253,22 @@ def _evidence_html(evidence: Mapping[str, Any] | None) -> str:
     for item in evidence["confirmed"]:
         moved = _moved(item.get("changed") or [])
         if item.get("source") == "candidate":
-            sentence = ""
-            for op in (next((c.get("ops") for c in evidence["candidates"] if c.get("id") == item["id"]),
-                            None) or []):
-                if op.get("op") == "add_field":
-                    sentence = (
-                        f"Replay confirmed: adding {escape(str(op.get('path')))} = "
-                        f"{escape(json.dumps(op.get('value'), ensure_ascii=False))} to "
-                        f"{escape(str(op.get('resource')))} moved {escape(moved)} for patient "
-                        f"{escape(str(item.get('patient_id')))}. The added value is a witness that the "
-                        "absence can change this result; the replay does not show it is the true value."
-                    )
-            if not sentence:  # a JSON-null key repaired by set_field: the basis still says added_value
+            candidate = next((c for c in evidence["candidates"] if c.get("id") == item["id"]), {})
+            added = [op for op in (candidate.get("ops") or []) if op.get("op") == "add_field"]
+            if added:
+                # every op the replay applied, the candidate's own field first
+                fields = " and ".join(
+                    f"{escape(str(op.get('path')))} = "
+                    f"{escape(json.dumps(op.get('value'), ensure_ascii=False))} to "
+                    f"{escape(str(op.get('resource')))}" for op in added)
+                others = len(candidate.get("ops") or []) - len(added)
+                withOthers = f" (with {others} other field{'s' if others != 1 else ''})" if others else ""
+                sentence = (
+                    f"Replay confirmed: adding {fields}{withOthers} moved {escape(moved)} for patient "
+                    f"{escape(str(item.get('patient_id')))}. The added value is a witness that the "
+                    "absence can change this result; the replay does not show it is the true value."
+                )
+            else:  # a JSON-null key repaired by set_field: the basis still says added_value
                 sentence = (
                     f"Replay confirmed: setting the absent value on {escape(str(item.get('resource')))} "
                     f"moved {escape(moved)} for patient {escape(str(item.get('patient_id')))}. The added "
@@ -1289,8 +1310,8 @@ def _evidence_html(evidence: Mapping[str, Any] | None) -> str:
         "before a replay.</p><ul>" + "".join(confirmed) + "</ul>"
         "<p>Counts, each category on its own and never summed: observed "
         f"{escape(json.dumps(counts['observed'], sort_keys=True))} · candidate "
-        f"{escape(json.dumps(counts['candidate'], sort_keys=True))} · confirmed "
-        f"{escape(json.dumps(counts['confirmed'], sort_keys=True))}.</p>"
+        f"{escape(json.dumps(counts['candidate'], sort_keys=True))} · replay outcomes "
+        f"{escape(json.dumps(counts['replay_outcomes'], sort_keys=True))}.</p>"
     )
 
 
