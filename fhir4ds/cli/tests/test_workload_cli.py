@@ -779,7 +779,7 @@ def test_candidates_writes_a_v1_file_and_replay_candidates_a_v2_file(tmp_path, c
     assert cli_main.main(_measure(
         "replay", cql, snapshot, "--candidates", str(candidates), "--output", str(impacts))) == 0
     assert "observed: 0 · candidate: proposed 1, not_proposed 1 · confirmed: 1, no_change 0, undetermined 0" \
-        in capsys.readouterr().out
+        in capsys.readouterr().out  # built WITH --baseline: no warning
     document = json.loads(impacts.read_text(encoding="utf-8"))
     assert document["schema_version"] == "2" and set(document["impacts"]) == {
         c["id"] for c in json.loads(candidates.read_text(encoding="utf-8"))["candidates"]}
@@ -793,6 +793,22 @@ def test_candidates_writes_a_v1_file_and_replay_candidates_a_v2_file(tmp_path, c
     assert cli_main.main(_measure(
         "replay", cql, snapshot, "--candidates", str(candidates), "--output", str(candidates))) == 2
     assert candidates.read_text(encoding="utf-8")  # untouched
+    # a candidates file built WITHOUT --baseline predicts no label: the replay warns,
+    # and a flag that moves is not "confirmed as predicted"
+    without = tmp_path / "CANDIDATES-no-baseline.json"
+    assert cli_main.main([
+        "workload", "candidates", "--contract", str(contract), "--db", str(snapshot),
+        "--output", str(without)]) == 0
+    bare = json.loads(without.read_text(encoding="utf-8"))
+    assert all(c["predicted"] == [] for c in bare["candidates"])
+    assert cli_main.main(_measure(
+        "replay", cql, snapshot, "--candidates", str(without), "--output", str(impacts))) == 0
+    err = capsys.readouterr().err
+    assert "warning: 2 of 2 candidates carry no predicted label" in err and "without --baseline" in err
+    document = json.loads(impacts.read_text(encoding="utf-8"))
+    (moved,) = [i for i in document["impacts"].values() if i["state"] == "replay_confirmed"]
+    assert moved["after"]["numerator"] is True
+    assert moved["confirmation"] == "flags_changed_not_as_predicted" and document["confirmed"] == []
 
 
 def baseline_file_sha(path: Path) -> str:

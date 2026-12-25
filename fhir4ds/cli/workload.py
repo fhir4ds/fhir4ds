@@ -68,20 +68,11 @@ writes ``IMPACTS.json`` schema 2: the four legacy keys unchanged in every item,
 three ``counts`` objects that are never summed. At least one of ``--edits``,
 ``--candidates`` is required; ``--findings`` is required with ``--edits``; a
 candidates file whose envelope names another contract, snapshot or terminology
-is refused (exit 2, the field named).
-
-``candidates`` (FHIR4-191) writes ``CANDIDATES.json`` (schema 1): ``observed``
-— the records where a requirement's element path is absent — and ``candidates``
-— one proposed value per record, derived only from the requirement's expected
-value and validated against the field's FHIR type, with the ``add_field`` (or
-``set_field`` for a JSON-null key) op a replay applies. It never contains a
-confirmation. ``replay --candidates`` replays each candidate on its own and
-writes ``IMPACTS.json`` schema 2: the four legacy keys unchanged in every item,
-``confirmed`` only for a candidate whose flags moved as it predicted, and three
-``counts`` objects that are never summed. At least one of ``--edits``,
-``--candidates`` is required; ``--findings`` is required with ``--edits``. A
-candidates file whose envelope names another contract, snapshot or terminology
-is refused (exit 2, the field named).
+is refused (exit 2, the field named). A candidates file built without
+``--baseline`` carries no predicted label for any candidate, so none of them can
+be ``confirmed`` (a flag that moves is ``flags_changed_not_as_predicted``);
+``replay`` prints a warning naming how many, rebuild the file with
+``candidates --baseline`` to confirm as predicted.
 
 Exit codes: ``0`` success · ``1`` the assessment ran with unavailable inputs
 (the file is still written; the reason is on every unavailable row), or the
@@ -160,7 +151,8 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         "--baseline", type=Path, metavar="BASELINE.json",
         help="Per-patient population flags from `fhir4ds workload baseline` (gives each candidate the "
              "populations it predicts; carried only when its workload, contract hash, snapshot and "
-             "terminology are this command's)",
+             "terminology are this command's). WITHOUT it no candidate predicts a label and "
+             "`replay --candidates` can never confirm one: rebuild with --baseline to confirm as predicted",
     )
     candidates.add_argument("--output", required=True, type=Path, help="Candidates JSON to write")
 
@@ -213,7 +205,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     replay.add_argument("--findings", type=Path, help="findings.json of the quality report")
     replay.add_argument("--edits", type=Path, help="Authored edits: [{finding_id, ops}]")
     replay.add_argument("--candidates", type=Path, metavar="CANDIDATES.json",
-                        help="Candidates from `fhir4ds workload candidates`, each replayed under its own id")
+                        help="Candidates from `fhir4ds workload candidates`, each replayed under its own id. "
+                             "A file built without --baseline predicts no label, so none can be confirmed "
+                             "(a warning names how many)")
     replay.add_argument("--output", required=True, type=Path, help="Impacts JSON (the report's --measure-impacts)")
     replay.add_argument("--baseline-out", type=Path, help="Also write the baseline run here")
 
@@ -509,6 +503,14 @@ def _run_measure(args: argparse.Namespace) -> int:
         value_set_paths=args.valuesets, allow_unloaded_valuesets=args.allow_unloaded_valuesets,
         candidates=candidates, candidates_identity=candidates_identity,
     )
+    unpredicted = sum(1 for candidate in candidates if not tuple(candidate.predicted))
+    if unpredicted:
+        print(
+            f"warning: {unpredicted} of {len(candidates)} candidates carry no predicted label: the "
+            "candidates file was built without --baseline (or the patient's flags are not False), so "
+            "none of them can be confirmed as predicted; rebuild it with `fhir4ds workload candidates "
+            "--baseline BASELINE.json`", file=sys.stderr,
+        )
     # IMPACTS.json is the version-2 file (the per-item legacy keys are unchanged)
     write_json_atomic(args.output, json.dumps(result.to_dict(), sort_keys=True, indent=1) + "\n")
     if args.baseline_out is not None:

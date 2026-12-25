@@ -80,7 +80,9 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   the `assess` bindings. `replay` needs at least one of `--edits` (with
   `--findings`) and `--candidates`; the candidates' envelope is verified against the
   replay's own (exit 2, the field named); the output is `IMPACTS.json` schema 2
-  and the summary line prints the three counts separately.
+  and the summary line prints the three counts separately. A candidates file built
+  without `--baseline` predicts no label, so no candidate can be `confirmed`:
+  `replay --candidates` prints a WARNING naming how many (tested).
 - `baseline` / `replay` exit `2` when the CQL references a value set that is
   neither in the snapshot nor in `--valuesets` (membership would be unknown,
   so the baseline would not be ground truth); `--allow-unloaded-valuesets`
