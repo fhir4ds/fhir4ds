@@ -121,6 +121,10 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
 - INV-5: table and column names pass `quote_identifier`, every literal
   `quote_sql_literal`, every element-path segment must match `[A-Za-z][A-Za-z0-9]*`
   or the assessment raises `ValueError`. Contract text comes from CQL and is data.
+- Assessment SQL qualifies DuckDB builtins the CQL macro package shadows on a
+  `fhir4ds.register()`-ed connection (`system.trim`, `system.lower`, …): the public
+  assessment must answer identically on a registered connection and plain DuckDB
+  (AMUX-353; `test_assess_workload.py::..._amux_353` runs both in one test).
 - Value sets come from the table `FHIRDataLoader.load_valuesets` writes;
   `loaded_valuesets=` names empty-expansion value sets so their zero is measured.
   The table is addressed by identity (`replay.load_terminology`:
