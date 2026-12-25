@@ -69,6 +69,19 @@ _INTEGER_RANGES: dict[str, tuple[int, int]] = {
 _ISO_DATE = re.compile(r"[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?")
 #: a FHIR ``time``: the CQL literal's text without its ``T``
 _ISO_TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?")
+#: FHIR R4 ``code``: a string with no leading/trailing whitespace and no internal
+#: runs of whitespace (``[^\s]+( [^\s]+)*``)
+_FHIR_CODE = re.compile(r"[^\s]+( [^\s]+)*")
+#: FHIR R4 ``id``: ``[A-Za-z0-9\-.]{1,64}``
+_FHIR_ID = re.compile(r"[A-Za-z0-9\-.]{1,64}")
+#: the uri family (uri, url, canonical, oid, uuid): no whitespace at all
+_NO_WHITESPACE = re.compile(r"\S+")
+_LEXICAL: dict[str, tuple[_t.Pattern[str], str]] = {
+    "code": (_FHIR_CODE, "a code (no leading, trailing or doubled whitespace)"),
+    "id": (_FHIR_ID, "an id ([A-Za-z0-9-.]{1,64})"),
+}
+for _name in ("uri", "url", "canonical", "oid", "uuid"):
+    _LEXICAL[_name] = (_NO_WHITESPACE, "a uri with no whitespace")
 _CODING_KEYS = frozenset({"code", "system", "display", "version"})
 _CONCEPT_KEYS = frozenset({"coding", "text"})
 
@@ -135,12 +148,22 @@ def validate_field_value(resource_type: str, path: str, value: _t.Any, registry:
     ``FHIRSchemaRegistry`` (read; its resource is loaded when needed). Raises
     :class:`FieldValueError` naming the field, the type and what was got when
     the type is unknown, is not in :data:`FIELD_VALUE_SHAPES`, or the value
-    does not have that type's shape. Unknown keys on a ``Coding`` or a
-    ``CodeableConcept`` are refused: the tool writes only what it validated.
+    does not have that type's shape. What is checked per type: the JSON type;
+    non-empty strings; the FHIR lexical shape of ``code``, ``id`` and the uri
+    family (``uri``, ``url``, ``canonical``, ``oid``, ``uuid``: no whitespace);
+    integer ranges; finite decimals; real calendar dates and times; the exact
+    keys of a ``Coding`` / ``CodeableConcept``. ``string`` and ``markdown`` are
+    checked for JSON type and non-emptiness only. Unknown keys on a ``Coding``
+    or a ``CodeableConcept`` are refused: the tool writes only what it
+    validated.
     """
     type_code = field_type_code(resource_type, path, registry)
     shape = FIELD_VALUE_SHAPES[type_code]
     problem = _shape_problem(shape, value)
+    if problem is None and type_code in _LEXICAL and isinstance(value, str):
+        pattern, expected = _LEXICAL[type_code]
+        if pattern.fullmatch(value) is None:
+            problem = f"expected {expected}"
     if problem is None and type_code in _INTEGER_RANGES:
         low, high = _INTEGER_RANGES[type_code]
         if not low <= value <= high:

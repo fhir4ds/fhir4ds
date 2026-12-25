@@ -9,6 +9,7 @@ type -> else refused (workload INV-12). Every refusal is the replay state
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import duckdb
@@ -295,3 +296,27 @@ def test_add_field_keeps_identity_and_patient(tmp_path: Path):
     # the identity and the patient survive a valid add
     result = one(fixture.snapshot(tmp_path / "ok.duckdb"), [add("class", {"code": "AMB", "system": "http://sn"})])
     assert result.impacts["f"]["state"] == "no_change"
+
+
+@pytest.mark.parametrize("path, value, expected", [
+    ("status", "final ", "expected a code (no leading, trailing or doubled whitespace)"),
+    ("status", " final", "expected a code (no leading, trailing or doubled whitespace)"),
+    ("status", "final  amended", "expected a code"),
+    ("status", "final amended", None),  # single spaces between words are a code
+    ("status", "a|b", None),  # not a valueset separator here: lexically a code
+    ("implicitRules", "not a uri", "expected a uri with no whitespace"),
+    ("implicitRules", "http://x/y", None),
+    # ``Encounter.id`` is answered `http://hl7.org/fhirpath/System.String` by the registry
+    # and refused as an unsupported type before any lexical check (documented in AGENTS.md)
+])
+def test_the_lexical_shape_of_code_id_and_uri_fields_is_checked(tmp_path, path, value, expected):
+    """FHIR4-191 review CR-11."""
+    from fhir4ds.cql.translator.fhir_schema import FHIRSchemaRegistry
+    from fhir4ds.workload.field_values import InvalidFieldValue, validate_field_value
+
+    registry = FHIRSchemaRegistry()
+    if expected is None:
+        assert validate_field_value("Encounter", path, value, registry)
+    else:
+        with pytest.raises(InvalidFieldValue, match=re.escape(expected)):
+            validate_field_value("Encounter", path, value, registry)
