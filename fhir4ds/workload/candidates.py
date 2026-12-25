@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import typing as _t
 from dataclasses import dataclass
+from functools import cache
 
 from ..sources.base import quote_identifier as quote_sql_identifier
 from .assess import (
@@ -498,20 +499,41 @@ def _sibling_op(
     )
 
 
-def _populated_choices(record: RecordEvidence, registry: _t.Any, resource_type: str) -> dict[str, bool]:
-    """``{populated element path -> True}`` for every path that spells a
-    CHOICE element the record carries a value for: the other spellings of that
-    choice are not "other absent fields" (a record with ``effectivePeriod``
+@cache
+def _choice_root(resource_type: str, segment: str, registry: _t.Any) -> str | None:
+    """The choice element a path SEGMENT spells (``effective`` for
+    ``effectivePeriod``), or ``None``. Read from the registry's choice names:
+    a spelling is the choice's name followed by a type suffix."""
+    registry.load_resource(resource_type)  # the registry holds a type only once it is loaded
+    if registry.is_choice_element(resource_type, segment):
+        return segment
+    for cut in range(1, len(segment)):
+        if registry.is_choice_element(resource_type, segment[:cut]):
+            return segment[:cut]
+    return None
+
+
+def _choice_roots(path: str, resource_type: str, registry: _t.Any) -> set[str]:
+    """The dotted prefixes of ``path`` at which it enters a choice element."""
+    segments = path.split(".")
+    roots: set[str] = set()
+    for index, segment in enumerate(segments):
+        root = _choice_root(resource_type, segment, registry)
+        if root is not None:
+            roots.add(".".join((*segments[:index], root)))
+    return roots
+
+
+def _populated_choices(record: RecordEvidence, registry: _t.Any, resource_type: str) -> set[str]:
+    """The CHOICE elements the record carries a value for, by the choice's
+    own path (``effective`` for ``effectivePeriod``): the other spellings of
+    that choice are not "other absent fields" (a record with ``effectivePeriod``
     lacks no ``effectiveDateTime``)."""
-    result: dict[str, bool] = {}
+    roots: set[str] = set()
     for path, populated in record.populated.items():
-        segments = path.split(".")
-        if populated and any(
-            registry.is_choice_element(resource_type, ".".join(segments[:index]))
-            for index in range(1, len(segments) + 1)
-        ):
-            result[path] = True
-    return result
+        if populated:
+            roots |= _choice_roots(path, resource_type, registry)
+    return roots
 
 
 def _shares_definition(requirement: Requirement, other: Requirement) -> bool:
@@ -544,6 +566,7 @@ def _siblings(
     buckets: dict[str, list[str]] = {"satisfied": [], "absent": [], "present_not_satisfying": [],
                                      "unevaluated": [], "unresolved": []}
     merged: list[_Merged] = []
+    registry.load_resource(str(requirement.resource_type))
     choices = _populated_choices(record, registry, str(requirement.resource_type))
     for other in contract.requirements:
         if other.id == requirement.id or other.resource_type != requirement.resource_type \
@@ -554,7 +577,13 @@ def _siblings(
             buckets["unevaluated"].append(other.id)
             continue
         same_path = other.element_path == requirement.element_path
-        if record.satisfies.get(other.id) is True or same_path or choices.get(str(other.element_path)):
+        # a spelling of a choice the record LACKS, while the choice carries a value
+        alternative = (
+            record.populated.get(str(other.element_path)) is False
+            and bool(_choice_roots(str(other.element_path), str(requirement.resource_type), registry)
+                     & choices)
+        )
+        if record.satisfies.get(other.id) is True or same_path or alternative:
             buckets["satisfied"].append(other.id)
             continue
         if record.populated.get(str(other.element_path)) is False:
