@@ -89,7 +89,10 @@ four-CPU cap. The source file was unchanged.
   SNOMED pair, the public unversioned gold projection reports two expected
   distinct codes and three agreeing occurrences, or 150%. The independent
   score table retains the independently specified occurrence and distinct
-  denominators.
+  denominators. Fixed in fhir4ds: ``outcome_agreement`` now counts distinct
+  gold keys (one unit with the denominator), and the occurrence-level ratio
+  is reported separately as ``outcome_agreement_occurrences``; the strict
+  assertion is enabled.
 - AMUX-349. A producer contract includes its release verification state.
   Parsing the payload in fhir4ds drops that state. The fixture is unmanifested
   and its recorded release label is therefore not proof of a verified release.

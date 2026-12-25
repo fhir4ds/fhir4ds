@@ -34,11 +34,6 @@ def test_rt_c_duplicate_source_coding_appends_one_target():
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="AMUX-348 distinct outcome agreement exceeds 100% on repeated occurrences",
-)
 def test_rt_c_public_measure_repeated_occurrences_are_one_distinct_code():
     from fhir4ds.enrichment import EnrichmentRun
     from fhir4ds.enrichment.measure import measure

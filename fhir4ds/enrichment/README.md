@@ -109,7 +109,10 @@ destination.
 - `fn`: expected automatic, anything else delivered, including nothing;
 - `unreviewed`: automatic for a code absent from the gold set — reported, never correct;
 - `precision` = `tp / (tp + fp)`, `coverage` = `tp / (tp + fn)`, `null` on a zero
-  denominator; `outcome_agreement` = the share of expectations whose outcome was returned.
+  denominator; `outcome_agreement` = the share of **distinct gold keys** whose expected
+  outcome was returned by at least one occurrence (never above 1.0, duplicates included);
+  `outcome_agreement_occurrences` = the same judgement per run entry matched to gold,
+  reported separately so occurrence-level behaviour stays visible.
 
 `enrich compare` classifies every occurrence; a coding whose occurrences disagree within
 one run is counted under `conflicting`, never silently collapsed.

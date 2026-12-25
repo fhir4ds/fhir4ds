@@ -136,3 +136,23 @@ def test_claims_convert_refuses_enrich_without_a_terminology_database(tmp_path, 
         main(["claims", "convert", str(mapping), "--out", str(tmp_path / "out"), "--enrich"]) == 1
     )
     assert "--enrich needs --terminology-db" in capsys.readouterr().err
+
+
+def test_measure_counts_distinct_gold_keys_not_occurrences_amux_348(tmp_path, capsys):
+    """The public ``enrich measure`` CLI: a duplicated source occurrence of a gold
+    code must not push outcome agreement past 1.0 (AMUX-348; was 2 occurrences over
+    1 distinct gold key = 2.0). Occurrence-level agreement is reported separately."""
+    run_path, expectations = tmp_path / "run.json", tmp_path / "exp.json"
+    _write(run_path, _record("auto_enriched", TARGET, ["1"]))
+    record = json.loads(run_path.read_text(encoding="utf-8"))
+    record["entries"] = [dict(record["entries"][0]), dict(record["entries"][0])]
+    _write(run_path, record)
+    _write(
+        expectations, {"ICD10CM|A": {"outcome": "auto_enriched", "targets": [["SNOMEDCT_US", "1"]]}}
+    )
+    assert main(["enrich", "measure", str(run_path), str(expectations)]) == 0
+    stats = json.loads(capsys.readouterr().out)["ICD10CM->SNOMEDCT_US"]
+    assert stats["expected"] == 1
+    assert stats["outcome_agreement"] == 1.0  # one distinct gold key, was 2.0
+    assert stats["outcome_agreement_occurrences"] == 1.0  # 2 of 2 occurrences, separately labelled
+    assert stats["outcomes"] == {"auto_enriched": 2}
