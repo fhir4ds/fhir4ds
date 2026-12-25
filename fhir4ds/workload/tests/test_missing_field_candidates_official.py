@@ -153,10 +153,11 @@ def test_cms125_official_mammogram_without_status(official):
         # Not known to be enough: the temporal siblings are partial (unevaluated). The
         # design expected ``unknown``; the assessment answers the sibling
         # ``category ~ "imaging"`` False on this record, although the record carries
-        # exactly that category (its system URL has uppercase letters and
-        # ``assess._system_test`` lowercases the coding's system but not the literal:
-        # a pre-existing assessment defect, reported on the card, not fixed here
-        # because it is the relevance model this card must not change). So the
+        # exactly that category: its system is
+        # ``http://terminology.hl7.org/CodeSystem/observation-category`` (uppercase
+        # ``C``, ``S``) and ``assess._system_test`` lowercases the coding's system but
+        # not the literal — a pre-existing assessment defect (card FHIR4-198), not
+        # fixed here because it is the relevance model this card must not change. So the
         # candidate honestly says a present value does not satisfy; the replay is
         # the arbiter (next test) and confirms.
         assert candidate.siblings.unevaluated

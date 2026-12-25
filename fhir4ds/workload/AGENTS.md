@@ -283,12 +283,17 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
 - `ReplayResult.measure_impacts()` returns ONLY the four legacy keys;
   `ReplayResult.to_dict()` writes schema 2. The report's `measure_impact`
   column reads the legacy mapping whatever the file's version.
-- TRAP (pre-existing, NOT fixed by ADR 0017 — it is the relevance model):
-  `assess._system_test` lowercases the coding's system but compares it with the
-  literal unlowercased, so a named-code `~` / `~in` never matches a system URL
-  that contains uppercase letters (e.g. `.../CodeSystem/observation-category`).
-  It makes the assessment answer 0 for `ObservationCategory ~ "imaging"` on a
-  record that carries it.
+- TRAP (pre-existing, NOT fixed here — it is the relevance model; card FHIR4-198):
+  `assess._system_test` (`assess.py`, the `equivalent` branch) lowercases the
+  coding's system but compares it with the literal UNlowercased, so a named-code
+  `~` / `~in` never matches a system URL that contains uppercase letters. The
+  official CMS125 mammogram carries
+  `system: http://terminology.hl7.org/CodeSystem/observation-category` (uppercase
+  `C`, `S`) and the assessment answers 0 for `ObservationCategory ~ "imaging"`
+  on it; the candidate for its missing `status` therefore says
+  `blocked_by_present_values` and replays `confirmed`. Probe:
+  `evidence/cr01_probe.py` (FHIR4-191): the fixture record -> False; the same
+  record with the system lowercased -> True; the literal lowercased -> True.
 
 ## Traps
 
