@@ -19,7 +19,7 @@ import sys
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .coverage import compute
 from .decisionpoints import DecisionPointSet, extract_from_measure_workspace
@@ -32,6 +32,9 @@ from .records import (
     write_candidates_json,
     write_tests_json,
 )
+
+if TYPE_CHECKING:
+    from fhir4ds.operations.envelopes import LibraryText
 
 _NON_DATA_TYPES = frozenset({"Bundle", "MeasureReport"})
 
@@ -262,7 +265,9 @@ def narrow_valuesets(valuesets: list[dict[str, Any]], urls: set[str]) -> list[di
     return [v for v in valuesets if str(v.get("url", "")).split("|", 1)[0] in urls]
 
 
-def _load_include_sources(main_text: str, main_name: str, include_dirs: list[str]) -> list[Any]:
+def _load_include_sources(
+    main_text: str, main_name: str, include_dirs: list[str]
+) -> list[LibraryText]:
     """The libraries of ``main``'s include closure, transitive, as the product resolves them.
 
     Each include is resolved by the identifier the library names (qualified or
