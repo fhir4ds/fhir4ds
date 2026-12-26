@@ -28,22 +28,27 @@ HELPER = OUT / "tutorial_data.py"
 PIN = "0.0.31"  # the released version every notebook installs (pyproject.toml on dev at the time of writing)
 
 SCAFFOLDS = {
-    "reference-aco": "waits on RT-A (PR #136) merged and re-verified, PR #140 and PR #141 merged, CMS130 being run "
-                     "through the engine against its independently derived populations (it has not been yet), and "
-                     "the release; nothing is asserted before that",
     "terminology-enrichment": "waits on a compatible released medterm4ds (the terminology extra pins <0.0.18 while "
                               "the service is on 0.0.18) and authorized terminology; runs only where that is installed",
     "data-quality-workloads": "waits on RT-A: rt_c takes RT-A's clinical bundles, its prepared gold.json and RT-B's "
                               "combined snapshot as input, none of which is on dev",
 }
 RUNNABLE = {
-    "claims-to-fhir": "runnable draft: the RT-B claims workflow is merged; expected values come from "
+    "reference-aco": "runnable: every stage of the reference workflow is merged on dev and the core stages pass on the "
+                     "committed tutorial tier; the expected values are the manifest and the committed gold, both "
+                     "derived from the source files, never from the engine",
+    "claims-to-fhir": "runnable: the RT-B claims workflow is merged; expected values come from "
                       "expected/synthea_v4_tutorial.json (derived from the source CSV by separate code)",
     "clinical-test-generation": "runnable draft: calls `fhir4ds testgen coverage` directly on the CMS130 "
                                 "official seeds, the tutorial measure, with the include directories its suite needs; "
                                 "asserts no measure result",
 }
 EXISTING = ["fhirpath", "cql", "viewdef", "dqm", "omop-mapping"]
+
+# Set to True only after the tutorial measure has been run through the engine against its independently derived
+# populations on both supported stacks and the counts were reported on the card (AMUX-339). Until then the
+# reference-aco notebook prints the measure result beside the gold and asserts no population.
+TUTORIAL_MEASURE_VERIFIED = False
 
 # A registered PRODUCT defect that blocks one notebook on named DuckDB major versions. The runner
 # reports that failure as BLOCKED with the card (never green), an entry past its review date covers
@@ -111,7 +116,7 @@ def notebook(cells: list[dict]) -> dict:
 
 def claims_to_fhir() -> dict:
     cells = header(
-        "Claims to FHIR: the reference cohort's tabular claims", "DRAFT (runnable draft)", RUNNABLE["claims-to-fhir"],
+        "Claims to FHIR: the reference cohort's tabular claims", "RUNNABLE", RUNNABLE["claims-to-fhir"],
         "turn the tabular claims of a synthetic cohort into FHIR ExplanationOfBenefit resources with the public "
         "`fhir4ds claims` command, and see what a preflight refuses.",
         "about one minute after the install cell",
@@ -207,7 +212,7 @@ def claims_to_fhir() -> dict:
 
 def clinical_test_generation() -> dict:
     cells = header(
-        "Clinical test generation: which decisions do the official cases exercise?", "DRAFT (runnable draft)",
+        "Clinical test generation: which decisions do the official cases exercise?", "RUNNABLE",
         RUNNABLE["clinical-test-generation"],
         "ask the public `fhir4ds testgen coverage` command which decisions of an official eCQM library the official "
         "test cases reach.",
@@ -287,6 +292,147 @@ def clinical_test_generation() -> dict:
     return notebook(cells)
 
 
+def reference_aco() -> dict:
+    verified = TUTORIAL_MEASURE_VERIFIED
+    cells = header(
+        "The reference ACO: from source data to a measure result", "RUNNABLE", RUNNABLE["reference-aco"],
+        "run the reference workflow on the small shared cohort: clinical FHIR and tabular claims for the same "
+        "synthetic patients, through ingestion, linkage, quality assessment and the CMS130 measure.",
+        "about one minute after the install cell (35 s measured on Python 3.10 / DuckDB 1.5.6; the runner's "
+        "install cell and the measures stage are most of it)",
+        DATA_ORIGIN_SYNTH + " The expected values are `datasets/manifest.json` and `expected/gold/tutorial.json` "
+        "of the reference workflow, both committed and derived from the source files. This notebook needs a CLONE "
+        "of the fhir4ds repository with its two eCQM submodules initialised: the reference workflow lives in "
+        "`examples/reference-workflows/`, not in the package.",
+        "every stage passes: 23 claims become 23 ExplanationOfBenefit resources, all 3 claims patients link to a "
+        "clinical patient with no false link, the 11 declared defects are repaired back to the clean digest, and "
+        "the tutorial measure's engine result is shown beside the gold." + (
+            " The last section asserts the measured CMS130 populations equal the gold's." if verified else
+            " The last section asserts no population: the engine's CMS130 result is printed beside the gold and "
+            "asserted only after that comparison is verified on both supported stacks."))
+    cells += [
+        md("## 1. The cohort and its manifest\n\nThe cohort is three synthetic patients with tabular claims and "
+           "clinical FHIR for the same people. A manifest is the contract between the tiers, the variants and the "
+           "expected values. We count the source rows with the standard library and read what the manifest and the "
+           "gold say; both were derived from these files by separate code."),
+        bootstrap(),
+        code("import csv, json\n"
+             "def rows(name):\n"
+             "    with open(data / 'csv' / name, newline='', encoding='utf-8') as handle:\n"
+             "        return list(csv.DictReader(handle))\n"
+             "patients, claims = rows('patients.csv'), rows('claims.csv')\n"
+             "workflows = repo_path('examples', 'reference-workflows')\n"
+             "def read(*parts):\n"
+             "    return json.loads(workflows.joinpath(*parts).read_text(encoding='utf-8'))\n"
+             "tier = read('datasets', 'manifest.json')['tiers']['tutorial']\n"
+             "gold = read('expected', 'gold', 'tutorial.json')\n"
+             "print(len(patients), 'patients;', len(claims), 'claims; tier is', tier['location'], 'with',\n"
+             "      tier['patient_count'], 'patients and', len(tier['defects']), 'declared defects')\n"
+             "assert tier['location'] == 'committed'\n"
+             "assert tier['patient_count'] == len(patients) == 3\n"
+             "assert gold['facts']['csv_rows_per_file']['claims'] == len(claims) == 23\n"
+             "assert gold['facts']['patients'] == len(patients)"),
+        md("## 2. The workflow in one command\n\nThe reference runner takes the tier through its stages with the "
+           "public `fhir4ds` command line and API. Four stages are requested: `ingest`, `identity`, `quality` and "
+           "`measures`. Before any stage runs it binds the tier to its manifest entry (digests of the sources); a "
+           "tier that does not match is refused. The runner uses the installed package and records whether that "
+           "copy is the checkout's; here it must be."),
+        code("import subprocess, sys, os\n"
+             "run = Path.cwd() / 'reference-workflow'\n"
+             "run.mkdir(exist_ok=True)\n"
+             "proc = subprocess.run([sys.executable, str(workflows / 'run_reference_workflows.py'),\n"
+             "                       '--tier', 'tutorial', '--out', str(run),\n"
+             "                       '--stages', 'ingest,identity,quality,measures'],\n"
+             "                      capture_output=True, text=True)\n"
+             "print(proc.stdout[-1800:])\n"
+             "assert proc.returncode == 0, proc.stderr[-1500:]\n"
+             "summary = json.loads((run / 'summary.json').read_text(encoding='utf-8'))\n"
+             "record = json.loads((run / 'run_manifest.json').read_text(encoding='utf-8'))\n"
+             "stages = {stage['name']: stage for stage in record['stages']}\n"
+             "assert summary['verdict'] == 'passed' and summary['complete'] is True\n"
+             "assert record['identity']['mode'] == 'verified'\n"
+             "assert record['environment']['fhir4ds_under_this_checkout'] is True\n"
+             "assert all(stages[name]['status'] == 'ran' for name in ('ingest', 'identity', 'quality', 'measures'))"),
+        md("## 3. Claims ingestion and lifecycle\n\nThe claims contract is prepared from the CSV files and "
+           "converted with `fhir4ds claims convert`. The stage also delivers the feed twice, out of order, as a "
+           "cancellation and as an invalid delivery: an invalid delivery must be refused before it becomes "
+           "resources. The snapshot is what the later stages read."),
+        code("lifecycle = json.loads((run / 'ingest' / 'lifecycle_report.json').read_text(encoding='utf-8'))\n"
+             "snapshot = json.loads((run / 'ingest' / 'snapshot' / 'manifest.json').read_text(encoding='utf-8'))\n"
+             "print('contract tables:', lifecycle['prepared']['contract'])\n"
+             "print('snapshot:', snapshot['counts'], 'verified =', snapshot['verified'])\n"
+             "assert lifecycle['prepared']['contract']['medical_header'] == len(claims)\n"
+             "assert snapshot['counts']['claims_explanation_of_benefits'] == len(claims)\n"
+             "assert snapshot['counts']['clinical_resources'] == gold['facts']['distinct_resource_ids']\n"
+             "assert snapshot['counts']['linkages'] == len(patients)\n"
+             "refusals = [check for check in stages['ingest']['checks'] if check['name'].startswith('delivery_retry/invalid')]\n"
+             "print([check['name'] for check in refusals])\n"
+             "assert refusals and all(check['ok'] for check in refusals)"),
+        md("## 4. Identity crosswalk and linkage\n\nA crosswalk links every claims patient to a clinical patient by "
+           "the source beneficiary id. On top of it, patient matching and record deduplication are measured against "
+           "seeded duplicates. The numbers are small and they are printed as they are: no false link is accepted, "
+           "and the misses are named by kind."),
+        code("linkage = json.loads((run / 'ingest' / 'linkage' / 'linkage_report.json').read_text(encoding='utf-8'))\n"
+             "crosswalk, matching, dedup = linkage['crosswalk'], linkage['matching'], linkage['dedup']\n"
+             "print('crosswalk:', crosswalk['linked'], 'of', linkage['claims_patients'], 'claims patients linked')\n"
+             "print('matching precision / recall:', matching['precision'], round(matching['recall'], 2),\n"
+             "      '; dedup precision / recall:', dedup['precision'], round(dedup['recall'], 2))\n"
+             "print('missed patient pairs:', [miss['kind'] for miss in matching['misses']])\n"
+             "assert crosswalk['linked'] == linkage['claims_patients'] == len(patients)\n"
+             "assert crosswalk['ambiguous'] == [] and crosswalk['field_disagreements'] == []\n"
+             "assert matching['false_positive_count'] == 0 and dedup['false_positive_count'] == 0\n"
+             "assert stages['identity']['counts']['crosswalk_linked'] == len(patients)"),
+        md("## 5. Quality findings\n\nThe workflow publishes a corrupted variant of the cohort: the clean content "
+           "plus eleven declared defects (a missing status, an invalid period, a duplicate event, a coding without "
+           "its system, and so on), and a repaired variant with a repair log. The quality stage verifies that each "
+           "defect changes the content, that its repair restores it, and that the repaired digest equals the clean "
+           "one."),
+        code("quality = stages['quality']\n"
+             "print({key: quality['counts'][key] for key in ('defects', 'resources_clean', 'resources_corrupted',\n"
+             "                                             'resources_repaired')})\n"
+             "print(len(quality['checks']), 'checks;', [check['name'] for check in quality['checks']][:4], '...')\n"
+             "assert quality['counts']['defects'] == len(tier['defects']) == 11\n"
+             "assert quality['counts']['resources_repaired'] == quality['counts']['resources_clean'] == gold['facts']['distinct_resource_ids']\n"
+             "assert all(check['ok'] for check in quality['checks'])"),
+        md("## 6. The tutorial measure through the engine\n\nThe measures stage loads the tier into DuckDB and "
+           "evaluates every measure the manifest declares with the public `fhir4ds.evaluate_measure`, CMS130 "
+           "(Colorectal Cancer Screening, US-Core 2025) among them. It compares two things and keeps them apart: the "
+           "engine's per-patient definition flags against the gold's flags, and the engine's scored counts against "
+           "the gold's attributed counts. Here the result is printed beside the gold.\n\n"
+           "All three patients are outside the measure: CMS130 starts at age 45, and the cohort is aged 30, 11 and "
+           "13 at the end of the measurement period (their birth dates are in the gold's facts). A count of zero is "
+           "the expected result, not an empty one: the comparison covers three patients by three populations.",
+        ),
+        code("measures = stages['measures']\n"
+             "tutorial_measure = 'CMS130'\n"
+             "counts = measures['counts']\n"
+             "print('engine :', counts[tutorial_measure + '_measured'])\n"
+             "print('gold   :', {key: gold['populations'][tutorial_measure]['counts'][key]\n"
+             "                    for key in ('initial_population', 'denominator', 'numerator')})\n"
+             "print('scored :', {key: counts[tutorial_measure + '_scored_counts'][key]\n"
+             "                    for key in ('initial_population', 'denominator', 'numerator')})\n"
+             "print([check['name'] for check in measures['checks'] if check['name'].startswith(tutorial_measure)][-2:])\n"
+             "assert counts[tutorial_measure + '_compared_cells'] == 3 * len(patients)   # three per patient\n"
+             "assert counts[tutorial_measure + '_per_patient']['wrong_known_cells'] == []\n"
+             + ("assert counts[tutorial_measure + '_measured'] == {\n"
+                "    key: gold['populations'][tutorial_measure]['counts'][key]\n"
+                "    for key in ('initial_population', 'denominator', 'numerator')}\n"
+                "assert all(check['ok'] for check in measures['checks'])\n" if verified else
+                "print('not asserted here: the measured populations (see the status banner)')")),
+        md("## What this does not show\n\n"
+           "* **A pip-only install.** The runner, the manifest and the gold are repository content, not package "
+           "content: this notebook runs from a clone.\n"
+           "* **A larger tier.** The 100-patient and 1,000-patient tiers are generated, not committed; on them the "
+           "measure has non-zero populations.\n"
+           "* **The workload and enrichment stages.** They are not requested here; the enrichment stage needs a "
+           "terminology service this notebook does not install.\n"
+           "* **A real ACO.** The cohort is synthetic and tiny; it shows the workflow end to end, not a rate anyone "
+           "would report."),
+        PROVENANCE,
+    ]
+    return notebook(cells)
+
+
 def scaffold(name: str, title: str, purpose: str, runtime: str, origin: str, expected: str, sections: list[str]) -> dict:
     cells = header(title, "SCAFFOLD", SCAFFOLDS[name], purpose, runtime, origin, expected)
     cells += [bootstrap(),
@@ -302,15 +448,7 @@ def build() -> dict[str, dict]:
     notebooks = {
         "claims-to-fhir": claims_to_fhir(),
         "clinical-test-generation": clinical_test_generation(),
-        "reference-aco": scaffold(
-            "reference-aco", "The reference ACO: from source data to a measure result",
-            "run the reference workflow on the small shared cohort: clinical FHIR and tabular claims for the same "
-            "synthetic patients, through ingestion, linkage, quality assessment and the CMS130 measure.",
-            "to be measured", "the small shared reference cohort (RT-A), when it is on dev",
-            "the CMS130 populations, compared with populations derived independently of the engine (to be measured)",
-            ["The cohort and its manifest (RT-A)", "Claims ingestion and lifecycle (RT-B)",
-             "Identity crosswalk and linkage (RT-B)", "Quality findings and terminology (RT-C)",
-             "CMS130 through the engine against its gold (RT-D)"]),
+        "reference-aco": reference_aco(),
         "terminology-enrichment": scaffold(
             "terminology-enrichment", "Terminology enrichment: adding derived codings with provenance",
             "enrich coded resources through the public `fhir4ds enrich` command, keep the source codings, and read "

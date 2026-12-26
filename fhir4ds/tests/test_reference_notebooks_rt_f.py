@@ -51,7 +51,7 @@ def test_every_reference_notebook_has_the_facts_the_plan_requires_up_front(name)
     nb = _notebook(name)
     text = [_cell_text(c) for c in nb["cells"]]
     assert text[0].startswith("# ") and "STATUS:" in text[0]
-    expected_status = "SCAFFOLD" if name in generator.SCAFFOLDS else "DRAFT"
+    expected_status = "SCAFFOLD" if name in generator.SCAFFOLDS else "RUNNABLE"
     assert f"STATUS: {expected_status}" in text[0]
     for fact in ("Purpose.", "Expected runtime.", "Data origin and citation.", "Installation.", "Expected result."):
         assert any(fact in t for t in text[:2]), f"{name}: {fact} missing from the first two cells"

@@ -1,14 +1,15 @@
 # Reference workflow tutorials (RT-F, AMUX-339) — status and how to run them
 
 Tutorials that follow one synthetic cohort through the reference workflow. **Phase 1** delivered
-the structure, the data helper, the runner and the CI job; no notebook is finished yet, and
-nothing here is public before the release that contains the demonstrated APIs.
+the structure, the data helper, the runner and the CI job; **phase 2** fills the notebooks as their
+workstreams merge. Three run end to end with assertions; two are still scaffolds. Nothing here is
+public before the release that contains the demonstrated APIs.
 
 | Notebook | Shows | Status | Waits on |
 |---|---|---|---|
-| `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable draft | review only. Needs a CLONE: it uses the reference workflow's own `rt_b.synthea` module and reads the mapping, SQL and expected values from `examples/reference-workflows/`, none of which is in the package |
-| `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS130 official cases (the tutorial measure), with the three include and three value-set directories its suite needs; asserts no measure result | runnable draft | FHIR4-182 on DuckDB 2.x; the submodules `tests/data/dqm-content-cms-2025` and `tests/data/ecqm-content-qicore-2025` |
-| `reference-aco` | the whole workflow and CMS130 on the shared cohort | scaffold | RT-A (PR #136) merged and re-verified; PR #140 and #141 merged; CMS130 run through the engine against its independently derived populations (not done yet); the release |
+| `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable | needs a CLONE: it uses the reference workflow's own `rt_b.synthea` module and reads the mapping, SQL and expected values from `examples/reference-workflows/`, none of which is in the package |
+| `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS130 official cases (the tutorial measure), with the three include and three value-set directories its suite needs; asserts no measure result | runnable | FHIR4-182 on DuckDB 2.x; the submodules `tests/data/dqm-content-cms-2025` and `tests/data/ecqm-content-qicore-2025` |
+| `reference-aco` | the reference runner on the tutorial tier: ingest, identity, quality, measures; the CMS130 result beside the gold | runnable | the CMS130 comparison on both stacks (until reported, the last section prints the measure result and asserts no population); needs a CLONE and the two eCQM submodules; the release |
 | `terminology-enrichment` | `fhir4ds enrich` on the synthetic terminology fixture | scaffold | a compatible released medterm4ds and authorized terminology |
 | `data-quality-workloads` | workload contract, assessment, findings | scaffold | RT-A: `rt_c` reads RT-A's bundles, its `gold.json` and RT-B's combined snapshot |
 
@@ -73,9 +74,10 @@ python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
 | viewdef | 4.7 s | 3.3 s | 6.2 s | 3.0 s | existing notebook |
 | dqm | 4.7 s | 3.4 s | 6.5 s | 3.3 s | existing notebook |
 | omop-mapping | 50.5 s | 37.6 s | 67.3 s | 24.1 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
-| claims-to-fhir | 5.1 s | 2.8 s | 3.9 s | 2.3 s | runnable draft |
+| claims-to-fhir | 5.1 s | 2.8 s | 3.9 s | 2.3 s | runnable |
 | clinical-test-generation | 45 s (CMS130) | BLOCKED (FHIR4-182) | 160.7 s (CMS125, before the change to CMS130) | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
-| runner exit | 0 (7 of 7) | 3 (6 passed, 1 blocked) | 0 (7 of 7) | 3 (6 passed, 1 blocked) | |
+| reference-aco | 57.9 s | 33.3 s | not yet measured | not yet measured | four stages of the reference runner on the tutorial tier; measured 2026-12-25 in the phase-2 full run |
+| runner exit (phase 2) | 0 (8 of 8) | 3 (7 passed, 1 blocked) | not yet measured | not yet measured | local, 2026-12-25; the CI columns are the phase-1 run |
 
 Local: this machine under `scripts/capped.sh 100 6`, 2026-12-24. CI runner: GitHub `ubuntu-latest`
 (4 vCPU), job `reference-notebooks` at commit b9033c94a62, 2026-12-25. Every notebook is under the
