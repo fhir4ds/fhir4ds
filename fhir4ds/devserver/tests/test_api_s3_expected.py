@@ -24,11 +24,6 @@ from fhir4ds.devserver.expected_store import (
 from fhir4ds.devserver.kernel import KernelManager
 from fhir4ds.devserver.watcher import EventBus, Watcher
 
-try:
-    import tomllib
-except ImportError:
-    pass
-
 CQL = """library S3Measure
 define "Initial Population": Patient.gender = 'male'
 """
@@ -184,7 +179,19 @@ class TestCaptureRunCycle:
     def test_files_land_in_measure_report_dir(self, server):
         # S26 type-folder convention: expected MeasureReports live in the
         # workspace MeasureReport/ dir (NOT measures/expected/patients/).
+        # Self-sufficient on purpose: capture and save HERE, never relying on
+        # TestCaptureRunCycle's earlier test — under pytest -n auto per-test
+        # distribution scatters this file's tests across workers, and each
+        # worker gets its OWN module fixture and workspace, so an earlier
+        # test's saved files live in another worker's tmp dir (the read-only
+        # form of this test failed exactly that way under -n auto).
         _, tmp = server
+        cap = call("/api/tests/capture", {
+            "library": "S3Measure", "measure": MEASURE, "measure_name": "S3M",
+        })
+        assert cap["ok"], cap
+        sv = call("/api/tests/expected/save", {"measure": "S3M", "reports": cap["reports"]})
+        assert sv["ok"] and sv["count"] == 2, sv
         expected_dir = tmp / "MeasureReport" / "S3M"
         assert expected_dir.is_dir()
         assert (expected_dir / "p1.json").is_file()

@@ -51,12 +51,17 @@ def test_no_devserver_test_binds_a_fixed_port():
         if "create_server(" not in source:
             continue
         tested += 1
-        # a fixed port literal feeding create_server (port=18891, port=19880, ...)
-        assert not re.search(r"create_server\([^)]*port=1[0-9]{4}", source), (
+        # ANY fixed port literal feeding create_server (not just 1xxxx: the
+        # product default 8765 collides the same way); port=0 is the only
+        # accepted literal, and `[^)]*` spans lines so a keyword wrapped to
+        # another line is still caught
+        assert not re.search(r"create_server\([^)]*port=(?!0\b)[0-9]{1,5}", source), (
             f"{path.name} binds a fixed port: under pytest -n auto two workers "
             "collide with 'Address already in use' (FHIR4-196)"
         )
-        for match in re.finditer(r"^PORT(?:_[A-Z]+)?\s*=\s*([0-9]+)", source, re.MULTILINE):
+        for match in re.finditer(
+            r"^PORT(?:_[A-Z]+)?(?::\s*int)?\s*=\s*([0-9]+)", source, re.MULTILINE
+        ):
             assert match.group(1) == "0", (
                 f"{path.name} declares {match.group(0)}: the OS must assign the port"
             )
