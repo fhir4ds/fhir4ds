@@ -107,8 +107,6 @@ decision points they reach. This notebook asserts no measure result: it is about
 the test cases, not about who is in a population. It runs on both supported
 DuckDB lines.
 
-{/* AFTER-FIX SENTENCE, clinical-test-generation: assumes FHIR4-182 is fixed on DuckDB 2.x. If it is not, replace with: "On Python 3.11 or newer this notebook needs the duckdb1 extra." */}
-
 ### 5. The reference ACO
 
 The capstone runs the reference workflow's four core stages on the cohort through
