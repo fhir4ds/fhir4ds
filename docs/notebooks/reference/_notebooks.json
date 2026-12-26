@@ -26,17 +26,5 @@
     "clinical-test-generation": "docs/notebooks/reference/clinical-test-generation.ipynb"
   },
   "pin": "0.0.31",
-  "known_defects": [
-    {
-      "notebook": "clinical-test-generation",
-      "card": "FHIR4-182",
-      "duckdb_major": [
-        2
-      ],
-      "review_by": "2027-01-31",
-      "signature": "TransactionContext Error: Current transaction is aborted",
-      "prefix": "fixture load failed:",
-      "what": "fhir4ds testgen coverage: fixture load fails on DuckDB 2.x (passes on 1.5.x)"
-    }
-  ]
+  "known_defects": []
 }

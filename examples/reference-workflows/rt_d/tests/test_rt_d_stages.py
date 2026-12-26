@@ -146,16 +146,15 @@ def test_a_registered_defect_is_matched_by_measure_signature_and_duckdb_version(
     assert not testgen_stage.applies(one_measure, "CMS125", 2, "coverage")   # another measure
     assert not testgen_stage.applies(one_measure, "CMS50", 1, "coverage")    # another DuckDB major version
     assert not testgen_stage.applies({**any_measure, "stage": "profile"}, "CMS50", 2, "coverage")  # another stage
-    # the shipped registry: FHIR4-182 covers every measure on DuckDB 2.x only, with a review date
-    shipped = testgen_stage._registry()
-    assert [d["card"] for d in shipped] == ["FHIR4-182"] and shipped[0]["duckdb_major"] == [2]
-    assert testgen_stage.expired({**shipped[0], "review_by": "2027-01-31"}, today="2026-12-23") is False
-    assert testgen_stage.expired({**shipped[0], "review_by": "2027-01-31"}, today="2027-02-01") is True  # past its review date
-    assert testgen_stage.expired({k: v for k, v in shipped[0].items() if k != "review_by"}) is True  # no date: covers nothing
-    monkeypatch.setattr(testgen_stage, "_duckdb_major", lambda: 2)
-    assert shipped[0]["step"] == "coverage"  # the step that fails on 2.x (measured)
-    assert testgen_stage.registered_defect(
-        "CMS50", "x TransactionContext Error: Current transaction is aborted (please ROLLBACK)", "coverage")["card"] == "FHIR4-182"
+    # the shipped registry is empty: FHIR4-182 (fixture load aborted its transaction on DuckDB 2.x)
+    # was fixed; an entry whose stage passes is refused by run_measure_reported
+    assert testgen_stage._registry() == []
+    sample = {**any_measure, "review_by": "2027-01-31", "duckdb_major": [2], "card": "X-3"}
+    assert testgen_stage.expired(sample, today="2026-12-23") is False
+    assert testgen_stage.expired(sample, today="2027-02-01") is True  # past its review date
+    assert testgen_stage.expired({k: v for k, v in sample.items() if k != "review_by"}) is True  # no date: covers nothing
+    monkeypatch.setattr(testgen_stage, "_registry", lambda: [sample])
+    assert testgen_stage.registered_defect("CMS50", "transaction is aborted", "coverage")["card"] == "X-3"
     assert testgen_stage.registered_defect("CMS50", "some other failure", "coverage") is None
 
 
@@ -280,14 +279,7 @@ def test_dqm_stage_fails_when_the_conformance_cli_cannot_run(tmp_path, monkeypat
 @pytest.mark.integration
 @needs_fixtures
 def test_testgen_stage_never_labels_and_replays(tmp_path):
-    import duckdb
-
     summary, blocker = testgen_stage.run_measure_reported(REPO, "CMS50", tmp_path, max_total=6)
-    if int(duckdb.__version__.split(".")[0]) >= 2:
-        # FHIR4-182: the fixture load fails on DuckDB 2.x; the stage must say so, not pass or crash
-        assert summary is None and blocker["card"] == "FHIR4-182"
-        assert blocker["measure"] == "CMS50"
-        return
     assert blocker is None
     assert summary["labelled_candidates"] == [] and summary["tests_json_cases"] == []
     assert summary["replay"] == {"ok": True, "replayed": summary["generated"] - _blocked(tmp_path), "mismatches": 0}
