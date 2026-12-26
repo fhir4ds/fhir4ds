@@ -3,18 +3,19 @@
 import json
 import threading
 import time
-from pathlib import Path
-
-import pytest
 import urllib.request
 
+import pytest
+
+from fhir4ds.devserver.api import create_server
 from fhir4ds.devserver.config import load_config
 from fhir4ds.devserver.discovery import scan_workspace
 from fhir4ds.devserver.kernel import KernelManager
-from fhir4ds.devserver.watcher import Watcher, EventBus
-from fhir4ds.devserver.api import create_server
+from fhir4ds.devserver.watcher import EventBus, Watcher
 
-PORT = 18895
+PORT = 0
+BOUND_PORT: int = 0
+# Free port (FHIR4-196): the fixture records the bound port in BOUND_PORT.
 
 CQL = """library Demographics version '1.0.0'
 using FHIR version '4.0.1'
@@ -78,6 +79,8 @@ def server(tmp_path_factory):
     srv = create_server(mgr, watcher, port=PORT)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.3)
     yield srv, ws
     srv.shutdown()
@@ -85,10 +88,10 @@ def server(tmp_path_factory):
 
 def call(server, path, body=None):
     if body is None:
-        req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}")
+        req = urllib.request.Request(f"http://127.0.0.1:{BOUND_PORT}{path}")
     else:
         req = urllib.request.Request(
-            f"http://127.0.0.1:{PORT}{path}",
+            f"http://127.0.0.1:{BOUND_PORT}{path}",
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
             method="POST",

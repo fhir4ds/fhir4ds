@@ -178,6 +178,13 @@ dev = [
     "mypy>=1.0.0",
     "ruff>=0.1.0",
     "httpx>=0.24",
+    # conformance/scripts/run_viewdef.py validates the official ViewDefinition
+    # report with it; the scheduled Spec Conformance workflow installs
+    # .[dev,measures], so the import is honest only if it rides in dev
+    # (FHIR4-196: the workflow was red on main since 2026-11-30 over exactly
+    # this import).  fhir4ds/tests/test_packaging.py pins the coverage of
+    # every module-level third-party import the conformance scripts make.
+    "jsonschema>=4.0",
 ]
 
 [project.urls]

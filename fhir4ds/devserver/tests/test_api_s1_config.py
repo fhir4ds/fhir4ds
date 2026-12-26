@@ -7,12 +7,10 @@ import json
 import threading
 import time
 import urllib.request
-from pathlib import Path
 
 import pytest
 
 from fhir4ds.devserver.api import create_server
-from fhir4ds.devserver.cells import CellSessionRegistry
 from fhir4ds.devserver.config import load_config
 from fhir4ds.devserver.discovery import scan_workspace
 from fhir4ds.devserver.kernel import KernelManager
@@ -25,7 +23,13 @@ except ImportError:
     import tomli as tomllib
 
 CQL = "library T version '1.0.0'\ndefine x: 1\n"
-PORT = 18871
+PORT = 0
+BOUND_PORT: int = 0
+# The server binds PORT 0 (the OS assigns a free port) and the fixture below
+# records the bound port in BOUND_PORT: under ``pytest -n auto`` a fixed port made two
+# workers collide with 'Address already in use' at fixture setup (FHIR4-196).
+# Only the port's uniqueness matters, never its value.
+
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +124,8 @@ def server(tmp_path_factory):
     w = Watcher(cfg, EventBus())
     srv = create_server(mgr, w, port=PORT)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.2)
     yield srv, tmp_path
     srv.shutdown()
@@ -127,10 +133,10 @@ def server(tmp_path_factory):
 
 def call(path, body=None):
     if body is None:
-        r = urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=30)
+        r = urllib.request.urlopen(f"http://127.0.0.1:{BOUND_PORT}{path}", timeout=30)
     else:
         req = urllib.request.Request(
-            f"http://127.0.0.1:{PORT}{path}",
+            f"http://127.0.0.1:{BOUND_PORT}{path}",
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
         )

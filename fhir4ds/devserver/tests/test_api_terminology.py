@@ -41,7 +41,10 @@ REMOTE_CODES = [
     ("http://www.ama-assn.org/go/cpt", "99213", "Office visit"),
 ]
 
-PORT = 19125
+PORT = 0
+BOUND_PORT: int = 0
+# Free port (FHIR4-196): the fixture records the bound port in BOUND_PORT.
+# The two ad-hoc servers below each bind their own free port.
 
 
 class FakeEndpoint:
@@ -87,6 +90,8 @@ def server(tmp_path_factory):
     srv._terminology_endpoint_holder = FakeEndpoint()
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.2)
     yield srv, tmp_path
     srv.shutdown()
@@ -94,10 +99,10 @@ def server(tmp_path_factory):
 
 def call(path, body=None):
     if body is None:
-        r = urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=30)
+        r = urllib.request.urlopen(f"http://127.0.0.1:{BOUND_PORT}{path}", timeout=30)
     else:
         req = urllib.request.Request(
-            f"http://127.0.0.1:{PORT}{path}",
+            f"http://127.0.0.1:{BOUND_PORT}{path}",
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
         )
@@ -185,13 +190,14 @@ class TestDisabled:
         snap = scan_workspace(cfg)
         mgr = KernelManager(snap)
         w = Watcher(cfg, EventBus())
-        srv = create_server(mgr, w, port=PORT + 1)
+        srv = create_server(mgr, w, port=0)
+        bound = srv.server_address[1]
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         time.sleep(0.2)
         try:
             req = urllib.request.Request(
-                f"http://127.0.0.1:{PORT + 1}/api/terminology/preview",
+                f"http://127.0.0.1:{bound}/api/terminology/preview",
                 data=json.dumps({"url": "http://x/y"}).encode(),
                 headers={"Content-Type": "application/json"},
             )
@@ -295,7 +301,8 @@ class TestUmlsSearch:
         snap = scan_workspace(cfg)
         mgr = KernelManager(snap)
         w = Watcher(cfg, EventBus())
-        srv = create_server(mgr, w, port=PORT + 2)
+        srv = create_server(mgr, w, port=0)
+        bound = srv.server_address[1]
         # no [terminology] section, no env key → holder never built
         srv._umls_endpoint_holder = None
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -308,7 +315,7 @@ class TestUmlsSearch:
             old2 = os.environ.pop("FHIR4DS_UMLS_API_KEY", None)
             old3 = os.environ.pop("UMLS_API_KEY_TEST", None)
             req = urllib.request.Request(
-                f"http://127.0.0.1:{PORT + 2}/api/terminology/search",
+                f"http://127.0.0.1:{bound}/api/terminology/search",
                 data=json.dumps({"query": "x"}).encode(),
                 headers={"Content-Type": "application/json"},
             )

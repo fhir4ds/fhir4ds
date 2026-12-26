@@ -54,10 +54,11 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          # jsonschema: the official ViewDefinition runner validates its report with it
+          # jsonschema now rides in the dev extra (FHIR4-196): the official
+          # ViewDefinition runner validates its report with it.
           # serve: fhir4ds/operations/tests exercises it (the public API surface contract
           # freezes fhir4ds.serve). mcp: the MCP capability legs only run with it installed.
-          python -m pip install -e ".[dev,measures,serve,mcp]" jsonschema
+          python -m pip install -e ".[dev,measures,serve,mcp]"
 
       - name: Ruff cleaned packages
         run: >
