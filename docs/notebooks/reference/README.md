@@ -2,7 +2,7 @@
 
 Tutorials that follow one synthetic cohort through the reference workflow. **Phase 1** delivered
 the structure, the data helper, the runner and the CI job; **phase 2** fills the notebooks as their
-workstreams merge. Three run end to end with assertions; two are still scaffolds. Nothing here is
+workstreams merge. All five run end to end with assertions. Nothing here is
 public before the release that contains the demonstrated APIs.
 
 | Notebook | Shows | Status | Waits on |
@@ -10,10 +10,10 @@ public before the release that contains the demonstrated APIs.
 | `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable | needs a CLONE: it uses the reference workflow's own `rt_b.synthea` module and reads the mapping, SQL and expected values from `examples/reference-workflows/`, none of which is in the package |
 | `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS130 official cases (the tutorial measure), with the three include and three value-set directories its suite needs; asserts no measure result | runnable | FHIR4-182 on DuckDB 2.x; the submodules `tests/data/dqm-content-cms-2025` and `tests/data/ecqm-content-qicore-2025` |
 | `reference-aco` | the reference runner on the tutorial tier: ingest, identity, quality, measures; the CMS130 result against the gold | runnable | the CMS130 comparison on both stacks is reported (2026-12-25); needs a CLONE and the two eCQM submodules; the release |
-| `terminology-enrichment` | `fhir4ds enrich` on the synthetic terminology fixture | scaffold | its author, the fhir4ds lane; a compatible released medterm4ds and authorized terminology |
-| `data-quality-workloads` | workload contract, assessment, findings | scaffold | its author, the fhir4ds lane; the workload stage's inputs are on dev |
+| `terminology-enrichment` | `apply_enrichment` on the synthetic terminology fixture: what is added, what is kept for review, atomicity | runnable | needs a CLONE; `enrich run` against a real terminology service needs medterm4ds 0.0.18+, which is not released, and an authorized database |
+| `data-quality-workloads` | the workload contract, assessment against the gold, findings with their relevance, replay, on the tutorial tier | runnable | needs a CLONE and the two eCQM submodules |
 
-`_notebooks.json` is the runner's declaration (existing, runnable, scaffolds, known defects).
+`_notebooks.json` is the runner's declaration (existing, runnable, known defects).
 
 ## Every notebook has
 
@@ -76,8 +76,10 @@ python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
 | omop-mapping | 50.5 s | 37.6 s | 67.3 s | 24.1 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
 | claims-to-fhir | 4.6 s | 2.8 s | 3.9 s | 2.3 s | runnable |
 | clinical-test-generation | 48.1 s (CMS130) | BLOCKED (FHIR4-182) | 160.7 s (CMS125, before the change to CMS130) | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
-| reference-aco | 39.3 s | 35.5 s | not yet measured | not yet measured | four stages of the reference runner on the tutorial tier; measured 2026-12-25 in the phase-2 full run after the measure assertion was switched on |
-| runner exit (phase 2) | 0 (8 of 8) | 3 (7 passed, 1 blocked) | not yet measured | not yet measured | local, 2026-12-25; the CI columns are the phase-1 run |
+| terminology-enrichment | 2.9 s | 1.4 s | runnable |
+| data-quality-workloads | 101.3 s | 88.1 s | runnable |
+| reference-aco | 37.6 s | 32.5 s | not yet measured | not yet measured | four stages of the reference runner on the tutorial tier; measured 2026-12-25 in the phase-2 full run after the measure assertion was switched on |
+| runner exit (phase 2) | 0 (10 of 10) | 3 (9 passed, 1 blocked) | not yet measured | not yet measured | local, 2026-12-25; the CI columns are the phase-1 run |
 
 Local: this machine under `scripts/capped.sh 100 6` (phase-1 rows 2026-12-24, phase-2 rows 2026-12-25). CI runner: GitHub `ubuntu-latest`
 (4 vCPU), job `reference-notebooks` at commit b9033c94a62, 2026-12-25. Every notebook is under the
