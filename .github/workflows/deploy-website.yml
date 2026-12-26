@@ -1,12 +1,14 @@
 name: Deploy Website to GitHub Pages
 
+# FHIR4-196: no push path filter. The v0.0.30 release reached main on
+# 2026-12-15 and the site still showed v0.0.29 nine days later, because the
+# release merge touched none of the filtered paths. The site deploys for EVERY
+# push to main (Joel's decision 2026-12-26, option 1); a no-change build is
+# cheap, and the verify job below fails the run when what got deployed does
+# not advertise the release version.
 on:
   push:
     branches: [main]
-    paths:
-      - 'web/**'
-      - 'docs/**'
-      - '.github/workflows/deploy-website.yml'
   workflow_dispatch:
 
 permissions:
@@ -61,6 +63,9 @@ jobs:
         env:
           NODE_ENV: production
 
+      - name: The built landing page must advertise the release version
+        run: python scripts/check_deployed_site_version.py built web/website/build/index.html
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
@@ -72,7 +77,31 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: build
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  verify:
+    # FHIR4-196: the deploy step succeeding is not proof the site serves the
+    # release; this is the check that would have caught v0.0.30 sitting
+    # undeployed for nine days. Pages propagation right after deploy-pages is
+    # asynchronous, so the check polls for a bounded time before failing.
+    runs-on: ubuntu-latest
+    needs: deploy
+    permissions:
+      # read-only: this job checks out and reads a public page, nothing more
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: The deployed landing page must advertise the release version
+        run: python scripts/check_deployed_site_version.py live "${{ needs.deploy.outputs.page_url }}"
