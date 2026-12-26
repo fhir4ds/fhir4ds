@@ -188,6 +188,21 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
   coding is equivalent and never null (§9.7); `!=` is null when `=` is (§9.2).
   The engine's dynamic `coding_matches` answers FALSE where CQL says null and
   compares case-sensitively; the assessment follows CQL, pinned by hand.
+  The equivalence key is applied to BOTH sides of the system comparison — the
+  record's system AND every declared spelling (URL, OID, the SNOMED module
+  pattern), through `_equivalence_key_sql` / `_equivalence_key`. Trap: folding
+  the record's system while quoting the declared one verbatim can never match
+  a system URL with an upper-case letter, and every
+  `terminology.hl7.org/CodeSystem/...` URL has them (FHIR4-198). The
+  operator-table test
+  (`test_every_cell_of_the_operator_table_executes_on_a_row_that_has_the_element`)
+  runs every declared cell on a row whose system and literal are the SAME
+  mixed-case spelling (`SYSTEM = "http://S"`), so a declared cell whose SQL
+  cannot match fails there (the `code` `~` / `~in` / `!~` cells did before the
+  fix), and its sibling `*_fhir4_198` tests pin both fold directions. The two
+  keys are one definition for ASCII only: Python `casefold` and SQL `lower`
+  differ on non-ASCII text (`'Straße'`, `İ`, `ﬁ`) and on `\f`, so `~` is not
+  symmetric on such input; unreachable for a system, which is a URI or an OID.
 - A scalar String `~` / `!~` / `~in` is CQL String equivalence: the same
   equivalence key the named-code path uses. Scalar strings compare by
   `_equivalence_key_sql` and nothing else (CR-003: the base read
