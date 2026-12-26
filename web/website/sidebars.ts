@@ -274,6 +274,11 @@ const sidebars: SidebarsConfig = {
           id: 'examples/notebooks',
           label: 'Notebooks',
         },
+        {
+          type: 'doc',
+          id: 'examples/reference-workflows',
+          label: 'Reference workflow tutorials',
+        },
       ],
     },
   ],
