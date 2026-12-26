@@ -148,8 +148,10 @@ def test_the_offline_directory_is_honoured_when_it_holds_the_dataset(helper, tmp
 def test_an_unknown_dataset_and_a_missing_file_are_errors(helper):
     with pytest.raises(helper.TutorialDataError, match="unknown tutorial dataset"):
         helper.tutorial_data("nope")
-    with pytest.raises(helper.TutorialDataError, match="does not exist"):
+    with pytest.raises(helper.TutorialDataError, match="not a pinned file"):
         helper.fixture("synthea_v4_tutorial", "csv", "not-there.csv")
+    with pytest.raises(helper.TutorialDataError, match="does not exist"):
+        helper.variant("synthea_v4_tutorial", "variants", "not-there.json")
 
 
 def test_without_a_checkout_the_helper_names_the_clone_command(monkeypatch):
@@ -423,3 +425,66 @@ def test_the_website_links_added_by_this_work_use_the_site_s_trailing_slash():
         text = (REPO / relative).read_text(encoding="utf-8")
         for link in re.findall(r"\]\((/docs/[^)#]+)\)", text):
             assert link.endswith("/"), f"{relative}: {link} lacks the trailing slash the site requires"
+
+
+# -- a file under variants/ does not violate the pin; a changed pinned file still fails ------------------
+# Integration defect between #136 (variant trees under fixtures/synthea_v4_tutorial/variants/) and #143
+# (the helper refused every file "not in the pinned list"): dev's own test was red. The rule, stated once:
+#   * the pinned files must all be present and match their sha256 - a changed pinned file FAILS;
+#   * a file that is not pinned (today: anything under variants/) does not violate anything by existing;
+#   * the helper never SERVES an unpinned file through fixture(): a notebook reads one only by asking
+#     explicitly (variant()), which returns the path together with the sha256 of what it read.
+
+
+def test_a_file_under_variants_does_not_violate_the_pin(helper, tmp_path, monkeypatch):
+    import shutil
+
+    source = REPO / "examples/reference-workflows/fixtures/desynpuf_inpatient_tutorial"
+    shutil.copytree(source, tmp_path / "desynpuf_inpatient_tutorial")
+    planted = tmp_path / "desynpuf_inpatient_tutorial/variants/corrupted"
+    planted.mkdir(parents=True)
+    (planted / "variant.json").write_text("{}", encoding="utf-8")
+    (planted / "extra.csv").write_text("x\n", encoding="utf-8")
+    monkeypatch.setenv("FHIR4DS_TUTORIAL_DATA_DIR", str(tmp_path))
+    data = helper.tutorial_data("desynpuf_inpatient_tutorial")  # the planted variant files are not an error
+    assert data == tmp_path / "desynpuf_inpatient_tutorial"
+    unpinned = helper.unpinned_files("desynpuf_inpatient_tutorial")
+    assert sorted(str(p.relative_to(data)) for p in unpinned) == ["variants/corrupted/extra.csv",
+                                                                   "variants/corrupted/variant.json"]
+
+
+def test_the_helper_does_not_serve_an_unpinned_file_through_fixture(helper, tmp_path, monkeypatch):
+    import shutil
+
+    source = REPO / "examples/reference-workflows/fixtures/desynpuf_inpatient_tutorial"
+    shutil.copytree(source, tmp_path / "desynpuf_inpatient_tutorial")
+    (tmp_path / "desynpuf_inpatient_tutorial/variants").mkdir()
+    (tmp_path / "desynpuf_inpatient_tutorial/variants/variant.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("FHIR4DS_TUTORIAL_DATA_DIR", str(tmp_path))
+    with pytest.raises(helper.TutorialDataError, match="not a pinned file"):
+        helper.fixture("desynpuf_inpatient_tutorial", "variants", "variant.json")
+    path, digest = helper.variant("desynpuf_inpatient_tutorial", "variants", "variant.json")  # explicit
+    assert path.read_text(encoding="utf-8") == "{}" and len(digest) == 64
+    # the pinned files are still served through fixture()
+
+
+
+def test_a_changed_pinned_file_still_fails_beside_unpinned_files(helper, tmp_path, monkeypatch):
+    import shutil
+
+    source = REPO / "examples/reference-workflows/fixtures/desynpuf_inpatient_tutorial"
+    shutil.copytree(source, tmp_path / "desynpuf_inpatient_tutorial")
+    (tmp_path / "desynpuf_inpatient_tutorial/variants").mkdir()
+    (tmp_path / "desynpuf_inpatient_tutorial/variants/variant.json").write_text("{}", encoding="utf-8")
+    pinned = sorted(p for p in source.iterdir() if p.is_file())[0]
+    (tmp_path / "desynpuf_inpatient_tutorial" / pinned.name).write_text("changed", encoding="utf-8")
+    monkeypatch.setenv("FHIR4DS_TUTORIAL_DATA_DIR", str(tmp_path))
+    with pytest.raises(helper.TutorialDataError, match="sha256"):
+        helper.tutorial_data("desynpuf_inpatient_tutorial")
+
+
+def test_the_committed_tutorial_fixture_with_its_variant_trees_is_accepted(helper):
+    data = helper.tutorial_data("synthea_v4_tutorial")
+    assert data == (REPO / "examples/reference-workflows/fixtures/synthea_v4_tutorial").resolve()
+    assert len(helper.unpinned_files("synthea_v4_tutorial")) >= 69  # the variant trees RT-A added
+    assert helper.fixture("synthea_v4_tutorial", "csv", "patients.csv").is_file()

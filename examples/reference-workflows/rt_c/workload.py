@@ -23,9 +23,11 @@ from fhir4ds.cql.loader import FHIRDataLoader
 from fhir4ds.piqi.reporting import SourceContext, build_quality_report, write_quality_report
 from fhir4ds.sources.base import quote_sql_literal
 from fhir4ds.workload import (
+    CandidateStatus,
     ReplayError,
     ReplayFinding,
     assess_workload,
+    build_candidates,
     extract_workload,
     file_snapshot_identity,
     render_listing,
@@ -389,6 +391,99 @@ def status_replay(
     }
 
 
+def candidates_for(snapshot: Path, opts: dict, baseline, directory: Path, name: str) -> dict:
+    """OBSERVED absences and CANDIDATE values on the ASSESSMENT connection.
+
+    ``report()`` registers its connection; the record query reads ``trim``,
+    which is the CQL ``Trim`` macro there (AMUX-353), so candidates are built
+    here, on an unregistered connection with the terminology ``assess`` reads.
+    A candidates file never contains a confirmation."""
+    with duckdb.connect(
+        config={"allow_unsigned_extensions": "true", "threads": 4, "memory_limit": "8GB"}
+    ) as con:
+        con.execute(
+            f"ATTACH {quote_sql_literal(str(snapshot.resolve(strict=True)))} AS rt_c_snapshot (READ_ONLY)"
+        )
+        con.execute("CREATE VIEW resources AS SELECT * FROM rt_c_snapshot.main.resources")
+        valuesets = []
+        for path in opts["value_set_paths"]:
+            valuesets.extend(resources(sorted(path.glob("*.json")) if path.is_dir() else [path]))
+        if valuesets:
+            FHIRDataLoader(con, create_table=False).load_valuesets(valuesets)
+        result = build_candidates(
+            opts["contract"],
+            con,
+            loaded_valuesets={v["url"] for v in valuesets},
+            baseline=baseline.to_dict() if baseline else None,
+            snapshot_identity=file_snapshot_identity(snapshot),
+        )
+    dump(directory / f"{name}_candidates.json", result.to_dict())
+    return result.to_dict()
+
+
+def missing_status_replay(snapshot: Path, opts: dict, finding, baseline, directory: Path) -> dict:
+    """Propose the missing status from the requirement and replay the proposal.
+
+    FHIR4-191 (AMUX-351): the absence is OBSERVED, the value is a CANDIDATE
+    derived only from the requirement's expected value (a witness, never found
+    in the data), and only the replay — on a scratch copy — says whether the
+    population changed. Each proposed candidate on the finding's resource is
+    replayed on its own."""
+    before_digest = sha256(snapshot)
+    document = candidates_for(snapshot, opts, baseline, directory, "missing_status")
+    contract = opts["contract"]
+    proposed = []
+    for candidate in document["candidates"]:
+        if candidate["status"] != CandidateStatus.PROPOSED.value:
+            continue
+        if candidate["observed"]["resource_id"] != finding.resource:
+            continue
+        if not any(
+            dep.population == "numerator"
+            for dep in contract.requirement(candidate["observed"]["requirement_id"]).dependency
+        ):
+            continue  # the requirements the numerator does not reach are not this replay's question
+        proposed.append(candidate)
+    if not proposed:
+        dump(directory / "missing_status_replay.json", {"status": "no_candidate"})
+        return {"status": "no_candidate", "candidates": document}
+    from fhir4ds.workload.evidence import MissingFieldCandidate
+    from fhir4ds.workload.identity import WorkloadIdentity
+
+    result = run_replay(
+        snapshot,
+        **opts,
+        findings=[],
+        edits={},
+        candidates=[MissingFieldCandidate.from_dict(c) for c in proposed],
+        candidates_identity=WorkloadIdentity.from_dict(document["identity"]),
+    )
+    if sha256(snapshot) != before_digest:
+        raise RuntimeError("Replay changed original snapshot bytes")
+    impacts = result.to_dict()["impacts"]
+    confirmed = [
+        cid for cid, item in impacts.items()
+        if item.get("confirmation") == "confirmed"
+        and any(c["population"] == "numerator" and c["before"] is False and c["after"] is True
+                for c in item["changed"])
+    ]
+    outcome = {
+        "status": "replayed",
+        "finding_id": finding.finding_id,
+        "patient_id": finding.patient_id,
+        "resource": finding.resource,
+        "observed": document["observed"],
+        "candidates": proposed,
+        "impacts": impacts,
+        "confirmed": confirmed,
+        "numerator_false_to_true": bool(confirmed),
+        "original_sha256": before_digest,
+        "original_unchanged": True,
+    }
+    dump(directory / "missing_status_replay.json", outcome)
+    return outcome
+
+
 def official_run(qicore: Path, directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     for measure, case_id in OFFICIAL_CASES.items():
@@ -436,6 +531,9 @@ def official_run(qicore: Path, directory: Path) -> None:
                 corrupted, opts, target[0], original_status, expected_before, expected[case_id]
             ),
         )
+        # FHIR4-191: the authored removal is proposed from the requirement and replayed
+        missing = missing_status_replay(corrupted, opts, target[0], baseline, dest)
+        dump(dest / "missing_status_replay.json", missing)
 
 
 def cohort_run(
@@ -645,6 +743,11 @@ def smoke(directory: Path, *, missing_status: bool = True) -> dict:
         snapshot, opts, match[0], "final", expected_before["case-positive"], expected_after
     )
     dump(directory / "replay.json", outcome)
+    # FHIR4-191: a missing status is proposed from the requirement and replayed;
+    # a wrong status has nothing to add (the field is present: not an absence)
+    if missing_status:
+        outcome["missing_status"] = missing_status_replay(
+            snapshot, opts, match[0], baseline, directory)
     return outcome
 
 
@@ -677,11 +780,15 @@ def main(argv: list[str] | None = None) -> int:
         args.out / "owner_decision.json",
         {
             "reference": "PR119-R10",
-            "status": "requires_owner_decision",
-            "current_rule": "A matched requirement is potential only when that patient has a record satisfying that requirement alone.",
-            "gap": "A missing field on the sole relevant resource cannot satisfy the missing field requirement. A different matching record for the same patient can conversely qualify it.",
-            "proposal": "Consider affected type/path, patient context and a plausible correction when projecting candidate relevance. Keep observed coverage and replay population changes separate.",
-            "replay_gap": "The replay set_field operation replaces an existing field and refuses a missing field. A gold correction that restores absent data needs an approved add-field edit operation.",
+            "status": "resolved_by_fhir4_191",
+            "resolution": (
+                "A missing field is OBSERVED (fhir4ds workload candidates: resource type, path, "
+                "patient), a value derived only from the requirement's expected value is a CANDIDATE "
+                "(labelled proposed, a witness), and only a replay through the add_field operation "
+                "writes CONFIRMED. The three are kept apart and never summed (ADR 0017)."
+            ),
+            "former_gap": "A missing field on the sole relevant resource could not satisfy the "
+            "requirement, no candidate was proposed, and set_field refused the absent field.",
         },
     )
     if args.smoke:

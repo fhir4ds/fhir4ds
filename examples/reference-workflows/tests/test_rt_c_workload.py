@@ -50,3 +50,40 @@ def test_rt_c_gold_preserves_explicit_measurement_period():
     assert gold_parameters(
         {"populations": {"measurement_period": period | {"rule": "fixture"}}}
     ) == {"Measurement Period": period}
+
+
+def test_rt_c_smoke_missing_status_is_proposed_and_replay_confirmed(tmp_path):
+    """FHIR4-191 acceptance (a), RT-C smoke: the absence is observed, the value
+    is a candidate derived from the requirement, the replay adds it and the
+    numerator goes false -> true. Expected flags come from the authored smoke
+    (``SMOKE_CQL``: the numerator is ``exists ([Observation] O where O.status =
+    'final')``; the record has no status)."""
+    outcome = smoke(tmp_path)
+    missing = outcome["missing_status"]
+    assert missing["patient_id"] == "case-positive"
+    assert missing["resource"] == "Observation/obs-missing-status"
+    assert missing["original_unchanged"] and missing["numerator_false_to_true"]
+    observed = [o for o in missing["observed"] if o["element_path"] == "status"]
+    assert observed and all(
+        o["resource_type"] == "Observation" and o["patient_id"] == "case-positive"
+        and o["absent_as"] == "missing_key" and o["category"] == "observed" for o in observed)
+    (candidate,) = missing["candidates"]
+    assert candidate["category"] == "candidate" and candidate["basis"] == "added_value"
+    assert candidate["status"] == "proposed" and candidate["value"] == "final"
+    assert candidate["provenance"]["source"] == "literal"
+    assert candidate["sufficiency"] == "alone" and candidate["predicted"] == ["numerator"]
+    assert candidate["ops"] == [{"op": "add_field", "resource": "Observation/obs-missing-status",
+                                 "path": "status", "value": "final"}]
+    impact = missing["impacts"][candidate["id"]]
+    assert impact["state"] == "replay_confirmed" and impact["confirmation"] == "confirmed"
+    assert impact["edit_basis"] == "added_value"
+    assert impact["before"] == {"initial_population": True, "denominator": True, "numerator": False}
+    assert impact["after"] == {"initial_population": True, "denominator": True, "numerator": True}
+    assert missing["confirmed"] == [candidate["id"]]
+    assert outcome["original_unchanged"]
+
+
+def test_rt_c_smoke_wrong_status_has_no_absence_to_propose(tmp_path):
+    outcome = smoke(tmp_path, missing_status=False)
+    assert "missing_status" not in outcome  # the field is present: not an absence
+    assert outcome["impact"]["state"] == "replay_confirmed"  # the existing-but-invalid case

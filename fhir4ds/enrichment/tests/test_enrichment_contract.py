@@ -220,3 +220,68 @@ def test_importing_the_consumer_does_not_import_medterm4ds():
     )
     done = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
+
+
+# -- AMUX-349: the producer's release verification survives the consumer ----------
+
+
+@pytest.mark.parametrize(
+    "state", ["manifest_verified", "manifest_mismatch", "unverified"]
+)
+def test_release_verification_survives_parse_and_to_dict_amux_349(state):
+    """The producer's ``release_verification`` is part of the answer: parse_result
+    must preserve it typed and to_dict must emit it verbatim (AMUX-349)."""
+    result = parse_result(wire(release_verification=state))
+    assert result.release_verification == state
+    assert result.to_dict()["release_verification"] == state
+
+
+def test_an_older_response_without_release_verification_is_unverified_amux_349():
+    """Compatibility: a response from an older producer without the field parses and
+    is recorded as ``unverified`` — absence is never read as verified."""
+    result = parse_result(wire())
+    assert "release_verification" not in wire()
+    assert result.release_verification == "unverified"
+    assert result.to_dict()["release_verification"] == "unverified"
+
+
+def test_an_unknown_release_verification_is_refused_amux_349():
+    with pytest.raises(EnrichmentContractError, match="release_verification"):
+        parse_result(wire(release_verification="definitely_fine"))
+
+
+def test_the_release_verification_vocabulary_mirrors_medterm4ds_amux_349():
+    """Run in a subprocess: importing medterm4ds here would pull the ML stack."""
+    import json
+    import subprocess
+    import sys
+
+    code = (
+        "import json, sys\n"
+        "try:\n"
+        "    import medterm4ds.core.enrichment_contract as m\n"
+        "except ImportError as exc:\n"
+        "    print(json.dumps({'skipped': str(exc)})); sys.exit(0)\n"
+        "from fhir4ds.enrichment.contract import RELEASE_VERIFICATION_VALUES\n"
+        "theirs = sorted(getattr(m, 'RELEASE_VERIFICATION_VALUES', ()))\n"
+        "print(json.dumps({'ours': sorted(RELEASE_VERIFICATION_VALUES), 'theirs': theirs}))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    answer = json.loads(done.stdout.strip().splitlines()[-1])
+    if "skipped" in answer or not answer.get("theirs"):
+        pytest.skip("installed medterm4ds predates release_verification")
+    assert answer["ours"] == answer["theirs"], "the mirrored verification set drifted"
+
+
+def test_the_concept_map_release_verification_extension_shape_amux_349():
+    """The ConceptMap carries the run's verification as a FHIR extension; importing
+    the exporter module stays lazy, so this pure shape test needs no medterm4ds."""
+    from fhir4ds.enrichment.concept_map import release_verification_extension
+
+    for state in ("manifest_verified", "manifest_mismatch", "unverified"):
+        assert release_verification_extension(state) == {
+            "url": "https://fhir4ds.com/fhir/StructureDefinition/"
+            "terminology-release-verification",
+            "valueCode": state,
+        }
