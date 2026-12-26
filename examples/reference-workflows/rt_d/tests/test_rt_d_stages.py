@@ -153,6 +153,7 @@ def test_a_registered_defect_is_matched_by_measure_signature_and_duckdb_version(
     assert testgen_stage.expired(sample, today="2026-12-23") is False
     assert testgen_stage.expired(sample, today="2027-02-01") is True  # past its review date
     assert testgen_stage.expired({k: v for k, v in sample.items() if k != "review_by"}) is True  # no date: covers nothing
+    monkeypatch.setattr(testgen_stage, "_duckdb_major", lambda: 2)
     monkeypatch.setattr(testgen_stage, "_registry", lambda: [sample])
     assert testgen_stage.registered_defect("CMS50", "transaction is aborted", "coverage")["card"] == "X-3"
     assert testgen_stage.registered_defect("CMS50", "some other failure", "coverage") is None
