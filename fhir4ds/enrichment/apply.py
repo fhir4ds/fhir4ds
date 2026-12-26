@@ -18,6 +18,8 @@ from typing import Any
 from .collect import CODING_PATHS, CodingRef, collect_codings, concept_at
 from .contract import (
     AUTOMATIC_OUTCOME,
+    RELEASE_VERIFICATION_VALUES,
+    UNVERIFIED_RELEASE,
     EnrichedCoding,
     EnrichmentContractError,
     parse_result,
@@ -33,6 +35,13 @@ from .strategies import run_strategies, specs_by_source
 #: an ``equivalent`` mapping. Pass the catalogue's ``automatic_relationships`` to widen.
 DEFAULT_AUTOMATIC_RELATIONSHIPS = frozenset({"equivalent"})
 
+#: The v0 policy on release verification (AMUX-349): a batch whose release stamp the
+#: producer's manifest contradicts (``manifest_mismatch``) is refused before anything
+#: is written, because the appended codings' provenance would record a release label
+#: known to be wrong. ``manifest_verified`` and ``unverified`` apply; pass a different
+#: set to :func:`apply_enrichment` where policy requires otherwise.
+DEFAULT_REFUSED_VERIFICATIONS = frozenset({"manifest_mismatch"})
+
 
 def apply_enrichment(
     resources: list[dict[str, Any]],
@@ -41,22 +50,33 @@ def apply_enrichment(
     paths: Mapping[str, tuple[str, ...]] = CODING_PATHS,
     normalize_formats: bool = False,
     automatic_relationships: Iterable[str] = DEFAULT_AUTOMATIC_RELATIONSHIPS,
+    refused_verifications: Iterable[str] = DEFAULT_REFUSED_VERIFICATIONS,
 ) -> EnrichmentRun:
     """Apply validated answers to ``resources`` in place and return the run record.
 
     With ``normalize_formats`` the answers were asked for the vocabulary's own spelling
     of each code, so they are matched by that spelling; each entry still records the
     code as the source wrote it. The batch must answer every collected coding exactly
-    once and nothing else, carry one terminology release and one policy digest, and an
-    automatic answer must relate to its targets by one of ``automatic_relationships``.
-    Any violation raises before a resource is touched.
+    once and nothing else, carry one terminology release, one policy digest and one
+    release verification state, and an automatic answer must relate to its targets by
+    one of ``automatic_relationships``. A batch whose release verification state is in
+    ``refused_verifications`` (default: a manifest-mismatched release) raises before a
+    resource is touched. Any violation raises before a resource is touched.
     """
+    refused = frozenset(refused_verifications)
+    unknown = sorted(refused - RELEASE_VERIFICATION_VALUES)
+    if unknown:
+        raise ValueError(
+            f"refused_verifications must be release verification values, got {unknown}; "
+            f"expected subsets of {sorted(RELEASE_VERIFICATION_VALUES)}"
+        )
     plan = _plan(
         resources,
         results,
         paths=paths,
         normalize_formats=normalize_formats,
         automatic_relationships=frozenset(automatic_relationships),
+        refused_verifications=refused,
     )
     for ref, codings in plan.additions:
         concept_at(resources[ref.resource_index], ref.path)["coding"].extend(codings)
@@ -72,6 +92,7 @@ def enrich_resources(
     automatic_relationships: Iterable[str] = DEFAULT_AUTOMATIC_RELATIONSHIPS,
     policy_data: Mapping[str, Any] | None = None,
     strategy_engine: Any = None,
+    refused_verifications: Iterable[str] = DEFAULT_REFUSED_VERIFICATIONS,
 ) -> EnrichmentRun:
     """Collect, ask the enricher once per distinct lookup key, validate, apply, then (when
     the policy names strategies) gather candidates with them. Nothing a strategy finds
@@ -86,6 +107,7 @@ def enrich_resources(
         paths=paths,
         normalize_formats=normalize_formats,
         automatic_relationships=automatic_relationships,
+        refused_verifications=refused_verifications,
     )
     groups = specs_by_source(policy_data)
     if not groups:
@@ -116,6 +138,7 @@ def _plan(
     paths: Mapping[str, tuple[str, ...]],
     normalize_formats: bool,
     automatic_relationships: frozenset[str],
+    refused_verifications: frozenset[str] = DEFAULT_REFUSED_VERIFICATIONS,
 ) -> _Plan:
     answers = parse_results(results)
     refs = collect_codings(resources, paths=paths)
@@ -139,6 +162,18 @@ def _plan(
     digests = sorted({a.policy_digest for a in answers})
     if len(digests) > 1:
         raise EnrichmentContractError(f"the batch carries more than one policy digest: {digests}")
+    verifications = sorted({a.release_verification for a in answers})
+    if len(verifications) > 1:
+        raise EnrichmentContractError(
+            "the batch carries more than one release verification state: "
+            f"{verifications} (one engine call has one manifest state)"
+        )
+    refused = sorted(set(verifications) & refused_verifications)
+    if refused:
+        raise EnrichmentContractError(
+            f"the batch's release verification state {refused} is refused by policy; "
+            "the release stamp cannot be trusted for this batch, so nothing is applied"
+        )
 
     entries: list[EnrichmentEntry] = []
     additions: list[tuple[CodingRef, list[dict[str, Any]]]] = []
@@ -163,6 +198,7 @@ def _plan(
             terminology_release=answers[0].terminology_release if answers else "",
             policy_digest=answers[0].policy_digest if answers else "",
             contract_version=answers[0].contract_version if answers else "",
+            release_verification=answers[0].release_verification if answers else UNVERIFIED_RELEASE,
         ),
         additions=tuple((ref, tuple(codings)) for ref, codings in additions),
     )

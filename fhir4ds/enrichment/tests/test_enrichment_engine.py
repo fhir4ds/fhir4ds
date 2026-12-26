@@ -164,6 +164,14 @@ def test_the_concept_map_carries_pairs_equivalence_and_the_release(terminology_d
         concept_map["resourceType"] == "ConceptMap"
         and concept_map["version"] == run.terminology_release
     )
+    # AMUX-349: the release label travels with its verification state.
+    assert concept_map["extension"] == [
+        {
+            "url": "https://fhir4ds.com/fhir/StructureDefinition/"
+            "terminology-release-verification",
+            "valueCode": run.release_verification,
+        }
+    ]
     groups = {(g["source"], g["target"]): g for g in concept_map["group"]}
     assert set(groups) == {(ICD, SNOMED), (NDC, RXNORM)}
     snomed = groups[(ICD, SNOMED)]["element"]

@@ -97,6 +97,11 @@ four-CPU cap. The source file was unchanged.
   Parsing the payload in fhir4ds drops that state. The fixture is unmanifested
   and its recorded release label is therefore not proof of a verified release.
   The runner separately records the producer's database snapshot status.
+  Fixed in fhir4ds: ``release_verification`` is preserved through the typed
+  contract answer, the run record (replay included) and a ConceptMap
+  extension; an older response without the field reads as ``unverified``
+  and a manifest-mismatched release is refused before anything is applied.
+  The strict assertion is enabled.
 - FHIR4-158. The published dependency pin prevents installing the merged
   terminology service with the ordinary terminology extra. The engine
   measurements here use the explicitly identified dev source.

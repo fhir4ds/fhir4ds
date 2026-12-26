@@ -9,6 +9,21 @@ from .service import EnrichmentUnavailable
 
 DEFAULT_URL = "urn:fhir4ds:ConceptMap:terminology-enrichment"
 
+#: FHIR extension carrying whether the ConceptMap's release ``version`` was confirmed
+#: against the engine's manifest (AMUX-349): the release label alone cannot prove
+#: dataset identity, ``manifest_mismatch`` means the manifest names another release.
+RELEASE_VERIFICATION_EXTENSION_URL = (
+    "https://fhir4ds.com/fhir/StructureDefinition/terminology-release-verification"
+)
+
+
+def release_verification_extension(verification: str) -> dict[str, Any]:
+    """The FHIR extension that states one release verification value."""
+    return {
+        "url": RELEASE_VERIFICATION_EXTENSION_URL,
+        "valueCode": verification,
+    }
+
 
 def build_concept_map(
     run: EnrichmentRun,
@@ -55,7 +70,7 @@ def build_concept_map(
                 match_type=target.get("match_type"),
             )
         )
-    return concept_map_to_fhir(
+    resource = concept_map_to_fhir(
         rows,
         id_=id_,
         url=url,
@@ -66,6 +81,12 @@ def build_concept_map(
         version=run.terminology_release,
         system_uris=extra_uris,
     )
+    # The release ``version`` above is only a label; the verification extension
+    # states whether the producer's manifest confirmed it (AMUX-349).
+    resource.setdefault("extension", []).append(
+        release_verification_extension(run.release_verification)
+    )
+    return resource
 
 
 def _applied_targets(run: EnrichmentRun):
