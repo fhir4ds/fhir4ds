@@ -12,7 +12,12 @@ from fhir4ds.devserver.discovery import scan_workspace
 from fhir4ds.devserver.kernel import KernelManager
 from fhir4ds.devserver.watcher import EventBus, Watcher
 
-PORT = 18891
+# The API server binds PORT 0 (the OS assigns a free port) and every call reads
+# the bound port off the server instance: under ``pytest -n auto`` a fixed port
+# made two workers collide with "Address already in use" at fixture setup
+# (CI sweep shard 6, 2026-12-25/26). Nothing the tests assert depended on the
+# port value; only its uniqueness did.
+PORT = 0
 
 CQL = """library Demo version '1.0.0'
 using FHIR version '4.0.1'
@@ -79,7 +84,7 @@ def server(tmp_path_factory):
 def call(srv, path, body=None):
     import urllib.request, urllib.error
 
-    url = f"http://127.0.0.1:{PORT}{path}"
+    url = f"http://127.0.0.1:{srv.server_address[1]}{path}"
     if body is None:
         req = urllib.request.Request(url)
     else:
