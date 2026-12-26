@@ -187,3 +187,66 @@ def test_duckdb2_default_on_modern_python():
         "[duckdb1] extra must pin the 1.5.x line as the escape hatch"
     )
 
+
+
+def test_conformance_script_imports_are_declared_dependencies():
+    """Every module-level third-party import the conformance scripts make is
+    covered by the extras the Spec Conformance workflow installs.
+
+    FHIR4-196: the scheduled workflow installs only ``.[dev,measures]``, and
+    ``conformance/scripts/run_viewdef.py`` imports ``jsonschema`` at module
+    level — the job has been red on main since 2026-11-30 over that one
+    import, because jsonschema was declared nowhere (the regular CI workflow
+    installed it ad hoc beside the extras).  The guard walks the scripts' AST
+    so a NEW module-level third-party import cannot land undeclared the same
+    way.
+    """
+    import ast
+    import re as _re
+    import sys
+
+    stdlib = set(sys.stdlib_module_names)
+    scripts = sorted((REPO_ROOT / "conformance" / "scripts").glob("*.py"))
+    assert scripts, "the conformance scripts must exist where this test reads them"
+    imports: dict[str, set[str]] = {}
+    for script in scripts:
+        tree = ast.parse(script.read_text(encoding="utf-8"))
+        for node in tree.body:  # module level only: an in-branch import is an option, not a need
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module.split(".")[0]]
+            for name in names:
+                if name not in stdlib and name != "__future__":
+                    imports.setdefault(name, set()).add(script.name)
+
+    # the extras the conformance workflow installs: base + dev + measures
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    base_match = _re.search(r"(?ms)^dependencies\s*=\s*\[(.*?)^\]", pyproject)
+    extras_match = _re.search(r"(?ms)^dev\s*=\s*\[(.*?)^\]", pyproject)
+    measures_match = _re.search(r"(?ms)^measures\s*=\s*\[(.*?)^\]", pyproject)
+    assert base_match and extras_match and measures_match, "pyproject layout moved; update this test"
+
+    def distributions(section: str) -> set[str]:
+        names = set()
+        for line in section.splitlines():
+            found = _re.findall(r"^\s*\"?([A-Za-z0-9_.-]+?)\"?\s*(?:[><=!;,\[]|$)", line)
+            names.update(found)
+        return {name.lower().replace("_", "-") for name in names}
+
+    declared = distributions(base_match.group(1)) | distributions(extras_match.group(1)) | distributions(measures_match.group(1))
+    # import name -> distribution name where they differ
+    import_to_distribution = {"dateutil": "python-dateutil", "antlr4": "antlr4-python3-runtime", "pyyaml": "pyyaml"}
+    undeclared = {
+        name: sorted(files)
+        for name, files in imports.items()
+        if import_to_distribution.get(name, name).lower().replace("_", "-") not in declared
+        and name not in {"conformance_log", "fhir4ds"}  # first-party: the repo and the scripts' own module
+    }
+    assert not undeclared, (
+        f"conformance scripts import undeclared third-party packages: {undeclared}; "
+        "declare them in the extra the Spec Conformance workflow installs"
+    )
+    # the regression itself: jsonschema must now be declared in dev
+    assert "jsonschema" in declared
