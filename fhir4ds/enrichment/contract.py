@@ -61,6 +61,16 @@ FHIR_EQUIVALENCES = frozenset(
     }
 )
 
+#: Mirror of ``medterm4ds.core.enrichment_contract.RELEASE_VERIFICATION_VALUES`` —
+#: whether the answer's release stamp was confirmed against the engine's manifest:
+#: ``manifest_verified`` (manifest release equals the stamp), ``manifest_mismatch``
+#: (the manifest names a different release), ``unverified`` (no manifest identity
+#: available, e.g. a slim database). A test asserts the two sets agree. An answer
+#: from an older producer without the field is read as ``unverified`` — absence of
+#: proof is never proof.
+RELEASE_VERIFICATION_VALUES = frozenset({"manifest_verified", "manifest_mismatch", "unverified"})
+UNVERIFIED_RELEASE = "unverified"
+
 _FINDING_VERSION_MISMATCH = "declared_version_differs"
 _FINDING_CODE_REPLACED = "code_replaced"
 _REQUIRED_KEYS = frozenset(
@@ -123,6 +133,7 @@ class EnrichedCoding:
     contract_version: str
     findings: tuple[str, ...]
     policy_digest: str
+    release_verification: str = UNVERIFIED_RELEASE
 
     @property
     def key(self) -> tuple[str, str, str | None]:
@@ -152,6 +163,7 @@ class EnrichedCoding:
             "contract_version": self.contract_version,
             "findings": list(self.findings),
             "policy_digest": self.policy_digest,
+            "release_verification": self.release_verification,
         }
 
 
@@ -205,6 +217,12 @@ def parse_result(data: Mapping[str, Any]) -> EnrichedCoding:
     digest = data["policy_digest"]
     if not isinstance(digest, str) or not digest:
         raise EnrichmentContractError("result.policy_digest must be a non-empty string")
+    verification = data.get("release_verification", UNVERIFIED_RELEASE)
+    if verification not in RELEASE_VERIFICATION_VALUES:
+        raise EnrichmentContractError(
+            f"unknown release_verification {verification!r}; expected one of "
+            f"{sorted(RELEASE_VERIFICATION_VALUES)}"
+        )
     return EnrichedCoding(
         system=wire_input["system"],
         code=code,
@@ -216,6 +234,7 @@ def parse_result(data: Mapping[str, Any]) -> EnrichedCoding:
         contract_version=data["contract_version"],
         findings=tuple(findings_raw),
         policy_digest=digest,
+        release_verification=verification,
     )
 
 

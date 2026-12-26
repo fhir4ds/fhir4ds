@@ -280,14 +280,27 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys, monkeypa
     edits.write_text(json.dumps([{"finding_id": finding["finding_id"], "ops": [
         {"op": "remove_resource", "resource": "Encounter/e1"}]}]))
     assert cli_main.main(replay) == 0
-    result = json.loads(impacts.read_text())
-    assert result == {finding["finding_id"]: {"state": "replay_confirmed",
-                                              "before": {"IP": True}, "after": {"IP": False}}}
+    document = json.loads(impacts.read_text())
+    assert document["schema_version"] == "2"  # IMPACTS.json is the version-2 file (FHIR4-191)
+    result = document["impacts"]
+    assert result == {finding["finding_id"]: {
+        "state": "replay_confirmed", "before": {"IP": True}, "after": {"IP": False},
+        # the keys schema 2 adds beside the four legacy ones
+        "source": "finding", "category": "confirmed", "edit_basis": "replaced_value",
+        "replayed": True, "predicted": [], "confirmation": "confirmed",
+        "changed": [{"population": "IP", "before": True, "after": False}]}}
+    assert document["confirmed"] == [finding["finding_id"]]
+    assert document["counts"] == {"observed": {"findings_or_candidates": 1},
+                                 "candidate": {"proposed": 0, "not_proposed": 0},
+                                 "confirmed": {"as_predicted": 1, "no_change": 0, "undetermined": 0}}
+    assert document["identity"] == baseline["identity"]
     assert json.loads((tmp_path / "baseline-again.json").read_text()) == baseline
     report("--measure-impacts", str(impacts))
     (after,) = json.loads((output / "findings.json").read_text())["findings"]
     assert after["finding_id"] == finding["finding_id"]  # INV-4: the identity does not move
-    assert json.loads(after["measure_impact"]) == result[finding["finding_id"]]
+    # the column stays the LEGACY mapping (four keys) although the file is schema 2
+    assert json.loads(after["measure_impact"]) == {
+        key: result[finding["finding_id"]][key] for key in ("state", "before", "after")}
     # --workload-id naming no finding's workload is a typo, not "not potentially relevant"
     assert cli_main.main([*replay, "--workload-id", "no-such-workload"]) == 2
     assert "no-such-workload" in capsys.readouterr().err
@@ -295,8 +308,9 @@ def test_baseline_assess_report_and_replay_end_to_end(tmp_path, capsys, monkeypa
     edits.write_text(json.dumps([{"finding_id": finding["finding_id"], "ops": [
         {"op": "guess", "resource": "Encounter/e1"}]}]))
     assert cli_main.main(replay) == 1
-    (impact,) = json.loads(impacts.read_text()).values()
+    (impact,) = json.loads(impacts.read_text())["impacts"].values()
     assert impact["state"] == "undetermined" and "edit outside the vocabulary" in impact["error"]
+    assert impact["confirmation"] == "not_applied" and json.loads(impacts.read_text())["confirmed"] == []
     assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before
 
 
@@ -682,3 +696,166 @@ def test_pr119_r05_the_cli_reads_the_configured_source_table(tmp_path, capsys, t
     ]) == 0, capsys.readouterr().err
     assert json.loads(out.read_text())["flags"] == {"p1": {"IP": True}, "p2": {"IP": False}}
     assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == before
+
+
+# ---------------------------------------------------------------------------
+# FHIR4-191: `workload candidates` and `replay --candidates` (T31, T32)
+# ---------------------------------------------------------------------------
+SMOKE = """library RTCSmoke version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define "Initial Population": Patient.active = true
+define "Denominator": "Initial Population"
+define "Numerator": exists ([Observation] O where O.status = 'final')
+"""
+#: ``--population LABEL=DEFINITION`` for each population of the smoke workload
+SMOKE_POP_FLAGS = ("--population", "initial_population=Initial Population", "--population",
+                   "denominator=Denominator", "--population", "numerator=Numerator")
+
+
+def _missing_status_snapshot(path: Path) -> None:
+    rows = [
+        ("case-positive", "Patient", {"resourceType": "Patient", "id": "case-positive", "active": True},
+         "case-positive"),
+        ("obs-missing-status", "Observation",
+         {"resourceType": "Observation", "id": "obs-missing-status",
+          "subject": {"reference": "Patient/case-positive"}, "code": {"text": "synthetic"}},
+         "case-positive"),
+        ("case-negative", "Patient", {"resourceType": "Patient", "id": "case-negative", "active": False},
+         "case-negative"),
+    ]
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE resources(id VARCHAR, resourceType VARCHAR, resource JSON, patient_id VARCHAR)")
+        db.executemany("INSERT INTO resources VALUES (?, ?, ?, ?)",
+                       [(rid, kind, json.dumps(resource), pat) for rid, kind, resource, pat in rows])
+
+
+def _smoke_sources(tmp_path: Path) -> tuple[Path, Path]:
+    cql = tmp_path / "RTCSmoke.cql"
+    cql.write_text(SMOKE)
+    snapshot = tmp_path / "snapshot.duckdb"
+    _missing_status_snapshot(snapshot)
+    return cql, snapshot
+
+
+def _measure(command: str, cql: Path, snapshot: Path, *extra: str) -> list[str]:
+    return ["workload", command, str(cql), "--db", str(snapshot), *SMOKE_POP_FLAGS,
+            "--workload-id", "RTCSmoke", *extra]
+
+
+def test_candidates_writes_a_v1_file_and_replay_candidates_a_v2_file(tmp_path, capsys):
+    cql, snapshot = _smoke_sources(tmp_path)
+    contract = tmp_path / "contract.json"
+    assert cli_main.main([
+        "workload", "extract", str(cql), "--id", "RTCSmoke", *SMOKE_POP_FLAGS,
+        "--output", str(contract)]) == 0
+    # the baseline the candidates predict from (same CQL, same populations: same contract hash)
+    baseline = tmp_path / "baseline.json"
+    assert cli_main.main(_measure("baseline", cql, snapshot, "--output", str(baseline))) == 0
+    candidates = tmp_path / "CANDIDATES.json"
+    assert cli_main.main([
+        "workload", "candidates", "--contract", str(contract), "--db", str(snapshot),
+        "--baseline", str(baseline), "--output", str(candidates)]) == 0
+    assert "absent fields on 1 patients" in capsys.readouterr().out
+    document = json.loads(candidates.read_text(encoding="utf-8"))
+    assert document["schema_version"] == "1" and "confirmed" not in document
+    assert document["identity"]["workload_id"] == "RTCSmoke"
+    assert document["identity"]["snapshot"]["sha256"] == baseline_file_sha(snapshot)
+    assert document["counts"] == {"observed": {"absent_fields": 2, "patients": 1},
+                                  "candidate": {"proposed": 1, "not_proposed": 1}}
+    (proposed,) = [c for c in document["candidates"] if c["status"] == "proposed"]
+    assert proposed["basis"] == "added_value" and proposed["value"] == "final"
+    assert proposed["predicted"] == ["numerator"]
+    assert proposed["ops"] == [{"op": "add_field", "resource": "Observation/obs-missing-status",
+                                "path": "status", "value": "final"}]
+    # T31: --output aliasing an input is refused before anything is written
+    for alias in (str(contract), str(snapshot), str(baseline)):
+        assert cli_main.main([
+            "workload", "candidates", "--contract", str(contract), "--db", str(snapshot),
+            "--baseline", str(baseline), "--output", alias]) == 2
+        assert "is also an input" in capsys.readouterr().err
+    # T32: replay --candidates writes the v2 file; no findings needed
+    impacts = tmp_path / "IMPACTS.json"
+    assert cli_main.main(_measure(
+        "replay", cql, snapshot, "--candidates", str(candidates), "--output", str(impacts))) == 0
+    assert "observed: 0 · candidate: proposed 1, not_proposed 1 · confirmed: 1, no_change 0, undetermined 0" \
+        in capsys.readouterr().out  # built WITH --baseline: no warning
+    document = json.loads(impacts.read_text(encoding="utf-8"))
+    assert document["schema_version"] == "2" and set(document["impacts"]) == {
+        c["id"] for c in json.loads(candidates.read_text(encoding="utf-8"))["candidates"]}
+    item = document["impacts"][proposed["id"]]
+    assert item["state"] == "replay_confirmed" and item["confirmation"] == "confirmed"
+    assert item["before"] == {"initial_population": True, "denominator": True, "numerator": False}
+    assert item["after"] == {"initial_population": True, "denominator": True, "numerator": True}
+    assert item["edit_basis"] == "added_value" and item["source"] == "candidate"
+    assert document["confirmed"] == [proposed["id"]]
+    # an output aliasing the candidates input is refused too
+    assert cli_main.main(_measure(
+        "replay", cql, snapshot, "--candidates", str(candidates), "--output", str(candidates))) == 2
+    assert candidates.read_text(encoding="utf-8")  # untouched
+    # a candidates file built WITHOUT --baseline predicts no label: the replay warns,
+    # and a flag that moves is not "confirmed as predicted"
+    without = tmp_path / "CANDIDATES-no-baseline.json"
+    assert cli_main.main([
+        "workload", "candidates", "--contract", str(contract), "--db", str(snapshot),
+        "--output", str(without)]) == 0
+    bare = json.loads(without.read_text(encoding="utf-8"))
+    assert all(c["predicted"] == [] for c in bare["candidates"])
+    assert cli_main.main(_measure(
+        "replay", cql, snapshot, "--candidates", str(without), "--output", str(impacts))) == 0
+    err = capsys.readouterr().err
+    assert "warning: 2 of 2 candidates carry no predicted label" in err and "without --baseline" in err
+    document = json.loads(impacts.read_text(encoding="utf-8"))
+    (moved,) = [i for i in document["impacts"].values() if i["state"] == "replay_confirmed"]
+    assert moved["after"]["numerator"] is True
+    assert moved["confirmation"] == "flags_changed_not_as_predicted" and document["confirmed"] == []
+
+
+def baseline_file_sha(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_replay_refuses_a_mismatched_candidates_envelope_by_field_name(tmp_path, capsys):
+    cql, snapshot = _smoke_sources(tmp_path)
+    contract = tmp_path / "contract.json"
+    cli_main.main(["workload", "extract", str(cql), "--id", "RTCSmoke", *SMOKE_POP_FLAGS,
+                   "--output", str(contract)])
+    candidates = tmp_path / "CANDIDATES.json"
+    cli_main.main(["workload", "candidates", "--contract", str(contract), "--db", str(snapshot),
+                   "--output", str(candidates)])
+    document = json.loads(candidates.read_text(encoding="utf-8"))
+    impacts = tmp_path / "IMPACTS.json"
+    replay = _measure("replay", cql, snapshot, "--candidates", str(candidates), "--output", str(impacts))
+    assert cli_main.main(replay) == 0  # the untouched file replays
+    impacts.unlink()
+    for field, value, named in (
+        ("contract_hash", "0" * 64, "contract_hash"),
+        ("snapshot", {"kind": "file", "sha256": "1" * 64}, "snapshot"),
+        ("terminology", ["http://x/none"], "terminology"),
+        ("workload_id", "Other", "workload_id"),
+    ):
+        tampered = json.loads(json.dumps(document))
+        tampered["identity"][field] = value
+        bad = tmp_path / f"bad-{field}.json"
+        bad.write_text(json.dumps(tampered))
+        assert cli_main.main(_measure(
+            "replay", cql, snapshot, "--candidates", str(bad), "--output", str(impacts))) == 2
+        assert named in capsys.readouterr().err
+    assert not impacts.exists()
+    # a file that carries a confirmation is refused; so is an unknown schema
+    bad = tmp_path / "confirmed.json"
+    bad.write_text(json.dumps(document | {"confirmed": []}))
+    assert cli_main.main(_measure("replay", cql, snapshot, "--candidates", str(bad),
+                                  "--output", str(impacts))) == 2
+    assert "cannot contain a confirmation" in capsys.readouterr().err
+    bad.write_text(json.dumps(document | {"schema_version": "9"}))
+    assert cli_main.main(_measure("replay", cql, snapshot, "--candidates", str(bad),
+                                  "--output", str(impacts))) == 2
+    assert "schema_version" in capsys.readouterr().err
+    assert cli_main.main(_measure("replay", cql, snapshot, "--output", str(impacts))) == 2
+    assert "replay needs --edits" in capsys.readouterr().err
+    assert cli_main.main(_measure("replay", cql, snapshot, "--edits", str(contract),
+                                  "--output", str(impacts))) == 2
+    assert "--edits needs --findings" in capsys.readouterr().err

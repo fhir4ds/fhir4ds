@@ -93,6 +93,9 @@ class EnrichmentRun:
     policy_digest: str
     contract_version: str
     schema_version: int = SCHEMA_VERSION
+    #: Whether the release stamp above was confirmed against the engine's manifest
+    #: (AMUX-349); an older record without the field replays as ``unverified``.
+    release_verification: str = "unverified"
 
     @property
     def applied(self) -> int:
@@ -124,6 +127,7 @@ class EnrichmentRun:
             "schema_version": self.schema_version,
             "contract_version": self.contract_version,
             "terminology_release": self.terminology_release,
+            "release_verification": self.release_verification,
             "policy_digest": self.policy_digest,
             "counters": self.counters(),
             "entries": [e.to_dict() for e in self.entries],
@@ -138,6 +142,7 @@ class EnrichmentRun:
             terminology_release=data["terminology_release"],
             policy_digest=data["policy_digest"],
             contract_version=data["contract_version"],
+            release_verification=data.get("release_verification", "unverified"),
         )
 
 

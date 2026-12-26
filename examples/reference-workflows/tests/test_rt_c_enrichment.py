@@ -2,7 +2,6 @@
 is invoked explicitly with a supported medterm4ds checkout, outside pytest.
 """
 
-import pytest
 from rt_c.enrichment import CASES, fixture_score, response_atomicity, score_table
 
 
@@ -62,11 +61,6 @@ def test_rt_c_public_measure_repeated_occurrences_are_one_distinct_code():
     assert score["outcome_agreement"] == 1.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="AMUX-349 producer release verification does not survive consumer parsing",
-)
 def test_rt_c_release_verification_survives_contract_parse():
     from rt_c.enrichment import release_verification_preserved
 
