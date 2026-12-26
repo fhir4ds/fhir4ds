@@ -408,8 +408,9 @@ def reference_aco() -> dict:
             "That zero is a weak test of the measure, so the non-zero tiers are the evidence behind the assertion: "
             "on the generated 100-patient and 1,000-patient tiers the engine's definition flags equal the gold on "
             "both supported stacks (initial population 18, denominator 18, numerator 12; and 193, 193, 106; no "
-            "wrong or unknown cell), as measured on 2026-12-25 and reported on the card. Those tiers are not "
-            "committed, so this notebook does not re-run them.",
+            "wrong or unknown cell), as measured on 2026-12-25 and reported on the card. They are evidence and not "
+            "an assertion here because those tiers are generated under a data root and not committed, so a notebook "
+            "that runs from a clone cannot reach their data.",
         ),
         code("measures = stages['measures']\n"
              "tutorial_measure = 'CMS130'\n"
