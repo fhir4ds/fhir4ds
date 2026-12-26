@@ -150,27 +150,29 @@ def test_cms125_official_mammogram_without_status(official):
         assert candidate.provenance.admits == "any_member_of_list"
         assert candidate.provenance.operator == "in" and candidate.provenance.selected_index == 0
         assert candidate.provenance.expansion_size == 3
-        # Not known to be enough: the temporal siblings are partial (unevaluated). The
-        # design expected ``unknown``; the assessment answers the sibling
-        # ``category ~ "imaging"`` False on this record, although the record carries
-        # exactly that category: its system is
-        # ``http://terminology.hl7.org/CodeSystem/observation-category`` (uppercase
-        # ``C``, ``S``) and ``assess._system_test`` lowercases the coding's system but
-        # not the literal — a pre-existing assessment defect (card FHIR4-198), not
-        # fixed here because it is the relevance model this card must not change. So the
-        # candidate honestly says a present value does not satisfy; the replay is
-        # the arbiter (next test) and confirms.
+        # Not known to be enough: ``unknown``, as the design expected. The sibling
+        # ``category ~ "imaging"`` is SATISFIED on this record — it carries exactly that
+        # category — because the assessment folds BOTH sides of the system comparison
+        # through the equivalence key (FHIR4-198; before that fix the record's system
+        # alone was lowercased, the mammogram's ``.../CodeSystem/...`` URL never matched
+        # and the candidate said ``blocked_by_present_values``). No present value fails
+        # a sibling now; what keeps it from ``alone`` are the temporal predicates on
+        # ``effective[x]``, which are ``partial`` and so unevaluated. The replay is the
+        # arbiter (next test) and confirms.
         assert candidate.siblings.unevaluated
         assert all(
             contract.requirement(i).status.value == "partial"
             and contract.requirement(i).element_path.startswith("effective")
             for i in candidate.siblings.unevaluated
         )  # the temporal predicates on ``effective[x]``: not evaluable
-        imaging = [i for i in candidate.siblings.present_not_satisfying
+        imaging = [i for i in candidate.siblings.satisfied
                    if contract.requirement(i).element_path == "category"
+                   and contract.requirement(i).predicate is not None
                    and contract.requirement(i).predicate.value.items[0].value == "imaging"]
-        assert imaging and candidate.siblings.present_not_satisfying == tuple(imaging)
-        assert candidate.sufficiency is Sufficiency.BLOCKED_BY_PRESENT_VALUES
+        assert len(imaging) == 1  # the category sibling the assessment now answers True
+        assert candidate.siblings.present_not_satisfying == ()
+        assert candidate.siblings.unresolved == ()
+        assert candidate.sufficiency is Sufficiency.UNKNOWN
         assert candidate.siblings.absent == ()  # the ``effective[x]`` spellings are one choice
         assert candidate.ops == ({"op": "add_field", "resource": f"Observation/{MAMMOGRAM}",
                                  "path": "status", "value": "final"},)

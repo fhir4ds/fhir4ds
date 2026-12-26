@@ -30,7 +30,7 @@ from fhir4ds.workload.contract import (
 
 from .test_assess_workload import assess_workload, connect, contract, requirement
 
-SYSTEM, CODE_URL, VS_URL = "http://s", "http://c", "http://vs/v"
+SYSTEM, CODE_URL, VS_URL = "http://S", "http://c", "http://vs/v"
 CODING = {"coding": [{"system": SYSTEM, "code": "C"}]}
 
 #: per value type: (element, the element's value in the record, the typed operand,
@@ -334,3 +334,90 @@ def _python_key(text: str) -> str:
     """What the SQL key computes, in Python: tab/LF/CR/space runs collapsed
     and end runs removed (``trim``'s characters are the same four)."""
     return _WHITESPACE.sub(" ", text).strip(" \t\n\r").casefold()
+
+
+# ---- FHIR4-198: a declared equivalence cell whose SQL cannot match -----------------
+
+#: the official record's category coding:
+#: tests/data/ecqm-content-qicore-2025/input/tests/measure/
+#: CMS125FHIRBreastCancerScreening/6226b04f-5e2d-4977-9169-8e9451ffa939/
+#: Observation-fd6d4034-71cf-4946-97b9-45292eeb05e1.json
+OBSERVATION_CATEGORY_URL = "http://terminology.hl7.org/CodeSystem/observation-category"
+MAMMOGRAM_CODING = {"system": OBSERVATION_CATEGORY_URL, "code": "imaging"}
+#: the same system, spelled by the CQL 1.5 string-equivalence key (case-folded)
+FOLDED_URL = OBSERVATION_CATEGORY_URL.lower()
+
+
+def named_code(operator: str, system: str | None, code: str = "imaging"):
+    term = TerminologyInfo(TerminologyKind.CODE, "Imaging", None, None, code, system)
+    predicate = requirement(RequirementKind.PREDICATE, "Observation", element_path="code",
+                            predicate=PredicateInfo("comparison", operator, PredicateValue(
+                                "code", "x", (Scalar("symbol", "Imaging"),))))
+    return contract(requirement(RequirementKind.TERMINOLOGY, "Observation", element_path="code",
+                                terminology=term), predicate), predicate
+
+
+def mammogram_rows(*systems: str | None):
+    return [("o1", "Observation", {"resourceType": "Observation", "id": "o1",
+                                   "code": [{"coding": [{"system": system, "code": "imaging"}]}]}, "p1")
+            for system in systems]
+
+
+@pytest.mark.parametrize("operator, expected", [("~", 1), ("~in", 1), ("!~", 0)])
+@pytest.mark.parametrize("record_system, literal_system", [
+    # the fixture as it is: both sides carry the upper-case letters
+    (OBSERVATION_CATEGORY_URL, OBSERVATION_CATEGORY_URL),
+    # the key folds case on both sides (CQL 1.5 §5.3, §12.6)
+    (OBSERVATION_CATEGORY_URL, FOLDED_URL),
+    (FOLDED_URL, OBSERVATION_CATEGORY_URL),
+    (OBSERVATION_CATEGORY_URL.upper(), OBSERVATION_CATEGORY_URL.lower()),
+])
+def test_named_code_equivalence_folds_the_system_on_both_sides_fhir4_198(
+    record_system: str, literal_system: str, operator: str, expected: int,
+):
+    """CQL 1.5 §12.6: Code equivalence is "the code and system elements are
+    equivalent"; §5.3: strings are equivalent "while ignoring case and locale,
+    and normalizing whitespace". The rule is on the PAIR, so the declared
+    system is folded like the record's."""
+    workload, predicate = named_code(operator, literal_system)
+    assessed = assess_workload(workload, connect(mammogram_rows(record_system))).assessment(predicate.id)
+    assert assessed.status is AssessmentStatus.ASSESSED, assessed
+    assert assessed.matching_records == expected, (record_system, literal_system, operator, assessed)
+
+
+@pytest.mark.parametrize("record_system, literal_system", [
+    (OBSERVATION_CATEGORY_URL, OBSERVATION_CATEGORY_URL), (FOLDED_URL, FOLDED_URL),
+])
+@pytest.mark.parametrize("operator, expected", [("=", 1), ("!=", 0), ("in", 1)])
+def test_named_code_equality_stays_exact_on_the_system_fhir4_198(
+    record_system: str, literal_system: str, operator: str, expected: int,
+):
+    """CQL 1.5 §5.2: equality is exact. Only the EQUIVALENT operators fold."""
+    workload, predicate = named_code(operator, literal_system)
+    assessed = assess_workload(workload, connect(mammogram_rows(record_system))).assessment(predicate.id)
+    assert assessed.matching_records == expected, (record_system, literal_system, operator, assessed)
+
+
+@pytest.mark.parametrize("record_system, literal_system, expected", [
+    (OBSERVATION_CATEGORY_URL, FOLDED_URL, 0),
+    (FOLDED_URL, OBSERVATION_CATEGORY_URL, 0),
+    (OBSERVATION_CATEGORY_URL.upper(), OBSERVATION_CATEGORY_URL.lower(), 0),
+])
+def test_named_code_equality_does_not_match_a_system_of_another_case_fhir4_198(
+    record_system: str, literal_system: str, expected: int,
+):
+    workload, predicate = named_code("=", literal_system)
+    assessed = assess_workload(workload, connect(mammogram_rows(record_system))).assessment(predicate.id)
+    assert assessed.matching_records == expected, (record_system, literal_system, assessed)
+
+
+def test_snomed_module_record_system_is_folded_by_the_same_key_fhir4_198():
+    """A SNOMED module URL in the record is read through the module pattern;
+    for the equivalent operators the record's system goes through the same
+    key as the literal's spellings (here: upper-case letters in the record)."""
+    record = "http://SNOMED.info/sct/731000124108"
+    workload, predicate = named_code("~", "http://snomed.info/sct", code="22298006")
+    rows = [("o1", "Observation", {"resourceType": "Observation", "id": "o1",
+                                   "code": [{"coding": [{"system": record, "code": "22298006"}]}]}, "p1")]
+    assessed = assess_workload(workload, connect(rows)).assessment(predicate.id)
+    assert assessed.matching_records == 1, assessed
