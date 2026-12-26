@@ -138,3 +138,19 @@ for rel in sys.argv[3:]:
             print("    status", b[k]["status"], "->", h[k]["status"], "| matching_records", b[k]["matching_records"], "->", h[k]["matching_records"], "| patients", b[k]["matching_patients"], "->", h[k]["matching_patients"])
 print("requirements compared", total, "changed", changed)
 ```
+
+## Consequence for FHIR4-191's official test
+
+`test_missing_field_candidates_official.py::test_cms125_official_mammogram_without_status`
+pinned the numerator's status candidate as `blocked_by_present_values` with the
+`category ~ "imaging"` sibling under `present_not_satisfying`: the mammogram
+carries that category, but the one-sided system fold made the assessment answer
+0 for it, and the test recorded that (CR-01, `evidence/cr01_probe.py`). With
+this fix both sides go through the equivalence key, the category sibling is
+satisfied, and the candidate is `unknown` — what the FHIR4-191 design expected
+— because the temporal predicates on `effective[x]` are `partial`
+(unevaluated). The test now asserts exactly that: `present_not_satisfying ==
+()`, the category sibling under `satisfied`, `sufficiency is UNKNOWN`, the
+temporal siblings unevaluated, the op unchanged; the replay beside it still
+confirms (numerator false -> true). The control on `origin/dev` (`db90e4050b1`)
+passed the same file.

@@ -300,26 +300,16 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
   own value; a requirement on the candidate's OWN path is read, not presumed
   satisfied: it is satisfied only if the proposed value satisfies it (else the
   candidate is `blocked_by_present_values`; a named-terminology operand on the
-  same path is `unevaluated`). Sufficiency is a label, the replay is the arbiter: on CMS125 the
-  numerator's status candidate is `blocked_by_present_values` and replays
-  `confirmed` (see the trap on `assess._system_test`).
+  same path is `unevaluated`). Sufficiency is a label, the replay is the arbiter:
+  on CMS125 the numerator's status candidate is `unknown` (its category sibling
+  is satisfied; the temporal predicates on `effective[x]` are `partial`, so
+  unevaluated) and replays `confirmed`.
 - A value-set witness is the first member in SORTED `(system, code)` order.
 - `predicted` is empty without a baseline: flags that move are then
   `flags_changed_not_as_predicted`, never `confirmed`.
 - `ReplayResult.measure_impacts()` returns ONLY the four legacy keys;
   `ReplayResult.to_dict()` writes schema 2. The report's `measure_impact`
   column reads the legacy mapping whatever the file's version.
-- TRAP (pre-existing, NOT fixed here — it is the relevance model; card FHIR4-198):
-  `assess._system_test` (`assess.py`, the `equivalent` branch) lowercases the
-  coding's system but compares it with the literal UNlowercased, so a named-code
-  `~` / `~in` never matches a system URL that contains uppercase letters. The
-  official CMS125 mammogram carries
-  `system: http://terminology.hl7.org/CodeSystem/observation-category` (uppercase
-  `C`, `S`) and the assessment answers 0 for `ObservationCategory ~ "imaging"`
-  on it; the candidate for its missing `status` therefore says
-  `blocked_by_present_values` and replays `confirmed`. Probe:
-  `evidence/cr01_probe.py` (FHIR4-191): the fixture record -> False; the same
-  record with the system lowercased -> True; the literal lowercased -> True.
 
 ## Traps
 
