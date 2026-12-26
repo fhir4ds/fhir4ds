@@ -672,8 +672,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Checkout the official CQL fixture (the test-generation notebook reads its cases)
-        run: git submodule update --init tests/data/ecqm-content-qicore-2025
+      # The test-generation notebook runs CMS130 (us-core-2025): its cases, library and value sets are in
+      # dqm-content-cms-2025, and its include and value-set directories also read the qi-core submodule.
+      - name: Checkout the official eCQM fixtures (the test-generation notebook reads their cases)
+        run: git submodule update --init tests/data/dqm-content-cms-2025 tests/data/ecqm-content-qicore-2025
 
       - name: Setup Python
         uses: actions/setup-python@v5

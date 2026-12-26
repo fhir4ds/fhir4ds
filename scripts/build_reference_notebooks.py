@@ -10,9 +10,10 @@ code), the body, a provenance cell and a "what this does not show" cell.
 
 ``--check`` exits non-zero when a committed notebook differs from what this script would write.
 
-Phase 1: ``reference-aco``, ``terminology-enrichment`` and ``data-quality-workloads`` are SCAFFOLDS
-(they wait on work that is not merged); ``claims-to-fhir`` and ``clinical-test-generation`` are
-runnable drafts. No notebook asserts a measure result.
+``reference-aco``, ``terminology-enrichment`` and ``data-quality-workloads`` are SCAFFOLDS (they wait on
+work that is not merged or not yet verified); ``claims-to-fhir`` and ``clinical-test-generation`` are
+runnable drafts. No notebook asserts a measure result: the CMS130 one is written only after the engine
+has been run against the independently derived populations on both stacks.
 """
 
 from __future__ import annotations
@@ -38,10 +39,9 @@ SCAFFOLDS = {
 RUNNABLE = {
     "claims-to-fhir": "runnable draft: the RT-B claims workflow is merged; expected values come from "
                       "expected/synthea_v4_tutorial.json (derived from the source CSV by separate code)",
-    "clinical-test-generation": "runnable draft: calls `fhir4ds testgen coverage` directly on the CMS125 official "
-                                "seeds; asserts no measure result. The tutorial measure is CMS130 (US-Core 2025), but "
-                                "testgen cannot yet run on it (FHIR4-197: it reads every .cql in an include directory "
-                                "and does not resolve includes named by their qualified name)",
+    "clinical-test-generation": "runnable draft: calls `fhir4ds testgen coverage` directly on the CMS130 "
+                                "official seeds, the tutorial measure, with the include directories its suite needs; "
+                                "asserts no measure result",
 }
 EXISTING = ["fhirpath", "cql", "viewdef", "dqm", "omop-mapping"]
 
@@ -211,37 +211,56 @@ def clinical_test_generation() -> dict:
         RUNNABLE["clinical-test-generation"],
         "ask the public `fhir4ds testgen coverage` command which decisions of an official eCQM library the official "
         "test cases reach.",
-        "one to three minutes after the install cell (12 seeds)",
-        "The official qi-core-2025 eCQM content for CMS125 (Breast Cancer Screening), a git submodule of the "
-        "repository; 66 authored test cases with no real patient in them.",
+        "about one minute after the install cell (12 seeds; measured 45 s on Python 3.10 / DuckDB 1.5.6)",
+        "The official us-core-2025 eCQM content for CMS130 (Colorectal Cancer Screening), git submodules of the "
+        "repository (`tests/data/dqm-content-cms-2025`, `tests/data/ecqm-content-qicore-2025`); 64 authored test "
+        "cases with no real patient in them.",
         "a coverage report for 12 official cases with no evaluation error and at least one decision point. "
         "It asserts NO measure result: no population, no count of patients in any population.")
     cells += [
         md("## 1. The official cases\n\nThe cases live in the content submodule. We count them with the standard "
            "library before anything is evaluated."),
         bootstrap(),
-        code("measure_dir = repo_path('tests', 'data', 'ecqm-content-qicore-2025', 'input', 'tests', 'measure',\n"
-             "                    'CMS125FHIRBreastCancerScreening')\n"
+        code("suite = repo_path('tests', 'data', 'dqm-content-cms-2025')\n"
+             "qi_core = repo_path('tests', 'data', 'ecqm-content-qicore-2025')\n"
+             "measure_dir = suite / 'input' / 'tests' / 'measure' / 'CMS130FHIRColorectalCancerScrn'\n"
              "cases = sorted(p for p in measure_dir.iterdir() if p.is_dir())\n"
              "print(len(cases), 'official cases')\n"
-             "assert len(cases) == 66\n"),
-        md("## 2. Coverage\n\n`testgen coverage` evaluates each seed and reports which decision points the engine's "
+             "assert len(cases) == 64\n"),
+        md("## 2. What the library needs\n\nA US-Core 2025 measure does not stand alone. Its include directories are "
+           "the ones the DQM conformance harness passes for the suite: the measure's own CQL directory, the qi-core "
+           "CQL directory (it references FHIRHelpers and CumulativeMedicationDuration without shipping them) and the "
+           "shared libraries vendored under `tests/data/cql/dqm-content-cms-2025/` (FHIRCommon, USCoreCommon, "
+           "USCoreElements). Only the files the measure actually includes are read.\n\n"
+           "The value sets come from the same three places: the US-Core expansion files, the qi-core expansion files "
+           "and the repository's supplemental directory. All are the repository's own files; no licensed "
+           "terminology content is used."),
+        code("cql_dirs = [suite / 'input' / 'cql', qi_core / 'input' / 'cql',\n"
+             "           repo_path('tests', 'data', 'cql', 'dqm-content-cms-2025')]\n"
+             "valueset_dirs = [suite / 'input' / 'vocabulary' / 'valueset' / 'external',\n"
+             "                 qi_core / 'input' / 'vocabulary' / 'valueset' / 'external',\n"
+             "                 repo_path('tests', 'data', 'valuesets')]\n"
+             "print([p.name for p in cql_dirs], [str(p) for p in valueset_dirs])"),
+        md("## 3. Coverage\n\n`testgen coverage` evaluates each seed and reports which decision points the engine's "
            "audit evidence shows as reached. The measurement period is passed as a parameter (see below)."),
         code("import subprocess, sys, json\n"
-             "cql = repo_path('tests', 'data', 'ecqm-content-qicore-2025', 'input', 'cql')\n"
-             "valuesets = repo_path('tests', 'data', 'ecqm-content-qicore-2025', 'input', 'vocabulary', 'valueset')\n"
              "work = Path.cwd() / 'testgen-tutorial'\n"
              "work.mkdir(exist_ok=True)\n"
              "report_path = work / 'coverage.json'\n"
-             "proc = subprocess.run([\n"
-             "    sys.executable, '-m', 'fhir4ds.cli', 'testgen', 'coverage',\n"
-             "    '--library', str(cql / 'CMS125FHIRBreastCancerScreening.cql'), '--include-dir', str(cql),\n"
-             "    '--data', str(measure_dir), '--valueset', str(valuesets),\n"
+             "command = [sys.executable, '-m', 'fhir4ds.cli', 'testgen', 'coverage',\n"
+             "           '--library', str(cql_dirs[0] / 'CMS130FHIRColorectalCancerScrn.cql'),\n"
+             "           '--data', str(measure_dir)]\n"
+             "for directory in cql_dirs:\n"
+             "    command += ['--include-dir', str(directory)]\n"
+             "for directory in valueset_dirs:\n"
+             "    command += ['--valueset', str(directory)]\n"
+             "command += [\n"
              "    '--parameters', json.dumps({'Measurement Period': {'low': '2026-01-01T00:00:00.0', 'high': '2026-12-31T00:00:00.0',\n"
              "                                                     'lowClosed': True, 'highClosed': True}}),\n"
              "    '--populations', json.dumps({'Initial Population': 'Initial Population', 'Denominator': 'Denominator',\n"
              "                                 'Numerator': 'Numerator'}),\n"
-             "    '--max-seeds', '12', '--out', str(report_path)], capture_output=True, text=True)\n"
+             "    '--max-seeds', '12', '--out', str(report_path)]\n"
+             "proc = subprocess.run(command, capture_output=True, text=True)\n"
              "print('exit', proc.returncode)\n"
              "assert proc.returncode == 0, proc.stderr[-800:]\n"
              "coverage = json.loads(report_path.read_text(encoding='utf-8'))\n"
@@ -249,7 +268,8 @@ def clinical_test_generation() -> dict:
              "print({k: header_[k] for k in ('decision_points', 'supported', 'exercised', 'patients_observed')})\n"
              "assert coverage['errors'] == []\n"
              "assert header_['patients_observed'] == 12\n"
-             "assert header_['decision_points'] > 0\n"),
+             "assert header_['decision_points'] > 0\n"
+             "assert header_['unsupported'] == 0"),
         md("## What this does not show\n\n"
            "* **A measure result.** Coverage counts decision points reached, not whether any patient is in a "
            "population. Nothing here says how a patient scores.\n"
@@ -257,10 +277,11 @@ def clinical_test_generation() -> dict:
            "nothing it produces is an expected result until a person reviews it.\n"
            "* The `--period-start` / `--period-end` flags: on this version `testgen coverage` builds the measurement "
            "period only from `--parameters` (FHIR4-174), which is why the period is passed that way here.\n"
-           "* **The tutorial measure, CMS130.** Its US-Core 2025 library cannot be run through `testgen` yet: testgen "
-           "reads every `.cql` file in an include directory (one is an official negative test fixture) and does not "
-           "resolve includes that are named by their qualified name (FHIR4-197). That is why this notebook uses the "
-           "CMS125 cases; it changes to CMS130 when that is fixed."),
+           "* Why a decision was not reached. A low exercised rate says the official cases leave most of the "
+           "library's 150-odd decision points untouched; it does not say which candidate case would reach them.\n"
+           "* A silent load. The product prints an include version discrepancy for CumulativeMedicationDuration "
+           "(included as a ballot version, shipped as 6.0.000); the conformance harness resolves the same file, "
+           "and the run above completed with no evaluation error."),
         PROVENANCE,
     ]
     return notebook(cells)

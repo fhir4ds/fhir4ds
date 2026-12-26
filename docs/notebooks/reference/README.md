@@ -7,7 +7,7 @@ nothing here is public before the release that contains the demonstrated APIs.
 | Notebook | Shows | Status | Waits on |
 |---|---|---|---|
 | `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable draft | review only. Needs a CLONE: it uses the reference workflow's own `rt_b.synthea` module and reads the mapping, SQL and expected values from `examples/reference-workflows/`, none of which is in the package |
-| `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS125 official cases; asserts no measure result | runnable draft | CMS130 itself: `testgen` cannot run on its US-Core library yet (FHIR4-197); FHIR4-182 on DuckDB 2.x |
+| `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS130 official cases (the tutorial measure), with the three include and three value-set directories its suite needs; asserts no measure result | runnable draft | FHIR4-182 on DuckDB 2.x; the submodules `tests/data/dqm-content-cms-2025` and `tests/data/ecqm-content-qicore-2025` |
 | `reference-aco` | the whole workflow and CMS130 on the shared cohort | scaffold | RT-A (PR #136) merged and re-verified; PR #140 and #141 merged; CMS130 run through the engine against its independently derived populations (not done yet); the release |
 | `terminology-enrichment` | `fhir4ds enrich` on the synthetic terminology fixture | scaffold | a compatible released medterm4ds and authorized terminology |
 | `data-quality-workloads` | workload contract, assessment, findings | scaffold | RT-A: `rt_c` reads RT-A's bundles, its `gold.json` and RT-B's combined snapshot |
@@ -74,7 +74,7 @@ python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
 | dqm | 4.7 s | 3.4 s | 6.5 s | 3.3 s | existing notebook |
 | omop-mapping | 50.5 s | 37.6 s | 67.3 s | 24.1 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
 | claims-to-fhir | 5.1 s | 2.8 s | 3.9 s | 2.3 s | runnable draft |
-| clinical-test-generation | 46.9 s | BLOCKED (FHIR4-182) | 160.7 s | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
+| clinical-test-generation | 45 s (CMS130) | BLOCKED (FHIR4-182) | 160.7 s (CMS125, before the change to CMS130) | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
 | runner exit | 0 (7 of 7) | 3 (6 passed, 1 blocked) | 0 (7 of 7) | 3 (6 passed, 1 blocked) | |
 
 Local: this machine under `scripts/capped.sh 100 6`, 2026-12-24. CI runner: GitHub `ubuntu-latest`
