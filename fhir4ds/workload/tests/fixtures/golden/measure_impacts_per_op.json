@@ -1,0 +1,168 @@
+{
+ "absent-field": {
+  "after": null,
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "error": "edit outside the vocabulary: EditError: field 'nope' is not present",
+  "state": "undetermined"
+ },
+ "absent-resource": {
+  "after": null,
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "error": "edit outside the vocabulary: EditError: Encounter/zz is not in the snapshot",
+  "state": "undetermined"
+ },
+ "add": {
+  "after": {
+   "Initial Population": true,
+   "Numerator": true
+  },
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "state": "replay_confirmed"
+ },
+ "batched": {
+  "after": null,
+  "before": {
+   "Initial Population": true,
+   "Numerator": true
+  },
+  "state": "potential"
+ },
+ "coding": {
+  "after": {
+   "Initial Population": true,
+   "Numerator": true
+  },
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "state": "replay_confirmed"
+ },
+ "delete": {
+  "after": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "before": {
+   "Initial Population": true,
+   "Numerator": true
+  },
+  "state": "replay_confirmed"
+ },
+ "existing": {
+  "after": null,
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "error": "edit outside the vocabulary: EditError: Encounter/e1 already exists; remove it first to replace it",
+  "state": "undetermined"
+ },
+ "foreign-patient": {
+  "after": null,
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "error": "edit outside the vocabulary: EditError: Encounter/e8 belongs to patient 'p2', not to the finding's patient 'p1'",
+  "state": "undetermined"
+ },
+ "malformed": {
+  "after": null,
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "error": "edit outside the vocabulary: set_field takes exactly ['op', 'path', 'resource', 'value'], got ['op', 'resource', 'value']",
+  "state": "undetermined"
+ },
+ "no-edit-not-potential": {
+  "after": null,
+  "before": {
+   "Initial Population": false,
+   "Numerator": false
+  },
+  "error": "no edit proposed and the finding is not potentially relevant",
+  "state": "undetermined"
+ },
+ "no-edit-potential": {
+  "after": null,
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "state": "potential"
+ },
+ "no-owner": {
+  "after": null,
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "error": "edit outside the vocabulary: EditError: Encounter/e7 belongs to patient None, not to the finding's patient 'p1'",
+  "state": "undetermined"
+ },
+ "no-patient": {
+  "after": null,
+  "before": null,
+  "error": "no edit proposed and the finding names no patient",
+  "state": "undetermined"
+ },
+ "nochange": {
+  "after": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "state": "no_change"
+ },
+ "outside": {
+  "after": null,
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "error": "edit outside the vocabulary: edit {'op': 'rename_coding', 'resource': 'Encounter/e1'} is outside the vocabulary ('set_field', 'add_coding', 'delete_field', 'add_resource', 'remove_resource')",
+  "state": "undetermined"
+ },
+ "remove": {
+  "after": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "before": {
+   "Initial Population": true,
+   "Numerator": true
+  },
+  "state": "replay_confirmed"
+ },
+ "set": {
+  "after": {
+   "Initial Population": true,
+   "Numerator": true
+  },
+  "before": {
+   "Initial Population": true,
+   "Numerator": false
+  },
+  "state": "replay_confirmed"
+ },
+ "unknown-patient": {
+  "after": null,
+  "before": null,
+  "error": "no edit proposed and the patient has no row in the baseline run",
+  "state": "undetermined"
+ }
+}

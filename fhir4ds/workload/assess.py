@@ -36,6 +36,7 @@ from ..sources.base import quote_identifier, quote_sql_literal
 from .contract import (
     Requirement,
     RequirementKind,
+    RequirementStatus,
     Scalar,
     TerminologyKind,
     WorkloadContract,
@@ -60,6 +61,10 @@ __all__ = [
     "WorkloadAssessment",
     "assess_workload",
     "build_grouped_query",
+    "build_record_query",
+    "patient_record_counts",
+    "record_evidence",
+    "RecordEvidence",
 ]
 
 #: schema 2 adds ``identity`` (the envelope, PR119-R08); a schema-1 file has no
@@ -658,19 +663,7 @@ def build_grouped_query(
     the patient column and every literal are quoted (INV-5).
     """
     table = quote_identifier(source_table)
-    patient = f"{_AGG}.{quote_identifier(patient_column)}"
-    row = _RESOURCE
-    extracted = ",\n  ".join(
-        f"{expression} AS {quote_identifier(f'x_{index}')}"
-        for index, expression in enumerate(extractions)
-    )
-    cte = (
-        f"WITH {_ROWS} AS MATERIALIZED (\n  SELECT {row}"
-        + (",\n  " + extracted if extracted else "")
-        + f",\n  {quote_identifier(patient_column)} AS {quote_identifier('patient')}\n"
-        f"  FROM {table} AS {_ROWS} WHERE {_ROWS}.{quote_identifier('resourceType')} = "
-        f"{quote_sql_literal(resource_type)}\n)"
-    )
+    cte = _row_set_cte(source_table, patient_column, resource_type, extractions)
     patient = f"{_AGG}.{quote_identifier('patient')}"
     row_columns = [f"{_ROWS}.{quote_identifier('patient')}"]
     columns = ["count(*) AS total", f"count(DISTINCT {patient}) AS total_patients"]
@@ -695,6 +688,59 @@ def build_grouped_query(
     for column, lateral in resolutions:
         rows = f"SELECT previous.*, {column} FROM ({rows}) AS previous {lateral}"
     return cte + "\n" + "SELECT " + ",\n  ".join(columns) + f"\nFROM ({rows}) AS {_AGG}"
+
+
+def _row_set_cte(
+    source_table: str, patient_column: str, resource_type: str, extractions: _t.Sequence[str],
+    *, with_id: bool = False,
+) -> str:
+    """The materialized row set every query over a resource type reads: the
+    resource, one column per extraction, the patient column aliased
+    ``patient`` and (``with_id``, the record-level twin only) the record's
+    ``id``. The grouped query's text is unchanged by the ``with_id`` switch
+    (``test_build_grouped_query_text_is_unchanged``)."""
+    table = quote_identifier(source_table)
+    row = _RESOURCE
+    extracted = ",\n  ".join(
+        f"{expression} AS {quote_identifier(f'x_{index}')}"
+        for index, expression in enumerate(extractions)
+    )
+    return (
+        f"WITH {_ROWS} AS MATERIALIZED (\n  SELECT {row}"
+        + (",\n  " + extracted if extracted else "")
+        + f",\n  {quote_identifier(patient_column)} AS {quote_identifier('patient')}"
+        + (f",\n  {_ROWS}.{quote_identifier('id')}" if with_id else "")
+        + f"\n  FROM {table} AS {_ROWS} WHERE {_ROWS}.{quote_identifier('resourceType')} = "
+        f"{quote_sql_literal(resource_type)}\n)"
+    )
+
+
+def build_record_query(
+    source_table: str, patient_column: str, resource_type: str,
+    conditions: _t.Sequence[tuple[str, str]], paths: _t.Sequence[tuple[str, str]],
+    extractions: _t.Sequence[str] = (),
+) -> str:
+    """The record-level twin of :func:`build_grouped_query` (FHIR4-191 §2.2).
+
+    Same row set (plus ``id``), each ``condition`` evaluated once per record
+    (``s_<i>``: the key it answers, and its SQL over the extraction columns)
+    and one ``populated`` flag per ``paths`` entry (``p_<i>``: the element path
+    and its SQL). Returns ``id, patient, s_0.., p_0..`` for the records where at
+    least one path is NOT populated, so a complete corpus returns few rows. No
+    extraction is inlined into a condition (the ``test_assess_scale`` rule)."""
+    columns = ",\n  ".join(
+        [f"{_ROWS}.{quote_identifier('id')}", f"{_ROWS}.{quote_identifier('patient')}"]
+        + [f"({sql}) AS s_{index}" for index, (_, sql) in enumerate(conditions)]
+        + [f"({sql}) AS p_{index}" for index, (_, sql) in enumerate(paths)]
+    )
+    keep = (
+        f"\nWHERE NOT ({' AND '.join(f'p_{index}' for index in range(len(paths)))})"
+        if paths else ""
+    )
+    return (
+        _row_set_cte(source_table, patient_column, resource_type, extractions, with_id=True)
+        + f"\nSELECT {columns}\nFROM {_ROWS}" + keep
+    )
 
 
 def _resolution_join(table: str, target: str, keys: str, index: int) -> tuple[str, str]:
@@ -952,6 +998,165 @@ def assess_workload(
                     matching_patients=patient_list)
     ordered = tuple(results[key] for key in sorted(results))
     return WorkloadAssessment(ASSESSMENT_SCHEMA_VERSION, contract, ordered, identity, flags)
+
+
+@dataclass(frozen=True)
+class RecordEvidence:
+    """What one record of the snapshot shows for the requirements on its type
+    (FHIR4-191 §2.2). ``populated``: per element path, whether it holds a value
+    (not JSON null, an empty array, an empty object or an empty string).
+    ``satisfies``: per requirement id, whether the record satisfies that
+    requirement ALONE; ``None`` when the condition was NULL (uncertain); a
+    reference requirement adds ``"<id>/resolved"`` for its second count.
+    ``resource`` is the record's JSON (read for the flagged records only)."""
+
+    patient: str | None
+    resource: dict[str, _t.Any]
+    populated: dict[str, bool]
+    satisfies: dict[str, bool | None]
+
+
+#: the kinds that name an element path a record can show or lack
+_PATH_KINDS = (RequirementKind.ELEMENT, RequirementKind.PREDICATE, RequirementKind.TERMINOLOGY,
+               RequirementKind.REFERENCE)
+
+
+def path_requirements(contract: WorkloadContract) -> dict[str, list[Requirement]]:
+    """``{resource_type -> [requirements with an element path]}``, in contract order."""
+    grouped: dict[str, list[Requirement]] = {}
+    for requirement in contract.requirements:
+        if requirement.kind in _PATH_KINDS and requirement.resource_type and requirement.element_path:
+            grouped.setdefault(str(requirement.resource_type), []).append(requirement)
+    return grouped
+
+
+def requirement_is_absence_eligible(requirement: Requirement) -> bool:
+    """Whether a record's failing this requirement can be an ABSENCE it observes
+    (FHIR4-191 §2.1): an ``element`` or ``predicate`` requirement that is
+    ``supported`` (a ``partial`` one answers ``predicate_not_evaluable``, so
+    its failure cannot be called an absence), names an element path, and — a
+    predicate — is evaluated by the assessment at all."""
+    if requirement.kind not in (RequirementKind.ELEMENT, RequirementKind.PREDICATE):
+        return False
+    if requirement.status is not RequirementStatus.SUPPORTED or not requirement.element_path:
+        return False
+    if requirement.kind is RequirementKind.PREDICATE and requirement.predicate is not None:
+        return predicate_is_evaluable(requirement.predicate)
+    return True
+
+
+def record_evidence(
+    contract: WorkloadContract,
+    connection: _t.Any,
+    *,
+    source_table: str = "resources",
+    valueset_table: str = DEFAULT_VALUESET_TABLE,
+    loaded_valuesets: _t.Collection[str] = (),
+    requirements: _t.Sequence[Requirement] | None = None,
+) -> dict[str, RecordEvidence]:
+    """Per-RECORD evidence for the contract's requirements on a snapshot
+    (FHIR4-191 §2.2): ``{"Type/id": RecordEvidence}`` for every record of a
+    resource type in the contract where at least one eligible element path is
+    not populated. The same bindings as :func:`assess_workload` (the table,
+    the value-set table, ``loaded_valuesets``), one query per resource type,
+    on the same unregistered connection ``assess`` uses (``trim`` and the other
+    fragments resolve to DuckDB's own functions there).
+
+    ``requirements`` narrows the answer to those requirements (default: every
+    one). A record id that appears under two patients is a ``ValueError``:
+    the evidence is keyed by ``Type/id``."""
+    vs_table = quote_identifier(valueset_table)
+    patient_column = _patient_column(connection, source_table)
+    urls = _valueset_urls(connection, valueset_table) | set(loaded_valuesets)
+    terms = {
+        (requirement.terminology.library, requirement.terminology.id): requirement.terminology
+        for requirement in contract.requirements
+        if requirement.terminology is not None
+    }
+    selected = list(contract.requirements if requirements is None else requirements)
+    evidence: dict[str, RecordEvidence] = {}
+    owners: dict[str, str | None] = {}
+    for resource_type in sorted({str(r.resource_type) for r in selected if r.resource_type}):
+        columns = _Columns()
+        conditions: list[tuple[str, str]] = []
+        paths: list[tuple[str, str]] = []
+        planned: dict[str, _Planned] = {}
+        for requirement in contract.requirements:
+            if requirement.resource_type != resource_type or requirement not in selected:
+                continue
+            if requirement.kind not in _PATH_KINDS or not requirement.element_path:
+                continue
+            outcome = _plan(requirement, urls, terms, source_table, vs_table, columns)
+            if not isinstance(outcome, _Planned):
+                continue  # an unavailable input (an unloaded value set): nothing to show per record
+            planned[requirement.id] = outcome
+        for requirement_id, entry in planned.items():
+            if isinstance(entry.condition, ReferenceResolution):
+                conditions.append((requirement_id, entry.condition.keys))
+                if entry.resolved_condition is not None:
+                    conditions.append((f"{requirement_id}/resolved", entry.resolved_condition.keys))
+            else:
+                conditions.append((requirement_id, entry.condition))
+        eligible_paths = [
+            requirement.element_path for requirement in contract.requirements
+            if requirement.resource_type == resource_type and requirement in selected
+            and requirement_is_absence_eligible(requirement)
+        ]
+        by_id = {requirement.id: requirement for requirement in contract.requirements}
+        for path in dict.fromkeys([
+            *eligible_paths, *(by_id[rid].element_path for rid in planned),
+        ]):
+            if path is not None:
+                paths.append((path, columns.of(_populated_expr(_RESOURCE, path))))
+        sql = build_record_query(
+            source_table, patient_column, resource_type, conditions, paths, columns.expressions)
+        rows = connection.execute(sql).fetchall()
+        if not rows:
+            continue
+        flagged = [row[0] for row in rows]
+        documents = dict(
+            connection.execute(
+                f"SELECT id, resource FROM {quote_identifier(source_table)} WHERE id IN "
+                "(SELECT unnest(?::VARCHAR[])) AND resourceType = ?",
+                [flagged, resource_type],
+            ).fetchall()
+        )
+        for row in rows:
+            key = f"{resource_type}/{row[0]}"
+            patient = row[1]
+            if key in owners and owners[key] != patient:
+                raise ValueError(
+                    f"record {key} appears under two patients ({owners[key]!r} and {patient!r}): the "
+                    "record evidence is keyed by Type/id"
+                )
+            owners[key] = patient
+            values = list(row[2:])
+            evidence[key] = RecordEvidence(
+                patient, json.loads(documents[row[0]]),
+                {path: bool(values[len(conditions) + index]) for index, (path, _) in enumerate(paths)},
+                {name: None if value is None else bool(value)
+                 for (name, _), value in zip(conditions, values[:len(conditions)], strict=True)},
+            )
+    return evidence
+
+
+def patient_record_counts(
+    connection: _t.Any, source_table: str, resource_types: _t.Sequence[str],
+) -> dict[tuple[str, str], int]:
+    """``{(resource_type, patient_id): records}`` of a snapshot table: how many
+    records of each type each patient owns (the denominator of an OBSERVED
+    absence, FHIR4-191 §2.2). A record with no patient is not counted: it has
+    no context and nothing is replayed for it."""
+    patient_column = quote_identifier(_patient_column(connection, source_table))
+    counts: dict[tuple[str, str], int] = {}
+    for resource_type in sorted(set(resource_types)):
+        rows = connection.execute(
+            f"SELECT {patient_column}, count(*) FROM {quote_identifier(source_table)} WHERE "
+            f"{quote_identifier('resourceType')} = ? AND {patient_column} IS NOT NULL GROUP BY 1",
+            [resource_type],
+        ).fetchall()
+        counts.update({(resource_type, str(patient)): int(total) for patient, total in rows})
+    return counts
 
 
 def _validated_population_flags(data: _t.Mapping[str, _t.Any]) -> PopulationRun:

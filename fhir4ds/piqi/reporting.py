@@ -48,6 +48,11 @@ class Finding:
     #: every requirement of the passed workloads this finding was matched on;
     #: ``None`` when no workload was passed (the CSV column is then empty)
     workloads: str | None = None
+    #: JSON list of the CANDIDATES (``fhir4ds workload candidates``) whose
+    #: observed absence this finding names — ``{category: "candidate", basis,
+    #: status, value, provenance, sufficiency, ops, ...}``. ``None`` without a
+    #: candidates file: the CSV column then does not exist at all (INV-4)
+    workload_candidates: str | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +94,11 @@ class QualityReport:
     #: (``None`` without an assessment). Written to ``findings.json`` as
     #: ``input``, so a consumer can refuse findings of another input (CR-005)
     input_identity: dict[str, Any] = field(default_factory=dict)
+    #: OBSERVED / CANDIDATE / CONFIRMED kept apart (FHIR4-191, ADR 0017):
+    #: ``{observed: [...], candidates: [...], confirmed: [...], not_confirmed: [...],
+    #: counts: {observed, candidate, replay_outcomes}}`` when a candidates file
+    #: was passed, else ``None`` (nothing changes)
+    evidence: dict[str, Any] | None = None
 
 
 #: Relevance of a finding to a workload requirement (a projection, INV-7).
@@ -361,6 +371,8 @@ def build_quality_report(
     dedup_linkage: Iterable[dict] = (),
     measure_impacts: Mapping[str, dict] | None = None,
     workload_assessments: Sequence[Mapping[str, Any]] = (),
+    candidates_document: Mapping[str, Any] | None = None,
+    replay_items: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> QualityReport:
     """Assess a warehouse snapshot and return findings with evaluable counts.
 
@@ -373,6 +385,17 @@ def build_quality_report(
     report gains its workload-coverage rows. Without them nothing changes: the
     projection is ``None``. ``piqi`` reads the mappings duck-typed and imports
     nothing from the `workload` package (`fhir4ds/workload/`, not imported here).
+
+    ``candidates_document`` is a ``CANDIDATES.json`` mapping (named for the
+    file: the body's ``candidates`` is a check's candidate-record count) (``fhir4ds workload
+    candidates``) and ``replay_items`` the per-id items of a version-2
+    ``IMPACTS.json``. With them the report keeps OBSERVED (a field a
+    requirement names is absent on a record), CANDIDATE (a value derived only
+    from the requirement's expected value, labelled proposed) and CONFIRMED
+    (a replay that moved population flags, only as a candidate predicted)
+    apart: the finding gains ``workload_candidates``, ``findings.json`` gains
+    ``evidence``, the HTML page three sections, and no count adds across the
+    three. Without ``candidates`` nothing changes (FHIR4-191).
     """
     source = source_context
     table = quote_sql_identifier(source.source_table)
@@ -513,14 +536,22 @@ def build_quality_report(
         )
     coverage_rows: list[dict] = []
     with_flags: list[dict] = []
+    scopes: dict[str, tuple[FindingScope, str | None]] = {}
     if workloads:
-        projections, coverage_rows = _project_workloads(ordered, checks_by_rule, rubric_rules, workloads)
+        projections, coverage_rows, scopes = _project_workloads(
+            ordered, checks_by_rule, rubric_rules, workloads)
         ordered = [replace(f, workloads=projections[f.finding_id]) for f in ordered]
         with_flags = [
             {"workload": w["workload"], "version": w["version"], "contract_hash": w["contract_hash"],
              "snapshot": w["snapshot"], "population_flags": w["population_flags"]}
             for w in workloads if w["population_flags"] is not None
         ]
+    evidence: dict[str, Any] | None = None
+    if candidates_document is not None:
+        evidence, candidate_columns = _evidence(
+            ordered, scopes, _load_candidates(candidates_document, workloads), replay_items or {},
+        )
+        ordered = [replace(f, workload_candidates=candidate_columns[f.finding_id]) for f in ordered]
     grouped = defaultdict(list)
     for finding in ordered:
         grouped[finding.rule].append(finding)
@@ -553,7 +584,7 @@ def build_quality_report(
         "snapshot": {key: value for key, value in next(iter(snapshots.values())).items() if value is not None}
         if snapshots else None,
     }
-    return QualityReport(ordered, summary, coverage_rows, with_flags, input_identity)
+    return QualityReport(ordered, summary, coverage_rows, with_flags, input_identity, evidence)
 
 
 def _load_workloads(
@@ -622,6 +653,7 @@ def _load_workloads(
             "requirements": requirements,
             "contract_hash": identity["contract_hash"],
             "snapshot": identity["snapshot"],
+            "terminology": identity["terminology"],
             # ``PopulationRun`` mapping of a baseline run: patient -> population -> Boolean
             "population_flags": flags,
         })
@@ -745,19 +777,10 @@ def _project_workloads(
     checks: Mapping[str, Check],
     rubric_rules: set[str],
     workloads: list[dict[str, Any]],
-) -> tuple[dict[str, str], list[dict]]:
-    """The ``workloads`` projection of every finding and the coverage rows."""
-    scopes: dict[str, tuple[FindingScope, str | None]] = {}
-    for finding in findings:
-        if finding.rule == "duplicate-event":
-            continue  # dedup findings are never workload-relevant
-        if finding.rule in checks:
-            scope = check_scope(checks[finding.rule], finding.field)
-        elif finding.rule in rubric_rules:
-            scope = rubric_scope(finding.rule, finding.field)
-        else:
-            scope = FindingScope((), ())
-        scopes[finding.finding_id] = (scope, finding.patient_id)
+) -> tuple[dict[str, str], list[dict], dict[str, tuple[FindingScope, str | None]]]:
+    """The ``workloads`` projection of every finding, the coverage rows and the
+    scope of every finding (what it is matched on: reused by the candidates)."""
+    scopes = _scopes(findings, checks, rubric_rules)
     # every finding keeps EVERY workload's entry, in the order the workloads were given
     items_of: dict[str, list[dict[str, Any]]] = {finding.finding_id: [] for finding in findings}
     for workload in workloads:
@@ -814,7 +837,25 @@ def _project_workloads(
                     and item["relevance"] == RELEVANCE_POTENTIAL
                 ),
             })
-    return projections, rows
+    return projections, rows, scopes
+
+
+def _scopes(
+    findings: Sequence[Finding], checks: Mapping[str, Check], rubric_rules: set[str],
+) -> dict[str, tuple[FindingScope, str | None]]:
+    """``{finding_id: (scope, patient_id)}``; a dedup finding matches nothing."""
+    scopes: dict[str, tuple[FindingScope, str | None]] = {}
+    for finding in findings:
+        if finding.rule == "duplicate-event":
+            continue  # dedup findings are never workload-relevant
+        if finding.rule in checks:
+            scope = check_scope(checks[finding.rule], finding.field)
+        elif finding.rule in rubric_rules:
+            scope = rubric_scope(finding.rule, finding.field)
+        else:
+            scope = FindingScope((), ())
+        scopes[finding.finding_id] = (scope, finding.patient_id)
+    return scopes
 
 
 def _snapshot_label(snapshot: Mapping[str, Any]) -> str:
@@ -838,7 +879,12 @@ def _spreadsheet_safe(value: Any) -> Any:
 def write_quality_report(report: QualityReport, directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "findings.csv").open("w", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=list(Finding.__dataclass_fields__))
+        # ``workload_candidates`` is a column only when the report has candidates
+        # (INV-4: without them the header and every row are what they always were)
+        columns = list(Finding.__dataclass_fields__)
+        if report.evidence is None:
+            columns.remove("workload_candidates")
+        writer = csv.DictWriter(file, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         for finding in report.findings:
             writer.writerow({key: _spreadsheet_safe(value) for key, value in vars(finding).items()})
@@ -870,7 +916,8 @@ def write_quality_report(report: QualityReport, directory: Path) -> None:
         '<p><a href="findings.csv">Download finding details</a> · '
         '<a href="findings.json">findings.json</a></p>'
         f"<table><thead><tr>{header}</tr></thead><tbody>{''.join(body)}</tbody></table>"
-        f"{_workload_coverage_html(report.workload_coverage, report.workloads_with_flags)}</html>",
+        f"{_workload_coverage_html(report.workload_coverage, report.workloads_with_flags)}"
+        f"{_evidence_html(report.evidence)}</html>",
         encoding="utf-8",
     )
 
@@ -884,6 +931,8 @@ def _write_findings_json(report: QualityReport, directory: Path) -> None:
         "summary": report.summary,
         "workload_coverage": report.workload_coverage,
     }
+    if report.evidence is not None:
+        payload["evidence"] = report.evidence
     (directory / "findings.json").write_text(
         json.dumps(payload, sort_keys=True, indent=1, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -944,6 +993,364 @@ def _workload_coverage_html(
     )
 
 
+#: the schema of CANDIDATES.json this report reads
+CANDIDATES_SCHEMA_VERSION = "1"
+#: the stem of a proposed value for an absent field (bound wording, design §1.4)
+PROPOSED_STEM = "Proposed — not found in the data: "
+
+
+def _load_candidates(
+    candidates: Mapping[str, Any], workloads: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """A CANDIDATES.json mapping, validated and bound to ONE workload of the
+    report: its envelope must equal that workload assessment's on workload,
+    version, contract hash, snapshot and terminology (the first difference is a
+    ``ValueError`` naming the field). A ``confirmed`` key is refused: a
+    candidates file cannot contain a confirmation."""
+    def bad(why: str) -> ValueError:
+        return ValueError(f"candidates {why}")
+
+    if not isinstance(candidates, Mapping):
+        raise bad("is not a JSON object")
+    if candidates.get("schema_version") != CANDIDATES_SCHEMA_VERSION:
+        raise bad(f"has schema_version {candidates.get('schema_version')!r}; this report reads "
+                  f"{CANDIDATES_SCHEMA_VERSION!r}: re-run `fhir4ds workload candidates`")
+    if "confirmed" in candidates:
+        raise bad("carries a 'confirmed' key: a candidates file cannot contain a confirmation; only a "
+                  "replay writes one (--measure-impacts)")
+    for name in ("identity", "observed", "candidates"):
+        if name not in candidates:
+            raise bad(f"has no '{name}'")
+    for name in ("observed", "candidates"):
+        if not isinstance(candidates[name], list) or not all(isinstance(i, dict) for i in candidates[name]):
+            raise bad(f"'{name}' is not a list of objects")
+    identity = candidates["identity"]
+    if not isinstance(identity, Mapping):
+        raise bad("carries no identity envelope (field 'identity' is missing or not a mapping)")
+    for name in ("workload_id", "workload_version", "contract_hash"):
+        if not isinstance(identity.get(name), str) or not identity[name]:
+            raise bad(f"identity {name!r} is missing or not a non-empty string")
+    matching = [w for w in workloads if w["workload"] == identity["workload_id"]
+                and w["version"] == identity["workload_version"]]
+    if not matching:
+        raise bad(
+            f"were computed for workload {identity['workload_id']!r} version "
+            f"{identity['workload_version']!r}: pass that workload's assessment with --workload"
+        )
+    (workload,) = matching
+    snapshot = identity.get("snapshot")
+    if not isinstance(snapshot, Mapping):
+        raise bad("identity 'snapshot' is missing or not a mapping")
+    terminology = identity.get("terminology")
+    if not isinstance(terminology, list):
+        raise bad("identity 'terminology' is missing or not a list of value-set URLs")
+    for name, theirs, mine in (
+        ("contract_hash", identity["contract_hash"], workload["contract_hash"]),
+        ("snapshot", {k: v for k, v in snapshot.items() if v is not None},
+         {k: v for k, v in workload["snapshot"].items() if v is not None}),
+        ("terminology", sorted(str(u) for u in terminology), sorted(workload["terminology"])),
+    ):
+        if theirs != mine:
+            raise ValueError(
+                f"candidates were computed for another {name}: they say {theirs!r}, the workload "
+                f"assessment says {mine!r}; they do not describe this snapshot and workload, so the "
+                "report is refused"
+            )
+    return dict(candidates)
+
+
+def _finding_ids(
+    scopes: Mapping[str, tuple[FindingScope, str | None]], findings: Sequence[Finding],
+    patient_id: str | None, resource_id: str, resource_type: str, element_path: str,
+) -> list[str]:
+    """The findings that name this observed absence: same patient, same
+    ``Type/id``, and an element path equal to, a prefix of, or under the
+    candidate's."""
+    if patient_id is None or not resource_id:
+        return []
+    matched = []
+    for finding in findings:
+        scoped = scopes.get(finding.finding_id)
+        if scoped is None or finding.resource != resource_id or finding.patient_id != patient_id:
+            continue
+        scope, _ = scoped
+        if resource_type not in scope.resource_types:
+            continue
+        if any(_paths_related(path, element_path) for path in scope.element_paths):
+            matched.append(finding.finding_id)
+    return matched
+
+
+def _replayed(item: Mapping[str, Any]) -> bool:
+    """Whether a replay item applied an operation (a ``not_proposed`` candidate
+    and a finding without an edit were not replayed)."""
+    if "replayed" in item:
+        return bool(item["replayed"])  # schema 2 says it per item
+    return item.get("state") in ("replay_confirmed", "no_change", "undetermined")  # a v1 item
+
+
+def _evidence(
+    findings: Sequence[Finding], scopes: Mapping[str, tuple[FindingScope, str | None]],
+    candidates: Mapping[str, Any], replay_items: Mapping[str, Mapping[str, Any]],
+) -> tuple[dict[str, Any], dict[str, str | None]]:
+    """``(evidence, {finding_id: the ``workload_candidates`` column})``: the
+    three categories as separate arrays, each item with the findings that name
+    it, and count objects that are never summed across categories (``observed``,
+    ``candidate``, and ``replay_outcomes``: what became of each replay)."""
+    observed: list[dict[str, Any]] = []
+    for item in candidates["observed"]:
+        if item.get("category") != "observed":
+            raise ValueError(f"candidates 'observed' holds an item of category {item.get('category')!r}")
+        ids = _finding_ids(scopes, findings, item.get("patient_id"), str(item.get("resource_id")),
+                           str(item.get("resource_type")), str(item.get("element_path")))
+        observed.append({**item, "finding_ids": ids})
+    listed: list[dict[str, Any]] = []
+    columns: dict[str, str | None] = {}
+    for item in candidates["candidates"]:
+        if item.get("category") != "candidate":
+            raise ValueError(f"candidates holds an item of category {item.get('category')!r}")
+        absent = item.get("observed") or {}
+        ids = _finding_ids(scopes, findings, absent.get("patient_id"), str(absent.get("resource_id")),
+                           str(absent.get("resource_type")), str(absent.get("element_path")))
+        # the stored CANDIDATE holds only what was proposed; the replay's answer
+        # lives in ``confirmed`` / ``not_confirmed`` under this id (a reference,
+        # never the item: the three categories stay separate in every artifact)
+        replayed_id = str(item.get("id")) if str(item.get("id")) in replay_items else None
+        listed.append({**item, "finding_ids": ids, "replay_id": replayed_id})
+        for finding_id in ids:
+            column = columns.setdefault(finding_id, [])
+            assert column is not None
+            column.append({
+                "category": "candidate", "id": item.get("id"), "basis": item.get("basis"),
+                "status": item.get("status"), "value": item.get("value"),
+                "provenance": item.get("provenance"), "sufficiency": item.get("sufficiency"),
+                "ops": item.get("ops"), "requirement_id": absent.get("requirement_id"),
+                "element_path": absent.get("element_path"), "absent_as": absent.get("absent_as"),
+            })
+    patients: dict[str, str | None] = {
+        str(item.get("id")): (item.get("observed") or {}).get("patient_id") for item in listed}
+    patients.update({f.finding_id: f.patient_id for f in findings})
+    confirmed: list[dict[str, Any]] = []
+    not_confirmed: list[dict[str, Any]] = []
+    counts = {"as_predicted": 0, "authored_edits": 0, "not_confirmed": 0, "undetermined": 0}
+    for key in sorted(replay_items):
+        item = replay_items[key]
+        if not _replayed(item):
+            continue
+        entry = {"id": key, "source": item.get("source", "finding"), "patient_id": patients.get(key),
+                 "resource": next((f.resource for f in findings if f.finding_id == key), None),
+                 "state": item.get("state"), "confirmation": item.get("confirmation"),
+                 "edit_basis": item.get("edit_basis"), "changed": list(item.get("changed") or []),
+                 "error": item.get("error")}
+        if item.get("confirmation") == "confirmed":
+            confirmed.append(entry)
+            counts["as_predicted" if entry["source"] == "candidate" else "authored_edits"] += 1
+        elif item.get("state") == "undetermined":
+            counts["undetermined"] += 1
+            not_confirmed.append(entry)
+        else:
+            counts["not_confirmed"] += 1
+            not_confirmed.append(entry)
+    evidence = {
+        "observed": observed,
+        "candidates": listed,
+        "confirmed": confirmed,
+        #: replays that did not confirm (no flag moved, moved not as predicted,
+        #: not applied): the counterpart of ``confirmed``, same category of thing
+        "not_confirmed": not_confirmed,
+        "counts": {
+            "observed": {
+                "absent_fields": len(observed),
+                "patients": len({o.get("patient_id") for o in observed}),
+            },
+            "candidate": {
+                "proposed": sum(c.get("status") == "proposed" for c in listed),
+                "not_proposed": sum(c.get("status") == "not_proposed" for c in listed),
+            },
+            # the REPLAY OUTCOMES: named apart from IMPACTS.json's own
+            # ``counts.confirmed`` ({as_predicted, no_change, undetermined}), which
+            # counts different things under the same word
+            "replay_outcomes": counts,
+        },
+    }
+    return evidence, {fid: json.dumps(items, sort_keys=True) for fid, items in columns.items()}
+
+
+def _provenance_words(provenance: Mapping[str, Any] | None) -> str:
+    source = (provenance or {}).get("source")
+    if source == "list_member":
+        return "the first declared member of the requirement's list"
+    if source == "named_code":
+        return f"the code {(provenance or {}).get('name')!r} declared in library " \
+            f"{(provenance or {}).get('library')!r}"
+    if source == "valueset_expansion":
+        return (f"the first member of value set {(provenance or {}).get('url')!r} in sorted "
+                f"(system, code) order, of {(provenance or {}).get('expansion_size')} members")
+    return "a literal of the requirement"
+
+
+def _moved(changed: Sequence[Mapping[str, Any]]) -> str:
+    parts = []
+    for item in changed:
+        label, before, after = item["population"], str(item["before"]).lower(), str(item["after"]).lower()
+        parts.append(f"{label} {before} → {after}")
+    return ", ".join(parts) or "no population flag"
+
+
+def _evidence_html(evidence: Mapping[str, Any] | None) -> str:
+    """The three sections, in this order, each under its own heading. A
+    candidate or observed sentence never says found, recovered, corrected,
+    should be or caused (beyond the bound stem ``not found in the data``)."""
+    if evidence is None:
+        return ""
+    observed = []
+    for item in evidence["observed"]:
+        total = item.get("patient_records_of_type")
+        kind = f"{item.get('resource_type')}{'s' if total != 1 else ''}"
+        observed.append(
+            f"<li>Observed: field {escape(str(item.get('element_path')))!r} is absent "
+            f"({escape(str(item.get('absent_as')).replace('_', ' '))}) on "
+            f"{escape(str(item.get('resource_id')))} for patient {escape(str(item.get('patient_id')))}; "
+            f"{item.get('records_satisfying_requirement')} of {escape(str(item.get('patient_id')))}'s "
+            f"{total} {kind} satisfy requirement {escape(str(item.get('requirement_id')))}.</li>"
+        )
+    proposed = []
+    for item in evidence["candidates"]:
+        absent = item.get("observed") or {}
+        where = (f"{escape(str(absent.get('element_path')))} on {escape(str(absent.get('resource_id')))} "
+                 f"for patient {escape(str(absent.get('patient_id')))}")
+        if item.get("status") != "proposed":
+            proposed.append(
+                f"<li>Not proposed: {where} — {escape(str(item.get('refusal')))} "
+                f"({escape(str(item.get('detail')))}).</li>"
+            )
+            continue
+        ops = item.get("ops") or []
+        lines = []
+        for op in ops:
+            action = "add" if op.get("op") == "add_field" else "set"
+            note = "" if action == "add" else " (the key is there with no value)"
+            shown_path = escape(str(op.get("path")))
+            shown_value = escape(json.dumps(op.get("value"), ensure_ascii=False))
+            shown_resource = escape(str(op.get("resource")))
+            lines.append(f"{action} {shown_path} = {shown_value} to {shown_resource}{note}")
+        outcomes = {entry["id"] for entry in evidence["confirmed"]} | {
+            entry["id"] for entry in evidence["not_confirmed"]}
+        replayed_id = item.get("replay_id")
+        if replayed_id is None:
+            replayed = "It has not been replayed."
+        elif replayed_id in outcomes and next(
+                entry.get("confirmation") for entry in (*evidence["confirmed"], *evidence["not_confirmed"])
+                if entry["id"] == replayed_id) != "not_applied":
+            replayed = "It was replayed; see Confirmed."
+        else:
+            replayed = "It was not applied; see Confirmed."  # the op was refused, nothing ran
+        proposed.append(
+            f"<li>{escape(PROPOSED_STEM)}{'; '.join(lines)}. The value comes from the requirement's "
+            f"expected value ({escape(_provenance_words(item.get('provenance')))}); it is a witness "
+            f"that the absence can change a result, not a value shown to be true. {replayed}</li>"
+        )
+    confirmed = []
+    for item in evidence["confirmed"]:
+        moved = _moved(item.get("changed") or [])
+        if item.get("source") == "candidate":
+            candidate = next((c for c in evidence["candidates"] if c.get("id") == item["id"]), {})
+            added = [op for op in (candidate.get("ops") or []) if op.get("op") == "add_field"]
+            if added:
+                # every op the replay applied, the candidate's own field first
+                fields = " and ".join(
+                    f"{escape(str(op.get('path')))} = "
+                    f"{escape(json.dumps(op.get('value'), ensure_ascii=False))} to "
+                    f"{escape(str(op.get('resource')))}" for op in added)
+                others = len(candidate.get("ops") or []) - len(added)
+                withOthers = f" (with {others} other field{'s' if others != 1 else ''})" if others else ""
+                sentence = (
+                    f"Replay confirmed: adding {fields}{withOthers} moved {escape(moved)} for patient "
+                    f"{escape(str(item.get('patient_id')))}. The added value is a witness that the "
+                    "absence can change this result; the replay does not show it is the true value."
+                )
+            else:  # a JSON-null key repaired by set_field: the basis still says added_value
+                sentence = (
+                    f"Replay confirmed: setting the absent value on {escape(str(item.get('resource')))} "
+                    f"moved {escape(moved)} for patient {escape(str(item.get('patient_id')))}. The added "
+                    "value is a witness that the absence can change this result; the replay does not "
+                    "show it is the true value."
+                )
+        else:
+            sentence = (f"Replay confirmed: the proposed edit on {escape(str(item.get('id')))} moved "
+                        f"{escape(moved)} for patient {escape(str(item.get('patient_id')))}.")
+        confirmed.append(f"<li>{sentence}</li>")
+    for item in evidence.get("not_confirmed", []):
+        if item.get("confirmation") == "not_applied":
+            why = f"the operation was not applied ({escape(str(item.get('error')))})"
+        elif item.get("state") == "no_change":
+            why = "no population flag changed."
+            if item.get("confirmation") == "not_confirmable_by_this_operation":
+                siblings = next(
+                    (c.get("siblings") or {} for c in evidence["candidates"] if c.get("id") == item["id"]),
+                    {})
+                also = [*(siblings.get("absent") or []), *(siblings.get("present_not_satisfying") or [])]
+                why = ("not confirmable by this operation alone (also unmet: "
+                       + escape(", ".join(also)) + ").")
+        else:
+            why = "flags changed, but not as the proposal predicted."
+        confirmed.append(
+            f"<li>Replay did not confirm: {escape(str(item.get('id')))} for patient "
+            f"{escape(str(item.get('patient_id')))} — {why}</li>"
+        )
+    counts = evidence["counts"]
+    return (
+        "<h2>Observed</h2><p>What the data shows: a field a workload requirement names is absent on "
+        "a record. A fact; it says nothing about any population.</p><ul>"
+        + "".join(observed) + "</ul>"
+        "<h2>Proposed</h2><p>What the tool proposes: a value derived only from the requirement's "
+        "expected value, for the absence above. Never read from the data, never a population "
+        "result.</p><ul>" + "".join(proposed) + "</ul>"
+        "<h2>Confirmed</h2><p>What a replay proved on a scratch copy of the snapshot: population "
+        "flags that moved, and the replays that did not move them as proposed. Nothing here exists "
+        "before a replay.</p><ul>" + "".join(confirmed) + "</ul>"
+        "<p>Counts, each category on its own and never summed: observed "
+        f"{escape(json.dumps(counts['observed'], sort_keys=True))} · candidate "
+        f"{escape(json.dumps(counts['candidate'], sort_keys=True))} · replay outcomes "
+        f"{escape(json.dumps(counts['replay_outcomes'], sort_keys=True))}.</p>"
+    )
+
+
+def read_measure_impacts(
+    path: Path, *, _document: Any = None,
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    """``(impacts, items)`` of a replay's ``IMPACTS.json``.
+
+    A version-2 file (``schema_version: "2"``, ``fhir4ds/workload/replay.py``)
+    gives ``items`` = its ``impacts`` with every key, and ``impacts`` = the
+    same items reduced to the four legacy keys (``state``, ``before``,
+    ``after``, ``error``): the finding's ``measure_impact`` column is what it
+    always was. The unversioned version-1 mapping (no ``schema_version`` and
+    every value has ``state``) gives both unchanged. Anything else is a
+    ``ValueError`` naming the file."""
+    document = _document if _document is not None else json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError(f"{path} is not a replay impacts file (not a JSON object)")
+    if "schema_version" not in document:
+        items = document
+        if not items or not all(isinstance(value, dict) and "state" in value for value in items.values()):
+            raise ValueError(f"{path} is not a replay impacts file: it has no schema_version and not "
+                             "every value is an impact with a state")
+        return {key: {k: v for k, v in value.items() if k in ("state", "before", "after", "error")}
+                for key, value in items.items()}, dict(items)
+    if document.get("schema_version") != "2" or not isinstance(document.get("impacts"), dict):
+        raise ValueError(f"{path} has schema_version {document.get('schema_version')!r}; this report "
+                         "reads '2' (a replay's IMPACTS.json) or the unversioned per-finding mapping")
+    items = document["impacts"]
+    if not all(isinstance(value, dict) and "state" in value for value in items.values()):
+        raise ValueError(f"{path} has an impact without a state")
+    return (
+        {key: {k: v for k, v in value.items() if k in ("state", "before", "after", "error")}
+         for key, value in items.items()},
+        dict(items),
+    )
+
+
 def main() -> None:
     import duckdb
 
@@ -959,6 +1366,13 @@ def main() -> None:
         "--measure-impacts",
         type=Path,
         help="Replay results keyed by finding ID",
+    )
+    parser.add_argument(
+        "--candidates",
+        type=Path,
+        metavar="CANDIDATES.json",
+        help="A candidates file from `fhir4ds workload candidates`: the report then keeps OBSERVED, "
+             "CANDIDATE and CONFIRMED apart (with --measure-impacts)",
     )
     parser.add_argument(
         "--mammography-shadow",
@@ -988,6 +1402,11 @@ def main() -> None:
             table = quote_sql_identifier(args.source_table)
             connection.execute(f"CREATE VIEW {table} AS SELECT * FROM report_snapshot.main.{table}")
             register(connection)
+        measure_impacts, replay_items = (
+            read_measure_impacts(args.measure_impacts) if args.measure_impacts else (None, None)
+        )
+        if args.candidates and not args.workload:
+            parser.error("--candidates needs the workload assessment it was computed for (--workload)")
         report = build_quality_report(
             connection,
             args.rubric,
@@ -1000,12 +1419,13 @@ def main() -> None:
             dedup_linkage=json.loads(args.dedup_linkage.read_text(encoding="utf-8"))
             if args.dedup_linkage
             else (),
-            measure_impacts=json.loads(args.measure_impacts.read_text(encoding="utf-8"))
-            if args.measure_impacts
-            else None,
+            measure_impacts=measure_impacts,
             workload_assessments=[
                 json.loads(path.read_text(encoding="utf-8")) for path in args.workload
             ],
+            candidates_document=json.loads(args.candidates.read_text(encoding="utf-8"))
+            if args.candidates else None,
+            replay_items=replay_items,
         )
         write_quality_report(report, args.output)
         if args.mammography_shadow:
