@@ -212,3 +212,141 @@ def test_rt_c_missing_prerequisites_are_not_true_negatives():
     )
     assert score["rules"][0]["TN"] == 0
     assert score["rules"][0]["unassessed"] == 1
+
+
+def test_rt_c_source_verified_natural_controls_are_not_false_positives_amux_352(tmp_path):
+    """AMUX-352: a control the gold marks ``unknown`` (the patient's clean resources
+    already show the issue; a source predicate verified it) is not an expected
+    negative. A rule firing there is a NATURAL case — never a false positive — and a
+    control the gold still marks ``not detected`` (or, pre-R06, does not mark at all)
+    keeps the hard FP/TN contract."""
+    patients = [
+        {"resourceType": "Patient", "id": pid, "gender": "female", "birthDate": "1980-01-01"}
+        for pid in ("p", "q", "n")
+    ]
+    records = patients + [
+        observation("missing-unit", "p", valueQuantity={"value": 10}),
+        observation("natural-unit-missing", "n", valueQuantity={"value": 10}),
+        observation("control", "q"),
+    ]
+    gold = {
+        "defects": {
+            "expected_detections": [
+                {
+                    "rule": "quantity-unit-absent",
+                    "defect_id": "quantity_unit_absent",
+                    "patients": ["p"],
+                    "resource_ids": ["missing-unit"],
+                }
+            ],
+            "negative_controls": [
+                # pre-R06 shape: no 'expected' key, still a hard negative
+                {"rule": "quantity-unit-absent", "patient_id": "q"},
+                # R06 source-predicate shape: the source shows the natural issue
+                {
+                    "rule": "quantity-unit-absent",
+                    "patient_id": "n",
+                    "expected": "unknown",
+                    "reason": "the patient's clean resources already show 1 natural "
+                    "instance(s): the rule may fire without any seeded defect",
+                    "natural_occurrences": 1,
+                    "source_predicate": "quantity_without_usable_unit",
+                },
+            ],
+        }
+    }
+    pristine = copy.deepcopy(records)
+    run = run_report(records, tmp_path, variant="corrupted")
+    assert records == pristine
+    report = json.loads((tmp_path / "findings.json").read_text())
+    scores = score_gold(report, gold, "corrupted", run, records)
+    row = next(r for r in scores["rules"] if r["rule"] == "quantity-unit-absent")
+    assert (row["TP"], row["FP"], row["FN"], row["TN"], row["natural"]) == (1, 0, 0, 1, 1), row
+    assert scores["totals"]["natural"] == 1 and scores["totals"]["FP"] == 0
+    # precision stays assertable: the natural case is outside the labelled denominators
+    assert scores["totals"]["precision"] == 1.0
+    natural = next(c for c in scores["cases"] if c["patient"] == "n")
+    assert natural["outcome"] == "natural" and natural["natural_occurrences"] == 1
+    assert natural["source_predicate"] == "quantity_without_usable_unit"
+    assert natural["finding_ids"], "the firing finding is explained by the natural case"
+    # the finding that fired for the natural case is reviewed, not unreviewed
+    fired = next(
+        f["finding_id"]
+        for f in report["findings"]
+        if f["rule"] == "quantity-unit-absent" and f["patient_id"] == "n"
+    )
+    assert scores["unreviewed_findings_by_rule"].get("quantity-unit-absent", 0) == 0 or (
+        fired not in [fid for c in scores["cases"] for fid in c["finding_ids"]]
+    )
+    # a hard negative the rule still fires on stays a false positive
+    hard = {
+        "defects": {
+            "expected_detections": gold["defects"]["expected_detections"],
+            "negative_controls": [
+                {
+                    "rule": "quantity-unit-absent",
+                    "patient_id": "n",
+                    "expected": "not detected",
+                }
+            ],
+        }
+    }
+    scores_hard = score_gold(report, hard, "corrupted", run, records)
+    row_hard = next(r for r in scores_hard["rules"] if r["rule"] == "quantity-unit-absent")
+    assert (row_hard["TP"], row_hard["FP"], row_hard["natural"]) == (1, 1, 0), row_hard
+
+
+def test_rt_c_an_incomprehensible_or_unattributed_positive_control_is_refused_amux_352(tmp_path):
+    """AMUX-352 review hardening: the scorer names an expectation it does not
+    understand instead of guessing, and an explicit natural positive control (gold
+    ``expected: 'detected'``) carries the same attribution discipline as a seeded
+    detection — no gold target resources, no unattributed true positive."""
+    patients = [
+        {"resourceType": "Patient", "id": pid, "gender": "female", "birthDate": "1980-01-01"}
+        for pid in ("p", "n")
+    ]
+    records = patients + [
+        observation("missing-unit", "p", valueQuantity={"value": 10}),
+        observation("natural-unit-missing", "n", valueQuantity={"value": 10}),
+    ]
+    gold_base = {
+        "defects": {
+            "expected_detections": [
+                {
+                    "rule": "quantity-unit-absent",
+                    "defect_id": "quantity_unit_absent",
+                    "patients": ["p"],
+                    "resource_ids": ["missing-unit"],
+                }
+            ],
+            "negative_controls": [],
+        }
+    }
+    run = run_report(copy.deepcopy(records), tmp_path, variant="corrupted")
+    report = json.loads((tmp_path / "findings.json").read_text())
+    nonsense = copy.deepcopy(gold_base)
+    nonsense["defects"]["negative_controls"] = [
+        {"rule": "quantity-unit-absent", "patient_id": "n", "expected": "possibly"}
+    ]
+    with pytest.raises(ValueError, match="expectation the scorer does not understand"):
+        score_gold(report, nonsense, "corrupted", run, records)
+    unattributed = copy.deepcopy(gold_base)
+    unattributed["defects"]["negative_controls"] = [
+        {"rule": "quantity-unit-absent", "patient_id": "n", "expected": "detected"}
+    ]
+    scores = score_gold(report, unattributed, "corrupted", run, records)
+    case = next(c for c in scores["cases"] if c["patient"] == "n")
+    assert case["outcome"] == "unassessed" and "must name its gold target resources" in case["reason"]
+    assert scores["totals"]["TP"] == 1  # only the seeded, attributed detection
+    attributed = copy.deepcopy(gold_base)
+    attributed["defects"]["negative_controls"] = [
+        {
+            "rule": "quantity-unit-absent",
+            "patient_id": "n",
+            "expected": "detected",
+            "resource_ids": ["natural-unit-missing"],
+        }
+    ]
+    scores = score_gold(report, attributed, "corrupted", run, records)
+    case = next(c for c in scores["cases"] if c["patient"] == "n")
+    assert case["outcome"] == "TP" and scores["totals"]["TP"] == 2
