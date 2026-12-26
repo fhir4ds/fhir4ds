@@ -1,0 +1,21 @@
+{
+  "automatic_max_targets": 1,
+  "catalogue": [
+    {
+      "mode": "candidates_only",
+      "source": "SNOMEDCT_US",
+      "strategies": [
+        {
+          "directions": [
+            "ancestors"
+          ],
+          "kind": "umls_hierarchy",
+          "max_depth": 2,
+          "when": "always"
+        }
+      ],
+      "target": "ICD10CM"
+    }
+  ],
+  "resolve_mode": "historical"
+}

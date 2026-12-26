@@ -23,7 +23,10 @@ automatic answer, ``"targets"``: the complete list of ``[source, code]`` pairs
 - ``outcome_agreement``: share of the expectations whose outcome class was returned,
   counted over distinct gold keys (a key agrees when any occurrence of it returned the
   expected class; versioned identities are distinct keys). ``outcome_agreement_occurrences``
-  is the same judgement at occurrence granularity, separately labelled.
+  is the same judgement at occurrence granularity, separately labelled. When a run matches
+  no gold entry at all, ``outcome_agreement`` is ``0.0`` (nothing agreed over the expected
+  set) while ``outcome_agreement_occurrences`` is ``null`` (no occurrence was matched to
+  gold, the zero-denominator convention shared with precision and coverage).
 """
 
 from __future__ import annotations

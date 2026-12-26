@@ -1,0 +1,153 @@
+{
+  "datasets": [
+    {
+      "citation": "MIMIC-IV-FHIR demo (PhysioNet); access requires the data use agreement",
+      "digests": null,
+      "digests_reason": "absent datasets have no digests",
+      "licence": null,
+      "licence_reason": "not verified in this checkout",
+      "location": null,
+      "location_reason": "absent from this worktree and /mnt/d/scaling-data is not reachable from it",
+      "name": "MIMIC-IV-FHIR demo v2.1.0",
+      "note": "absent, not empty",
+      "presence": "absent",
+      "upstream_url": "https://physionet.org/content/mimic-iv-fhir-demo/2.1.0/",
+      "version": "2.1.0"
+    },
+    {
+      "citation": "US government work, public domain by 17 U.S.C. 105; not verified from a file here.",
+      "digests": {
+        "tree": "d05303513265604d2b28acd8ca7024200b735321eac6ba4895164e232abfe8fc"
+      },
+      "licence": null,
+      "licence_reason": "not verified in this checkout",
+      "location": "examples/reference-workflows/fixtures/bcda_v3_tutorial",
+      "name": "bcda_v3_tutorial",
+      "note": "committed synthetic or public sample slice; measured from the files in this checkout",
+      "presence": "committed",
+      "upstream_url": "https://bcda.cms.gov",
+      "version": "v3 (a 3-patient slice of the public BCDA static sample)"
+    },
+    {
+      "citation": "CMS Limited Data Set files are public; the slice is a derived work. Licence text not verified from a file here.",
+      "digests": {
+        "tree": "83078c6c1e356ee90a52b2aa2b31d6226412460fbbda65a435e97c295e8aef6d"
+      },
+      "licence": null,
+      "licence_reason": "not verified in this checkout",
+      "location": "examples/reference-workflows/fixtures/desynpuf_inpatient_tutorial",
+      "name": "desynpuf_inpatient_tutorial",
+      "note": "committed synthetic or public sample slice; measured from the files in this checkout",
+      "presence": "committed",
+      "upstream_url": "https://www.cms.gov/research-statistics-data-and-systems/cms-information-technology/acquisitions/limited-datasets",
+      "version": "DE1.0 (a 3-segment-row slice of Inpatient Claims sample 1)"
+    },
+    {
+      "citation": "CMS 2025 US Core measures (fhir4ds fixture fork)",
+      "digests": null,
+      "digests_reason": "content depends on submodule initialisation and is not stated",
+      "licence": null,
+      "licence_reason": "the content is not part of the checkout until git submodule update --init; no LICENSE file is verified here",
+      "location": "tests/data/dqm-content-cms-2025",
+      "name": "dqm-content-cms-2025",
+      "note": "pinned to 9074394576e14f444a23fe444c3610405cc837a5; EMPTY in a fresh checkout; tests that need it require git submodule update --init tests/data/dqm-content-cms-2025",
+      "presence": "gitlink",
+      "upstream_url": "https://github.com/fhir4ds/dqm-content-cms-2025",
+      "version": {
+        "gitlink": "9074394576e14f444a23fe444c3610405cc837a5"
+      }
+    },
+    {
+      "citation": "dqm-content-qicore-2026 (cqframework)",
+      "digests": null,
+      "digests_reason": "content depends on submodule initialisation and is not stated",
+      "licence": null,
+      "licence_reason": "the content is not part of the checkout until git submodule update --init; no LICENSE file is verified here",
+      "location": "tests/data/dqm-content-qicore-2026",
+      "name": "dqm-content-qicore-2026",
+      "note": "pinned to a1a5e95e41214142d340c6a52cb719e1c074299c; EMPTY in a fresh checkout; tests that need it require git submodule update --init tests/data/dqm-content-qicore-2026",
+      "presence": "gitlink",
+      "upstream_url": "https://github.com/cqframework/dqm-content-qicore-2026",
+      "version": {
+        "gitlink": "a1a5e95e41214142d340c6a52cb719e1c074299c"
+      }
+    },
+    {
+      "citation": "QI-Core 2025 eCQM content (measure CQL, libraries, value sets, test cases)",
+      "digests": {
+        "git_tree": "d01b401c9e01a410785a162ed4cb787aab961ea3",
+        "input/cql": "7bd838ac6ec3847a99e822c61d6f454034764fac17882e237191fcfd147f9250"
+      },
+      "licence": {
+        "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+        "source": "LICENSE file in the committed tree"
+      },
+      "location": "tests/data/ecqm-content-qicore-2025",
+      "name": "ecqm-content-qicore-2025",
+      "note": "an ordinary committed tree of 43006 files at HEAD (git tree sha; the 70 CQL files hashed); no submodule step needed",
+      "presence": "committed",
+      "upstream_url": "https://github.com/fhir4ds/ecqm-content-qicore-2025",
+      "version": {
+        "sha": "d01b401c9e01a410785a162ed4cb787aab961ea3"
+      }
+    },
+    {
+      "citation": "Synthea (synthetichealth/synthea v4.0.0)",
+      "digests": null,
+      "digests_reason": "not in this checkout",
+      "licence": null,
+      "licence_reason": "not verified in this checkout",
+      "location": null,
+      "location_reason": "volatile scratch outside every checkout (/tmp/opencode/amux-335); provenance only, not a tier",
+      "name": "synthea_v4_dev42",
+      "note": "recorded as generator provenance; regenerate a tier instead of reading it",
+      "presence": "local",
+      "upstream_url": "https://github.com/synthetichealth/synthea/releases/download/v4.0.0/synthea-with-dependencies.jar",
+      "version": "v4.0.0, seed 20261222, 42 patients"
+    },
+    {
+      "citation": "Synthea (synthetichealth/synthea v4.0.0)",
+      "digests": null,
+      "digests_reason": "absent datasets have no digests",
+      "licence": null,
+      "licence_reason": "not verified in this checkout",
+      "location": null,
+      "location_reason": "generated 2026-12-23 into volatile scratch under the data root, not into this checkout; its digests are in examples/reference-workflows/datasets/manifest.json",
+      "name": "synthea_v4_scale1000",
+      "note": "absent, not empty",
+      "presence": "absent",
+      "upstream_url": "https://github.com/synthetichealth/synthea",
+      "version": "v4.0.0, seed 20261222, 1,000 requested / 1,155 generated (tier: the first 1,000 by sorted id)"
+    },
+    {
+      "citation": "Synthea (synthetichealth/synthea v4.0.0)",
+      "digests": null,
+      "digests_reason": "absent datasets have no digests",
+      "licence": null,
+      "licence_reason": "not verified in this checkout",
+      "location": null,
+      "location_reason": "generated 2026-12-23 into volatile scratch under the data root, not into this checkout; its digests are in examples/reference-workflows/datasets/manifest.json and its gold in expected/gold/smoke100.json",
+      "name": "synthea_v4_smoke100",
+      "note": "absent, not empty",
+      "presence": "absent",
+      "upstream_url": "https://github.com/synthetichealth/synthea",
+      "version": "v4.0.0, seed 20261222, 100 requested / 104 generated (tier: the first 100 by sorted id)"
+    },
+    {
+      "citation": "Synthea: synthetic patient data generator, MIT license (the generator's own licence; the generated data carries none). Not verified from a file here.",
+      "digests": {
+        "tree": "b061ba0456fa9ea0b35b66599b351fa7f2b6ae04f8a5a2ed96152dda4e62513f"
+      },
+      "licence": null,
+      "licence_reason": "not verified in this checkout",
+      "location": "examples/reference-workflows/fixtures/synthea_v4_tutorial",
+      "name": "synthea_v4_tutorial",
+      "note": "committed synthetic or public sample slice; measured from the files in this checkout",
+      "presence": "committed",
+      "upstream_url": "https://github.com/synthetichealth/synthea",
+      "version": "v4.0.0, seed 20261222 (a 3-patient slice of the dev42 cohort)"
+    }
+  ],
+  "format_version": 1,
+  "rule": "only what is verified from files in this checkout is stated as fact; absent is not empty; a null carries its reason"
+}

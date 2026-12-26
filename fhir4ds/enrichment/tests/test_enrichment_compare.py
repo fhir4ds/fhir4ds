@@ -347,3 +347,14 @@ def test_repeated_occurrences_agree_per_vocabulary_pair_amux_348():
     assert snomed["outcome_agreement_occurrences"] == 1.0
     assert ndc_stats["expected"] == 1 and ndc_stats["outcome_agreement"] == 1.0
     assert ndc_stats["outcome_agreement_occurrences"] == 1.0
+
+
+def test_a_run_that_matches_no_gold_key_agrees_zero_and_reports_null_occurrences_amux_348():
+    """The two granularities answer different questions and say so differently: nothing
+    agreed over the expected set (0.0), and no occurrence was matched to gold at all
+    (null, the zero-denominator convention)."""
+    stats = measure(run([]), {"ICD10CM|E11.9": AUTO})["ICD10CM->SNOMEDCT_US"]
+    assert stats["expected"] == 1
+    assert stats["outcome_agreement"] == 0.0
+    assert stats["outcome_agreement_occurrences"] is None
+    assert stats["outcomes"] == {"missing": 1}

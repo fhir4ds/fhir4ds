@@ -35,7 +35,7 @@ For workload coverage, set `QICORE` to the local QI-Core 2025 measure repository
 scripts/capped.sh 100 4 python3 -m rt_c.workload --qicore "$QICORE" --official --clinical "$CLINICAL" --gold "$PREPARED/gold.json" --prepared "$PREPARED" --combined "$COMBINED" --out "$OUT/workload"
 ```
 
-The workload outputs include contract JSON, a requirements listing, assessment coverage, measured baseline population flags, independently checked gold comparisons, and multi-workload quality reports. The authored smoke verifies a patient-level correction and keeps the original snapshot unchanged. The current missing-field relevance rule is surfaced as an owner decision in `owner_decision.json`. Population flags that disagree with gold are recorded as observed, untrusted evidence.
+The workload outputs include contract JSON, a requirements listing, assessment coverage, measured baseline population flags, independently checked gold comparisons, and multi-workload quality reports. The authored smoke verifies a patient-level correction and keeps the original snapshot unchanged. A missing required field is now observed, proposed from the requirement and replayed (`missing_status_replay.json`, `*_candidates.json`; FHIR4-191); `owner_decision.json` records that decision as resolved. Population flags that disagree with gold are recorded as observed, untrusted evidence.
 
 ## Evidence and known limits
 

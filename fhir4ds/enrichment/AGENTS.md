@@ -32,6 +32,9 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 - Authored codings are never modified, reordered or removed; only `auto_enriched` appends a
   coding; a target equal to its source or without a `system_uri` is never appended.
 - Idempotency key of an appended coding: `(system, code, terminology release, policy digest)`.
+  The key's SCOPE is the containing CodeableConcept (`CodingRef.concept_path`), not the
+  source coding: repeated source occurrences, or distinct sources in one concept whose
+  answers share a target, append that target once, on behalf of the first occurrence.
   Codings that carry the enrichment extension are never re-submitted as source.
 - Every answer is validated before anything is written (`apply._plan` builds every coding to
   add first): a missing, duplicated or unrequested answer, two releases, two policy digests

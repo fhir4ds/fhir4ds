@@ -29,6 +29,13 @@ needed).
 New to the mapping? [FHIR → OMOP](/docs/examples/fhir-to-omop/)
 builds `person` and the concept map by hand first.
 
+## Reference workflow tutorials
+
+Further tutorials that follow one synthetic cohort through the whole reference workflow — tabular
+claims to FHIR, terminology enrichment, data quality against a measure's requirements, clinical test
+generation and the measure itself — are being written. They are linked here with the release that
+contains the APIs they demonstrate.
+
 ## Local Usage
 
 To run these notebooks locally, install the package and launch Jupyter:
