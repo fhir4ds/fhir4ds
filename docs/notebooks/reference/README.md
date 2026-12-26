@@ -28,6 +28,12 @@ provenance cell; and a "what this does not show" section.
 `FHIR4DS_TUTORIAL_DATA_DIR` (a directory that CONTAINS the datasets), else the checkout the helper
 belongs to, else a download pinned to one commit and verified by sha256 (`_checksums.json`).
 
+The pin covers the dataset's own files: each must be present and match its sha256, and `fixture()`
+serves only those. The reference workflow adds files beside a dataset (its `variants/` trees); they
+are not pinned, and their presence is not an error. A notebook reads one explicitly with
+`variant(name, *parts)`, which returns the path and the sha256 of what was read; `unpinned_files(name)`
+lists them.
+
 ## Run them
 
 ```bash
