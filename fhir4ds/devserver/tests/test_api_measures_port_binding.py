@@ -1,4 +1,4 @@
-"""The measure API tests must not bind a fixed port (FHIR4-196, PR B).
+"""The devserver tests must not bind a fixed port (FHIR4-196, PR B).
 
 The defect was environmental, not logical: under ``pytest -n auto`` two
 workers both bound fixed port 18891 and the loser died at fixture setup with
@@ -33,6 +33,34 @@ def test_the_measure_api_tests_bind_a_free_port_not_a_fixed_one():
     assert "srv.server_address[1]" in source, (
         "every call must read the port the server actually bound"
     )
+
+
+def test_no_devserver_test_binds_a_fixed_port():
+    """The whole class, not one file: under ``pytest -n auto`` any two devserver
+    test files dealt to different workers collide when they bind the same fixed
+    port (two files shared 18871 before this guard existed). Every module that
+    starts a server must bind port 0 (or read the port off the instance) —
+    a fixed literal reaching ``create_server`` is the defect."""
+    import re
+
+    tested = 0
+    for path in sorted(MODULE.parent.glob("test_*.py")):
+        if path.name == Path(__file__).name:
+            continue  # this guard quotes the offending patterns verbatim
+        source = path.read_text(encoding="utf-8")
+        if "create_server(" not in source:
+            continue
+        tested += 1
+        # a fixed port literal feeding create_server (port=18891, port=19880, ...)
+        assert not re.search(r"create_server\([^)]*port=1[0-9]{4}", source), (
+            f"{path.name} binds a fixed port: under pytest -n auto two workers "
+            "collide with 'Address already in use' (FHIR4-196)"
+        )
+        for match in re.finditer(r"^PORT(?:_[A-Z]+)?\s*=\s*([0-9]+)", source, re.MULTILINE):
+            assert match.group(1) == "0", (
+                f"{path.name} declares {match.group(0)}: the OS must assign the port"
+            )
+    assert tested >= 8, f"expected the devserver API test modules, found {tested}"
 
 
 def test_two_port_zero_servers_bind_side_by_side(tmp_path):

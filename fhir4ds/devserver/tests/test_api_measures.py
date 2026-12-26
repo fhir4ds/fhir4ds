@@ -82,7 +82,8 @@ def server(tmp_path_factory):
 
 
 def call(srv, path, body=None):
-    import urllib.request, urllib.error
+    import urllib.error
+    import urllib.request
 
     url = f"http://127.0.0.1:{srv.server_address[1]}{path}"
     if body is None:
