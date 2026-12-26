@@ -10,8 +10,8 @@ public before the release that contains the demonstrated APIs.
 | `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable | needs a CLONE: it uses the reference workflow's own `rt_b.synthea` module and reads the mapping, SQL and expected values from `examples/reference-workflows/`, none of which is in the package |
 | `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS130 official cases (the tutorial measure), with the three include and three value-set directories its suite needs; asserts no measure result | runnable | FHIR4-182 on DuckDB 2.x; the submodules `tests/data/dqm-content-cms-2025` and `tests/data/ecqm-content-qicore-2025` |
 | `reference-aco` | the reference runner on the tutorial tier: ingest, identity, quality, measures; the CMS130 result beside the gold | runnable | the CMS130 comparison on both stacks (until reported, the last section prints the measure result and asserts no population); needs a CLONE and the two eCQM submodules; the release |
-| `terminology-enrichment` | `fhir4ds enrich` on the synthetic terminology fixture | scaffold | a compatible released medterm4ds and authorized terminology |
-| `data-quality-workloads` | workload contract, assessment, findings | scaffold | RT-A: `rt_c` reads RT-A's bundles, its `gold.json` and RT-B's combined snapshot |
+| `terminology-enrichment` | `fhir4ds enrich` on the synthetic terminology fixture | scaffold | its author, the fhir4ds lane; a compatible released medterm4ds and authorized terminology |
+| `data-quality-workloads` | workload contract, assessment, findings | scaffold | its author, the fhir4ds lane; the workload stage's inputs are on dev |
 
 `_notebooks.json` is the runner's declaration (existing, runnable, scaffolds, known defects).
 

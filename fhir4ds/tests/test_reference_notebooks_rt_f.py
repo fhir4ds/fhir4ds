@@ -45,6 +45,15 @@ def _notebook(name: str) -> dict:
 
 # -- every committed notebook has the required shape -------------------------------
 
+WORDS_OF_A_MEASURE_RESULT = ("cms130", "initial population", "numerator", "denominator", "population")
+
+
+def _forbidden(name: str) -> tuple[str, ...]:
+    """What an assert statement in ``name`` may not mention: a measure result, until it is verified (generator)."""
+    if name == "reference-aco" and generator.TUTORIAL_MEASURE_VERIFIED:
+        return ()
+    return WORDS_OF_A_MEASURE_RESULT + ("192 of 192",)
+
 
 @pytest.mark.parametrize("name", list(generator.RUNNABLE) + list(generator.SCAFFOLDS))
 def test_every_reference_notebook_has_the_facts_the_plan_requires_up_front(name):
@@ -61,13 +70,16 @@ def test_every_reference_notebook_has_the_facts_the_plan_requires_up_front(name)
 
 @pytest.mark.parametrize("name", list(generator.RUNNABLE) + list(generator.SCAFFOLDS))
 def test_no_notebook_asserts_a_measure_result(name):
-    """Phase 1 forbids asserting a population, a patient count in a population, or any CMS130 figure."""
+    """No notebook asserts a population, a patient count in a population, or any CMS130 figure.
+
+    ``reference-aco`` is the one exception, and only once ``generator.TUTORIAL_MEASURE_VERIFIED`` is set: the
+    tutorial measure's comparison with the gold is then reported on the card and that notebook asserts it."""
     code_cells = [_cell_text(c) for c in _notebook(name)["cells"] if c["cell_type"] == "code"]
     for text in code_cells:
         for line in text.splitlines():
             if line.strip().startswith("assert"):
                 lowered = line.lower()
-                for forbidden in ("cms130", "initial population", "numerator", "denominator", "population"):
+                for forbidden in _forbidden(name):
                     assert forbidden not in lowered, f"{name}: {line!r} looks like a measure-result assertion"
                 for number in ("192", "18 ==", "193"):
                     assert number not in line, f"{name}: {line!r} carries a CMS130 gold figure"
@@ -387,7 +399,7 @@ def test_no_assert_statement_touches_a_population_or_a_cms130_figure(name):
             continue
         for statement in _assert_statements(_cell_text(cell)):
             lowered = statement.lower()
-            for forbidden in ("cms130", "initial population", "numerator", "denominator", "population", "192 of 192"):
+            for forbidden in _forbidden(name):
                 assert forbidden not in lowered, f"{name}: {statement!r}"
     # the guard itself can fail: a continuation line is part of the statement
     assert _assert_statements("assert (a\n        == 'Numerator')\nx = 1") == ["assert (a == 'Numerator')"]

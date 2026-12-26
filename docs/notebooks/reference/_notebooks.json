@@ -13,7 +13,7 @@
   ],
   "scaffolds": {
     "terminology-enrichment": "waits on a compatible released medterm4ds (the terminology extra pins <0.0.18 while the service is on 0.0.18) and authorized terminology; runs only where that is installed",
-    "data-quality-workloads": "waits on RT-A: rt_c takes RT-A's clinical bundles, its prepared gold.json and RT-B's combined snapshot as input, none of which is on dev"
+    "data-quality-workloads": "waits on its author, the fhir4ds lane: the workload stage's inputs (RT-A's clinical bundles, its prepared gold and RT-B's combined snapshot) are on dev"
   },
   "paths": {
     "fhirpath": "docs/notebooks/fhirpath.ipynb",

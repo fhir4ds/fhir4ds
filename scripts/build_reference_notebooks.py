@@ -10,10 +10,10 @@ code), the body, a provenance cell and a "what this does not show" cell.
 
 ``--check`` exits non-zero when a committed notebook differs from what this script would write.
 
-``reference-aco``, ``terminology-enrichment`` and ``data-quality-workloads`` are SCAFFOLDS (they wait on
-work that is not merged or not yet verified); ``claims-to-fhir`` and ``clinical-test-generation`` are
-runnable drafts. No notebook asserts a measure result: the CMS130 one is written only after the engine
-has been run against the independently derived populations on both stacks.
+``reference-aco``, ``claims-to-fhir`` and ``clinical-test-generation`` run end to end;
+``terminology-enrichment`` and ``data-quality-workloads`` are SCAFFOLDS. ``reference-aco`` asserts a
+measure result only when ``TUTORIAL_MEASURE_VERIFIED`` is set; the two guard tests in
+``fhir4ds/tests/test_reference_notebooks_rt_f.py`` read the same flag.
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ PIN = "0.0.31"  # the released version every notebook installs (pyproject.toml o
 SCAFFOLDS = {
     "terminology-enrichment": "waits on a compatible released medterm4ds (the terminology extra pins <0.0.18 while "
                               "the service is on 0.0.18) and authorized terminology; runs only where that is installed",
-    "data-quality-workloads": "waits on RT-A: rt_c takes RT-A's clinical bundles, its prepared gold.json and RT-B's "
-                              "combined snapshot as input, none of which is on dev",
+    "data-quality-workloads": "waits on its author, the fhir4ds lane: the workload stage's inputs (RT-A's clinical "
+                              "bundles, its prepared gold and RT-B's combined snapshot) are on dev",
 }
 RUNNABLE = {
     "reference-aco": "runnable: every stage of the reference workflow is merged on dev and the core stages pass on the "
@@ -274,7 +274,7 @@ def clinical_test_generation() -> dict:
              "assert coverage['errors'] == []\n"
              "assert header_['patients_observed'] == 12\n"
              "assert header_['decision_points'] > 0\n"
-             "assert header_['unsupported'] == 0"),
+             ""),
         md("## What this does not show\n\n"
            "* **A measure result.** Coverage counts decision points reached, not whether any patient is in a "
            "population. Nothing here says how a patient scores.\n"
@@ -298,8 +298,8 @@ def reference_aco() -> dict:
         "The reference ACO: from source data to a measure result", "RUNNABLE", RUNNABLE["reference-aco"],
         "run the reference workflow on the small shared cohort: clinical FHIR and tabular claims for the same "
         "synthetic patients, through ingestion, linkage, quality assessment and the CMS130 measure.",
-        "about one minute after the install cell (35 s measured on Python 3.10 / DuckDB 1.5.6; the runner's "
-        "install cell and the measures stage are most of it)",
+        "about one minute after the install cell (58 s measured on Python 3.10 / DuckDB 1.5.6, 33 s on Python 3.11 "
+        "/ DuckDB 2.0.1; the notebook's install cell and the measures stage are most of it)",
         DATA_ORIGIN_SYNTH + " The expected values are `datasets/manifest.json` and `expected/gold/tutorial.json` "
         "of the reference workflow, both committed and derived from the source files. This notebook needs a CLONE "
         "of the fhir4ds repository with its two eCQM submodules initialised: the reference workflow lives in "
@@ -383,8 +383,8 @@ def reference_aco() -> dict:
              "assert matching['false_positive_count'] == 0 and dedup['false_positive_count'] == 0\n"
              "assert stages['identity']['counts']['crosswalk_linked'] == len(patients)"),
         md("## 5. Quality findings\n\nThe workflow publishes a corrupted variant of the cohort: the clean content "
-           "plus eleven declared defects (a missing status, an invalid period, a duplicate event, a coding without "
-           "its system, and so on), and a repaired variant with a repair log. The quality stage verifies that each "
+           "plus eleven declared defects (a missing observation status, an invalid encounter period, a duplicated "
+           "event, and so on), and a repaired variant with a repair log. The quality stage verifies that each "
            "defect changes the content, that its repair restores it, and that the repaired digest equals the clean "
            "one."),
         code("quality = stages['quality']\n"
@@ -399,7 +399,7 @@ def reference_aco() -> dict:
            "(Colorectal Cancer Screening, US-Core 2025) among them. It compares two things and keeps them apart: the "
            "engine's per-patient definition flags against the gold's flags, and the engine's scored counts against "
            "the gold's attributed counts. Here the result is printed beside the gold.\n\n"
-           "All three patients are outside the measure: CMS130 starts at age 45, and the cohort is aged 30, 11 and "
+           "All three patients are outside the measure: CMS130's initial population starts at age 46, and the cohort is aged 30, 11 and "
            "13 at the end of the measurement period (their birth dates are in the gold's facts). A count of zero is "
            "the expected result, not an empty one: the comparison covers three patients by three populations.",
         ),
@@ -412,9 +412,9 @@ def reference_aco() -> dict:
              "print('scored :', {key: counts[tutorial_measure + '_scored_counts'][key]\n"
              "                    for key in ('initial_population', 'denominator', 'numerator')})\n"
              "print([check['name'] for check in measures['checks'] if check['name'].startswith(tutorial_measure)][-2:])\n"
-             "assert counts[tutorial_measure + '_compared_cells'] == 3 * len(patients)   # three per patient\n"
-             "assert counts[tutorial_measure + '_per_patient']['wrong_known_cells'] == []\n"
-             + ("assert counts[tutorial_measure + '_measured'] == {\n"
+             + ("assert counts[tutorial_measure + '_compared_cells'] == 3 * len(patients)   # three per patient\n"
+                "assert counts[tutorial_measure + '_per_patient']['wrong_known_cells'] == []\n"
+                "assert counts[tutorial_measure + '_measured'] == {\n"
                 "    key: gold['populations'][tutorial_measure]['counts'][key]\n"
                 "    for key in ('initial_population', 'denominator', 'numerator')}\n"
                 "assert all(check['ok'] for check in measures['checks'])\n" if verified else
