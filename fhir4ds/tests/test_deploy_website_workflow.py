@@ -74,7 +74,7 @@ def test_manual_dispatch_still_exists():
 def test_the_built_landing_page_is_checked_against_the_release_version():
     steps = workflow()["jobs"]["build"]["steps"]
     run_steps = [s.get("run", "") for s in steps]
-    assert any("check_deployed_site_version.py built" in r for r in run_steps), (
+    assert "python scripts/check_deployed_site_version.py built web/website/build/index.html" in run_steps, (
         "the build job must compare the built landing page's badge with the release"
     )
 
@@ -143,3 +143,41 @@ def test_the_live_check_fails_when_the_deployed_page_never_shows_the_release(cap
         )
     assert raised.value.code == 1
     assert "stale" in capsys.readouterr().err
+
+
+def test_the_text_fallback_reads_only_the_project_tables_version(tmp_path):
+    """The Python 3.10 fallback parser is scoped: another table's ``version``
+    line (a tool's, a dependency's) must never satisfy the release lookup."""
+    script = _load_script()
+    # [project] carries NO version while another table does
+    other = tmp_path / "pyproject.toml"
+    other.write_text(
+        '[project]\nname = "x"\n\n[tool.something]\nversion = "9.9.9"\n\n'
+        '[[tool.other]]\nversion = "8.8.8"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="no \\[project\\] version"):
+        script._version_from_text_fallback(other.read_text(encoding="utf-8"))
+    good = tmp_path / "pyproject.toml"
+    good.write_text(
+        '[project]\nname = "x"\nversion = "1.2.3"\n\n[tool.something]\nversion = "9.9.9"\n',
+        encoding="utf-8",
+    )
+    assert script._version_from_text_fallback(good.read_text(encoding="utf-8")) == "1.2.3"
+
+
+def test_a_transient_network_error_is_absorbed_into_the_poll_budget():
+    """The live check treats a failed fetch as 'not yet', not as a verdict: the
+    poll budget absorbs it and the check passes once the page answers."""
+    script = _load_script()
+    expected = script.release_version(REPO_ROOT)
+    answers: list = [OSError("connection reset"), badge_html(expected)]
+
+    def flaky(url: str) -> str:
+        item = answers.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    seen = script.check_live("https://example.test", expected, attempts=5, delay=0, fetch=flaky)
+    assert seen == expected

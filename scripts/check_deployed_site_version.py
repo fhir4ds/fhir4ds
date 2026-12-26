@@ -34,6 +34,17 @@ _BADGE_CLASS = "versionBadge"
 _VERSION_TEXT = re.compile(r"v([0-9]+(?:\.[0-9]+)*)")
 
 
+def _version_from_text_fallback(text: str) -> str:
+    """The Python 3.10 fallback: the ``[project]`` table's own ``version`` line,
+    scoped so another table's version cannot match (``[^\\[]*?`` cannot cross
+    into the next table header). (``tomllib`` is the real parser; this serves
+    only interpreters without one, so no dependency grows.)"""
+    match = re.search(r'(?m)^\[project\]$[^\[]*?^version\s*=\s*"([^"]+)"', text)
+    if match is None:
+        raise ValueError("pyproject.toml carries no [project] version; parse it by hand")
+    return match.group(1)
+
+
 def pyproject_version(root: Path) -> str:
     """The release version of the checkout at ``root`` (``[project] version``).
 
@@ -45,10 +56,7 @@ def pyproject_version(root: Path) -> str:
     try:
         import tomllib  # Python 3.11+
     except ModuleNotFoundError:
-        match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-        if match is None:
-            raise ValueError("pyproject.toml carries no version; parse it by hand") from None
-        return match.group(1)
+        return _version_from_text_fallback(text)
     return tomllib.loads(text)["project"]["version"]
 
 
@@ -122,7 +130,12 @@ def check_live(url: str, expected: str, *, attempts: int = 24, delay: float = 5.
                 return response.read().decode("utf-8")
 
     for attempt in range(1, attempts + 1):
-        found = badge_version(fetch(url))
+        try:
+            found = badge_version(fetch(url))
+        except OSError:
+            # a transient network error is "not yet", not a verdict: the poll
+            # budget absorbs it and the check fails only if it never recovers
+            found = None
         if found == expected:
             print(f"deployed page at {url} advertises v{found} (attempt {attempt}): match")
             return found
