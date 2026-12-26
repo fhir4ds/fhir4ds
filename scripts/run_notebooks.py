@@ -5,8 +5,7 @@
 
 The set comes from ``docs/notebooks/reference/_notebooks.json``:
 
-* ``existing`` and ``runnable`` are EXECUTED;
-* every notebook in ``scaffolds`` is reported ``not_run`` with its reason and is never counted as passed.
+* ``existing`` and ``runnable`` are EXECUTED; a declared notebook that is not executed fails the gate.
 
 Rules for every executed notebook:
 
@@ -281,8 +280,6 @@ def main(argv: list[str] | None = None) -> int:
 
     results = run({n: notebook_path(n, data) for n in names}, args.timeout, REPO_ROOT, args.data_dir,
                   data.get("known_defects", []), datetime.date.today().isoformat(), data.get("pin"))
-    for name, reason in data["scaffolds"].items():
-        results[name] = {"status": "not_run", "reason": reason}
     gate = verdict(names, results)
     reduced = sorted(set(declared) - set(names))
     out = args.out or Path(tempfile.mkdtemp(prefix="rtf-results-"))

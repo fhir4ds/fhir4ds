@@ -55,20 +55,19 @@ def _forbidden(name: str) -> tuple[str, ...]:
     return WORDS_OF_A_MEASURE_RESULT + ("192 of 192",)
 
 
-@pytest.mark.parametrize("name", list(generator.RUNNABLE) + list(generator.SCAFFOLDS))
+@pytest.mark.parametrize("name", list(generator.RUNNABLE))
 def test_every_reference_notebook_has_the_facts_the_plan_requires_up_front(name):
     nb = _notebook(name)
     text = [_cell_text(c) for c in nb["cells"]]
     assert text[0].startswith("# ") and "STATUS:" in text[0]
-    expected_status = "SCAFFOLD" if name in generator.SCAFFOLDS else "RUNNABLE"
-    assert f"STATUS: {expected_status}" in text[0]
+    assert "STATUS: RUNNABLE" in text[0]
     for fact in ("Purpose.", "Expected runtime.", "Data origin and citation.", "Installation.", "Expected result."):
         assert any(fact in t for t in text[:2]), f"{name}: {fact} missing from the first two cells"
     assert f'%pip install -q "fhir4ds-v2[measures]=={PIN}"' in text[2], "the install cell must pin the released version"
     assert text[2].strip().startswith("%pip")
 
 
-@pytest.mark.parametrize("name", list(generator.RUNNABLE) + list(generator.SCAFFOLDS))
+@pytest.mark.parametrize("name", list(generator.RUNNABLE))
 def test_no_notebook_asserts_a_measure_result(name):
     """No notebook asserts a population, a patient count in a population, or any CMS130 figure.
 
@@ -86,7 +85,7 @@ def test_no_notebook_asserts_a_measure_result(name):
 
 
 def test_committed_notebooks_carry_no_outputs_or_execution_counts():
-    for name in list(generator.RUNNABLE) + list(generator.SCAFFOLDS):
+    for name in list(generator.RUNNABLE):
         for cell in _notebook(name)["cells"]:
             if cell["cell_type"] == "code":
                 assert cell["outputs"] == [], f"{name}: a committed notebook carries outputs"
@@ -100,7 +99,7 @@ def test_the_embedded_helper_is_byte_identical_to_the_file():
                    '        return __TUTORIAL_CHECKSUMS__  # noqa: F821 - replaced by the generator with the content of _checksums.json')
     checksums = json.loads((REFERENCE / "_checksums.json").read_text(encoding="utf-8"))
     expected = helper.replace(placeholder, "    return " + json.dumps(checksums, sort_keys=True))
-    for name in list(generator.RUNNABLE) + list(generator.SCAFFOLDS):
+    for name in list(generator.RUNNABLE):
         bootstraps = [_cell_text(c) for c in _notebook(name)["cells"] if "def tutorial_data" in _cell_text(c)]
         assert len(bootstraps) == 1, f"{name}: expected exactly one bootstrap cell"
         assert expected in bootstraps[0], f"{name}: the embedded helper differs from tutorial_data.py"
@@ -207,8 +206,8 @@ def test_the_gate_needs_expected_executed_and_passed_to_be_equal():
     assert not runner.verdict(["a", "b"], _results(a="passed", b="failed"))["ok"]
     assert not runner.verdict(["a", "b"], _results(a="passed"))["ok"]                 # b never executed
     assert not runner.verdict(["a", "b"], _results(a="passed", b="passed", c="passed"))["ok"]  # c not declared
-    scaffolded = runner.verdict(["a"], _results(a="passed", s="not_run"))
-    assert scaffolded["ok"] and scaffolded["counts"] == {"expected": 1, "executed": 1, "passed": 1, "blocked": 0, "failed": 0}
+    unrequested = runner.verdict(["a"], _results(a="passed", s="not_run"))   # a result for a name outside the gate
+    assert unrequested["ok"] and unrequested["counts"] == {"expected": 1, "executed": 1, "passed": 1, "blocked": 0, "failed": 0}
 
 
 def test_a_registered_defect_blocks_a_notebook_on_its_versions_only():
@@ -280,8 +279,8 @@ def test_the_stack_line_is_read_from_the_json_the_kernel_prints():
 def test_the_declared_set_is_what_the_runner_executes():
     data = runner.manifest()
     assert data["existing"] == generator.EXISTING
-    assert set(data["runnable"]) == set(generator.RUNNABLE) and set(data["scaffolds"]) == set(generator.SCAFFOLDS)
-    assert set(data["paths"]) == set(runner.expected_names(data)) | set(data["scaffolds"])
+    assert set(data["runnable"]) == set(generator.RUNNABLE)
+    assert set(data["paths"]) == set(runner.expected_names(data))
     for name, relative in data["paths"].items():
         assert (REPO / relative).is_file(), f"{name}: {relative} missing"
 
@@ -392,7 +391,7 @@ def _assert_statements(text: str) -> list[str]:
     return statements
 
 
-@pytest.mark.parametrize("name", list(generator.RUNNABLE) + list(generator.SCAFFOLDS))
+@pytest.mark.parametrize("name", list(generator.RUNNABLE))
 def test_no_assert_statement_touches_a_population_or_a_cms130_figure(name):
     for cell in _notebook(name)["cells"]:
         if cell["cell_type"] != "code":
@@ -406,7 +405,7 @@ def test_no_assert_statement_touches_a_population_or_a_cms130_figure(name):
 
 
 def test_no_reference_notebook_or_website_text_carries_a_live_tutorial_link():
-    for name in list(generator.RUNNABLE) + list(generator.SCAFFOLDS):
+    for name in list(generator.RUNNABLE):
         text = (REFERENCE / f"{name}.ipynb").read_text(encoding="utf-8")
         assert "colab.research.google.com" not in text
     page = (REPO / "web/website/docs/examples/notebooks.md").read_text(encoding="utf-8")
