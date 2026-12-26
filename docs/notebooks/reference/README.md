@@ -74,12 +74,12 @@ python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
 | viewdef | 4.7 s | 3.3 s | 6.2 s | 3.0 s | existing notebook |
 | dqm | 4.7 s | 3.4 s | 6.5 s | 3.3 s | existing notebook |
 | omop-mapping | 50.5 s | 37.6 s | 67.3 s | 24.1 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
-| claims-to-fhir | 5.1 s | 2.8 s | 3.9 s | 2.3 s | runnable |
-| clinical-test-generation | 45 s (CMS130) | BLOCKED (FHIR4-182) | 160.7 s (CMS125, before the change to CMS130) | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
-| reference-aco | 57.9 s | 33.3 s | not yet measured | not yet measured | four stages of the reference runner on the tutorial tier; measured 2026-12-25 in the phase-2 full run |
+| claims-to-fhir | 4.6 s | 2.8 s | 3.9 s | 2.3 s | runnable |
+| clinical-test-generation | 48.1 s (CMS130) | BLOCKED (FHIR4-182) | 160.7 s (CMS125, before the change to CMS130) | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
+| reference-aco | 39.3 s | 35.5 s | not yet measured | not yet measured | four stages of the reference runner on the tutorial tier; measured 2026-12-25 in the phase-2 full run after the measure assertion was switched on |
 | runner exit (phase 2) | 0 (8 of 8) | 3 (7 passed, 1 blocked) | not yet measured | not yet measured | local, 2026-12-25; the CI columns are the phase-1 run |
 
-Local: this machine under `scripts/capped.sh 100 6`, 2026-12-24. CI runner: GitHub `ubuntu-latest`
+Local: this machine under `scripts/capped.sh 100 6` (phase-1 rows 2026-12-24, phase-2 rows 2026-12-25). CI runner: GitHub `ubuntu-latest`
 (4 vCPU), job `reference-notebooks` at commit b9033c94a62, 2026-12-25. Every notebook is under the
 5-minute target after dependencies; the slowest is `clinical-test-generation` on the CI runner: 161 s on
 one run and past 300 s on another (a slow runner is about twice a typical one), so the bound in CI is

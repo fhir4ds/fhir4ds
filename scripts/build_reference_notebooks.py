@@ -40,7 +40,7 @@ RUNNABLE = {
                      "against the gold",
     "claims-to-fhir": "runnable: the RT-B claims workflow is merged; expected values come from "
                       "expected/synthea_v4_tutorial.json (derived from the source CSV by separate code)",
-    "clinical-test-generation": "runnable draft: calls `fhir4ds testgen coverage` directly on the CMS130 "
+    "clinical-test-generation": "runnable: calls `fhir4ds testgen coverage` directly on the CMS130 "
                                 "official seeds, the tutorial measure, with the include directories its suite needs; "
                                 "asserts no measure result",
 }
@@ -301,7 +301,7 @@ def reference_aco() -> dict:
         "The reference ACO: from source data to a measure result", "RUNNABLE", RUNNABLE["reference-aco"],
         "run the reference workflow on the small shared cohort: clinical FHIR and tabular claims for the same "
         "synthetic patients, through ingestion, linkage, quality assessment and the CMS130 measure.",
-        "about one minute after the install cell (58 s measured on Python 3.10 / DuckDB 1.5.6, 33 s on Python 3.11 "
+        "about forty seconds after the install cell (39 s measured on Python 3.10 / DuckDB 1.5.6, 36 s on Python 3.11 "
         "/ DuckDB 2.0.1; the notebook's install cell and the measures stage are most of it)",
         DATA_ORIGIN_SYNTH + " The expected values are `datasets/manifest.json` and `expected/gold/tutorial.json` "
         "of the reference workflow, both committed and derived from the source files. This notebook needs a CLONE "
