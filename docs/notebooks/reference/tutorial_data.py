@@ -167,8 +167,9 @@ def repo_path(*parts: str) -> Path:
             "(git clone https://github.com/fhir4ds/fhir4ds.git) and run the notebook from it")
     path = root.joinpath(*parts)
     if not path.exists():
-        raise TutorialDataError(f"{path} is missing in this checkout (a submodule not initialised? "
-                                "run: git submodule update --init tests/data/ecqm-content-qicore-2025)")
+        raise TutorialDataError(f"{path} is missing in this checkout (a submodule not initialised? the tutorials "
+                                "read two: run git submodule update --init tests/data/ecqm-content-qicore-2025 "
+                                "tests/data/dqm-content-cms-2025)")
     return path
 
 

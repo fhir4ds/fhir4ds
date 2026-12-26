@@ -644,7 +644,7 @@ jobs:
           ../../scripts/capped.sh 100 4 python -m rt_e.run --repo-root ../.. --out /tmp/rte-smoke --cohort demo --dbt-python "$(command -v python)" --cap "100 4" | tee ../rte-smoke.log
 
   # AMUX-339 (RT-F): the notebooks, executed. Nothing executed any notebook before this job. It runs
-  # scripts/run_notebooks.py, which executes the five existing notebooks and the runnable drafts in
+  # scripts/run_notebooks.py, which executes the five existing notebooks and the three runnable ones in
   # fresh kernels with a wall bound, on both supported stacks. The gate is the runner's:
   #   exit 0  expected == executed == passed
   #   exit 3  at least one notebook is BLOCKED by a defect registered under known_defects in
@@ -656,7 +656,7 @@ jobs:
   reference-notebooks:
     name: Reference notebooks (executed in fresh kernels)
     runs-on: ubuntu-latest
-    timeout-minutes: 120   # 7 notebooks x 600 s bound + install, worst case
+    timeout-minutes: 120   # 8 notebooks x 600 s bound + install, worst case
     strategy:
       fail-fast: false
       matrix:
@@ -672,8 +672,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Checkout the official CQL fixture (the test-generation notebook reads its cases)
-        run: git submodule update --init tests/data/ecqm-content-qicore-2025
+      # The test-generation notebook runs CMS130 (us-core-2025): its cases, library and value sets are in
+      # dqm-content-cms-2025, and its include and value-set directories also read the qi-core submodule.
+      - name: Checkout the official eCQM fixtures (the test-generation notebook reads their cases)
+        run: git submodule update --init tests/data/dqm-content-cms-2025 tests/data/ecqm-content-qicore-2025
 
       - name: Setup Python
         uses: actions/setup-python@v5
