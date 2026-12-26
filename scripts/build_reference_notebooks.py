@@ -55,12 +55,8 @@ TUTORIAL_MEASURE_VERIFIED = True
 # A registered PRODUCT defect that blocks one notebook on named DuckDB major versions. The runner
 # reports that failure as BLOCKED with the card (never green), an entry past its review date covers
 # nothing, and an entry whose notebook passes on a version it applies to is a PROBLEM.
-KNOWN_DEFECTS = [
-    {"notebook": "clinical-test-generation", "card": "FHIR4-182", "duckdb_major": [2], "review_by": "2027-01-31",
-     "signature": "TransactionContext Error: Current transaction is aborted",
-     "prefix": "fixture load failed:",
-     "what": "fhir4ds testgen coverage: fixture load fails on DuckDB 2.x (passes on 1.5.x)"},
-]
+# Empty since FHIR4-182 was fixed: the testgen fixture load no longer aborts its transaction on DuckDB 2.x.
+KNOWN_DEFECTS: list = []
 
 DATA_ORIGIN_SYNTH = ("Synthetic patients generated with Synthea v4.0.0 (Apache-2.0) by the fhir4ds reference "
                      "workflow and shipped in the repository (`examples/reference-workflows/fixtures/synthea_v4_tutorial`: "

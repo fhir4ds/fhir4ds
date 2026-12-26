@@ -40,6 +40,9 @@ _CACHE_LOCK = threading.Lock()
 _VALUESET_UDF_CACHE_BY_CONNECTION = WeakKeyDictionary()
 # Rows-per-statement ceiling for the scoped valueset cache refresh IN-lists.
 _VALUESET_REFRESH_CHUNK = 500
+# The native ValueSet-membership scalar functions; a Python-UDF macro of the
+# same name (from a non-native refresh) shadows them and is dropped.
+_NATIVE_VALUESET_MEMBERSHIP_NAMES = ("in_valueset", "fhirpath_in_valueset")
 
 _CLOSED_CONNECTION_ERRORS: tuple = (
     (duckdb.ConnectionException,) if duckdb is not None else ()
@@ -1540,11 +1543,21 @@ class FHIRDataLoader:
             # (same InValuesetFunc), so no aliasing macro is needed on the
             # native path. On pure-Python connections the fallback branch
             # below recreates the Python-UDF macros.
-            for macro_name in ("in_valueset", "fhirpath_in_valueset"):
-                try:
-                    self.con.execute(f"DROP MACRO IF EXISTS {macro_name}")
-                except Exception:
-                    pass
+            #
+            # Drop only entries that ARE macros (FHIR4-182). DuckDB answers
+            # ``DROP MACRO IF EXISTS`` on the extension's own scalar function
+            # with ``Cannot drop internal catalog entry`` on 1.5.6 and 2.0.1
+            # alike, and on 2.0.1 a rejected statement aborts the enclosing
+            # transaction: every later statement of the caller's (load_dataset
+            # stages one transaction per DatasetSpec) then failed with
+            # "Current transaction is aborted", hiding this one.
+            stale = self.con.execute(
+                "SELECT DISTINCT function_name FROM duckdb_functions() "
+                "WHERE function_type = 'macro' AND function_name IN (?, ?)",
+                list(_NATIVE_VALUESET_MEMBERSHIP_NAMES),
+            ).fetchall()
+            for (macro_name,) in stale:
+                self.con.execute(f"DROP MACRO IF EXISTS {quote_identifier(macro_name)}")
             return True
         except Exception as e:
             _logger.warning("Failed to populate C++ valueset cache; using Python UDF: %s", e)
