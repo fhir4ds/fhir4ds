@@ -36,7 +36,8 @@ SCAFFOLDS = {
 RUNNABLE = {
     "reference-aco": "runnable: every stage of the reference workflow is merged on dev and the core stages pass on the "
                      "committed tutorial tier; the expected values are the manifest and the committed gold, both "
-                     "derived from the source files, never from the engine",
+                     "derived from the source files, never from the engine; the tutorial measure's result is asserted "
+                     "against the gold",
     "claims-to-fhir": "runnable: the RT-B claims workflow is merged; expected values come from "
                       "expected/synthea_v4_tutorial.json (derived from the source CSV by separate code)",
     "clinical-test-generation": "runnable draft: calls `fhir4ds testgen coverage` directly on the CMS130 "
@@ -48,7 +49,9 @@ EXISTING = ["fhirpath", "cql", "viewdef", "dqm", "omop-mapping"]
 # Set to True only after the tutorial measure has been run through the engine against its independently derived
 # populations on both supported stacks and the counts were reported on the card (AMUX-339). Until then the
 # reference-aco notebook prints the measure result beside the gold and asserts no population.
-TUTORIAL_MEASURE_VERIFIED = False
+# Reported 2026-12-25 (rt-c-fixes, at bb22f42f6c7): engine definition flags equal the gold on both stacks,
+# smoke100 IP 18 / DEN 18 / NUM 12 and scale1000 IP 193 / DEN 193 / NUM 106, no wrong or unknown cell.
+TUTORIAL_MEASURE_VERIFIED = True
 
 # A registered PRODUCT defect that blocks one notebook on named DuckDB major versions. The runner
 # reports that failure as BLOCKED with the card (never green), an entry past its review date covers
@@ -398,10 +401,15 @@ def reference_aco() -> dict:
            "evaluates every measure the manifest declares with the public `fhir4ds.evaluate_measure`, CMS130 "
            "(Colorectal Cancer Screening, US-Core 2025) among them. It compares two things and keeps them apart: the "
            "engine's per-patient definition flags against the gold's flags, and the engine's scored counts against "
-           "the gold's attributed counts. Here the result is printed beside the gold.\n\n"
+           "the gold's attributed counts. Here the measured definition flags are asserted equal to the gold's.\n\n"
            "All three patients are outside the measure: CMS130's initial population starts at age 46, and the cohort is aged 30, 11 and "
            "13 at the end of the measurement period (their birth dates are in the gold's facts). A count of zero is "
-           "the expected result, not an empty one: the comparison covers three patients by three populations.",
+           "the expected result, not an empty one: the comparison covers three patients by three populations.\n\n"
+            "That zero is a weak test of the measure, so the non-zero tiers are the evidence behind the assertion: "
+            "on the generated 100-patient and 1,000-patient tiers the engine's definition flags equal the gold on "
+            "both supported stacks (initial population 18, denominator 18, numerator 12; and 193, 193, 106; no "
+            "wrong or unknown cell), as measured on 2026-12-25 and reported on the card. Those tiers are not "
+            "committed, so this notebook does not re-run them.",
         ),
         code("measures = stages['measures']\n"
              "tutorial_measure = 'CMS130'\n"
