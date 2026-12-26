@@ -441,9 +441,14 @@ def _equivalence_key_sql(expr: str) -> str:
     (CR-003). The base read ``upper(trim(element))`` against the raw literal
     — no case-fold of the literal, no whitespace collapse — so ``'a  b' ~ 'a
     b'`` matched nothing. Scalar strings compare by this key and nothing
-    else."""
+    else.
+
+    Both builtins are ``system.``-qualified: on a connection registered
+    through the public ``fhir4ds.register()`` the CQL macro package shadows
+    ``Trim`` (one argument) and ``Lower``, and the unqualified two-argument
+    ``trim(x, chars)`` is a BinderException there (AMUX-353)."""
     collapsed = f"regexp_replace({expr}, {_WHITESPACE_RUN}, ' ', 'g')"
-    return f"lower(trim({collapsed}, {_WHITESPACE_CHARS}))"
+    return f"system.lower(system.trim({collapsed}, {_WHITESPACE_CHARS}))"
 
 
 #: SNOMED CT: the base URL and the module URLs the engine folds into it

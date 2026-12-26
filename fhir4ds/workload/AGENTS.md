@@ -128,6 +128,14 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
 - INV-5: table and column names pass `quote_identifier`, every literal
   `quote_sql_literal`, every element-path segment must match `[A-Za-z][A-Za-z0-9]*`
   or the assessment raises `ValueError`. Contract text comes from CQL and is data.
+- Assessment SQL qualifies DuckDB builtins the CQL macro package shadows on a
+  `fhir4ds.register()`-ed connection (`system.trim`, `system.lower`): the public
+  assessment must answer identically on a registered connection and plain DuckDB
+  (AMUX-353; `test_assess_workload.py::..._amux_353` runs both in one test). Audited
+  (PR #148 review): every other SQL name the package emits is unshadowed; the
+  FHIRPath `Coalesce` macro/UDF shadows builtin `COALESCE` but answers identically
+  at every arity the assessment uses (macro body IS the builtin) — benign, do not
+  "fix" it, re-audit if a new emit site uses another arity.
 - Value sets come from the table `FHIRDataLoader.load_valuesets` writes;
   `loaded_valuesets=` names empty-expansion value sets so their zero is measured.
   The table is addressed by identity (`replay.load_terminology`:

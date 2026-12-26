@@ -28,8 +28,8 @@ from fhir4ds.workload import (
     WorkloadContract,
     WorkloadInfo,
 )
+from fhir4ds.workload.assess import AssessmentStatus, build_grouped_query
 from fhir4ds.workload.assess import assess_workload as _assess_workload
-from fhir4ds.workload.assess import build_grouped_query
 from fhir4ds.workload.contract import requirement_id
 
 from .test_extract_workload_contract import PREDICATE_VALUE_FORMS, _predicate_form_contract
@@ -411,3 +411,32 @@ def test_pr119_r07_the_valueset_table_is_looked_up_by_identity_never_discovered(
         with duckdb.connect() as empty:
             assert load_terminology(empty, snapshot_valueset_table=None) == set()
             assert load_terminology(empty, snapshot_valueset_table="no_such.main.valueset_codes") == set()
+
+
+def test_assessment_sql_runs_on_a_registered_fhir4ds_connection_amux_353():
+    """AMUX-353: the assessment's generated SQL uses builtin names — two-argument
+    ``trim`` and ``lower`` — that the CQL macro package shadows on a connection
+    registered through the public ``fhir4ds.register()``. The public assessment
+    must answer identically on a normal registered connection and on plain
+    DuckDB, while the CQL ``Trim`` macro keeps its one-argument semantics."""
+    import fhir4ds
+
+    from .test_pr119_r04_predicate_operators import S, named, obs
+
+    # a named code with the CQL equivalence operator: the generated SQL compares
+    # by the whitespace-collapsing key, which is where the builtin trim is used
+    term, predicate = named("  c  ")
+    rows = [obs("o1", [{"system": S, "code": "C"}], "p1")]
+    plain = connect(rows)
+    registered = connect(rows)
+    assert fhir4ds.register(registered) is not None
+    # the CQL Trim macro keeps its (one-argument) semantics on that connection
+    assert registered.execute("SELECT Trim('  x  ')").fetchone()[0] == "x"
+
+    contracts = contract(term, predicate("~"))
+    unregistered_answer = assess_workload(contracts, plain)
+    registered_answer = assess_workload(contracts, registered)
+    for assessment in (unregistered_answer, registered_answer):
+        row = by_id(assessment, predicate("~"))
+        assert row["status"] == AssessmentStatus.ASSESSED and row["matching_records"] == 1
+        assert row["distinct_patients"] == 1
