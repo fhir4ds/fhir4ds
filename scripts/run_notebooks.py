@@ -16,7 +16,8 @@ Rules for every executed notebook:
 * a wall bound per notebook (``--timeout``): the notebook runs in a child process in its own session
   and the whole process group is killed at the bound, kernel included;
 * the notebook's install cell is GATED: the kernel must have ``pip`` (a missing pip is a failure,
-  not a silent skip), and the ``fhir4ds`` version in the notebook's provenance must equal the pin
+  not a silent skip), a pip error in the cell's output fails the notebook (``%pip`` does not raise,
+  so a pin that is not on the index would otherwise read as passed), and the ``fhir4ds`` version in the notebook's provenance must equal the pin
   the notebooks install (``pin`` in the manifest); the install cell may replace packages in the
   kernel, so the child records ``duckdb.__version__`` before and after: a change FAILS the notebook;
 * the last cell must show ``fhir4ds.__file__`` inside the checkout (``FHIR4DS_PROVENANCE``).
@@ -50,6 +51,20 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = Path("docs/notebooks/reference/_notebooks.json")
 MARKER = re.compile(r"FHIR4DS_(PROVENANCE|STACK_BEFORE) (\{.*\})")
+# pip's own error line. ``%pip`` does not raise on a failed install: the cell "succeeds" and the notebook keeps
+# running on whatever was importable before, so the error is read from the cell's output instead.
+INSTALL_FAILED = "the install cell failed, so nothing was installed: the notebook ran on what was importable "
+
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")   # pip colours its output, inside the line as well as around it
+PIP_ERROR = re.compile(r"^ERROR: (?:No matching distribution found|Could not find a version that satisfies the "
+                       r"request).*$", re.M)
+
+
+def install_errors(text: str) -> list[dict]:
+    """Pure: pip's error lines in one cell's output, without colour codes."""
+    return [{"error": match.group(0).strip()} for match in PIP_ERROR.finditer(ANSI.sub("", text or ""))]
+
 BEFORE_CELL = (
     "import json, duckdb\n"
     "try:\n"
@@ -139,13 +154,16 @@ def stale_entry(notebook: str, duckdb: str | None, entries: list[dict], today: s
 def classify(stdout: str, returncode: int, root: Path, pin: str | None = None) -> dict:
     """Pure: what one child reported. Any of these fails the notebook: a non-zero exit, no stack
     line, no pip in the kernel (the install cell cannot run), no provenance line, a provenance
-    outside the checkout, a fhir4ds version other than the pin, a DuckDB version that changed."""
+    outside the checkout, a fhir4ds version other than the pin, a DuckDB version that changed,
+    an install cell whose pip call wrote an error."""
     found = {"PROVENANCE": None, "STACK_BEFORE": None}
     for kind, payload in MARKER.findall(stdout):
         found[kind] = json.loads(payload)
     problems = []
     if returncode != 0:
         problems.append(f"exit {returncode}")
+    for payload in re.findall(r"^FHIR4DS_INSTALL_FAILED (\{.*\})$", stdout, re.M):
+        problems.append(INSTALL_FAILED + json.loads(payload)["error"])
     if found["STACK_BEFORE"] is None:
         problems.append("no stack line before the install cell")
     elif not found["STACK_BEFORE"].get("pip"):
@@ -185,6 +203,8 @@ def run_one(notebook: Path, timeout: int) -> int:
                 text = "".join(text) if isinstance(text, list) else text
                 for match in MARKER.finditer(text or ""):
                     print(f"FHIR4DS_{match.group(1)} {match.group(2)}")
+                for error in install_errors(text):
+                    print("FHIR4DS_INSTALL_FAILED " + json.dumps(error))
 
     with tempfile.TemporaryDirectory(prefix="rtf-kernel-") as workdir:
         client = NotebookClient(nb, timeout=timeout, kernel_name="python3", allow_errors=False,

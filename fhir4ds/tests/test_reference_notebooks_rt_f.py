@@ -258,6 +258,23 @@ def test_the_install_cell_is_gated(tmp_path):
     assert other_version["status"] == "failed" and any("not the version the notebook installs" in p for p in other_version["problems"])
 
 
+def test_a_failed_install_cell_fails_the_notebook_however_the_rest_runs(tmp_path):
+    """``%pip`` does not raise: a pin that is not on the index leaves an ERROR line and the cell "succeeds"."""
+    pip_output = ("Looking in indexes: https://pypi.org/simple\n"
+                  "\x1b[31mERROR: \x1b[0m\x1b[31mNo matching distribution found for fhir4ds-v2==9.9.9\x1b[0m\n"
+                  "Note: you may need to restart the kernel to use updated packages.\n")
+    errors = runner.install_errors(pip_output)
+    assert [e["error"] for e in errors] == ["ERROR: No matching distribution found for fhir4ds-v2==9.9.9"]
+    assert "fhir4ds-v2==9.9.9" in errors[0]["error"]
+    raw = _stdout() + "FHIR4DS_INSTALL_FAILED " + json.dumps(errors[0]) + "\n"
+    outcome = runner.classify(raw, 0, REPO, generator.PIN)
+    assert outcome["status"] == "failed"
+    assert any("the install cell failed" in p and "fhir4ds-v2==9.9.9" in p for p in outcome["problems"])
+    assert runner.install_errors("Requirement already satisfied: x\nSuccessfully installed y\n") == []
+    assert runner.install_errors("ERROR: fixture load failed: TransactionContext Error") == []
+    assert runner.install_errors("  ERROR: No matching distribution found") == []            # indented: not pip's line
+
+
 def test_a_notebook_is_passed_only_with_provenance_and_an_unchanged_stack(tmp_path):
     assert runner.classify(_stdout(), 0, REPO)["status"] == "passed"
     assert "exit 1" in runner.classify(_stdout(), 1, REPO)["problems"]
