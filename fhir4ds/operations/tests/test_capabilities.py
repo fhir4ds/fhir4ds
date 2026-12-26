@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+
 from fhir4ds import create_connection
 from fhir4ds.operations import (
     DatasetSpec,
@@ -112,6 +113,36 @@ class TestTranslateCapability:
         assert not r.ok
         assert r.diagnostics[0].code.value == "not_found"
         assert "NopeLib" in r.diagnostics[0].message
+
+
+    def test_include_named_by_qualified_identifier_resolves_inline(self):
+        """CQL 1.5 Dev. Guide 2: library identifiers may be qualified (FHIR4-197)."""
+        helper = LibraryText(
+            name="FHIRHelpers",
+            text="library FHIRHelpers version '4.0.1'\nusing FHIR\ndefine function ToX(): 1",
+        )
+        main = LibraryText(
+            name="M",
+            text=(
+                "library M\nusing FHIR\n"
+                "include hl7.fhir.uv.cql.FHIRHelpers version '4.0.1' called FHIRHelpers\n"
+                "define \"X\": FHIRHelpers.ToX()"
+            ),
+        )
+        r = translate_cql([helper], main, audit_mode="none")
+        assert r.ok, [d.message for d in r.diagnostics]
+        assert "Could not resolve" not in " ".join(d.message for d in r.diagnostics)
+
+    def test_qualified_include_not_found_names_what_was_looked_for(self):
+        main = LibraryText(
+            name="M",
+            text="library M\nusing FHIR\ninclude example.Nope called N\ndefine \"X\": 1",
+        )
+        r = translate_cql([main], main, audit_mode="none")
+        assert not r.ok
+        d = r.diagnostics[0]
+        assert "example.Nope" in d.message
+        assert "names looked for: example.Nope, Nope" in str(getattr(d, "detail", ""))
 
 
 class TestFhirpathCapability:

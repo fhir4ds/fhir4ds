@@ -30,5 +30,6 @@ reviewable mutations. Observed outcomes and approved expectations are distinct.
   identities are stable, typed and distinct from the seeds. Replay checks the
   seed digest, pre-edit values, observed populations and targeted coverage.
 - Input and evaluation errors surface in diagnostics and command exit status.
+- Includes resolve through the product's rule, never by reading a directory: testgen loads only the main library's include closure, each library by the identifier the include names (qualified or not) as a `<Name>.cql` file in the `--include-dir`s and then as a bundled library; an unreferenced file is not read, and a referenced include that does not parse fails naming the file.
 - Base R4 metadata determines optional-element deletion and required fields on
   new resources. Full invariants and profile validation require a separate validator.
