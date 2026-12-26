@@ -7,8 +7,9 @@ description: Five Jupyter notebooks that follow one synthetic cohort from tabula
 # Reference workflow tutorials
 
 Five notebooks follow one small synthetic cohort from tabular claims to a scored
-quality measure. Each runs end to end and asserts its result against values that
-were derived from the source files, never from the engine's own output.
+quality measure. Each runs end to end and checks its result: every expected
+value a result is compared with was derived from the source files or authored
+with a fixture, never read back from the engine.
 
 They do not run in the browser. The reference workflow they exercise is
 repository content, not part of the package, so each notebook needs a clone of
@@ -21,14 +22,16 @@ the repository next to the installed package.
   FHIR4DS supports exactly DuckDB 1.5.6 and 2.0.1; any other release fails at
   `fhir4ds.register()` with an explicit error. See
   [Installation](/docs/getting-started/installation/).
-* **A clone with its two eCQM submodules.** The measure libraries, value sets
-  and official test cases are git submodules.
+* **A clone with two of its submodules.** The measure libraries, value sets and
+  official test cases are git submodules; the two named below are the only
+  ones the tutorials read.
 * **Jupyter.** Start it from inside the clone: the notebooks locate the
   checkout from their working directory.
 
 ```bash
-git clone --recurse-submodules https://github.com/fhir4ds/fhir4ds.git
+git clone https://github.com/fhir4ds/fhir4ds.git
 cd fhir4ds
+git submodule update --init tests/data/ecqm-content-qicore-2025 tests/data/dqm-content-cms-2025
 python -m venv .venv
 source .venv/bin/activate
 pip install "fhir4ds-v2[measures]==0.0.31" jupyterlab
@@ -41,27 +44,30 @@ On Python 3.11 or newer, to stay on the DuckDB 1.5.x line:
 pip install "fhir4ds-v2[measures,duckdb1]==0.0.31" jupyterlab
 ```
 
-Every value these notebooks check comes from the repository: a manifest, a
-committed file of expected results derived from the source files by separate
-code, or expectations authored with the workflow's fixtures. A green run means
-the product reproduced those values.
+Every expected value in these notebooks comes from the repository: a manifest,
+a committed file of expected results derived from the source files by separate
+code, or expectations authored with the workflow's fixtures. The clinical test
+generation tutorial compares no result with an expected file: it checks that
+its run over the official cases completes without an error, and asserts no
+measure result.
 
 ## The five, in order
 
 | # | Notebook | What it shows | Runtime |
 |---|---|---|---|
-| 1 | [Claims to FHIR](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/claims-to-fhir.ipynb) | 23 claims rows become 23 ExplanationOfBenefit resources; what a preflight refuses | under a minute |
+| 1 | [Claims to FHIR](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/claims-to-fhir.ipynb) | 23 claims rows become 23 ExplanationOfBenefit resources; what a preflight refuses | about a minute |
 | 2 | [Terminology enrichment](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/terminology-enrichment.ipynb) | what enrichment promises and how each promise is kept, on an invented fixture | seconds |
-| 3 | [Data quality against a workload](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/data-quality-workloads.ipynb) | what two measures require of the data, an assessment against that, findings, and a replayed correction | about two minutes |
+| 3 | [Data quality against a workload](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/data-quality-workloads.ipynb) | what two measures require of the data, an assessment against that, findings, and a replayed correction | about two and a half minutes |
 | 4 | [Clinical test generation](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/clinical-test-generation.ipynb) | which decisions of an official measure library its official test cases reach | about a minute |
-| 5 | [The reference ACO](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/reference-aco.ipynb) | the whole workflow on the cohort: ingest, linkage, quality, the measure | about a minute |
+| 5 | [The reference ACO](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/reference-aco.ipynb) | the whole workflow on the cohort: ingest, linkage, quality, the measure | about forty seconds |
 
 Each link opens the notebook rendered on GitHub; **Raw** or **Download** on
 that page saves the `.ipynb` file. To read one without running it, that page is
 enough.
 
 The runtimes are what the notebooks took on one machine, after the install
-cell.
+cell, measured on both supported stacks. The notebooks' own first cells carry
+the measured figures.
 
 ### 1. Claims to FHIR
 
