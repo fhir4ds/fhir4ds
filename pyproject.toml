@@ -118,33 +118,40 @@ mongo = [
 # adapter. medterm4ds is published on PyPI so it is declared normally —
 # pip install 'fhir4ds-v2[terminology]' pulls both.
 #
-# Bounded to <0.0.18: medterm4ds 0.0.17.
-# RELEASE SEQUENCING: 0.0.17 replaces 0.0.16, which was withdrawn after an
-# issue was found in it. Do NOT publish fhir4ds with this bound until
-# medterm4ds 0.0.17 is on PyPI; until then `pip install fhir4ds-v2[terminology]`
-# cannot resolve. Verified against the 0.0.17 draft wheel on 2026-12-14
-# (209/209 terminology, resolver and in-process adapter tests); re-verify
-# against the published wheel, and extend the runtime checks below to it,
-# before publishing. Those runtime checks were last run on 0.0.16: the five
-# symbols the adapter binds (LocalDuckDBEngine at both import paths,
-# Terminology.expand_url, apps.fhir_api.expand_url_pattern,
-# expand_intensional_value_set, services.discovery.search_names), the
-# retired-code policy, lexical $search, AutoCoder engine_version provenance,
-# and 8-thread in-process concurrency under the engine lock.
-# NOTE (FHIR4-151): fhir4ds supports DuckDB 1.5.6 and 2.0.1 only. medterm4ds
-# 0.0.17 still requires duckdb<2.0.1, so on Python >= 3.11
-# `pip install fhir4ds-v2[terminology]` or `[ner]` CANNOT resolve until a
-# medterm4ds release widening its range to include 2.0.1 (its PR #34, 0.0.18)
-# is on PyPI. Raise the medterm4ds bound below in the same release that
-# ships this change; until then those two extras are 3.10-only.
-# Both extras are pinned to the same bound so they stay mutually satisfiable;
-# they had drifted apart (terminology <0.0.11, ner <0.0.10) and could not be
-# installed together. Prior bounds, for the record: <0.0.17 (0.0.16 —
-# superseded by 0.0.17), <0.0.16 (0.0.15 — the MEDTERM4DS_NATIVE_THREADS pin,
-# transformers 5.x, blank env vars read as unset), <0.0.15 (0.0.14 — the
-# PR-#24 inference lock and docs/threading-and-embedding.md, one thread per
-# DuckDB connection), <0.0.14 (0.0.13, resolved against PyPI 2026-11-15), and
-# 0.0.9-0.0.12 before that.
+# Bounded to <0.0.19: medterm4ds 0.0.18.
+# VERIFICATION STATE (2026-12-27): verified against the LOCAL wheel
+# medterm4ds-0.0.18-py3-none-any.whl (687903 bytes, sha256
+# f6985072c7bbb572f3aa1079c29eb43384eae245fb549faf86794dba9e89aba1), built
+# from medterm4ds a557b08; PyPI still showed 0.0.17. Re-verify against the
+# PyPI release before publishing fhir4ds with this bound, and confirm the
+# published wheel carries the same sha256.
+# What that wheel's metadata declares (its Requires-Dist): duckdb<2.0.2,>=0.9.0,
+# so fhir4ds's two bundled slots (1.5.6 and 2.0.1) are both inside its range,
+# and `[terminology]` resolves on Python 3.11 as well as 3.10 (installed and
+# `pip check` clean on both).
+# `[ner]` on Python 3.11 is NOT usable with this wheel (measured 2026-12-27):
+# its `extraction` extra pins numpy<2 on Python < 3.12, and the pyarrow that
+# resolves on 3.11 (27.0.0) requires NumPy 2, so `import fhir4ds` raises
+# "pyarrow requires NumPy 2.0 or newer, found 1.26.4". `pip check` reports
+# nothing because pyarrow declares no NumPy requirement. On Python 3.10 the
+# resolving pyarrow (25.0.1) imports with NumPy 1.26. Do not pin pyarrow
+# around this in fhir4ds; it lifts when medterm4ds drops its numpy<2 bound.
+# Runtime checks on this wheel (2026-12-27, FHIR4 tests on both stacks):
+# fhir4ds/enrichment/tests/test_enrichment_contract.py 33 passed, 0 skipped
+# (line 273 executed for the first time and passed); terminology, resolver and
+# in-process adapter lists 510 passed with one open mismatch in
+# fhir4ds/enrichment/tests/test_enrichment_engine.py (the consumer listens for
+# an engine finding, `declared_version_differs`, that this wheel does not
+# define) - reported, not edited.
+# Earlier bounds, for the record: <0.0.18 (0.0.17 - required duckdb<2.0.1, so
+# both extras were 3.10-only), <0.0.17 (0.0.16 - superseded by 0.0.17), <0.0.16
+# (0.0.15 - the MEDTERM4DS_NATIVE_THREADS pin, transformers 5.x, blank env vars
+# read as unset), <0.0.15 (0.0.14 - the PR-#24 inference lock and
+# docs/threading-and-embedding.md, one thread per DuckDB connection), <0.0.14
+# (0.0.13, resolved against PyPI 2026-11-15), and 0.0.9-0.0.12 before that.
+# Both extras carry the same bound so they stay mutually satisfiable; they had
+# drifted apart once (terminology <0.0.11, ner <0.0.10) and could not be
+# installed together.
 # medterm4ds minors have shipped silent behavior changes before (0.0.2 flipped
 # expansion to active-only by default and moved $search to system/searchMode
 # params; 0.0.9 changed hybrid ranking and match_grade semantics), so re-verify
@@ -152,7 +159,7 @@ mongo = [
 # fhir4ds-private/docs/prompts/.ai_loop/.
 terminology = [
     "httpx>=0.24",
-    "medterm4ds>=0.0.17,<0.0.18",
+    "medterm4ds>=0.0.18,<0.0.19",
 ]
 # Phase 4 — Clinical Notes NER. Pulls the medspaCy + HuggingFace NER +
 # SapBERT cascade transitively via medterm4ds[extraction]. fhir4ds
@@ -160,7 +167,7 @@ terminology = [
 # those heavy deps are owned by medterm4ds so the core ``import fhir4ds``
 # path remains zero-dep.
 ner = [
-    "medterm4ds[extraction]>=0.0.17,<0.0.18",
+    "medterm4ds[extraction]>=0.0.18,<0.0.19",
 ]
 # Agentic interfaces: MCP stdio server (fhir4ds-mcp). Optional per the
 # operations-layer FDD — core install stays dependency-lean.
