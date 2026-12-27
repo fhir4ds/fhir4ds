@@ -21,7 +21,13 @@ CQL = (
     "define \"Male\": Patient.gender = 'male'\n"
 )
 
-PORT = 18801
+PORT = 0
+BOUND_PORT: int = 0
+# The server binds PORT 0 (the OS assigns a free port) and the fixture below
+# records the bound port in BOUND_PORT: under ``pytest -n auto`` a fixed port
+# made two workers collide with 'Address already in use' at fixture setup
+# (FHIR4-196).  Only the port's uniqueness matters, never its value.
+
 
 
 @pytest.fixture(scope="module")
@@ -41,6 +47,8 @@ def server(tmp_path_factory):
     srv = create_server(mgr, w, port=PORT)
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.2)
     yield srv
     srv.shutdown()
@@ -48,10 +56,10 @@ def server(tmp_path_factory):
 
 def call(path, body=None):
     if body is None:
-        r = urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=30)
+        r = urllib.request.urlopen(f"http://127.0.0.1:{BOUND_PORT}{path}", timeout=30)
     else:
         req = urllib.request.Request(
-            f"http://127.0.0.1:{PORT}{path}",
+            f"http://127.0.0.1:{BOUND_PORT}{path}",
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
         )
@@ -203,7 +211,7 @@ class TestWebSocketEvents:
         key = base64.b64encode(os.urandom(16)).decode()
         req = (
             f"GET /api/events HTTP/1.1\r\n"
-            f"Host: 127.0.0.1:{PORT}\r\n"
+            f"Host: 127.0.0.1:{BOUND_PORT}\r\n"
             f"Upgrade: websocket\r\n"
             f"Connection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {key}\r\n"
@@ -245,10 +253,11 @@ class TestWebSocketEvents:
         return opcode, payload
 
     def test_handshake_and_connected_frame(self, server, tmp_path):
-        from fhir4ds.devserver import ws as ws_protocol
         import socket
 
-        s = socket.create_connection(("127.0.0.1", PORT), timeout=10)
+        from fhir4ds.devserver import ws as ws_protocol
+
+        s = socket.create_connection(("127.0.0.1", BOUND_PORT), timeout=10)
         try:
             key, head, rest = self._handshake(s)
             assert " 101 " in head
@@ -264,7 +273,7 @@ class TestWebSocketEvents:
     def test_publish_reaches_subscriber(self, server):
         import socket
 
-        s = socket.create_connection(("127.0.0.1", PORT), timeout=10)
+        s = socket.create_connection(("127.0.0.1", BOUND_PORT), timeout=10)
         try:
             _, _, rest = self._handshake(s)
             buffered = bytearray(rest)
@@ -303,7 +312,7 @@ class TestWebSocketEvents:
 
         try:
             urllib.request.urlopen(
-                f"http://127.0.0.1:{PORT}/api/events", timeout=10
+                f"http://127.0.0.1:{BOUND_PORT}/api/events", timeout=10
             )
             raised = False
         except urllib.error.HTTPError as e:
@@ -311,7 +320,10 @@ class TestWebSocketEvents:
         assert raised
 
 
-PORT_CONCURRENT = 18812
+PORT_CONCURRENT = 0
+BOUND_PORT_CONCURRENT: int = 0
+# Same free-port rule as the module server above (FHIR4-196).
+
 
 
 @pytest.fixture(scope="module")
@@ -330,6 +342,8 @@ def concurrent_server(tmp_path_factory):
     mgr = KernelManager(snap)
     w = Watcher(cfg, EventBus())
     srv = create_server(mgr, w, port=PORT_CONCURRENT)
+    global BOUND_PORT_CONCURRENT
+    BOUND_PORT_CONCURRENT = srv.server_address[1]
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     time.sleep(0.2)
@@ -351,7 +365,7 @@ def test_concurrent_evaluations_do_not_corrupt_the_kernel(concurrent_server):
     def hit() -> None:
         try:
             req = urllib.request.Request(
-                f"http://127.0.0.1:{PORT_CONCURRENT}/api/evaluate",
+                f"http://127.0.0.1:{BOUND_PORT_CONCURRENT}/api/evaluate",
                 data=json.dumps({"library": "Demographics"}).encode(),
                 headers={"Content-Type": "application/json"},
             )
@@ -373,7 +387,7 @@ def test_concurrent_evaluations_do_not_corrupt_the_kernel(concurrent_server):
     assert len(results) == 6
     assert all(r.get("ok") for r in results), [r.get("diagnostics") for r in results]
     # Server still alive and serving.
-    health = call_on(PORT_CONCURRENT, "/health")
+    health = call_on(BOUND_PORT_CONCURRENT, "/health")
     assert health.get("status") == "ok"
 
 

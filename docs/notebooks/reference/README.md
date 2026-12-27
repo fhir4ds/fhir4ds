@@ -75,11 +75,11 @@ python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
 | dqm | 4.7 s | 3.4 s | 6.5 s | 3.3 s | existing notebook |
 | omop-mapping | 50.5 s | 37.6 s | 67.3 s | 24.1 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
 | claims-to-fhir | 4.6 s | 2.8 s | 3.9 s | 2.3 s | runnable |
-| clinical-test-generation | 48.1 s (CMS130) | BLOCKED (FHIR4-182) | 160.7 s (CMS125, before the change to CMS130) | BLOCKED (FHIR4-182) | 12 seeds; blocked on DuckDB 2.x by the registered defect |
+| clinical-test-generation | 48.1 s (CMS130) | 48.2 s (CMS130; 2026-12-26, after FHIR4-182 was fixed) | 160.7 s (CMS125, before the change to CMS130) | not yet measured | 12 seeds |
 | terminology-enrichment | 2.9 s | 1.4 s | runnable |
 | data-quality-workloads | 101.3 s | 88.1 s | runnable |
 | reference-aco | 37.6 s | 32.5 s | not yet measured | not yet measured | four stages of the reference runner on the tutorial tier; measured 2026-12-25 in the phase-2 full run after the measure assertion was switched on |
-| runner exit (phase 2) | 0 (10 of 10) | 3 (9 passed, 1 blocked) | not yet measured | not yet measured | local, 2026-12-25; the CI columns are the phase-1 run |
+| runner exit (phase 2) | 0 (10 of 10) | 0 (10 of 10; 2026-12-26, after FHIR4-182 was fixed) | not yet measured | not yet measured | local, 2026-12-25; the CI columns are the phase-1 run |
 
 Local: this machine under `scripts/capped.sh 100 6` (phase-1 rows 2026-12-24, phase-2 rows 2026-12-25). CI runner: GitHub `ubuntu-latest`
 (4 vCPU), job `reference-notebooks` at commit b9033c94a62, 2026-12-25. Every notebook is under the
@@ -87,13 +87,13 @@ Local: this machine under `scripts/capped.sh 100 6` (phase-1 rows 2026-12-24, ph
 one run and past 300 s on another (a slow runner is about twice a typical one), so the bound in CI is
 600 s.
 
-## Registered defect
+## Registered defects
 
-`clinical-test-generation` fails on DuckDB 2.x with `fixture load failed: TransactionContext Error:
-Current transaction is aborted` (FHIR4-182, the same defect RT-D registered). The runner reports it
-BLOCKED with the card, the CI job says so in its step summary, and the entry carries a review date
-(`review_by`) after which it covers nothing; once the notebook passes on that version the entry is a
-PROBLEM until it is removed. A blocked notebook keeps its own problems next to the card.
+None. `clinical-test-generation` was BLOCKED on DuckDB 2.x by FHIR4-182 (`fixture load failed:
+TransactionContext Error: Current transaction is aborted`) until 2026-12-26: the native ValueSet cache
+refresh dropped the extension's own functions as if they were macros, which DuckDB 2.x answers by
+aborting the transaction. `known_defects` in `_notebooks.json` is empty; the registration mechanism
+(BLOCKED with the card, a `review_by` date, a PROBLEM once the notebook passes) stays in place.
 
 ## Not public
 

@@ -22,8 +22,12 @@ from fhir4ds.devserver.watcher import EventBus, Watcher
 
 
 class _Server:
-    def __init__(self, tmp_path, ui_mode=None, port=19880):
-        kwargs = {"port": port}
+    def __init__(self, tmp_path, ui_mode=None, port=0):
+        # port 0 = the OS assigns a free port (FHIR4-196); the CONFIG validates
+        # its port range (no 0), so the placeholder below only satisfies that
+        # check — the server binds ``port`` itself and is addressed by the port
+        # it actually bound.
+        kwargs = {"port": port or 8765}
         if ui_mode is not None:
             kwargs["ui_mode"] = ui_mode
         self.cfg = load_config(str(tmp_path), **kwargs)
@@ -33,7 +37,7 @@ class _Server:
         )
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         time.sleep(0.4)
-        self.base = f"http://127.0.0.1:{port}"
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
 
     def get(self, path):
         r = urllib.request.urlopen(self.base + path, timeout=5)
@@ -57,7 +61,7 @@ def server(tmp_path):
 
 @pytest.fixture()
 def wasm_server(tmp_path):
-    s = _Server(tmp_path, port=19881)
+    s = _Server(tmp_path)
     yield s
     s.close()
 

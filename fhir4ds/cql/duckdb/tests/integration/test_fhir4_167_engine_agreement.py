@@ -50,11 +50,32 @@ EXPECTED = ("2030-01-02T03:04:00.000+05:30", "2030-01-02", "T03:04:00")
 
 @pytest.fixture(autouse=True)
 def default_request():
-    """Every test starts and ends on the default request: UTC, live clock."""
+    """Every test starts and ends on the default request: UTC, live clock —
+    in BOTH engines.  The native request state is process-wide
+    (extensions/common/evaluation_request.hpp, shared by every later
+    connection in this process), so resetting only the Python request leaks
+    the last offset into whatever test file runs next: the wasm cpp-surface
+    intervalOverlaps assertion flipped None->True/False in CI exactly this
+    way (sweep shard 6, PR #148, when xdist dealt both files to one worker)."""
     previous = evaluation_module.current_evaluation_request()
     evaluation_module.set_evaluation_request(None)
     yield
     evaluation_module.set_evaluation_request(previous)
+    _apply_request_to_native(previous)
+
+
+def _apply_request_to_native(request: evaluation_module.EvaluationRequest) -> None:
+    """Restore the native engines' process-wide request to ``request``.
+
+    The public setter performs the native reset when the loaded extensions
+    provide it (core.set_evaluation_request); on a Python-fallback host there
+    is nothing native to reset and the call is a documented no-op there.
+    """
+    con = fhir4ds.create_connection()
+    try:
+        fhir4ds.set_evaluation_request(con, request.timestamp, offset_minutes=request.offset_minutes)
+    finally:
+        con.close()
 
 
 def _connection(native: bool):
@@ -188,3 +209,48 @@ def test_translated_sql_is_self_contained_for_the_now_family(tmp_path):
         con.close()
     assert "'2030-01-02T03:04:00.000+05:30'" in sql
     assert "CURRENT_TIMESTAMP" not in sql
+
+
+def test_the_fixture_restores_the_native_request_state_too():
+    """The leak this module used to cause: its teardown reset only the Python
+    request, while the native engines keep ONE process-wide request
+    (extensions/common/evaluation_request.hpp).  A later test file in the same
+    process then compared offset-less DateTimes under this module's last
+    offset: the wasm cpp-surface intervalOverlaps assertion flipped
+    None->True/False in CI (sweep shard 6, PR #148, whenever xdist dealt both
+    files to one worker).  The offset-sensitive probe reads the native state
+    through exactly that comparison."""
+    # a NON-default request, applied to the native engine the public way
+    con = _connection(native=True)
+    try:
+        fhir4ds.set_evaluation_request(con, None, offset_minutes=-360)
+        polluted = _offset_sensitive_probe(con)
+        assert polluted is not None, "the probe must be definitive under a shifted offset"
+    finally:
+        con.close()
+    # the restore this module's fixture performs after every test
+    _apply_request_to_native(evaluation_module.EvaluationRequest())
+    # a FRESH connection reads the process-wide native state: default again
+    con = fhir4ds.create_connection()
+    try:
+        assert _offset_sensitive_probe(con) is None
+    finally:
+        con.close()
+
+
+def _offset_sensitive_probe(con) -> object:
+    """A comparison whose answer depends on the assumed evaluation offset.
+
+    The second operand's high bound carries no offset, so the native engine
+    assumes the evaluation request's; under the UTC default the comparison is
+    uncertain (NULL), under any other offset it becomes definitive.  This is
+    the wasm cpp-surface test's own AMUX-287 intervalOverlaps assertion.
+    """
+    first_half = con.execute(
+        "SELECT intervalFromBounds('2026-01-01T00:00:00.000', '2026-07-01T00:00:00', true, false)"
+    ).fetchone()[0]
+    noon = con.execute(
+        "SELECT intervalFromBounds("
+        "'2026-06-30T23:59:59.000+00:00', '2026-06-30T23:59:59.000+00:00', true, true)"
+    ).fetchone()[0]
+    return con.execute("SELECT intervalOverlaps(?, ?)", [noon, first_half]).fetchone()[0]

@@ -9,7 +9,6 @@ import socket
 import struct
 import threading
 import time
-import urllib.request
 from enum import Enum, auto
 
 import pytest
@@ -20,7 +19,9 @@ from fhir4ds.devserver.discovery import scan_workspace
 from fhir4ds.devserver.kernel import KernelManager
 from fhir4ds.devserver.watcher import EventBus, Watcher
 
-PORT = 18861
+PORT = 0
+BOUND_PORT: int = 0
+# Free port (FHIR4-196): the fixture records the bound port in BOUND_PORT.
 
 CQL = """library Demo version '1.0.0'
 using FHIR version '4.0.1'
@@ -52,6 +53,8 @@ def server(tmp_path_factory):
     srv = create_server(mgr, w, port=PORT)
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.3)
     yield srv
     srv.shutdown()
@@ -70,7 +73,7 @@ _TIMEOUT = _Read.TIMEOUT
 
 class WsClient:
     def __init__(self, read_delay: float = 0.0):
-        self.sock = socket.create_connection(("127.0.0.1", PORT), timeout=10)
+        self.sock = socket.create_connection(("127.0.0.1", BOUND_PORT), timeout=10)
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall(
             (
@@ -131,7 +134,7 @@ class WsClient:
                 if not chunk:
                     return _EOF
                 self.buffer.extend(chunk)
-        except socket.timeout:
+        except TimeoutError:
             return _TIMEOUT
 
     def until(self, kinds: set[str], deadline: float = 45) -> dict | None:
@@ -174,7 +177,7 @@ def _wait_for(client, kinds, what, deadline=45):
     msg = client.until(kinds, deadline=deadline)
     assert msg is not None, (
         f"{what}: no {sorted(kinds)} frame within {time.time() - started:.1f}s "
-        f"on port {PORT}. Frames seen: {client.seen or 'none'}. "
+        f"on port {BOUND_PORT}. Frames seen: {client.seen or 'none'}. "
         "An empty list after the handshake means the server sent nothing at all."
     )
     return msg

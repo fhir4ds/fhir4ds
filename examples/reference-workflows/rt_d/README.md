@@ -96,7 +96,7 @@ flags), FHIR4-179 (`testgen generate` crashes intermittently on CMS125 seeds), F
 (`fhir4ds dqm run` calls a value set present twice with the same version ambiguous), FHIR4-181
 (an official CMS50 case's clinical resources name a patient id that differs from its Patient
 resource; the conformance harness reassigns them when loading, the public paths do not - first
-reported by this lane as a value-set problem, corrected on the card), FHIR4-182 (`testgen` fixture loading fails on DuckDB 2.x with a transaction error).
+reported by this lane as a value-set problem, corrected on the card), FHIR4-182 (`testgen` fixture loading failed on DuckDB 2.x with a transaction error; fixed 2026-12-26, so `known_defects.json` registers no defect).
 
 ## The representative measure
 

@@ -95,13 +95,25 @@
       "target": [
         "CqlAggregateFunctionsTest.xml::MedianIsNull",
         "CqlArithmeticFunctionsTest.xml::TruncatedDivide10D1By0D",
-        "CqlArithmeticFunctionsTest.xml::TruncatedDivideNull",
-        "CqlStringOperatorsTest.xml::DateTimeToString2"
+        "CqlArithmeticFunctionsTest.xml::TruncatedDivideNull"
       ],
-      "reason": "Desktop 1.5.6 versus the duckdb-wasm 2.0.1 core. Each case passes the official expectation on both surfaces; only what crosses to the harness differs. MedianIsNull and the two TruncatedDivide cases are an engine-VERSION artefact: the value is NULL on both, but 2.0.1 reports typeof as DECIMAL(38,8)/(38,0) where 1.5.6 reports the untyped NULL; with the desktop side on Python duckdb 2.0.1 (the .duckdb201_extension slot, Python >= 3.11) all three are GREEN and this entry must shrink to DateTimeToString2. DateTimeToString2 is a host difference, on any engine pair: DateTime(2000, 1, 1, 15, 25, 25, 300) has no timezoneOffset, so CQL uses the evaluation-request offset, which is the host zone on desktop and UTC in the wasm core, which has no host timezone. Removed by setting TimeZone on browser connections to the browser's IANA zone (a behaviour decision).",
+      "reason": "Desktop 1.5.6 versus the duckdb-wasm 2.0.1 core. Each case passes the official expectation on both surfaces; only what crosses to the harness differs. MedianIsNull and the two TruncatedDivide cases are an engine-VERSION artefact: the value is NULL on both, but 2.0.1 reports typeof as DECIMAL(38,8)/(38,0) where 1.5.6 reports the untyped NULL; with the desktop side on Python duckdb 2.0.1 (the .duckdb201_extension slot, Python >= 3.11) all three are GREEN and this entry must be re-examined. DateTimeToString2 was removed 2026-12-26: it no longer reproduces on the whole-corpus real-engine run (STALE_REGISTRATION), the browser core now answering it consistently.",
       "owner": "fhir4ds lane",
       "since": "2026-12-04",
       "expires": "2027-03-04"
+    },
+    {
+      "id": "tier-c-cms1017-order-only",
+      "kind": "PARITY_GAP",
+      "suite": "qi-core-2025",
+      "surface": "real",
+      "target": [
+        "CMS1017"
+      ],
+      "reason": "Registered by Joel's decision, 2026-12-27, from the FHIR4-196 triage evidence (desktop 1.5.6 versus real duckdb-wasm 2.0.1, whole-suite run). The row sets and every population count are identical (42 rows, the same patient ids on both surfaces; Qualifying Encounter, Initial Population and Denominator 39 non-empty on both; the two fall-encounter columns 23 and 23, 19 and 19; Numerator and both exclusions identical). The difference is LIST ORDER ONLY: the population columns carry the same encounter references in reversed order. CAVEAT, so this is NOT a clean order case: 'Risk Variable All Encounter Diagnoses with Rank and POA Indication' picks the first element of an unordered list, so the order difference shows there as a different rank-1 diagnosis value (patient 02d5c5f5-9487-42af-bb5e-dfc3aaeb70eb, encounter ef488622-d61b-4baf-adb6-8c506aaa93f3: ICD-10-CM M80.00XA on desktop, SNOMED 14047009 on wasm; both claims exist identically on both surfaces). What removes it: the engines ordering lists the same way (the FHIR4-123 class), or the measure not relying on list position.",
+      "owner": "fhir4ds lane",
+      "since": "2026-12-27",
+      "expires": "2027-03-27"
     }
   ]
 }
