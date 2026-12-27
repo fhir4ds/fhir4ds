@@ -116,9 +116,10 @@ Code: `fhir4ds/operations/tests/wasm_parity/`. Plan:
   for 2.0.0 -> 2.0.1). Two files can match ONE desktop engine and are made on 1.5.6 (what CI
   runs): `cql-macros.ts` (generated from the desktop catalog; a 3.11 / 2.0.x run reports
   `TS_BODY_DRIFT` on 16 macros until regenerated there) and the `cql-engine-diff-duckdb-2-0-1`
-  ledger entry (three of its four cases are GREEN on 2.0.1 and are then reported as
+  ledger entry (its three registered cases are GREEN on 2.0.1 and are then reported as
   `STALE_REGISTRATION`). Moving the gates' CI jobs to 3.11 means regenerating the one and
-  shrinking the other to `DateTimeToString2`.
+  re-examining the other entry wholesale. (`DateTimeToString2`, the fourth case that sentence
+  used to name, was removed 2026-12-26: it no longer reproduced even on the 1.5.6 pair.)
 - **Playwright reuses whatever listens on its port outside CI** (`reuseExistingServer`). On
   this machine another checkout often holds `web/cql-cleanroom`'s 5176, and a run from a
   worktree then tests THAT build while reporting this tree's spec names. Check
