@@ -101,6 +101,19 @@
       "owner": "fhir4ds lane",
       "since": "2026-12-04",
       "expires": "2027-03-04"
+    },
+    {
+      "id": "tier-c-cms1017-order-only",
+      "kind": "PARITY_GAP",
+      "suite": "qi-core-2025",
+      "surface": "real",
+      "target": [
+        "CMS1017"
+      ],
+      "reason": "Registered by Joel's decision, 2026-12-27, from the FHIR4-196 triage evidence (desktop 1.5.6 versus real duckdb-wasm 2.0.1, whole-suite run). The row sets and every population count are identical (42 rows, the same patient ids on both surfaces; Qualifying Encounter, Initial Population and Denominator 39 non-empty on both; the two fall-encounter columns 23 and 23, 19 and 19; Numerator and both exclusions identical). The difference is LIST ORDER ONLY: the population columns carry the same encounter references in reversed order. CAVEAT, so this is NOT a clean order case: 'Risk Variable All Encounter Diagnoses with Rank and POA Indication' picks the first element of an unordered list, so the order difference shows there as a different rank-1 diagnosis value (patient 02d5c5f5-9487-42af-bb5e-dfc3aaeb70eb, encounter ef488622-d61b-4baf-adb6-8c506aaa93f3: ICD-10-CM M80.00XA on desktop, SNOMED 14047009 on wasm; both claims exist identically on both surfaces). What removes it: the engines ordering lists the same way (the FHIR4-123 class), or the measure not relying on list position.",
+      "owner": "fhir4ds lane",
+      "since": "2026-12-27",
+      "expires": "2027-03-27"
     }
   ]
 }
