@@ -6,7 +6,7 @@ provenance. Source codings are never modified. Everything that is not automatic 
 finding a person can review. Card AMUX-315 (developer tooling opportunity 8).
 
 ```bash
-pip install 'fhir4ds-v2[terminology]'      # medterm4ds 0.0.18+ once published
+pip install 'fhir4ds-v2[terminology]'      # medterm4ds >=0.0.18,<0.0.19
 
 # clinical FHIR inputs (NDJSON or a Bundle)
 fhir4ds enrich run --input resources.ndjson --terminology-db terminology.duckdb --out enriched/
@@ -162,9 +162,16 @@ top-1 `certain` hit is right 80.4% of the time — hence candidates only.
 
 ## Known limits (v0)
 
-- **medterm4ds 0.0.18 is unpublished** (PR fhir4ds/medterm4ds#35). The integration imports
-  `medterm4ds.services.enrichment` lazily and refuses with a clear error when it is absent;
-  the tests that need it skip until a release carries it.
+- **medterm4ds 0.0.18 was verified from its local wheel, not from PyPI** (2026-12-27; PyPI
+  still showed 0.0.17). The integration imports `medterm4ds.services.enrichment` lazily and
+  refuses with a clear error when it is absent; the tests that need it skip until the extra
+  is installed. On Python 3.11 install `[terminology]`, not `[ner]`: with this wheel `[ner]`
+  pins NumPy below 2 and the resolving pyarrow then fails to import (see `pyproject.toml`).
+- **One consumer expectation is open against 0.0.18.** `neutral_findings` reports a declared
+  version mismatch when the engine's answer carries the finding `declared_version_differs`;
+  the 0.0.18 wheel defines no such finding, so `terminology.version-mismatch` is not produced.
+  `test_enrichment_engine.py::test_a_declared_version_mismatch_is_a_finding_never_a_substitution`
+  fails for that reason and is left as it is until the two contracts are aligned.
 - **Other code formats are not normalised.** Only undotted ICD-10-CM is; a code in any
   other non-canonical spelling comes out `unresolved`. The source coding is never rewritten.
 - **Cost grows with distinct codes.** Measured on the synthetic fixture: about 71 distinct
