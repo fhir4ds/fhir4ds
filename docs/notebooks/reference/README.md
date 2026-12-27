@@ -10,7 +10,7 @@ public before the release that contains the demonstrated APIs.
 | `claims-to-fhir` | `fhir4ds claims` on the tutorial CSV fixture; what a preflight refuses | runnable | needs a CLONE: it uses the reference workflow's own `rt_b.synthea` module and reads the mapping, SQL and expected values from `examples/reference-workflows/`, none of which is in the package |
 | `clinical-test-generation` | `fhir4ds testgen coverage` on the CMS130 official cases (the tutorial measure), with the three include and three value-set directories its suite needs; asserts no measure result | runnable | FHIR4-182 on DuckDB 2.x; the submodules `tests/data/dqm-content-cms-2025` and `tests/data/ecqm-content-qicore-2025` |
 | `reference-aco` | the reference runner on the tutorial tier: ingest, identity, quality, measures; the CMS130 result against the gold | runnable | the CMS130 comparison on both stacks is reported (2026-12-25); needs a CLONE and the two eCQM submodules; the release |
-| `terminology-enrichment` | `apply_enrichment` on the synthetic terminology fixture: what is added, what is kept for review, atomicity | runnable | needs a CLONE; `enrich run` against a real terminology service needs medterm4ds 0.0.18+, which is not released, and an authorized database |
+| `terminology-enrichment` | `apply_enrichment` on the synthetic terminology fixture: what is added, what is kept for review, atomicity; then the real `fhir4ds enrich run` on the package's synthetic terminology database, its four artifacts checked against the fixture's authored table | runnable | needs a CLONE; the real command needs medterm4ds 0.0.18+, which is not released, so the notebook checks for it and runs that section only where it is importable (otherwise it prints the install line and stops the section without failing) |
 | `data-quality-workloads` | the workload contract, assessment against the gold, findings with their relevance, replay, on the tutorial tier | runnable | needs a CLONE and the two eCQM submodules |
 
 `_notebooks.json` is the runner's declaration (existing, runnable, known defects).
@@ -76,7 +76,7 @@ python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
 | omop-mapping | 50.5 s | 37.6 s | 67.3 s | 24.1 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
 | claims-to-fhir | 4.6 s | 2.8 s | 3.9 s | 2.3 s | runnable |
 | clinical-test-generation | 48.1 s (CMS130) | 48.2 s (CMS130; 2026-12-26, after FHIR4-182 was fixed) | 160.7 s (CMS125, before the change to CMS130) | not yet measured | 12 seeds |
-| terminology-enrichment | 2.9 s | 1.4 s | runnable |
+| terminology-enrichment | 3.7 s | 2.7 s | not yet measured | not yet measured | measured 2026-12-27 on WSL2 with medterm4ds 0.0.18 from a local wheel, so the real-command section ran; without medterm4ds (Python 3.11 / DuckDB 2.0.1, a venv that has only the install cell's packages) the same notebook passed in 8.1 s with that section printing NOT RUN |
 | data-quality-workloads | 101.3 s | 88.1 s | runnable |
 | reference-aco | 37.6 s | 32.5 s | not yet measured | not yet measured | four stages of the reference runner on the tutorial tier; measured 2026-12-25 in the phase-2 full run after the measure assertion was switched on |
 | runner exit (phase 2) | 0 (10 of 10) | 0 (10 of 10; 2026-12-26, after FHIR4-182 was fixed) | not yet measured | not yet measured | local, 2026-12-25; the CI columns are the phase-1 run |
