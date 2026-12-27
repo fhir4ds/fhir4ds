@@ -167,11 +167,15 @@ top-1 `certain` hit is right 80.4% of the time — hence candidates only.
   refuses with a clear error when it is absent; the tests that need it skip until the extra
   is installed. On Python 3.11 install `[terminology]`, not `[ner]`: with this wheel `[ner]`
   pins NumPy below 2 and the resolving pyarrow then fails to import (see `pyproject.toml`).
-- **One consumer expectation is open against 0.0.18.** `neutral_findings` reports a declared
-  version mismatch when the engine's answer carries the finding `declared_version_differs`;
-  the 0.0.18 wheel defines no such finding, so `terminology.version-mismatch` is not produced.
+- **The consumer is stale against medterm4ds 0.0.18 (a fhir4ds defect, not an open question).**
+  medterm4ds removed the finding `declared_version_differs` on purpose (its commit `57ebd2c`,
+  2026-12-26: a declared version is not compared and raises no finding; it rides on the input
+  for the consumer). `neutral_findings` still reports `terminology.version-mismatch` only when
+  an answer carries that finding, so that branch is dead, and
   `test_enrichment_engine.py::test_a_declared_version_mismatch_is_a_finding_never_a_substitution`
-  fails for that reason and is left as it is until the two contracts are aligned.
+  asserts removed behaviour and fails wherever medterm4ds >= 0.0.18 is installed. It is left
+  red on purpose until the decision is taken: compare the declared version in fhir4ds, or drop
+  the finding.
 - **Other code formats are not normalised.** Only undotted ICD-10-CM is; a code in any
   other non-canonical spelling comes out `unresolved`. The source coding is never rewritten.
 - **Cost grows with distinct codes.** Measured on the synthetic fixture: about 71 distinct

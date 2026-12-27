@@ -142,7 +142,13 @@ mongo = [
 # in-process adapter lists 510 passed with one open mismatch in
 # fhir4ds/enrichment/tests/test_enrichment_engine.py (the consumer listens for
 # an engine finding, `declared_version_differs`, that this wheel does not
-# define) - reported, not edited.
+# define on purpose; it was removed in medterm4ds 57ebd2c) - a fhir4ds defect,
+# reported and carded, not edited.
+# NOT re-run as separate checks on 0.0.18: the five adapter symbols, the retired-code
+# policy, lexical $search, AutoCoder engine_version provenance and the 8-thread
+# in-process concurrency run last recorded on 0.0.16. They are covered only as far
+# as the terminology, resolver and in-process adapter test lists exercise them
+# (510 passed, 1 failed - the test above - on both stacks).
 # Earlier bounds, for the record: <0.0.18 (0.0.17 - required duckdb<2.0.1, so
 # both extras were 3.10-only), <0.0.17 (0.0.16 - superseded by 0.0.17), <0.0.16
 # (0.0.15 - the MEDTERM4DS_NATIVE_THREADS pin, transformers 5.x, blank env vars
