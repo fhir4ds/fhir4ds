@@ -110,19 +110,23 @@ def test_every_outcome_class_is_handled_according_to_the_design(terminology_db):
     }
 
 
-def test_a_declared_version_mismatch_is_a_finding_never_a_substitution(terminology_db):
-    resources = [
-        {
-            "resourceType": "Condition",
-            "id": "c1",
-            "code": {"coding": [{"system": ICD, "code": tf.ICD_AUTO, "version": "2024"}]},
-        }
-    ]
+def test_a_declared_version_is_carried_and_is_no_finding_or_substitution(terminology_db):
+    """Decision of 2026-12-28: a differing declared version yields no finding.
+
+    medterm4ds removed its ``declared_version_differs`` finding on purpose (a declared
+    code-system version and a terminology release id are different kinds of id), and
+    fhir4ds does not rebuild the comparison. The declaration is still on the entry.
+    """
+    source = {"system": ICD, "code": tf.ICD_AUTO, "version": "2024"}
+    resources = [{"resourceType": "Condition", "id": "c1", "code": {"coding": [dict(source)]}}]
     run = enrich_resources(resources, MedtermEnricher(open_terminology_engine(str(terminology_db))))
     (entry,) = run.entries
-    assert entry.outcome == "auto_enriched" and entry.applied_codes == (tf.SNOMED_TARGET,)
-    rules = [f["rule"] for f in neutral_findings(run)]
-    assert rules == ["terminology.version-mismatch"]
+    assert entry.outcome == "auto_enriched" and entry.version == "2024"
+    assert entry.applied_codes == (tf.SNOMED_TARGET,)
+    codings = resources[0]["code"]["coding"]
+    assert codings[0] == source
+    assert [(c["system"], c["code"]) for c in codings[1:]] == [(SNOMED, tf.SNOMED_TARGET)]
+    assert [f["rule"] for f in neutral_findings(run)] == []
 
 
 def test_an_ambiguous_ndc_is_never_automatic(terminology_db):

@@ -185,8 +185,6 @@ def fixture_score(cases: tuple[Case, ...], run: dict, resources: list[dict], *, 
                 "location_agrees": entry.get("patient_id") == case.id
                 and entry.get("path") == "code.coding[0]",
                 "lookup_agrees": entry.get("lookup_code") == case.lookup,
-                "version_finding_agrees": (case.version is not None)
-                == ("declared_version_differs" in entry.get("engine_findings", [])),
             }
         )
     return rows
@@ -255,7 +253,11 @@ def resource_inventory_diff(cases: tuple[Case, ...], resources: list[dict]) -> d
 
 
 def finding_scores(cases: tuple[Case, ...], report: dict, *, candidate: bool) -> list[dict]:
-    """An independent finding oracle from the authored outcome, location and version."""
+    """An independent finding oracle from the authored outcome and location.
+
+    A declared version is no finding (2026-12-28): `terminology.version-mismatch` was removed
+    with the engine's own `declared_version_differs`, so expected and actual both lack it.
+    """
     rules = {
         "candidate": "terminology.candidate",
         "inactive": "terminology.inactive",
@@ -269,10 +271,6 @@ def finding_scores(cases: tuple[Case, ...], report: dict, *, candidate: bool) ->
         outcome = "candidate" if candidate and case.target else case.outcome
         if outcome in rules:
             expected[(rules[outcome], f"Condition/{case.id}", case.id, "code.coding[0]")] += 1
-        if case.version:
-            expected[
-                ("terminology.version-mismatch", f"Condition/{case.id}", case.id, "code.coding[0]")
-            ] += 1
     for finding in report["findings"]:
         actual[
             (finding["rule"], finding["resource_ref"], finding["patient_id"], finding["path"])
@@ -646,7 +644,6 @@ def run_fixture(out: Path) -> dict:
                         "provenance_agrees",
                         "location_agrees",
                         "lookup_agrees",
-                        "version_finding_agrees",
                     )
                 )
             ],

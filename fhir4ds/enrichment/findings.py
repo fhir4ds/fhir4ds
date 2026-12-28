@@ -20,7 +20,6 @@ RULES = {
     "inactive": "terminology.inactive",
     "ambiguous": "terminology.ambiguous",
 }
-VERSION_MISMATCH_RULE = "terminology.version-mismatch"
 SEARCH_ERROR_RULE = "terminology.search-error"
 #: (rule -> claims severity). CRITICAL/HIGH would abort the claims CLI.
 CLAIMS_SEVERITY = {
@@ -29,7 +28,6 @@ CLAIMS_SEVERITY = {
     "terminology.invalid-code": "MEDIUM",
     "terminology.inactive": "MEDIUM",
     "terminology.ambiguous": "MEDIUM",
-    VERSION_MISMATCH_RULE: "LOW",
     SEARCH_ERROR_RULE: "MEDIUM",
 }
 OWNER = "terminology"
@@ -41,12 +39,7 @@ def rule_for(outcome: str) -> str | None:
     return RULES.get(outcome)
 
 
-def _evidence(entry: EnrichmentEntry, version_mismatch: bool) -> str:
-    if version_mismatch:
-        declared = f"declared version {entry.version!r}" if entry.version else "a declared version"
-        return (
-            f"{entry.system} {entry.code}: {declared} differs from the served terminology release"
-        )
+def _evidence(entry: EnrichmentEntry) -> str:
     proposed = ", ".join(
         f"{t.get('source')} {t.get('code')} ({t.get('relationship')})" for t in entry.targets
     )
@@ -60,8 +53,6 @@ def _verification(rule: str) -> str:
         return (
             "review the proposed targets and keep the source coding unless a mapping is confirmed"
         )
-    if rule == VERSION_MISMATCH_RULE:
-        return "confirm which terminology release the source claims to use"
     if rule == SEARCH_ERROR_RULE:
         return "the strategy could not answer for this code; candidates from it are missing"
     return "confirm the code against the source vocabulary; the source coding is preserved"
@@ -73,9 +64,7 @@ def neutral_findings(run: EnrichmentRun) -> list[dict[str, Any]]:
     for entry in run.entries:
         rule = rule_for(entry.outcome)
         if rule is not None:
-            out.append(_neutral(entry, rule, False))
-        if any(f == "declared_version_differs" for f in entry.engine_findings):
-            out.append(_neutral(entry, VERSION_MISMATCH_RULE, True))
+            out.append(_neutral(entry, rule))
         out.extend(_strategy_findings(entry, rule, out))
     return out
 
@@ -98,18 +87,18 @@ def _strategy_findings(entry: EnrichmentEntry, rule: str | None, emitted: list[d
         if rule == "terminology.candidate" and emitted:
             emitted[-1]["evidence"] += f"; strategy candidates: {listed}"
         else:
-            extra.append(_neutral(entry, "terminology.candidate", False))
+            extra.append(_neutral(entry, "terminology.candidate"))
             extra[-1][
                 "evidence"
             ] = f"{entry.system} {entry.code}: {entry.outcome}; strategy candidates: {listed}"
     for name, outcome in entry.strategy_outcomes.items():
         if outcome.startswith("error"):
-            extra.append(_neutral(entry, SEARCH_ERROR_RULE, False))
+            extra.append(_neutral(entry, SEARCH_ERROR_RULE))
             extra[-1]["evidence"] = f"{entry.system} {entry.code}: {name}: {outcome[7:]}"
     return extra
 
 
-def _neutral(entry: EnrichmentEntry, rule: str, mismatch: bool) -> dict[str, Any]:
+def _neutral(entry: EnrichmentEntry, rule: str) -> dict[str, Any]:
     return {
         "rule": rule,
         "rule_version": "1",
@@ -120,7 +109,7 @@ def _neutral(entry: EnrichmentEntry, rule: str, mismatch: bool) -> dict[str, Any
         "code": entry.code,
         "outcome": entry.outcome,
         "targets": [dict(t) for t in entry.targets],
-        "evidence": _evidence(entry, mismatch),
+        "evidence": _evidence(entry),
         "suggested_verification": _verification(rule),
         "severity": CLAIMS_SEVERITY[rule],
     }
