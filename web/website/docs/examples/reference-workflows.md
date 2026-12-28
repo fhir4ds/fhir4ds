@@ -39,6 +39,13 @@ pip install "fhir4ds-v2[measures]==0.0.31" jupyterlab
 jupyter lab docs/notebooks/reference/
 ```
 
+To install everything up front, including the terminology extra that the
+enrichment tutorial's install cell adds:
+
+```bash
+pip install "fhir4ds-v2[measures,terminology]==0.0.31" jupyterlab
+```
+
 On Python 3.11 or newer, to stay on the DuckDB 1.5.x line:
 
 ```bash
@@ -88,9 +95,10 @@ unchanged. The first four sections use an invented fixture and need no service.
 
 The last section runs the real command, `fhir4ds enrich run`, against a
 synthetic terminology database that the package's own test fixture builds from
-hand-written rows. It needs the terminology service: install
-`fhir4ds-v2[terminology]`, which brings medterm4ds 0.0.18. Without it,
-the notebook says what to install and stops there without failing.
+hand-written rows. Its install cell is the one that adds the terminology extra
+(`fhir4ds-v2[measures,terminology]`), which brings medterm4ds 0.0.18; where
+that service is missing, the notebook says what to install and stops there
+without failing.
 
 ### 3. Data quality against a workload
 
@@ -129,7 +137,7 @@ populations.
   tutorials show the workflow end to end, not a rate anyone would report.
 * **A real terminology release.** Notebook 2's last section runs `fhir4ds enrich
   run` against a synthetic database of eleven hand-written rows, not a UMLS
-  release, and needs no licensed content.
+  release: no licensed content and no network.
 * **The workload and enrichment stages of the full runner.** The capstone
   requests the four core stages only.
 
