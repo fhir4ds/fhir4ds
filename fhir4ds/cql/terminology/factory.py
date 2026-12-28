@@ -209,8 +209,10 @@ def _config_from_env() -> TerminologyConfig:
 
     return TerminologyConfig(
         mode=os.getenv("FHIR4DS_TERMINOLOGY_MODE", "disabled"),
-        url=os.getenv("FHIR4DS_TERMINOLOGY_URL"),
+        url=os.getenv("FHIR4DS_TERMINOLOGY_URL") or None,
         timeout_seconds=timeout_seconds,
-        medterm4ds_db_path=os.getenv("FHIR4DS_TERMINOLOGY_DB"),
-        search_index_dir=os.getenv("FHIR4DS_TERMINOLOGY_SEARCH_INDEX_DIR"),
+        # A blank variable reads as unset (the medterm4ds convention): a blank
+        # database path used to be opened as the process working directory.
+        medterm4ds_db_path=os.getenv("FHIR4DS_TERMINOLOGY_DB") or None,
+        search_index_dir=os.getenv("FHIR4DS_TERMINOLOGY_SEARCH_INDEX_DIR") or None,
     )

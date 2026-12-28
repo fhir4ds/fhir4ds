@@ -118,6 +118,9 @@ def register_udfs(
     Args:
         conn: DuckDB connection (``duckdb.DuckDBPyConnection``).
         use_cpp_extensions: When ``True`` (default), prefer C++ extensions.
+            When ``False``, register the Python UDFs only: no C++ extension
+            (CQL or FHIRPath) is loaded on *conn*. An extension already
+            active on *conn* stays active.
 
     Returns:
         ``True`` if CQL C++ extension was loaded, ``False`` if Python UDFs were
@@ -179,9 +182,10 @@ def register_udfs(
         except (ImportError, OSError, _duckdb_mod.Error) as e:
             _logger.warning("Failed to load C++ extensions via register_cql: %s", e)
 
-    # Fallback to pure-Python UDFs (registers both fhirpath + CQL)
+    # Python UDFs (registers both fhirpath + CQL). ``use_cpp_extensions=False``
+    # is honoured here: no bundle is loaded, for either engine (QA-D10-002).
     from fhir4ds.cql.duckdb import register as _register_cql
-    res = _register_cql(conn)
+    res = _register_cql(conn, use_cpp=False)
     return bool(res.get("cql_cpp", False)) if isinstance(res, dict) else False
 
 # Dependency resolution

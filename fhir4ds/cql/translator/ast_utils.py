@@ -1169,6 +1169,8 @@ def extract_population_evidence_filters(where_expr) -> dict:
         SQLIdentifier,
         SQLQualifiedIdentifier,
         SQLRaw,
+        SQLLiteral,
+        SQLUnion,
     )
 
     def _split_and(expr, acc):
@@ -1195,6 +1197,48 @@ def extract_population_evidence_filters(where_expr) -> dict:
                 return False
         return True
 
+    def _arm_filters(arm) -> None:
+        """Row filters of one row select an EXISTS reads, filed under its CTE."""
+        if not isinstance(arm, SQLSelect):
+            return
+        cols = arm.columns or []
+        # A plain star-select projects `*`; a union arm projects the two
+        # columns the set operation needs (patient_id, resource).
+        _star = (
+            len(cols) == 1
+            and isinstance(cols[0], SQLIdentifier)
+            and cols[0].name == "*"
+            and not cols[0].quoted
+        )
+        _projected = len(cols) == 2 and all(isinstance(col, SQLQualifiedIdentifier) for col in cols)
+        if not (_star or _projected):
+            return
+        fc = arm.from_clause
+        if not (
+            isinstance(fc, SQLAlias)
+            and isinstance(fc.expr, SQLIdentifier)
+            and fc.expr.quoted
+        ):
+            return
+        cte_name, alias = fc.expr.name, fc.alias
+        if arm.joins or arm.group_by or arm.having or arm.limit or arm.distinct:
+            return
+        if cte_name in seen_ctes:
+            ambiguous.add(cte_name)
+            return
+        seen_ctes.add(cte_name)
+        inner: list = []
+        if arm.where is not None:
+            _split_and(arm.where, inner)
+        keep = [ic for ic in inner if _refs_only_alias(ic, alias)]
+        if len(keep) != len(inner):
+            # A condition referenced the outer scope (or carried a subquery);
+            # only the correlation conjunct is expected to do so. Keeping the
+            # alias-only subset is still sound: those filters are necessary
+            # conditions for every matching row.
+            pass
+        filters[cte_name] = (alias, keep)
+
     conjuncts: list = []
     if where_expr is not None:
         _split_and(where_expr, conjuncts)
@@ -1208,39 +1252,37 @@ def extract_population_evidence_filters(where_expr) -> dict:
         query = c.subquery.query if isinstance(c.subquery, SQLSubquery) else None
         if not isinstance(query, SQLSelect):
             continue
-        cols = query.columns or []
+        outer_cols = query.columns or []
         if not (
-            len(cols) == 1
-            and isinstance(cols[0], SQLIdentifier)
-            and cols[0].name == "*"
-            and not cols[0].quoted
+            len(outer_cols) == 1
+            and (
+                (
+                    isinstance(outer_cols[0], SQLIdentifier)
+                    and outer_cols[0].name == "*"
+                    and not outer_cols[0].quoted
+                )
+                or (isinstance(outer_cols[0], SQLLiteral) and outer_cols[0].value == 1)
+            )
         ):
             continue
-        fc = query.from_clause
-        if not (
-            isinstance(fc, SQLAlias)
-            and isinstance(fc.expr, SQLIdentifier)
-            and fc.expr.quoted
-        ):
-            continue
-        cte_name, alias = fc.expr.name, fc.alias
         if query.joins or query.group_by or query.having or query.limit or query.distinct:
             continue
-        if cte_name in seen_ctes:
-            ambiguous.add(cte_name)
-            continue
-        seen_ctes.add(cte_name)
-        inner: list = []
-        if query.where is not None:
-            _split_and(query.where, inner)
-        keep = [ic for ic in inner if _refs_only_alias(ic, alias)]
-        if len(keep) != len(inner):
-            # A condition referenced the outer scope (or carried a subquery);
-            # only the correlation conjunct is expected to do so. Keeping the
-            # alias-only subset is still sound: those filters are necessary
-            # conditions for every matching row.
-            pass
-        filters[cte_name] = (alias, keep)
+        # The row selects this EXISTS reads: itself, or the arms of the union
+        # it wraps. QA-D09-002: `exists(A union B)` over INLINE retrieves
+        # lowers to `EXISTS (SELECT 1 FROM ((SELECT ... FROM "CTE" AS P WHERE
+        # ...) UNION (SELECT ... FROM "CTE2" AS Q WHERE ...)) AS _u WHERE
+        # _u.patient_id = _pt.patient_id)` — the criteria live in the arms,
+        # and reading only the plain star-select found none, so the evidence
+        # of both retrieves cited every valueset-matching resource.
+        fc = query.from_clause
+        inner = fc.expr if isinstance(fc, SQLAlias) else None
+        if isinstance(inner, SQLSubquery):
+            inner = inner.query
+        if isinstance(inner, SQLUnion):
+            for operand in inner.operands:
+                _arm_filters(operand.query if isinstance(operand, SQLSubquery) else operand)
+        else:
+            _arm_filters(query)
     for cte in ambiguous:
         filters.pop(cte, None)
     return filters

@@ -659,6 +659,10 @@ def _promote_fhirpath_text_list(node):
         and node.name == "fhirpath_text"
         and len(node.args) == 2
     ):
+        # QA-D03-003: a navigation whose static type is a list of Integer/Decimal/
+        # Boolean is parsed back as that type; `["VARCHAR"]` made `T.a contains 2`
+        # compare `'2'` with `2` and answer FALSE.
+        element_type = getattr(node, "json_list_element_type", None)
         return SQLFunctionCall(
             name="from_json",
             args=[
@@ -666,7 +670,7 @@ def _promote_fhirpath_text_list(node):
                     name="fhirpath",
                     args=[_promote_source_trail(node.args[0]), node.args[1]],
                 ),
-                SQLLiteral(value='["VARCHAR"]'),
+                SQLLiteral(value=f'["{element_type}"]' if element_type else '["VARCHAR"]'),
             ],
         )
     return node

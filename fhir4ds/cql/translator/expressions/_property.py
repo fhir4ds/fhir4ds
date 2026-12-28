@@ -1519,8 +1519,17 @@ class PropertyMixin:
             # mix VARCHAR[] and VARCHAR arms and DuckDB binder-fails
             # (CMS1154). When the serialized field value is list-shaped,
             # parse it back to a DuckDB list.
-            if self._tuple_json_field_is_list(source_sql, path):
+            # ... or the field is STATICALLY a list of primitives (a tuple reached
+            # through a query alias is not a bare json_object source).
+            _typed_list_element = self._tuple_field_numeric_cast(prop, path, list_element=True)
+            if self._tuple_json_field_is_list(source_sql, path) or _typed_list_element is not None:
                 from ..types import SQLArray as _TupArr
+                # QA-D03-003: a list field of Integer/Decimal/Boolean elements is
+                # parsed back as that type. The blanket `["VARCHAR"]` cast turned
+                # `{ 1, 2, 3 }` into `['1', '2', '3']`, and element equality against
+                # a typed needle (`... contains 2`) was FALSE (CQL 1.5 §10.1).
+                _elem_type = _typed_list_element
+                _list_type = SQLLiteral(value=f'["{_elem_type}"]') if _elem_type else SQLLiteral(value='["VARCHAR"]')
                 return SQLFunctionCall(
                     name="COALESCE",
                     args=[
@@ -1531,7 +1540,7 @@ class PropertyMixin:
                                     name="json_extract_string",
                                     args=[source_sql, SQLLiteral(value=f"$.{path}")],
                                 ),
-                                SQLLiteral(value='["VARCHAR"]'),
+                                _list_type,
                             ],
                         ),
                         _TupArr(elements=[]),
@@ -1549,11 +1558,18 @@ class PropertyMixin:
                 return SQLCast(expression=_field_sql, target_type=_field_cast, try_cast=True)
             return _field_sql
 
-        # Complex source expression
-        return SQLFunctionCall(
+        # Complex source expression. A statically typed list field of primitives
+        # (a stored tuple define's `T.a` where `a: { 1, 2, 3 }`) names the element
+        # type its list projection is parsed back as (QA-D03-003); the default
+        # stays VARCHAR.
+        _navigated = SQLFunctionCall(
             name=func_name,
             args=[source_sql, SQLLiteral(value=path)],
         )
+        _elem_type = self._tuple_field_numeric_cast(prop, path, list_element=True)
+        if _elem_type is not None:
+            _navigated.json_list_element_type = _elem_type
+        return _navigated
 
     # Well-known FHIR choice type element base names used when effective[x]
     # or similar [x]-suffixed paths appear in CQL. Only used for explicit [x].
@@ -1800,33 +1816,48 @@ class PropertyMixin:
             return False
         return isinstance(argument_type(self.context, source), TupleType)
 
-    def _tuple_field_numeric_cast(self, prop, path: str) -> Optional[str]:
+    def _tuple_field_numeric_cast(self, prop, path: str, *, list_element: bool = False) -> Optional[str]:
         """SQL type of a statically-typed numeric TUPLE field, else ``None`` (CR-015).
 
-        ``argument_type`` types ``First(...).w`` / ``(singleton from ...).w`` from the
-        tuple; a System Integer / Long / Decimal element is cast out of the VARCHAR that
+        ``argument_type`` types ``First(...).w`` / ``(singleton from ...).w`` from
+        the tuple; a System Integer / Long / Decimal element is cast out of the VARCHAR that
         ``json_extract_string`` returns. Decimal keeps the implementation scale (8).
+
+        With ``list_element`` the field is a ``List<T>`` and the SQL type is the one its
+        ELEMENTS are parsed back as (``from_json(..., '["<type>"]')``); a Boolean list
+        element is typed too (QA-D03-003).
         """
         from ..argument_types import argument_type
-        from ..overload import NamedType, TupleType
+        from ..overload import ListType, NamedType, TupleType
 
         source = getattr(prop, "source", None)
-        try:
-            tuple_type = argument_type(self.context, source)
-        except Exception:  # noqa: BLE001 - an untypable source keeps the VARCHAR field
-            return None
+        # `argument_type` answers None for a source it cannot type; an exception
+        # is a typing defect and must surface.
+        tuple_type = argument_type(self.context, source)
         if not isinstance(tuple_type, TupleType):
             return None
         for element_name, element_type in tuple_type.elements:
-            if element_name != path or not isinstance(element_type, NamedType):
+            if element_name != path:
                 continue
+            if list_element:
+                if not isinstance(element_type, ListType) or not isinstance(element_type.element, NamedType):
+                    return None
+                element_type = element_type.element
+            elif not isinstance(element_type, NamedType):
+                return None
             if element_type.namespace not in (None, "System"):
                 return None
-            return {
+            types = {
                 "Integer": "INTEGER",
                 "Long": "BIGINT",
                 "Decimal": "DECIMAL(38,8)",
-            }.get(element_type.name)
+            }
+            if list_element:
+                # A list's `from_json` element type: Boolean too, and a decimal
+                # list element as DOUBLE (the exact scale belongs to the scalar path).
+                types["Boolean"] = "BOOLEAN"
+                types["Decimal"] = "DOUBLE"
+            return types.get(element_type.name)
         return None
 
     @staticmethod

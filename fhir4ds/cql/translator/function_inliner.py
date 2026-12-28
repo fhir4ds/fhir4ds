@@ -1574,16 +1574,15 @@ class FunctionInliner:
                 # CALLER's same-named overloads into an included library's body
                 # (PR #93 review).
                 _owner = library_name or current_library
-                try:
-                    from ..translator.overload_call import choose_call_overload as _choose
+                # A legitimate miss answers None; an exception is a resolver
+                # defect and must surface rather than keep the by-name overload.
+                from ..translator.overload_call import choose_call_overload as _choose
 
-                    _resolved = _choose(
-                        self.context,
-                        f"{_owner}.{func_name}" if _owner else func_name,
-                        list(expr.arguments),
-                    )
-                except Exception:
-                    _resolved = None
+                _resolved = _choose(
+                    self.context,
+                    f"{_owner}.{func_name}" if _owner else func_name,
+                    list(expr.arguments),
+                )
                 if _resolved is not None:
                     func_def = self.function_def_for(_resolved.function, _resolved.library_name)
                 if library_name is None and func_def.library_name:

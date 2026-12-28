@@ -43,6 +43,9 @@ class _FakeDB:
     def unscope_resources(self):
         return None
 
+    def engine_identity(self):
+        return {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
+
 
 def _ok_result(measure_id: str, accuracy_pct: float = 100.0):
     """The shape the CLI reads from a successful ``run_measure``."""
@@ -169,7 +172,8 @@ def test_allow_errors_does_not_hide_a_regression(tmp_path, monkeypatch, capfd) -
 def test_clean_run_is_ok(tmp_path, monkeypatch, capfd) -> None:
     _install(monkeypatch, tmp_path, measures=["CMS506", "CMS124"], errored=set())
     code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS, "--skip-errors"])
-    verdicts = _verdict_lines(capfd.readouterr().out)
+    out = capfd.readouterr().out
+    verdicts = _verdict_lines(out)
 
     assert code == 0
     assert verdicts == [
@@ -177,6 +181,14 @@ def test_clean_run_is_ok(tmp_path, monkeypatch, capfd) -> None:
         "passed 2 (2 perfect + 0 known), failed 0 [], errored 0 []"
     ]
     assert summary["verdict"] == "OK"
+    # QA-D09-003 (S116): the run names its engine once, and every digest artifact
+    # records it, so a fallback-engine release digest is tellable from a native one.
+    assert ">>> engine: {'fhirpath_cpp': True, 'cql_cpp': True," in out, out
+    engine = {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
+    assert summary["engine"] == engine
+    digest = json.loads((tmp_path / "content_digests.json").read_text())
+    assert digest["engine"] == engine
+    assert digest["not_run"] == []
 
 
 def test_known_failure_only_is_ok(tmp_path, monkeypatch, capfd) -> None:

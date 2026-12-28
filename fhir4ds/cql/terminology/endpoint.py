@@ -198,6 +198,42 @@ def expansion_shape_error(payload: object) -> str | None:
     return None
 
 
+#: FHIR R4 ValueSet $expand: an incomplete expansion carries this extension
+#: (valueset-operation-expand.html, "Limited Expansion").
+VALUESET_TOO_COSTLY_EXTENSION = "http://hl7.org/fhir/StructureDefinition/valueset-toocostly"
+
+
+def expansion_truncation(payload: object) -> str | None:
+    """Why a ``$expand`` result is incomplete, or ``None`` when it is complete.
+
+    FHIR R4 ``valueset-operation-expand.html``: an expansion the server could
+    not finish carries ``expansion.extension`` with the
+    ``valueset-toocostly`` URL, and ``expansion.total`` (when present) is the
+    number of codes the complete expansion would hold. Both adapters read the
+    judgement here so a truncated answer never looks complete on one transport
+    and incomplete on the other.
+    """
+    if not isinstance(payload, dict):
+        return None
+    expansion = payload.get("expansion")
+    if not isinstance(expansion, dict):
+        return None
+    reasons = [
+        str(extension.get("valueString") or "too costly")
+        for extension in expansion.get("extension") or []
+        if isinstance(extension, dict)
+        and extension.get("url") == VALUESET_TOO_COSTLY_EXTENSION
+    ]
+    if reasons:
+        return f"too costly: {'; '.join(reasons)}"
+    total = expansion.get("total")
+    contains = expansion.get("contains")
+    if isinstance(total, int) and not isinstance(total, bool) and isinstance(contains, list):
+        if total > len(contains):
+            return f"count-limited: {len(contains)} of {total} codes returned"
+    return None
+
+
 def is_fhir_vs_url(url: str) -> bool:
     """Return True when *url* carries a FHIR implicit ValueSet ``fhir_vs`` query parameter.
 

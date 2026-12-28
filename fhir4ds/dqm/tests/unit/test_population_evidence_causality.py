@@ -19,6 +19,7 @@ CQL = """library D9S version '1.0.0'
 using FHIR version '4.0.1'
 valueset "Enc VS": 'http://example.org/ValueSet/enc'
 valueset "Excl VS": 'http://example.org/ValueSet/excl'
+valueset "Numex VS": 'http://example.org/ValueSet/numex'
 parameter "Measurement Period" Interval<DateTime>
 context Patient
 
@@ -30,6 +31,12 @@ define "ExclEv":
 define "Initial Population": exists "QualEnc"
 define "Denominator": "Initial Population"
 define "Denominator Exclusion": "Initial Population" and "ExclEv"
+// QA-D09-002: the criteria live in the arms of an INLINE union under `exists`.
+define "InlineUnionEv":
+  exists (([Procedure: "Excl VS"] P where P.performed during day of "Measurement Period")
+    union ([Procedure: "Numex VS"] P where P.performed during day of "Measurement Period"))
+define "OneInlineEv":
+  exists ([Procedure: "Numex VS"] P where P.performed during day of "Measurement Period")
 """
 
 MEASURE = {
@@ -43,6 +50,10 @@ MEASURE = {
          "criteria": {"expression": "Initial Population"}},
         {"code": {"coding": [{"code": "denominator-exclusion"}]},
          "criteria": {"expression": "Denominator Exclusion"}},
+        {"code": {"coding": [{"code": "numerator-exclusion"}]},
+         "criteria": {"expression": "InlineUnionEv"}},
+        {"code": {"coding": [{"code": "measure-observation"}]},
+         "criteria": {"expression": "OneInlineEv"}},
     ]}],
 }
 
@@ -60,6 +71,13 @@ VALUESETS = [
         "url": "http://example.org/ValueSet/excl",
         "compose": {"include": [{"system": "http://snomed.info/sct",
                                  "concept": [{"code": "428191000124101"}]}]},
+    },
+    {
+        "resourceType": "ValueSet",
+        "id": "numex",
+        "url": "http://example.org/ValueSet/numex",
+        "compose": {"include": [{"system": "http://snomed.info/sct",
+                                 "concept": [{"code": "5904000"}]}]},
     },
 ]
 
@@ -95,6 +113,8 @@ def con(tmp_path):
         _proc("w1", "2026-06-15", "428191000124101"),
         # decoy: same code, outside the measurement period
         _proc("w1", "2025-06-15", "428191000124101"),
+        # numerator-exclusion procedure: only an out-of-period decoy
+        _proc("w1", "2025-07-15", "5904000"),
     ])
     return con, tmp_path
 
@@ -201,3 +221,28 @@ class TestAliasCountAttributionD9Historian:
         assert "Procedure/pr-w1-2026-06-15-428191000124101" in targets, targets
         assert "Procedure/pr-w1-2025-06-15-428191000124101" not in targets, targets
 
+
+class TestInlineUnionEvidenceCausality:
+    """QA-D09-002: `exists(inlineA union inlineB)` keeps each arm's criteria.
+
+    The filters of an inline union live in the union arms, not in the EXISTS
+    WHERE; the evidence extractor read only the plain star-select and cited
+    every valueset-matching resource of both retrieves."""
+
+    @pytest.mark.parametrize("audit_mode", ["population", "full"])
+    def test_union_evidence_cites_only_in_period_resources(self, con, audit_mode):
+        con, tmp_path = con
+        res = _evaluate(con, tmp_path, CQL, audit_mode=audit_mode)
+        row = res.dataframe.to_dict("records")[0]
+        assert row["numerator_exclusion"]["result"] is True
+        targets = _cited_targets(row["numerator_exclusion"])
+        assert "Procedure/pr-w1-2026-06-15-428191000124101" in targets, targets
+        assert "Procedure/pr-w1-2025-06-15-428191000124101" not in targets, targets
+        assert "Procedure/pr-w1-2025-07-15-5904000" not in targets, targets
+
+    def test_single_arm_evidence_is_empty_when_only_a_decoy_exists(self, con):
+        con, tmp_path = con
+        res = _evaluate(con, tmp_path, CQL, audit_mode="population")
+        row = res.dataframe.to_dict("records")[0]
+        assert row["measure_observation"]["result"] is False
+        assert _cited_targets(row["measure_observation"]) == set()

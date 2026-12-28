@@ -953,6 +953,53 @@ def _synthesize_target_from_resource_select(
     # subquery". Aggregate all matching resource ids into one VARCHAR
     # (comma-joined, sorted for determinism); single-row sources are
     # unaffected (one-element list string_agg).
+    if select.order_by or select.limit is not None:
+        # The lookup is an ORDERED/LIMITed row (First/Last over a query): the
+        # aggregate must run over the row(s) that lookup picks, and an ORDER BY
+        # on a non-aggregated column is a binder error next to `list()` (full
+        # audit `First(<filtered query>).value`, QA-D09-001). Pick the rows in
+        # an inner query, aggregate outside.
+        target_select = SQLSelect(
+            columns=[
+                SQLFunctionCall(
+                    name="NULLIF",
+                    args=[
+                        SQLFunctionCall(
+                            name="COALESCE",
+                            args=[
+                                SQLFunctionCall(
+                                    name="array_to_string",
+                                    args=[
+                                        SQLFunctionCall(
+                                            name="list_sort",
+                                            args=[SQLFunctionCall(name="list_distinct", args=[
+                                                SQLFunctionCall(name="list", args=[
+                                                    SQLQualifiedIdentifier(parts=["_audit_tgt", "id"]),
+                                                ]),
+                                            ])],
+                                        ),
+                                        SQLLiteral(value=","),
+                                    ],
+                                ),
+                                SQLCast(expression=SQLNull(), target_type="VARCHAR"),
+                            ],
+                        ),
+                        SQLLiteral(value=""),
+                    ],
+                )
+            ],
+            from_clause=SQLAlias(
+                expr=SQLSubquery(query=SQLSelect(
+                    columns=[SQLAlias(expr=resource_ref, alias="id")],
+                    from_clause=select.from_clause,
+                    where=select.where,
+                    order_by=select.order_by,
+                    limit=select.limit,
+                )),
+                alias="_audit_tgt",
+            ),
+        )
+        return SQLSubquery(query=target_select)
     target_select = SQLSelect(
         columns=[
             SQLFunctionCall(

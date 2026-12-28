@@ -16,6 +16,7 @@ except ImportError:
     duckdb = None  # type: ignore[assignment]
 
 from fhir4ds.sources.base import quote_identifier
+from fhir4ds.sources.grammar import R4_ID_PATTERN
 
 # Single source of truth for ValueSet -> enumerable-code extraction. Bound
 # under the historical private name because `fhir4ds.devserver.api` imports it.
@@ -57,11 +58,15 @@ _CLOSED_CONNECTION_ERRORS: tuple = (
 # any document (v0.0.29 QA-D06-001: the loader's `split('/')` with empty segments
 # dropped attributed `Patient/p1/`, `/Patient/p1`, `Patient//p1` and even
 # `urn:uuid:`, and a list-form reference picked a DIFFERENT patient per mode).
+# The id segment is the R4 id grammar ([A-Za-z0-9\-.]{1,64}), the same class the
+# adapter's SQL regex uses (QA-D06-009, v0.0.31: a control character inside the id
+# matched ``[^/]+`` on one side and nothing on the other).
+_ID_SEGMENT = "(" + R4_ID_PATTERN + ")"
 _PATIENT_REFERENCE_PATTERNS = (
-    re.compile(r"\APatient/([^/\r\n]+)\Z"),
-    re.compile(r"\APatient/([^/\r\n]+)/_history/[^/\r\n]+\Z"),
-    re.compile(r"\Ahttps?://[^\r\n]*/Patient/([^/\r\n]+)\Z"),
-    re.compile(r"\Ahttps?://[^\r\n]*/Patient/([^/\r\n]+)/_history/[^/\r\n]+\Z"),
+    re.compile(r"\APatient/" + _ID_SEGMENT + r"\Z"),
+    re.compile(r"\APatient/" + _ID_SEGMENT + r"/_history/" + _ID_SEGMENT + r"\Z"),
+    re.compile(r"\Ahttps?://.*/Patient/" + _ID_SEGMENT + r"\Z"),
+    re.compile(r"\Ahttps?://.*/Patient/" + _ID_SEGMENT + r"/_history/" + _ID_SEGMENT + r"\Z"),
 )
 _URN_UUID_REFERENCE = re.compile(r"\Aurn:uuid:([^\r\n]+)\Z")
 
@@ -130,7 +135,7 @@ def _translate_closed_connection(operation: str):
     return decorate
 _VALUESET_UDF_REGISTERED_CONNECTIONS = WeakSet()
 _FHIR_RESOURCE_TYPE_RE = re.compile(r"\A[A-Z][A-Za-z0-9]*\Z")
-_FHIR_ID_RE = re.compile(r"\A[A-Za-z0-9\-.]{1,64}\Z")
+_FHIR_ID_RE = re.compile(r"\A" + R4_ID_PATTERN + r"\Z")
 
 
 def _has_lone_surrogate_json(serialized: str) -> bool:
@@ -250,6 +255,28 @@ def _validate_resource_identity(resource: dict) -> tuple[str, str | None]:
                 f"got {resource_id!r}"
             )
     return resource_type, resource_id
+
+
+def _validate_bundle_type(bundle: dict) -> None:
+    """FHIR R4 Bundle.type is 1..1 with a required binding to BundleType.
+
+    Every ingestion mode reads a Bundle document the same way (``load_bundle``,
+    a Bundle as an NDJSON line, a nested Bundle entry): an unknown type is a
+    ValueError here instead of one stored Bundle row whose entries never load.
+    https://hl7.org/fhir/R4/bundle-definitions.html#Bundle.type
+    """
+    bundle_type = bundle.get("type")
+    if not isinstance(bundle_type, str) or not bundle_type:
+        raise ValueError(
+            "Bundle.type is required (FHIR R4 1..1 cardinality) but "
+            f"got {bundle_type!r}"
+        )
+    if bundle_type not in _FHIR_BUNDLE_TYPES:
+        raise ValueError(
+            f"Bundle.type {bundle_type!r} is not a valid FHIR R4 "
+            f"BundleType code. Expected one of: "
+            f"{sorted(_FHIR_BUNDLE_TYPES)}"
+        )
 
 
 def _serialize_resource(resource: dict) -> str:
@@ -617,6 +644,13 @@ class FHIRDataLoader:
                 raise TypeError(f"Expected dict, got {type(resource).__name__}")
             # Phase 2 augmentation already ran in the pre-pass above.
             resource_type, resource_id = _validate_resource_identity(resource)
+            if resource_type == "Bundle":
+                try:
+                    _validate_bundle_type(resource)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Invalid FHIR resource at resources[{index}]: {exc}"
+                    ) from exc
             patient_ref = self._extract_patient_ref(resource)
             resource_json = _serialize_resource(resource)
             row = (resource_id, resource_type, resource_json, patient_ref)
@@ -693,6 +727,38 @@ class FHIRDataLoader:
         # Arrow register + INSERT SELECT path (mirroring ``load_valuesets``):
         # duckdb ``executemany`` executes one prepared statement per row
         # (~150x slower than the bulk path for 10k+ resource batches).
+        # QA-D06-001 (v0.0.31): replacing versions is one atomic write.
+        # DuckDB autocommits each statement, so a DELETE that succeeded followed
+        # by an INSERT that failed (a caller-owned table with a constraint the
+        # stock table lacks) left the previous version gone. A caller that has
+        # already opened a transaction keeps ownership of it.
+        owns_transaction = not self._caller_owns_transaction()
+        if owns_transaction:
+            self.con.execute("BEGIN TRANSACTION")
+        try:
+            self._replace_rows(seen, final_rows)
+        except BaseException:
+            if owns_transaction:
+                self.con.execute("ROLLBACK")
+            raise
+        if owns_transaction:
+            self.con.execute("COMMIT")
+        return len(final_rows)
+
+    def _caller_owns_transaction(self) -> bool:
+        """Whether the connection is inside a transaction the caller opened.
+
+        DuckDB gives every autocommit statement a new ``current_transaction_id()``
+        and keeps one id for the whole of an explicit transaction. A probing
+        ``BEGIN`` cannot answer this: a BEGIN that fails aborts the open
+        transaction.
+        """
+        probe = "SELECT current_transaction_id()"
+        first = self.con.execute(probe).fetchone()[0]
+        return first == self.con.execute(probe).fetchone()[0]
+
+    def _replace_rows(self, seen: dict, final_rows: list) -> None:
+        """Delete the replaced versions and insert ``final_rows`` (one write)."""
         dedup_keys = [(rid, rtype) for rid, rtype in seen.keys()]
         used_arrow = False
         try:
@@ -751,7 +817,7 @@ class FHIRDataLoader:
                 f"INSERT INTO {self._quoted_table_name} VALUES (?, ?, ?, ?)",
                 final_rows,
             )
-        return len(final_rows)
+
 
     @_translate_closed_connection("load FHIR bundle")
     def load_bundle(self, bundle: dict) -> int:
@@ -781,18 +847,7 @@ class FHIRDataLoader:
         # per the loader's fail-fast contract (GLOBAL_RULES "No Silent
         # Fallbacks"). See:
         # https://hl7.org/fhir/R4/bundle-definitions.html#Bundle.type
-        bundle_type = bundle.get("type")
-        if not isinstance(bundle_type, str) or not bundle_type:
-            raise ValueError(
-                "Bundle.type is required (FHIR R4 1..1 cardinality) but "
-                f"got {bundle_type!r}"
-            )
-        if bundle_type not in _FHIR_BUNDLE_TYPES:
-            raise ValueError(
-                f"Bundle.type {bundle_type!r} is not a valid FHIR R4 "
-                f"BundleType code. Expected one of: "
-                f"{sorted(_FHIR_BUNDLE_TYPES)}"
-            )
+        _validate_bundle_type(bundle)
 
         entries = bundle.get("entry")
         if entries is None:
@@ -810,8 +865,13 @@ class FHIRDataLoader:
 
         resources = []
         for index, entry in enumerate(entries):
+            # JSON arrays never hold null (FHIR R4 json.html); ``entry: null``
+            # (the whole element) is the recorded CL175 ruling, a null MEMBER
+            # is not (QA-D06-004).
             if entry is None:
-                continue
+                raise TypeError(
+                    f"Bundle.entry[{index}] is null; JSON arrays never contain null"
+                )
             if not isinstance(entry, dict):
                 raise TypeError(f"Bundle.entry[{index}] must be an object")
             resource = entry.get("resource")
@@ -950,6 +1010,8 @@ class FHIRDataLoader:
                                 f"got {type(resource).__name__}"
                             )
                         _validate_resource_identity(resource)
+                        if resource.get("resourceType") == "Bundle":
+                            _validate_bundle_type(resource)
                         _serialize_resource(resource)
                     except (TypeError, ValueError) as e:
                         if strict:
@@ -997,20 +1059,44 @@ class FHIRDataLoader:
 
         if extensions is None:
             extensions = [".json", ".ndjson"]
-        extensions_lower = [ext.lower() for ext in extensions]
+        # A caller may spell an extension with or without its dot and in any
+        # case (QA-D06-005: ``['json', 'jsonl']`` used to match nothing, silently).
+        extensions_lower = [
+            ext.lower() if ext.startswith(".") else "." + ext.lower()
+            for ext in extensions
+        ]
+        # Line-delimited suffixes read through ``load_ndjson``; ``.jsonl`` used to
+        # fall into ``load_file`` and be skipped as malformed JSON.
+        line_delimited = {".ndjson", ".jsonl"}
 
         total = 0
         pattern = "**/*" if recursive else "*"
 
+        unsupported = 0
+        unsupported_suffixes: set[str] = set()
         for file_path in path.glob(pattern):
-            if file_path.is_file() and file_path.suffix.lower() in extensions_lower:
-                try:
-                    if file_path.suffix.lower() == ".ndjson":
-                        total += self.load_ndjson(file_path, strict=False)
-                    else:
-                        total += self.load_file(file_path)
-                except (json.JSONDecodeError, TypeError, ValueError, KeyError, OSError) as e:
-                    _logger.warning("Skipping non-FHIR file %s: %s", file_path, e)
+            if not file_path.is_file():
+                continue
+            suffix = file_path.suffix.lower()
+            if suffix not in extensions_lower:
+                unsupported += 1
+                unsupported_suffixes.add(suffix)
+                continue
+            try:
+                if suffix in line_delimited:
+                    total += self.load_ndjson(file_path, strict=False)
+                else:
+                    total += self.load_file(file_path)
+            except OSError as e:
+                # The file was selected but could not be read: not a content verdict.
+                _logger.warning("Cannot read file %s: %s", file_path, e)
+            except (json.JSONDecodeError, TypeError, ValueError, KeyError) as e:
+                _logger.warning("Skipping non-FHIR file %s: %s", file_path, e)
+        if unsupported:
+            _logger.info(
+                "%d file(s) in %s have an unsupported suffix (of %s) and were not read",
+                unsupported, path, sorted(unsupported_suffixes),
+            )
 
         return total
 

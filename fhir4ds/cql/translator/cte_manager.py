@@ -1014,10 +1014,17 @@ class CTEManagerMixin:
                             # the pre-compute path still need a pre-compute CTE so that
                             # downstream CTEs can consume the same nullable Boolean value.
                             if hasattr(self, '_pending_precte'):
-                                from ..translator.expressions._query import _demote_audit_struct_to_bool
+                                from ..translator.expressions._query import _fully_demote_audit_to_bool
                                 from ..translator.types import CTEDefinition
-                                # Demote BEFORE flattening — audit_expr is still a proper AST
-                                demoted_where = _demote_audit_struct_to_bool(audit_expr)
+                                # The value CTE needs only the Boolean. The audit macros
+                                # substitute textually (audit_or/audit_and mention every
+                                # operand 3-4 times), so a nested chain of depth k copied
+                                # each leaf lookup ~3^k times into the plan (QA-D07-001: a
+                                # 5-deep `and` chain over 2000 patients took 3.6 s and
+                                # k=8 exceeded DuckDB's expression-depth limit). The
+                                # macros are eliminated (each leaf once); NULL still
+                                # passes through (`audit_leaf(x).result` IS `x`).
+                                demoted_where = _fully_demote_audit_to_bool(audit_expr)
                                 safe_name = name.replace('"', '').replace(' ', '_').replace('.', '_')[:60]
                                 precte_name = f'__pre_{safe_name}'
                                 precte_select = SQLSelect(

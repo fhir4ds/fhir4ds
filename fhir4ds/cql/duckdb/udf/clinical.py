@@ -217,8 +217,8 @@ def _is_positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _item_sequences(item: dict, key: str, encounter_id: str) -> list[int]:
-    """The integer `key` sequences of a Claim item linked to *encounter_id*."""
+def _item_sequences(item: dict, key: str) -> list[int]:
+    """The integer `key` sequences of a Claim item."""
     raw = item.get(key)
     if not isinstance(raw, list):
         return []
@@ -259,7 +259,7 @@ def _claim_principal_diagnosis_scalar(
         for enc_ref in item.get("encounter", []):
             ref_str = enc_ref.get("reference", "")
             if ref_str.endswith(encounter_id):
-                diag_seqs.update(_item_sequences(item, "diagnosisSequence", encounter_id))
+                diag_seqs.update(_item_sequences(item, "diagnosisSequence"))
 
     if not diag_seqs:
         return None
@@ -332,7 +332,7 @@ def _claim_principal_procedure_scalar(
         for enc_ref in item.get("encounter", []):
             ref_str = enc_ref.get("reference", "")
             if ref_str.endswith(encounter_id):
-                proc_seqs.update(_item_sequences(item, "procedureSequence", encounter_id))
+                proc_seqs.update(_item_sequences(item, "procedureSequence"))
 
     if not proc_seqs:
         return None

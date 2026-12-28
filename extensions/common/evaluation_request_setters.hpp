@@ -72,12 +72,18 @@ template <class Loader>
 inline void RegisterEvaluationRequestSetters(Loader &loader) {
 	using duckdb::LogicalType;
 	using duckdb::ScalarFunction;
-	loader.RegisterFunction(
-	    ScalarFunction(FHIR4DS_EVAL_FN_NAME("cql_set_evaluation_offset"), {LogicalType::INTEGER},
-	                   LogicalType::INTEGER, SetEvaluationOffsetFunc));
-	loader.RegisterFunction(
-	    ScalarFunction(FHIR4DS_EVAL_FN_NAME("cql_set_evaluation_timestamp"), {LogicalType::BIGINT},
-	                   LogicalType::BIGINT, SetEvaluationTimestampFunc));
+	// The setters change process-wide state: they must run per executed row, so
+	// DuckDB may not fold them at plan time or skip them in a branch it proves
+	// empty (a folded `SELECT cql_set_evaluation_offset(60) WHERE false` used to
+	// move the offset although no row was produced).
+	ScalarFunction set_offset(FHIR4DS_EVAL_FN_NAME("cql_set_evaluation_offset"), {LogicalType::INTEGER},
+	                          LogicalType::INTEGER, SetEvaluationOffsetFunc);
+	set_offset.SetVolatile(true);
+	loader.RegisterFunction(set_offset);
+	ScalarFunction set_timestamp(FHIR4DS_EVAL_FN_NAME("cql_set_evaluation_timestamp"),
+	                             {LogicalType::BIGINT}, LogicalType::BIGINT, SetEvaluationTimestampFunc);
+	set_timestamp.SetVolatile(true);
+	loader.RegisterFunction(set_timestamp);
 }
 
 } // namespace fhir4ds

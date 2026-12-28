@@ -200,6 +200,9 @@ def test_run_dqm_preserves_original_exception_multiline_log_and_restores_process
         is_cpp = True
         conn = _FakeConn()
 
+        def engine_identity(self):
+            return {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
+
         def load_all_test_data(self, _configs):
             return {"total_patients": 1, "total_resources": 1, "load_time_s": 0.01}
 
@@ -268,6 +271,9 @@ def test_run_dqm_preserves_passing_result_when_unscope_fails(
         is_cpp = True
         conn = _FakeConn()
 
+        def engine_identity(self):
+            return {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
+
         def load_all_test_data(self, _configs):
             return {"total_patients": 1, "total_resources": 1, "load_time_s": 0.01}
 
@@ -313,6 +319,9 @@ def test_cli_preserves_original_exception_and_survives_unscope_failure(
     class _FakeDB:
         is_cpp = True
         conn = _FakeConn()
+
+        def engine_identity(self):
+            return {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
 
         def load_all_test_data(self, _configs):
             return {"total_patients": 1, "total_resources": 1, "load_time_s": 0.01}
@@ -388,6 +397,9 @@ def test_cli_fail_fast_preserves_system_exit_and_primary_traceback(
     class _FakeDB:
         is_cpp = True
         conn = _FakeConn()
+
+        def engine_identity(self):
+            return {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
 
         def load_all_test_data(self, _configs):
             return {"total_patients": 1, "total_resources": 1, "load_time_s": 0.01}

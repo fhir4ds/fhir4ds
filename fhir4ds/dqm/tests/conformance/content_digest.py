@@ -319,17 +319,24 @@ def write_digest_file(
     measures: dict[str, dict[str, Any]],
     suite: str | None = None,
     errored: dict[str, dict[str, Any]] | None = None,
+    engine: dict[str, Any] | None = None,
+    not_run_ids: list[str] | None = None,
 ) -> None:
     """Write ``content_digests.json``: the suite digest and one record per measure.
 
     ``errored`` (FHIR4-169) names the measures that raised: ``{measure_id: {"error", ...}}``.
     Without it an errored run reads exactly like a run that was never asked for the measure.
+    ``not_run_ids`` (QA-D09-004) names the measures a stopped run never reached, for the
+    same reason. ``engine`` (QA-D09-003) is the engine identity the answers came from, so
+    a digest made on the Python fallback is tellable from a native one.
     """
     payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "suite": suite,
         "digest": suite_content(measures),
         "measures": measures,
+        "engine": engine,
+        "not_run": list(not_run_ids or []),
     }
     if errored:
         payload["errored"] = errored
@@ -362,6 +369,8 @@ def load_record(path: Path) -> dict[str, Any]:
             "digest": payload.get("digest"),
             "measures": payload.get("measures"),
             "errored": payload.get("errored") or {},
+            "not_run": payload.get("not_run") or [],
+            "engine": payload.get("engine"),
         }
 
     summary = payload.get("_summary") or {}
@@ -377,4 +386,7 @@ def load_record(path: Path) -> dict[str, Any]:
         "digest": summary.get("content_digest"),
         "measures": measures,
         "errored": {},
+        # A gate report predates both records (written before QA-D09-003/004).
+        "not_run": [],
+        "engine": None,
     }

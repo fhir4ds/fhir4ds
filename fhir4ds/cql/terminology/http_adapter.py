@@ -190,9 +190,10 @@ class HTTPTerminologyEndpoint:
             raise ValueError(
                 f"base_url must be an http(s) URL with host, got {base_url!r}"
             )
-        if timeout_seconds is None or timeout_seconds <= 0:
+        # ``0 < x < inf`` is False for NaN and for infinity, which ``<= 0`` let through.
+        if not isinstance(timeout_seconds, (int, float)) or not 0 < timeout_seconds < float("inf"):
             raise ValueError(
-                "timeout_seconds must be a positive float (INV-6: no infinite hangs)"
+                "timeout_seconds must be a finite positive float (INV-6: no infinite hangs)"
             )
         # Strip trailing slash so path join produces clean URLs.
         self._base_url = base_url.rstrip("/")
@@ -212,6 +213,11 @@ class HTTPTerminologyEndpoint:
         # without it is invisible to the report.
         self._swallowed_failures: int = 0
         self._first_swallowed_error: str = ""
+        # An expansion the backend could not finish (FHIR $expand
+        # valueset-toocostly) still answers its partial code list; it is
+        # counted and logged so a subset never reads as the whole ValueSet.
+        self._truncated_expansions: int = 0
+        self.last_expansion_truncated: str | None = None
         # ``threading.Lock`` (not RLock) — every acquisition is a single
         # critical section, no recursive entry needed. Stdlib only.
         self._lock = threading.Lock()
@@ -301,6 +307,29 @@ class HTTPTerminologyEndpoint:
             return int(self._swallowed_failures)
 
     @property
+    def truncated_expansion_count(self) -> int:
+        """Expansions answered incomplete (a strict subset of the ValueSet)."""
+        with self._lock:
+            return int(self._truncated_expansions)
+
+    def _note_expansion_completeness(self, payload: dict, url: object) -> None:
+        """Record and log an expansion that is a subset of the ValueSet asked for."""
+        from .endpoint import expansion_truncation
+
+        reason = expansion_truncation(payload)
+        self.last_expansion_truncated = reason
+        if reason is None:
+            return
+        with self._lock:
+            self._truncated_expansions += 1
+        _logger.warning(
+            "terminology $expand for %s is INCOMPLETE (%s): membership against it "
+            "matches a subset of the ValueSet",
+            url,
+            reason,
+        )
+
+    @property
     def first_swallowed_error(self) -> str:
         """Text of the first swallowed failure, or ``''`` when none."""
         with self._lock:
@@ -383,9 +412,10 @@ class HTTPTerminologyEndpoint:
             # poison the whole expansion (losing every valid sibling
             # code and counting a phantom breaker failure). FHIR
             # ``system`` is a uri (string); non-string = malformed.
-            if not isinstance(raw_system, str) or code is None:
-                # Skip half-formed entries — they cannot join against
-                # any valueset_codes row downstream.
+            if not isinstance(raw_system, str) or code is None or not str(code).strip():
+                # Skip half-formed entries (a non-string system, a missing or
+                # blank code) — they cannot join against any valueset_codes row
+                # downstream. The in-process adapter drops the same items.
                 continue
             system = SystemResolver.normalize(raw_system)
             if system is None:
@@ -477,6 +507,7 @@ class HTTPTerminologyEndpoint:
         from .endpoint import is_fhir_vs_url, require_str_arg
 
         require_str_arg(valueset_url, "valueset_url")  # QA-D8H-002
+        self.last_expansion_truncated = None
         now = time.monotonic()
         if self._is_breaker_open(now):
             failures, tripped_until = self._breaker_snapshot()
@@ -549,6 +580,7 @@ class HTTPTerminologyEndpoint:
                 )
                 self._on_call_failure(f"expand body shape: {shape}")
                 return []
+            self._note_expansion_completeness(payload, valueset_url)
             result = self._contains_to_coderefs(self._parse_contains(payload))
             self._on_call_success()
             return result
@@ -590,6 +622,7 @@ class HTTPTerminologyEndpoint:
         from .endpoint import require_dict_arg
 
         require_dict_arg(value_set, "value_set")  # QA-D8E-001
+        self.last_expansion_truncated = None
         now = time.monotonic()
         if self._is_breaker_open(now):
             failures, tripped_until = self._breaker_snapshot()
@@ -652,6 +685,7 @@ class HTTPTerminologyEndpoint:
                 )
                 self._on_call_failure(f"intensional expand body shape: {shape}")
                 return []
+            self._note_expansion_completeness(payload, value_set.get("url", "<intensional>"))
             result = self._contains_to_coderefs(self._parse_contains(payload))
             self._on_call_success()
             return result
@@ -708,11 +742,23 @@ class HTTPTerminologyEndpoint:
                 params["system"] = system_param
             with self._client() as client:
                 response = client.get(url, params=params)
+                if response.status_code in (400, 422):
+                    # A refused request FORM (blank, over-long or surrogate
+                    # text; an unknown searchMode) is deterministic: it is not
+                    # a fault of the backend, so it neither retries nor counts
+                    # toward the breaker. The in-process adapter raises the
+                    # same type for the same text.
+                    raise TerminologyCapabilityError(
+                        f"endpoint refused terminology search for {query!r} "
+                        f"(HTTP {response.status_code}){self._diagnostics_suffix(response)}"
+                    )
                 response.raise_for_status()
                 payload = response.json()
             result = self._search_payload_to_results(payload, mode=mode)
             self._on_call_success()
             return result
+        except TerminologyCapabilityError:
+            raise
         except Exception as exc:
             self._on_call_failure(exc)
             raise

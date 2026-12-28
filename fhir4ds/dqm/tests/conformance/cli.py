@@ -232,6 +232,16 @@ def _run_main():
     # Initialize database once
     print("Initializing database...")
     db = BenchmarkDatabase()
+    # S116: say once per run which engine answered; the digest and the summary record it.
+    _engine = db.engine_identity()
+    if db.is_cpp:
+        print(">>> C++ extension and Python fallback UDFs loaded successfully")
+    else:
+        print(
+            ">>> Python fallback UDFs loaded successfully "
+            "(C++ extension NOT loaded)"
+        )
+    print(f">>> engine: {_engine}")
 
     print(f"\nLoading test data for {len(configs)} measures...")
     try:
@@ -419,10 +429,20 @@ def _run_main():
                     if summary_entry is not None:
                         summary_entry["cleanup_warning"] = cleanup_warning
 
+    answered = {r["id"] for r in results_summary}
+    not_run_ids = [c.id for c in configs if c.id not in answered]
+
     # FHIR4-110: the run's content digest. Two runs of one tree share ``digest_normalised``.
     suite_digest = suite_content(content_by_measure)
     digest_path = output_dir / "content_digests.json"
-    write_digest_file(digest_path, content_by_measure, suite=args.suite, errored=errored_by_measure)
+    write_digest_file(
+        digest_path,
+        content_by_measure,
+        suite=args.suite,
+        errored=errored_by_measure,
+        engine=_engine,
+        not_run_ids=[c.id for c in configs if c.id not in answered],
+    )
     print(f"\n{'='*60}")
     print("CONTENT DIGEST (FHIR4-110)")
     print(f"  Measures: {suite_digest['measures']} | patients: {suite_digest['patients']} | "
@@ -435,8 +455,6 @@ def _run_main():
 
     # Classify every measure. For a one-measure run too: the verdict is the contract of the
     # command, and a run that only printed "failed, skipping" used to exit 0 (FHIR4-169).
-    answered = {r["id"] for r in results_summary}
-    not_run_ids = [c.id for c in configs if c.id not in answered]
     perfect = []
     known = []
     regressions = []
@@ -580,6 +598,7 @@ def _run_main():
             "subset": subset,
             "stopped_at": stopped_at,
             "not_run_ids": not_run_ids,
+            "engine": _engine,
             "library_cache_entries": len(library_cache),
             "content_digest": suite_digest,
             "measures": results_summary

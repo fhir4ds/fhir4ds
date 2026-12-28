@@ -29,10 +29,12 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
 
 import duckdb
 import pytest
+
+import fhir4ds
+from fhir4ds import evaluation as evaluation_module
 
 from fhir4ds.cql.duckdb.tests.integration.test_interval_part2_parity import (
     _cpp_connection,
@@ -64,12 +66,6 @@ def _iv(low, high, low_closed: bool = True, high_closed: bool = True) -> str:
 
 def _q(value, unit: str) -> dict:
     return {"value": value, "unit": unit}
-
-
-def _local_offset_minutes() -> int:
-    off = datetime.now().astimezone().utcoffset()
-    assert off is not None
-    return int(off.total_seconds() // 60)
 
 
 @contextmanager
@@ -276,17 +272,30 @@ def test_open_null_container_agrees_with_the_plain_predicates(surface):
 
 
 @pytest.mark.parametrize("surface", ["desk", "cpp"])
-def test_assumed_request_offset_is_the_system_local_one(surface):
-    """Both engines assume the same evaluation-request offset for offset-less operands.
+def test_assumed_request_offset_is_utc_unless_a_request_sets_one(surface):
+    """Both engines assume the SAME evaluation-request offset for offset-less operands.
 
-    Python reads ``datetime.now().astimezone().utcoffset()``; the native path
-    reads its own ``evaluation_request_offset_minutes()``.  Probed through
-    ``cqlTimezoneOffset``, which exposes the assumed offset for an
-    offset-less DateTime.
+    Since FHIR4-167 the evaluation request is explicit and the default evaluation
+    is UTC: nothing in ``fhir4ds/cql`` reads the host clock for the offset, so the
+    answer is ``0.0`` on any host, whatever its local zone.  A request that names
+    an offset moves both engines to that offset.  Probed through
+    ``cqlTimezoneOffset``, which exposes the assumed offset for an offset-less
+    DateTime.
     """
-    with _surface(surface) as con:
-        got = con.execute(
-            "SELECT cqlTimezoneOffset('2024-01-01T10:00:00')"
-        ).fetchone()[0]
-    local = _local_offset_minutes() / 60
-    assert got == local, f"[{surface}] assumed offset {got!r} != local {local!r}"
+    previous = evaluation_module.current_evaluation_request()
+    try:
+        with _surface(surface) as con:
+            got = con.execute(
+                "SELECT cqlTimezoneOffset('2024-01-01T10:00:00')"
+            ).fetchone()[0]
+            assert got == 0.0, f"[{surface}] default offset {got!r} is not UTC"
+            fhir4ds.set_evaluation_request(con, None, offset_minutes=-300)
+            got = con.execute(
+                "SELECT cqlTimezoneOffset('2024-01-01T10:00:00')"
+            ).fetchone()[0]
+            assert got == -5.0, f"[{surface}] request offset {got!r} != -5.0"
+            # The native request state is process-wide too: put it back before
+            # the connection goes away.
+            fhir4ds.set_evaluation_request(con, None, offset_minutes=previous.offset_minutes)
+    finally:
+        evaluation_module.set_evaluation_request(previous)

@@ -27,6 +27,9 @@ Audit Engine) package. Architecture overview:
 ## Rules to keep
 
 - Supply explicit population membership aliases to the translator. Boolean stratifiers and evidence retain null in all audit modes. See [DQM invariants](../../docs/reference/invariants-fhir4ds__dqm.md#FHIR4-143).
+- `_population_masks` gates the measure population on the IPP mask only when the group DECLARES an initial population; a continuous-variable measure without IPP counts its own criteria (an undeclared column is an all-False mask) (`fhir4ds/dqm/evaluator.py`, `_declared_populations`).
+- Population-audit evidence filters are read from each EXISTS row select, including the ARMS of a union under `exists` (`extract_population_evidence_filters` in `fhir4ds/cql/translator/ast_utils.py`); a measure whose criteria live in union arms must not cite out-of-period decoys.
+- The conformance run names its engine once (`>>> engine: {...}`) and records it (`engine`) and the measures it never reached (`not_run`) in `content_digests.json` and `all_measures_summary.json`; `repeat_compare --compare` refuses a pair with a not-run measure or two different engines (`fhir4ds/dqm/tests/conformance/database.py::engine_identity`, `content_digest.py`, `repeat_compare.py`).
 - Keep eager imports in `fhir4ds/dqm/__init__.py` pandas-free; anything
   pandas-bound goes through `_LAZY_EXPORTS`, and `_LAZY_EXPORTS` must stay in
   sync with `__all__` (fhir4ds/dqm/__init__.py:39-45). cql imports stay lazy

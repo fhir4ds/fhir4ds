@@ -11,6 +11,7 @@ import warnings
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 from html import escape
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -550,7 +551,9 @@ class MeasureEvaluator:
                     return pd.Series(False, index=frame.index, dtype=bool)
                 return frame[col_name].apply(_audit_cell_is_true).astype(bool)
 
-            population_masks = self._population_masks(_population_mask)
+            population_masks = self._population_masks(
+                _population_mask, _declared_populations(pop_map, group)
+            )
 
             # QA-20-001/002 (iteration 20): every published count comes from
             # `_population_masks` and nowhere else. Hand-listing the keys here
@@ -642,8 +645,19 @@ class MeasureEvaluator:
 
         return overall
 
-    def _population_masks(self, population_mask: Any) -> dict[str, pd.Series]:
+    def _population_masks(
+        self,
+        population_mask: Any,
+        declared_populations: Collection[str] | None = None,
+    ) -> dict[str, pd.Series]:
         """Build DQM population masks with exclusion/exception semantics applied.
+
+        ``declared_populations`` names the population columns the group declares
+        (``_col_name`` spelling). A continuous-variable measure is defined by its
+        measure-population / measure-population-exclusion / measure-observation
+        populations and need not declare an initial population at all (FHIR R4
+        ``Measure.group.population``); the measure population is then not gated
+        on an undeclared IPP (QA-D04-001 — it silently counted 0).
 
         SINGLE AUTHORITY (QA-20-001/002, iteration 20): every key published here
         is the EFFECTIVE mask that attribution uses — including
@@ -670,7 +684,12 @@ class MeasureEvaluator:
             & population_mask("denominator_exception")
         )
 
-        measure_population_mask = ip_mask & population_mask("measure_population")
+        _ipp_declared = (
+            declared_populations is None or self._col_name("initial-population") in declared_populations
+        )
+        measure_population_mask = population_mask("measure_population")
+        if _ipp_declared:
+            measure_population_mask = ip_mask & measure_population_mask
         # QA-D04-001 (v0.0.29): the continuous-variable measure population has its own exclusion
         # and observation populations. The exclusion narrows the population (an excluded member is
         # not a measure-population member); the observations are what that population is measured
@@ -1001,7 +1020,8 @@ class MeasureEvaluator:
                 masks = self._population_masks(
                     lambda col, _gdf=gdf: _gdf[col].apply(_audit_cell_is_true)
                     if col in _gdf.columns
-                    else pd.Series(False, index=_gdf.index, dtype=bool)
+                    else pd.Series(False, index=_gdf.index, dtype=bool),
+                    declared_populations=_declared_populations(pop_map, group),
                 )
                 for pop in group.populations:
                     col_name = self._col_name(pop.population_code)
@@ -1791,7 +1811,9 @@ class MeasureEvaluator:
                 # raising TypeError: boolean value of NA is ambiguous.
                 return df[col_name].apply(_audit_cell_is_true).astype(bool)
 
-            population_masks = self._population_masks(_population_mask)
+            population_masks = self._population_masks(
+                _population_mask, _declared_populations(pop_map, group)
+            )
 
             for pop in group.populations:
                 col_name = self._col_name(pop.population_code)
@@ -2018,6 +2040,22 @@ def _cell_is_absent(value: Any) -> bool:
     except (TypeError, ValueError):
         return False
     return bool(missing)
+
+
+def _declared_populations(pop_map: Any, group: Any) -> Collection[str] | None:
+    """The population columns ``group`` declares, or None when no single group is known.
+
+    ``None`` keeps the conservative reading (an initial population is assumed declared).
+    """
+    if group is None:
+        groups = list(getattr(pop_map, "groups", None) or [])
+        if len(groups) != 1:
+            return None
+        group = groups[0]
+    populations = getattr(group, "populations", None)
+    if not populations:
+        return None
+    return {pop.population_code.replace("-", "_") for pop in populations}
 
 
 def _audit_cell_is_true(value: Any) -> bool:

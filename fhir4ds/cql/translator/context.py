@@ -741,6 +741,11 @@ class SQLTranslationContext:
     # Strict mode - treat warnings as errors
     strict_mode: bool = False
 
+    # lower-cased names in the connection's `duckdb_functions()` once read (the
+    # unknown-function check); None until then, reset by `clear()` so a UDF
+    # registered since the previous translation is seen.
+    sql_function_names: Optional[Set[str]] = None
+
     # Included definition tracking
     _included_definition_names: Set[str] = field(default_factory=set)
 
@@ -1363,6 +1368,9 @@ class SQLTranslationContext:
         self._context_type = "Unfiltered"
         self._definition_names.clear()
         self._included_definition_names.clear()
+        # The connection's function-name snapshot (unknown-function check) is
+        # per translation: a UDF registered since the last one must be seen.
+        self.sql_function_names = None
         self._alias_scopes.clear()
         self._alias_resource_types.clear()
         self._used_cte_names.clear()

@@ -362,3 +362,44 @@ def test_run_once_starts_a_fresh_process_with_a_fixed_hash_seed(
     assert seen["command"][-1] == "--cell-digests"
     assert seen["cwd"] == tmp_path, "the process runs in the tree being measured"
     assert seen["env"]["PYTHONHASHSEED"] == "0"
+
+
+# ---------------------------------------------------------------------- engine identity and not-run (QA-D09-003/004)
+
+def test_digest_file_records_the_engine_and_the_measures_a_stopped_run_never_reached(tmp_path: Path):
+    measures = {"CMS2": cd.measure_content(_rows())}
+    digest_file = tmp_path / rc.DIGEST_FILE
+    engine = {"fhirpath_cpp": False, "cql_cpp": False, "duckdb": "1.5.6", "fhir4ds": "0.0.31"}
+    cd.write_digest_file(
+        digest_file, measures, suite="us-core-2025", engine=engine, not_run_ids=["CMS122"]
+    )
+    record = cd.load_record(digest_file)
+    assert record["engine"] == engine
+    assert record["not_run"] == ["CMS122"]
+    # The engine is recorded BESIDE the digest; the digest itself is the content only.
+    assert record["digest"] == cd.suite_content(measures)
+
+
+def test_repeat_compare_refuses_a_pair_with_a_measure_that_was_never_run(tmp_path: Path):
+    measures = {"CMS2": cd.measure_content(_rows())}
+    first, second = tmp_path / "run1", tmp_path / "run2"
+    for run, not_run in ((first, ["CMS104"]), (second, ["CMS104"])):
+        run.mkdir()
+        cd.write_digest_file(run / rc.DIGEST_FILE, measures, suite="us-core-2025", not_run_ids=not_run)
+    report = rc.compare_runs(first, second)
+    assert report["failed"] is True
+    assert any("did not run measure(s) ['CMS104']" in problem for problem in report["problems"])
+
+
+def test_repeat_compare_refuses_a_pair_that_answered_on_different_engines(tmp_path: Path):
+    measures = {"CMS2": cd.measure_content(_rows())}
+    first, second = tmp_path / "run1", tmp_path / "run2"
+    native = {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "1.5.6", "fhir4ds": "0.0.31"}
+    fallback = {**native, "fhirpath_cpp": False, "cql_cpp": False}
+    first.mkdir()
+    second.mkdir()
+    cd.write_digest_file(first / rc.DIGEST_FILE, measures, suite="us-core-2025", engine=native)
+    cd.write_digest_file(second / rc.DIGEST_FILE, measures, suite="us-core-2025", engine=fallback)
+    report = rc.compare_runs(first, second)
+    assert report["failed"] is True
+    assert any("different engines" in problem for problem in report["problems"])

@@ -72,6 +72,8 @@ Python-layer conformance suites.
   `_t_compare_with_offsets` in `udf/interval.py` is the same rule; keep them in
   step. `intervalContains` (point in interval, which `during` lowers to) is not
   on this path and still compares written components.
+- The request setters (`extensions/common/evaluation_request_setters.hpp`) are registered `SetVolatile(true)`: they change process-wide state, and a constant-folded `SELECT cql_set_evaluation_offset(60) WHERE false` moved the offset although no row was produced.
+- Point-in-interval offset semantics (`intervalContains`, which `during` lowers to) are a KNOWN GAP, not a ruling: with a non-UTC request, `@2024-01-01T01:30:00 during Interval[@2024-01-01T00:00:00Z, @2024-01-01T02:00:00Z]` answers TRUE against CQL 1.5 §9.24 (comparisons respect the offset). No official fixture pins it; changing it needs both engines and a DQM corpus run first (QA-D03-002, deferred 2026-12-28).
 - The evaluation ZONE of that rule comes from the explicit request (default
   UTC, FHIR4-167), not the host: the comparison logic is unchanged, only the
   source of the offset (`extensions/common/evaluation_request.hpp`).

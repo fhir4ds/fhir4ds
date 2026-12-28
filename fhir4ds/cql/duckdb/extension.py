@@ -524,13 +524,18 @@ def _register_python_supplements(
         )
 
 
-def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> dict:
+def register(
+    con: "duckdb.DuckDBPyConnection",
+    include_fhirpath: bool = True,
+    *,
+    use_cpp: bool = True,
+) -> dict:
     """
     Register all CQL functions with a DuckDB connection.
 
     Attempts to load a bundled compiled C++ extension for maximum performance.
     Falls back to the three-tier Python UDF implementation when the C++ binary
-    is not present.
+    is not present, or when ``use_cpp`` is False.
 
     After calling this, all CQL functions are available in SQL:
         SELECT Abs(value), AgeInYears(resource) FROM table
@@ -542,6 +547,10 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
     Args:
         con: A DuckDB connection object.
         include_fhirpath: If True (default), also register FHIRPath UDFs.
+        use_cpp: When True (default) load the bundled C++ extensions; when
+            False register the Python UDFs (CQL and FHIRPath) and do not
+            attempt any ``LOAD``. An extension already active on the
+            connection is not unloaded.
 
     Returns:
         The same engine-status mapping :func:`fhir4ds.register` answers, so a
@@ -556,7 +565,7 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
         duckdb.ConnectionException: If the connection is closed (wrapped with
             an actionable message, mirroring ``fhir4ds.register``).
     """
-    result = _register(con, include_fhirpath)
+    result = _register(con, include_fhirpath, use_cpp)
     # Same tail as fhir4ds.core.register_cql, so this path behaves like fhir4ds.register.
     from fhir4ds.core import _apply_engine_2x_planner_tuning
 
@@ -564,7 +573,11 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
     return result
 
 
-def _register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> dict:
+def _register(
+    con: "duckdb.DuckDBPyConnection",
+    include_fhirpath: bool = True,
+    use_cpp: bool = True,
+) -> dict:
     """Registration without the engine tuning (see :func:`register`)."""
     if duckdb is None:
         raise ImportError(
@@ -593,10 +606,11 @@ def _register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -
     if include_fhirpath:
         from fhir4ds.fhirpath.duckdb.extension import register_fhirpath
 
-        fhirpath_cpp = bool(register_fhirpath(con))
+        fhirpath_cpp = bool(register_fhirpath(con, use_cpp=use_cpp))
 
-    # Try the bundled C++ extension first (bundled at wheel-build time when available)
-    cpp_loaded = _try_load_bundled_cpp_extension(con)
+    # Try the bundled C++ extension first (bundled at wheel-build time when
+    # available), unless the caller asked for the Python UDFs.
+    cpp_loaded = use_cpp and _try_load_bundled_cpp_extension(con)
     if cpp_loaded:
         # C++ extension loaded — still register Python-only UDFs that the C++
         # extension doesn't provide (interval algebra, extended datetime, etc.)

@@ -12,7 +12,7 @@ from fhir4ds.cql.duckdb.extension import _register_python_supplements
 from fhir4ds.cql.duckdb.tests.integration.wasm_runtime_helpers import (
     load_cql_bundled_extension,
 )
-from fhir4ds.cql.parser import parse_expression
+from fhir4ds.cql.parser import parse_cql, parse_expression
 from fhir4ds.cql.parser.ast_nodes import BinaryExpression
 from fhir4ds.cql.translator import translate_cql
 
@@ -1047,3 +1047,83 @@ define YearEqualsA: 1 year = 1 'a'
             assert con.execute(sql).fetchone() == (want,), name
     finally:
         con.close()
+
+
+def test_tuple_list_field_membership_keeps_the_element_type() -> None:
+    """QA-D03-003: `contains`/`in` on a typed list reached through a tuple field.
+
+    The property path parsed the field back as `["VARCHAR"]`, so
+    `(Tuple { a: { 1, 2, 3 } }).a contains 2` compared `'2'` with `2` and
+    answered FALSE (CQL 1.5 §10.1: element equality). The element type of a
+    statically typed list field now drives the parse.
+    """
+    cql = """library TupleListMembership version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define IntContains: (Tuple { a: { 1, 2, 3 } }).a contains 2
+define IntIn: 2 in (Tuple { a: { 1, 2, 3 } }).a
+define IntAbsent: (Tuple { a: { 1, 2, 3 } }).a contains 4
+define DecContains: (Tuple { d: { 1.5, 2.5 } }).d contains 2.5
+define DecAbsent: (Tuple { d: { 1.5, 2.5 } }).d contains 3
+define BoolContains: (Tuple { b: { true, false } }).b contains false
+define StrContains: (Tuple { s: { 'x', 'y' } }).s contains 'y'
+define StrAbsent: (Tuple { s: { 'x', 'y' } }).s contains 'z'
+"""
+    translated = translate_cql(cql)
+    assert '["INTEGER"]' in translated["IntContains"].to_sql()
+    expected = {
+        "IntContains": True,
+        "IntIn": True,
+        "IntAbsent": False,
+        "DecContains": True,
+        "DecAbsent": False,
+        "BoolContains": True,
+        "StrContains": True,
+        "StrAbsent": False,
+    }
+    py = _python_only_connection()
+    cpp = _cpp_connection()
+    try:
+        for name, expected_value in expected.items():
+            sql = "SELECT " + translated[name].to_sql()
+            assert cpp.execute(sql).fetchone() == (expected_value,), name
+            assert py.execute(sql).fetchone() == (expected_value,), name
+    finally:
+        py.close()
+        cpp.close()
+
+
+def test_stored_tuple_list_field_membership_keeps_the_element_type() -> None:
+    """QA-D03-003, the navigation form: a list field read through a stored tuple
+    define or a query alias lowers to ``fhirpath(..., 'a')`` and is parsed back by
+    the list promotion, which must honour the field's element type too."""
+    from fhir4ds.cql.translator import CQLToSQLTranslator
+
+    cql = """library StoredTupleList version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define T: Tuple { a: { 1, 2, 3 }, d: { 1.5, 2.5 } }
+define DefContains: T.a contains 2
+define DefIn: 2 in T.a
+define DefAbsent: T.a contains 4
+define DecContains: T.d contains 2.5
+"""
+    names = ["DefContains", "DefIn", "DefAbsent", "DecContains"]
+    con = _cpp_connection()
+    try:
+        con.execute(
+            "CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource VARCHAR, "
+            "patient_ref VARCHAR)"
+        )
+        con.execute(
+            "INSERT INTO resources VALUES ('p1', 'Patient', "
+            "'{\"resourceType\":\"Patient\",\"id\":\"p1\"}', 'p1')"
+        )
+        sql = CQLToSQLTranslator(connection=con).translate_library_to_population_sql(
+            library=parse_cql(cql), output_columns={n: n for n in names}, parameters={}
+        )
+        assert '["INTEGER"]' in sql and '["DOUBLE"]' in sql
+        row = con.execute(sql).fetchone()
+    finally:
+        con.close()
+    assert tuple(row[1:]) == (True, True, False, True)

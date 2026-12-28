@@ -108,6 +108,10 @@ from ...translator.expressions._operators import (
 )
 from ...errors import TranslationError
 
+#: The UDF whose presence marks a connection that went through `fhir4ds.register`
+#: (the unknown-function check applies only there).
+_REGISTERED_CONNECTION_MARKER = "fhirpath_text"
+
 if TYPE_CHECKING:
     from ...translator.context import SQLTranslationContext
 
@@ -3541,8 +3545,10 @@ class FunctionsMixin:
         to a UDF-layer SQL name that only `fhir4ds.register` provides (`Head`, `Latest`,
         `CalculateAgeInYearsAt`, ...).
         """
+        import duckdb
+
         wanted = name.lower()
-        known = getattr(self.context, "_sql_function_names", None)
+        known = self.context.sql_function_names
         if known is None:
             connection = self.context.connection
             if connection is None:
@@ -3554,16 +3560,18 @@ class FunctionsMixin:
                         "SELECT DISTINCT lower(function_name) FROM duckdb_functions()"
                     ).fetchall()
                 }
-            except Exception as exc:  # the probe is best-effort; never fail translation on it
-                logger.debug("Could not read duckdb_functions(): %s", exc)
+            except duckdb.Error as exc:
+                # Only a DuckDB failure of the catalog read is best-effort (a
+                # closing connection): say so, loudly, and pass the name through.
+                logger.warning("Could not read duckdb_functions(); function names are not checked: %s", exc)
                 return True
             # Only a REGISTERED connection can answer: it carries the fhir4ds functions and
             # macros. A bare connection lacks the UDF layer, and the translator deliberately
             # passes several CQL functions through to it (`CalculateAgeInYearsAt`, `ToRatio`,
             # `Skip`, ...); on such a connection the name is passed through as before.
-            if "fhirpath_text" not in known:
+            if _REGISTERED_CONNECTION_MARKER not in known:
                 return True
-            self.context._sql_function_names = known
+            self.context.sql_function_names = known
         return wanted in known
 
     # ------------------------------------------------------------------

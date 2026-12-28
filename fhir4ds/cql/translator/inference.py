@@ -649,11 +649,10 @@ class InferenceMixin:
         """
         from .expressions import ExpressionTranslator
 
-        try:
-            return ExpressionTranslator(self._context)._navigable_retrieve_query(source) is not None
-        except Exception as exc:  # shape inference must not break translation
-            _logger.debug("navigation shape inference failed for %r: %s", source, exc)
-            return False
+        # The predicate answers None for a source it does not lower this way; an
+        # exception is a translator defect and must surface (it used to read as
+        # "not a query" and the define was shaped the other way, silently).
+        return ExpressionTranslator(self._context)._navigable_retrieve_query(source) is not None
 
     def _infer_row_shape(self, ast_node: Any, _visited: set | None = None) -> "RowShape":
         """

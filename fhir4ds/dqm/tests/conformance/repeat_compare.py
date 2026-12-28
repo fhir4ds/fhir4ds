@@ -173,6 +173,23 @@ def compare_runs(
                     f"an answer — fix the error, or pass --allow-errors to compare errors"
                 )
         return result
+    # QA-D09-004: a measure a run never reached was never judged; "same" over the rest
+    # must not read as a clean comparison.
+    for index, record in enumerate(records, start=1):
+        not_run = sorted(record.get("not_run") or [])
+        if not_run:
+            result["failed"] = True
+            result["problems"].append(
+                f"run {index} did not run measure(s) {not_run}; those measures were never judged"
+            )
+    engines = [record.get("engine") for record in records]
+    if engines[0] is not None and engines[1] is not None and engines[0] != engines[1]:
+        result["failed"] = True
+        result["problems"].append(
+            f"the runs answered on different engines: run 1 {engines[0]} | run 2 {engines[1]}"
+        )
+    if result["failed"]:
+        return result
     # An errored measure accounts for its own absence; any other set difference is unexplained.
     digested = [set(record["measures"] or {}) | ids for record, ids in zip(records, errored, strict=True)]
     if digested[0] != digested[1]:

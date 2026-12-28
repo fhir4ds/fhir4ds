@@ -109,9 +109,16 @@ class BenchmarkDatabase:
 
         use_cpp = os.environ.get("USE_CPP_EXTENSIONS", "1").lower() in ("1", "true", "yes")
         loaded_cpp = False
+        # Which engines went native, for every artifact a run writes (QA-D09-003 /
+        # S116: a release digest made on the Python fallback must be tellable from a
+        # native one after the fact).
+        self.register_status: dict[str, bool] = {}
         try:
             if use_cpp:
                 status = fhir4ds.register(self.conn) or {}
+                self.register_status = {
+                    key: bool(status.get(key)) for key in ("fhirpath_cpp", "cql_cpp")
+                }
                 loaded_cpp = bool(status.get("fhirpath_cpp")) and bool(status.get("cql_cpp"))
             else:
                 # Honour the explicit opt-out. Bundle selection keys off
@@ -138,6 +145,17 @@ class BenchmarkDatabase:
             print(f"  Warning: UDF registration failed: {exc}")
 
         self.is_cpp = loaded_cpp
+
+    def engine_identity(self) -> dict[str, Any]:
+        """The engines this run answered on: which extension went native, plus the
+        DuckDB and fhir4ds versions. Recorded beside every digest."""
+        import fhir4ds
+
+        return {
+            **self.register_status,
+            "duckdb": duckdb.__version__,
+            "fhir4ds": fhir4ds.__version__,
+        }
 
         # FHIR4-167: the conformance harness states its evaluation request
         # explicitly - the fhir4ds default policy, UTC on the live clock - so
