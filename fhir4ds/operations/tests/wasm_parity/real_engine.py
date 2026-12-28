@@ -211,6 +211,11 @@ class RealWasmEngine:
                 "headless chromium could not start: run `npx playwright install chromium` in "
                 f"web/cql-cleanroom ({str(out.get('error'))[:300]})"
             )
+        if out.get("hardTimeout"):
+            # the runner's own hard timer fired (run.mjs exit 3) after writing this
+            # marker: a time-budget death, not a boot failure (FHIR4-196 — this used
+            # to fall through to the empty "boot failed (exit 3): " message)
+            raise RealEngineError(f"the real engine job exceeded its hard budget of {limit_ms} ms")
         booted = (out.get("status") or {}).get("booted")
         if proc.returncode != 0 or out.get("error") or not booted:
             detail = out.get("error") or (out.get("status") or {}).get("error") or proc.stderr[-400:]

@@ -168,3 +168,26 @@ class TestJudge:
         outcome = tier_c.Outcome("CMS2", SUITE, "TRANSLATE_ERROR", "boom")
         violations = tier_c.judge([outcome], [_entry(["CMS2"])], today=date(2026, 11, 25), suite=SUITE)
         assert [v.code for v in violations] == ["TRANSLATE_ERROR", "STALE_REGISTRATION"]
+
+
+def test_a_hard_budget_death_is_a_legible_timeout(wasm_real):
+    """FHIR4-196: the runner's hard timer (run.mjs exit 3) must surface as a
+    TIMEOUT naming its budget — not as an ERROR "boot failed (exit 3): " with
+    an empty message, which is how CMS1218 intermittently failed the
+    scheduled Tier C on CI (its 751 KB measure runs 167-180 s on CI against
+    the old 180 s floor). A 1 s budget on a trivial job reproduces the exit-3
+    path deterministically; it needs the real engine, so it skips wherever the
+    other real-engine legs skip."""
+    dump = {
+        "measure": "TinyProbe",
+        "suite": "qi-core-2025",
+        "columns": ["patient_id", "N"],
+        "desktop_rows": [["p1", "true"]],
+        "tables": {"t": {"ddl": 'CREATE TABLE "t" ("i" INTEGER)',
+                         "types": [("i", "INTEGER")], "rows": [[1]]}},
+        "valuesets": {},
+        "sql": "SELECT 'p1' AS patient_id, true AS N",
+    }
+    outcome = tier_c.run_measure(wasm_real, dump, timeout_s=1)
+    assert outcome.status == "TIMEOUT", outcome
+    assert "1000 ms" in outcome.detail, outcome.detail
