@@ -131,8 +131,9 @@ mongo = [
 # `pip check` clean on both).
 # `[ner]` on Python 3.11 carries a pyarrow<26 constraint (see the extra) because
 # this wheel's extraction extra holds NumPy below 2; `[terminology]` needs no such
-# constraint. With it, `pip install -e ".[terminology,ner]"` imports fhir4ds on
-# Python 3.11 / DuckDB 2.0.1 with `pip check` clean (measured 2026-12-27).
+# constraint. With it, one `pip install -e ".[terminology,ner,measures]"` imports
+# fhir4ds on Python 3.11 / DuckDB 2.0.1 with `pip check` clean (measured
+# 2026-12-27) - one command, see SCOPE in the extra.
 # Runtime checks on this wheel (2026-12-27, FHIR4 tests on both stacks):
 # fhir4ds/enrichment/tests/test_enrichment_contract.py 33 passed, 0 skipped
 # (line 273 executed for the first time and passed); terminology, resolver and
@@ -179,9 +180,18 @@ ner = [
     # that needs NumPy 2 on 3.11. pyarrow declares no NumPy requirement, so without this
     # line `pip install fhir4ds-v2[ner]` resolves cleanly on 3.11 and `import fhir4ds`
     # then fails. Python 3.10 is unaffected (its newest pyarrow is 25.0.1).
-    # This is a compatibility pin of OUR extra, lifted when either medterm4ds drops its
-    # numpy<2 bound or spaCy is built against NumPy 2. Remove it together with that
-    # release, and re-measure before raising it.
+    # This is a compatibility pin of OUR extra. It lifts on ONE condition: the
+    # spaCy/thinc line that resolves on Python 3.11 allows NumPy 2 (today spaCy 3.7 ->
+    # thinc 8.2, whose metadata is numpy<2; on 3.12 the line already resolves to a thinc
+    # that allows NumPy 2). medterm4ds dropping its own numpy<2 bound alone does NOT
+    # lift it: without that bound NumPy still stays below 2 on 3.11 and pyarrow 26 still
+    # fails to import. Re-measure before raising it.
+    # SCOPE: the constraint is seen only by a resolver that looks at this extra. Install
+    # every wanted extra in ONE `pip install` command: a later `pip install
+    # "fhir4ds-v2[measures]"` (or any `pip install pandas`) resolves pandas 3.1, whose
+    # metadata is numpy>=2.0.2, and upgrades NumPy past medterm4ds's and thinc's bound;
+    # pip check then reports thinc's broken requirement and `import spacy` fails
+    # (measured 2026-12-27). In one command the resolver backs off to pandas 3.0.6.
     "pyarrow<26; python_version < '3.12'",
 ]
 # Agentic interfaces: MCP stdio server (fhir4ds-mcp). Optional per the
