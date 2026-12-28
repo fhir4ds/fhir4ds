@@ -8,8 +8,9 @@ description: Five Jupyter notebooks that follow one synthetic cohort from tabula
 
 Five notebooks follow one small synthetic cohort from tabular claims to a scored
 quality measure. Each runs end to end and checks its result: every expected
-value a result is compared with was derived from the source files or authored
-with a fixture, never read back from the engine.
+value a result is compared with was derived from the source files, authored
+with a fixture, or derived from a fixture by a documented rule, never read back
+from the engine.
 
 They do not run in the browser. The reference workflow they exercise is
 repository content, not part of the package, so each notebook needs a clone of
@@ -46,7 +47,8 @@ pip install "fhir4ds-v2[measures,duckdb1]==0.0.31" jupyterlab
 
 Every expected value in these notebooks comes from the repository: a manifest,
 a committed file of expected results derived from the source files by separate
-code, or expectations authored with the workflow's fixtures. The clinical test
+code, expectations authored with the workflow's fixtures, or rows derived from
+a fixture by a documented rule. The clinical test
 generation tutorial compares no result with an expected file: it checks that
 its run over the official cases completes without an error, and asserts no
 measure result.
@@ -87,7 +89,7 @@ unchanged. The first four sections use an invented fixture and need no service.
 The last section runs the real command, `fhir4ds enrich run`, against a
 synthetic terminology database that the package's own test fixture builds from
 hand-written rows. It needs the terminology service: install
-`fhir4ds-v2[terminology]`, which brings medterm4ds 0.0.18 or later. Without it,
+`fhir4ds-v2[terminology]`, which brings medterm4ds 0.0.18. Without it,
 the notebook says what to install and stops there without failing.
 
 ### 3. Data quality against a workload
