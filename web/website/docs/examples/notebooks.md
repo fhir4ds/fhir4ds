@@ -31,10 +31,14 @@ builds `person` and the concept map by hand first.
 
 ## Reference workflow tutorials
 
-Further tutorials that follow one synthetic cohort through the whole reference workflow — tabular
+Five further tutorials follow one synthetic cohort through the whole reference workflow: tabular
 claims to FHIR, terminology enrichment, data quality against a measure's requirements, clinical test
-generation and the measure itself — are being written. They are linked here with the release that
-contains the APIs they demonstrate.
+generation, and the measure itself as the last one. Each asserts its result against values derived
+independently of the engine.
+
+They do not run in the browser: they need the installed package and a clone of the repository. The
+[reference workflow tutorials](/docs/examples/reference-workflows/) page takes you through the five in
+order and says what each needs installed.
 
 ## Local Usage
 
