@@ -34,7 +34,7 @@ fhir4ds enrich measure run/enrichment_run.json expectations.json
 | `auto_enriched` | one coding appended per target | applied |
 | `candidate` | nothing | finding with the proposed targets |
 | `unresolved`, `invalid_code`, `inactive` | nothing | finding |
-| `validated` | nothing | counter (a declared-version mismatch is a finding) |
+| `validated` | nothing | counter (a declared version is carried on the answer and yields no finding) |
 
 The appended coding follows the autocoding convention (`is_autocoded` is true, so existing
 consumers treat it as derived) and carries a second extension,
@@ -67,7 +67,7 @@ source coding, with the release verification state), `conceptmap.json` (a FHIR R
 of the applied mappings, `version` = the terminology release, plus the
 `terminology-release-verification` extension) and `findings.json`. The claims stage writes
 the run record and the ConceptMap next to its NDJSON and adds the findings to
-`conversion_report.json` at MEDIUM or LOW — an unresolvable code never fails a feed.
+`conversion_report.json` at MEDIUM — an unresolvable code never fails a feed.
 
 ## Code formats and policy
 
