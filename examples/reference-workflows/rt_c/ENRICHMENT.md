@@ -62,7 +62,9 @@ Across both runs every source survived and the output and findings repeated
 identically, with zero newly added codings on either rerun. The exact
 finding-rule counts were eight in the automatic run and fourteen in the
 candidate-only run, with zero missed or unexpected findings. These counts
-apply only to the invented fixture.
+apply only to the invented fixture. Since `terminology.version-mismatch` was
+removed on 2026-12-28 (a declared version is no longer a finding; expected
+and actual both dropped it), the same run gives seven and thirteen.
 
 ## Linked snapshot observation
 

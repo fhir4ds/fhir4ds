@@ -222,14 +222,20 @@ def test_a_missing_or_duplicated_answer_is_a_contract_violation_and_nothing_is_a
     assert resources == before
 
 
-def test_a_declared_version_is_sent_with_the_coding_and_mismatch_is_a_finding():
+def test_a_declared_version_is_carried_and_yields_no_finding():
+    # Decision of 2026-12-28: `terminology.version-mismatch` was removed. medterm4ds dropped
+    # `declared_version_differs` on purpose (a declared code-system version and a terminology
+    # release id are different kinds of id), so even an answer that still carries the name
+    # yields no finding; the declaration stays on the entry.
     resources = [condition(version="2024")]
     run = apply_enrichment(
         resources,
         [answer(ICD, "E11.9", "validated", version="2024", findings=("declared_version_differs",))],
     )
     assert run.entries[0].version == "2024"
-    assert [f["rule"] for f in neutral_findings(run)] == ["terminology.version-mismatch"]
+    assert run.entries[0].engine_findings == ("declared_version_differs",)
+    assert neutral_findings(run) == []
+    assert resources[0]["code"]["coding"] == [{"system": ICD, "code": "E11.9", "version": "2024"}]
 
 
 # -- the enricher boundary ----------------------------------------------------
@@ -294,18 +300,20 @@ def full_run() -> object:
                 ICD,
                 "Z99.999",
                 "unresolved",
-                findings=("no_mapping_targets", "declared_version_differs"),
+                findings=("no_mapping_targets",),
             ),
         ],
     )
 
 
 def test_findings_name_the_resource_the_path_the_code_and_the_proposed_targets():
+    # Removed with the finding (decision of 2026-12-28): the
+    # ("terminology.version-mismatch", "diagnosis[0].diagnosisCodeableConcept.coding[0]", "LOW")
+    # row that a declared version used to produce.
     findings = neutral_findings(full_run())
     assert [(f["rule"], f["path"], f["severity"]) for f in findings] == [
         ("terminology.candidate", "item[1].productOrService.coding[0]", "MEDIUM"),
         ("terminology.unresolved", "diagnosis[0].diagnosisCodeableConcept.coding[0]", "MEDIUM"),
-        ("terminology.version-mismatch", "diagnosis[0].diagnosisCodeableConcept.coding[0]", "LOW"),
     ]
     assert "http://hl7.org/fhir/sid/icd-10-cm Z99.999: unresolved" in findings[1]["evidence"]
     assert "SNOMEDCT_US 44054006 (equivalent)" in findings[0]["evidence"]
@@ -313,7 +321,8 @@ def test_findings_name_the_resource_the_path_the_code_and_the_proposed_targets()
 
 def test_the_claims_adapter_produces_valid_findings_never_high():
     findings = to_claims_findings(full_run(), feed="cclf")
-    assert {f.severity for f in findings} == {"MEDIUM", "LOW"}
+    # every remaining rule is MEDIUM; the one LOW rule was the removed version finding
+    assert {f.severity for f in findings} == {"MEDIUM"}
     assert all(f.feed == "cclf" for f in findings)
     assert findings[0].resource_ref == "ExplanationOfBenefit/eob1" and findings[0].id
 

@@ -71,7 +71,6 @@ FHIR_EQUIVALENCES = frozenset(
 RELEASE_VERIFICATION_VALUES = frozenset({"manifest_verified", "manifest_mismatch", "unverified"})
 UNVERIFIED_RELEASE = "unverified"
 
-_FINDING_VERSION_MISMATCH = "declared_version_differs"
 _FINDING_CODE_REPLACED = "code_replaced"
 _REQUIRED_KEYS = frozenset(
     {
@@ -139,10 +138,6 @@ class EnrichedCoding:
     def key(self) -> tuple[str, str, str | None]:
         """Identity under which results are matched to collected codings."""
         return (self.system, self.code, self.declared_version)
-
-    @property
-    def version_mismatch(self) -> bool:
-        return _FINDING_VERSION_MISMATCH in self.findings
 
     @property
     def replaced(self) -> bool:

@@ -170,15 +170,13 @@ top-1 `certain` hit is right 80.4% of the time — hence candidates only.
   Install every extra you want in ONE `pip install` command: a later `pip install
   "fhir4ds-v2[measures]"` or `pip install pandas` upgrades NumPy past that bound and breaks
   the NER runtime (`pip check` reports thinc's requirement).
-- **The consumer is stale against medterm4ds 0.0.18 (a fhir4ds defect, not an open question).**
-  medterm4ds removed the finding `declared_version_differs` on purpose (its commit `57ebd2c`,
-  2026-12-26: a declared version is not compared and raises no finding; it rides on the input
-  for the consumer). `neutral_findings` still reports `terminology.version-mismatch` only when
-  an answer carries that finding, so that branch is dead, and
-  `test_enrichment_engine.py::test_a_declared_version_mismatch_is_a_finding_never_a_substitution`
-  asserts removed behaviour and fails wherever medterm4ds >= 0.0.18 is installed. It is left
-  red on purpose until the decision is taken: compare the declared version in fhir4ds, or drop
-  the finding.
+- **A differing declared code-system version yields no finding.** `terminology.version-mismatch`
+  was removed on 2026-12-28 by decision: medterm4ds had removed its own `declared_version_differs`
+  finding on purpose (its commit `57ebd2c`) because it compared a declared code-system version
+  with the terminology release id (two different kinds of id, and the served snapshot carries no
+  per-vocabulary version), so it fired on nearly every real declaration and a consumer-side copy
+  would be the same meaningless check; the declaration itself is still carried on the answer
+  (`declared_source_version`) and on the run entry (`version`).
 - **Other code formats are not normalised.** Only undotted ICD-10-CM is; a code in any
   other non-canonical spelling comes out `unresolved`. The source coding is never rewritten.
 - **Cost grows with distinct codes.** Measured on the synthetic fixture: about 71 distinct
