@@ -285,22 +285,33 @@ def _is_cpp_extension_loaded(con: "duckdb.DuckDBPyConnection") -> bool:
     return _function_exists(con, "fhirpath_predicate")
 
 
-def register_fhirpath(con: duckdb.DuckDBPyConnection) -> bool:
+def register_fhirpath(con: duckdb.DuckDBPyConnection, *, use_cpp: bool = True) -> bool:
     """
     Register the fhirpath UDF with a DuckDB connection.
 
     Attempts to load a bundled compiled C++ extension for maximum performance.
-    Falls back to vectorised Python UDFs when the C++ binary is not present.
+    Falls back to vectorised Python UDFs when the C++ binary is not present,
+    or when ``use_cpp`` is False.
 
     This function registers a UDF that evaluates FHIRPath expressions
     against FHIR resources stored as JSON strings.
 
+    Like ``fhir4ds.register``, this applies the DuckDB 2.x session tuning
+    (``fhir4ds.core._apply_engine_2x_planner_tuning``): the FHIRPath-only
+    path gets it too, so a connection registered here plans translated CQL
+    the same way one registered through ``fhir4ds.register`` does. No-op on
+    1.5.x, idempotent (QA-D10-003).
+
     Args:
         con: A DuckDB connection object.
+        use_cpp: When True (default) load the bundled C++ extension; when
+            False register the Python UDFs and do not touch the bundle.
 
     Returns:
-        True when the bundled C++ extension is active, False when Python UDFs
-        were registered or reused.
+        True when the bundled C++ extension is active on ``con``, False when
+        Python UDFs were registered or reused. With ``use_cpp=False`` the
+        answer is True only when the C++ extension was ALREADY active on the
+        connection (this call does not unload it).
 
     Example:
         >>> import duckdb
@@ -323,6 +334,12 @@ def register_fhirpath(con: duckdb.DuckDBPyConnection) -> bool:
             "Install fhir4ds-v2 in a standard Python environment to use "
             "connection-dependent features."
         )
+    # Engine 2.x tuning, BEFORE the early returns: a connection whose UDFs
+    # are already registered still needs the settings translated CQL relies on.
+    from fhir4ds.core import _apply_engine_2x_planner_tuning
+
+    _apply_engine_2x_planner_tuning(con)
+
     if _is_cpp_extension_loaded(con):
         return True
 
@@ -359,7 +376,7 @@ def register_fhirpath(con: duckdb.DuckDBPyConnection) -> bool:
         if os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
             raise RuntimeError(conflict_msg)
         _logger.warning("%s", conflict_msg)
-    elif _try_load_bundled_cpp_extension(con):
+    elif use_cpp and _try_load_bundled_cpp_extension(con):
         return True
 
     def _safe_create_function(name: str, function, *args, **kwargs) -> None:

@@ -17,6 +17,15 @@ def _count_decimal_places(value):
     return 0
 
 
+class FP_IntegerPrecisionBoundary(Decimal):
+    """A boundary taken at precision 0 (e.g. ``1.587.lowBoundary(0)``).
+
+    The official fixtures render it without a fraction (``1``), unlike a
+    Decimal that merely happens to be integral (``1.toDecimal()`` -> ``1.0``).
+    The type is the marker the result formatters key on.
+    """
+
+
 def _decimal_low_boundary(value, precision_param):
     """
     Calculate the low boundary of a decimal value.
@@ -180,11 +189,11 @@ def _time_boundary(data, precision, fill):
     )
     tz = match_list[4] if len(match_list) > 4 and match_list[4] else ""
 
-    if precision is not None:
-        # When an explicit precision is given, the result is always a FHIRPath
-        # Time literal (@T...).  FHIRPath time literals ALWAYS carry the 'T'
-        # prefix regardless of the source format.  The FHIRPath parser strips
-        # '@T' before constructing FP_Time, so we cannot rely on asStr here.
+    if precision is not None and precision > 0:
+        # Explicit precision: FHIRPath §5.2.8 returns the same type as the
+        # input, so the result is an FP_Time (year=.. thresholds are the
+        # shared digit-precision scale: hour <=2, minute <=4, second <=6,
+        # then milliseconds).  Time has no timezone.
         result = f"T{hour}"
         if precision > 2:
             result += f":{minute}"
@@ -192,9 +201,8 @@ def _time_boundary(data, precision, fill):
             result += f":{second}"
         if precision > 6:
             result += f".{ms}"
-            if tz:
-                result += tz
-        return ["@" + result]
+        parsed = FP_Time(result)
+        return [] if parsed is None else [parsed]
 
     # No explicit precision: return a raw time string preserving the source
     # format.  FHIR resource time values omit the 'T' prefix (e.g. "12:34"),
@@ -214,13 +222,19 @@ def _date_boundary(data, precision, fill, is_high):
     month = match_list[1] if match_list[1] is not None else fill["date_month"]
     day = match_list[2] if match_list[2] is not None else fill["date_day"]
 
-    if precision is not None:
+    if precision is not None and precision > 0:
+        # §5.2.8: same type as the input.  A Date cannot carry a time, so a
+        # precision beyond day (8) widens to a DateTime, as native does.
         if precision <= 4:
-            return [f"@{year}"]
+            result, cls = year, FP_Date
         elif precision <= 6:
-            return [f"@{year}-{month}"]
+            result, cls = f"{year}-{month}", FP_Date
+        elif precision <= 8:
+            result, cls = f"{year}-{month}-{day}", FP_Date
         else:
-            return [f"@{year}-{month}-{day}"]
+            result, cls = f"{year}-{month}-{day}T{fill['hour']}", FP_DateTime
+        parsed = cls(result)
+        return [] if parsed is None else [parsed]
 
     dp = data._precision
     if dp == 1:
@@ -248,25 +262,32 @@ def _datetime_boundary(data, precision, fill, is_high):
     ms = fill["ms"]
     tz = match_list[7] if len(match_list) > 7 and match_list[7] else ""
 
-    if precision is not None:
+    if precision is not None and precision > 0:
+        # At most day precision the result has no time part, so it is a Date
+        # (the same shape as native); finer precisions are a DateTime.  The
+        # digit precision scale is year 4 .. millisecond 17.
         h_p = match_list[3] if match_list[3] is not None else "00"
         m_p = match_list[4] if match_list[4] is not None else "00"
         if precision <= 4:
-            return [f"@{year}"]
-        elif precision <= 6:
-            return [f"@{year}-{month}"]
-        elif precision <= 8:
-            return [f"@{year}-{month}-{day}"]
-        elif precision <= 10:
-            return [f"@{year}-{month}-{day}T{h_p}"]
+            parsed = FP_Date(year)
+            return [] if parsed is None else [parsed]
+        if precision <= 6:
+            parsed = FP_Date(f"{year}-{month}")
+            return [] if parsed is None else [parsed]
+        if precision <= 8:
+            parsed = FP_Date(f"{year}-{month}-{day}")
+            return [] if parsed is None else [parsed]
+        if precision <= 10:
+            result = f"{year}-{month}-{day}T{h_p}"
         elif precision <= 12:
-            return [f"@{year}-{month}-{day}T{h_p}:{m_p}"]
+            result = f"{year}-{month}-{day}T{h_p}:{m_p}"
         elif precision <= 14:
-            return [f"@{year}-{month}-{day}T{h_p}:{m_p}:{second}"]
+            result = f"{year}-{month}-{day}T{h_p}:{m_p}:{second}"
         else:
             result = f"{year}-{month}-{day}T{h_p}:{m_p}:{second}.{ms}"
             result += tz if tz else fill["tz_default"]
-            return [f"@{result}"]
+        parsed = FP_DateTime(result)
+        return [] if parsed is None else [parsed]
 
     dp = data._precision
     if dp == 1:
@@ -298,12 +319,25 @@ def _boundary(ctx, coll, precision, fill, is_high):
     if not coll or len(coll) == 0:
         return []
 
+    if len(coll) > 1:
+        # §5.2.8: multiple input items is an error; the public UDF boundary
+        # turns it into an empty result (row resilience).
+        return []
+    if precision is not None and (isinstance(precision, bool) or not isinstance(precision, int)):
+        return []  # signature: precision is an Integer
+
     value = coll[0]
     data = get_data(value)
 
+    if isinstance(data, bool):
+        return []  # §5.2.8: Decimal | Date | DateTime | Time only
     if isinstance(data, (Decimal, int)):
         result = fill["decimal_fn"](Decimal(str(data)), precision)
-        return [] if result == [] else [result]
+        if result == []:
+            return []
+        if precision == 0:
+            result = FP_IntegerPrecisionBoundary(result)
+        return [result]
 
     if isinstance(data, FP_Quantity):
         result = fill["decimal_fn"](Decimal(str(data.value)), precision)

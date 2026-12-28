@@ -327,8 +327,13 @@ def _run_with_recursion_budget(func, needed_limit: int, *args):
         finally:
             try:
                 threading.stack_size(previous_stack_size)
-            except (ValueError, RuntimeError, OverflowError):
-                pass
+            except (ValueError, RuntimeError, OverflowError) as exc:
+                # The worker still runs; later threads keep the sized default.
+                _logger.warning(
+                    "fhirpath recursion budget: could not restore the thread "
+                    "stack size to %s (%s: %s); later threads keep %s bytes",
+                    previous_stack_size, type(exc).__name__, exc, stack_bytes,
+                )
             finally:
                 # Nested workers can configure their own stacks only after
                 # the parent has restored the process-wide default.
@@ -2237,7 +2242,7 @@ def fhirpath_udf(
                         serialized.append("true" if item else "false")
                     elif isinstance(item, Decimal):
                         text = format(item, "f")
-                        if "." not in text:
+                        if "." not in text and not _is_integer_precision_boundary(item):
                             text += ".0"
                         serialized.append(text)
                     elif isinstance(item, str):
@@ -2333,6 +2338,13 @@ def get_cache_info() -> tuple[int, int, int]:
     """
     info = _get_compiled_evaluator.cache_info()
     return (info.hits, info.misses, info.maxsize)
+
+
+def _is_integer_precision_boundary(value: Decimal) -> bool:
+    """A ``lowBoundary(0)``/``highBoundary(0)`` result renders without ``.0``."""
+    from ..engine.invocations.datetime import FP_IntegerPrecisionBoundary
+
+    return isinstance(value, FP_IntegerPrecisionBoundary)
 
 
 def fhirpath_scalar(resource: str | None, expression: str | None) -> list[object] | None:
@@ -2441,7 +2453,7 @@ def fhirpath_scalar(resource: str | None, expression: str | None) -> list[object
                     if abs(item) < Decimal("1e-300") and item != 0:
                         return str(float(item))
                     text = format(item, "f")
-                    if "." not in text:
+                    if "." not in text and not _is_integer_precision_boundary(item):
                         text += ".0"
                     return text
                 if isinstance(item, str):

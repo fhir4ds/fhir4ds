@@ -132,11 +132,11 @@ def _input_text(run_r4, test) -> str:
 def _normalize(item) -> str:
     """Compare values, not literal spellings.
 
-    The Python authority's EXPLICIT-precision Date/DateTime boundary branch
-    returns its result as a literal string carrying the FHIRPath ``@`` prefix
-    while the native engine returns the bare ISO form (the official fixtures'
-    expected values carry no prefix). Both denote the same value, so one
-    leading ``@`` is stripped before comparing.
+    A Date/DateTime/Time value renders as its bare ISO form on both engines
+    (explicit-precision boundaries return a typed value; the official fixtures
+    spell the same values with the FHIRPath ``@`` prefix). One leading ``@``
+    is still stripped so a literal-spelling regression shows up as a value
+    difference, not a prefix difference.
     """
     text = str(item)
     return text[1:] if text.startswith("@") else text
@@ -296,8 +296,8 @@ def test_fhir4_58_hour_precision_datetime_boundary_parity(monkeypatch) -> None:
         ("@2014-01-01T08:05-05:00.highBoundary(17)", ["2014-01-01T08:05:59.999-05:00"]),
         ("@2014-01-01T08.lowBoundary(8)", ["2014-01-01"]),
         ("@2014-01-01.highBoundary()", ["2014-01-01"]),
-        ("@T10:30.highBoundary(9)", ["T10:30:59.999"]),
-        ("@T10:30:00.highBoundary(9)", ["T10:30:00.999"]),
+        ("@T10:30.highBoundary(9)", ["10:30:59.999"]),
+        ("@T10:30:00.highBoundary(9)", ["10:30:00.999"]),
     ]
 
     native = _native_connection()
