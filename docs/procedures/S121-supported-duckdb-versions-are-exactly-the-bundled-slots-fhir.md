@@ -35,15 +35,16 @@ by EXACT release. There is no plain `.duckdb_extension` any more (1.5.5 and
   `<1.5.7`. A cap would make a future 1.5.7 uninstallable; the explicit error
   plus the override lets such a user keep running and tells them what to do.
   The 2.0 line keeps `<2.0.2` only because that is today's ceiling.
-- `hatch_build.py` `EXTENSIONS` names the two shipped slots per extension, each
-  with its `duckdb` release. It must never name a dropped slot: on a machine
-  with a build tree it would copy a mis-stamped binary into the wheel, or raise
-  for want of a committed one. The build tree names its output
-  `<name>.duckdb_extension` under `build/release/repository/v<release>/`; the
-  hook takes it ONLY from the slot's own release directory and copies it under
-  the slot's bundled filename (a review caught the first version looking under
-  the slot's filename, which can never match, so a fresh build was silently
-  left out of the wheel).
+- `hatch_build.py` reads its bundle list from `fhir4ds/extension_bundles.json`
+  and each extension's committed bundle directory, and nothing else (ADR 0018).
+  It must never name a dropped slot: on a machine with a build tree it would
+  copy a mis-stamped binary into the wheel, or raise for want of a committed
+  one. A binary reaches a wheel ONLY by being built with
+  `scripts/build_extension_bundles.py --build --abi <abi>`, verified, and
+  committed at the slot path; there is no `DUCKDB_<NAME>_EXT` override and no
+  build-tree discovery, and the hook never writes into the source tree. A
+  manifest slot whose committed file is absent is a build-time WARNING naming
+  the runtime consequence; it is not replaced.
 - The 1.5 CI jobs (Python 3.10) pin `duckdb==1.5.6` explicitly: the pin is
   open-ended, so an unresolved install would take a newer 1.5.x the day one is
   published and every job would start raising.

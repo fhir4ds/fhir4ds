@@ -1319,3 +1319,29 @@ The earlier row-presence encoding described in the historical root log is supers
 - The identity guard is per library object, not per definition name: a translator reused for
   another library that defines the same names must prepare again.
 - Test: `fhir4ds/cql/tests/integration/test_amux322_population_sql_without_prepared_metadata.py`.
+
+## A compound Boolean's value CTE carries the plain Boolean (QA-D07-001, 2026-12-28)
+
+- In audit mode a definition's expression lives in its `__pre_<name>` value CTE. For a
+  compound Boolean (`is_already_audit`) that CTE is `TRY_CAST(<plain boolean> AS BOOLEAN)`
+  built by `_fully_demote_audit_to_bool`: every operand lookup appears ONCE.
+- Never put the nested `audit_and`/`audit_or` macros in a value CTE. DuckDB macros substitute
+  textually and mention each operand 3-4 times, so a chain of depth `k` copied every leaf
+  ~`3^k` times into the plan (k=5: 3.6 s over 2000 patients; k=8: binder depth limit). The
+  audit CTE keeps the flattened struct (evidence); only the value is demoted.
+- NULL is preserved: `audit_leaf(x).result` is `x`, and SQL `AND`/`OR`/`NOT` keep NULL.
+- Let-CTEs are emitted before the owner's `__pre_*` CTE (a let-CTE after it is a forward
+  reference: `First(<stored list define>).value`, QA-D09-001).
+- Test: `fhir4ds/cql/duckdb/tests/integration/test_qa_d07_001_audit_boolean_chain_plan.py`,
+  `fhir4ds/dqm/tests/unit/test_qa_d009_001_full_audit_first_property.py`.
+
+## A typed list field of a tuple keeps its element type (QA-D03-003, 2026-12-28)
+
+- A list field read through a tuple (`(Tuple { a: { 1, 2, 3 } }).a`, `T.a` of a stored tuple
+  define) is parsed back with its element type (`from_json(..., '["INTEGER"]')`), decided by
+  `_tuple_field_numeric_cast(..., list_element=True)` from the field's static CQL type. The
+  blanket `["VARCHAR"]` cast made `... contains 2` compare `'2'` with `2` (CQL 1.5 §10.1).
+- Known remaining shape: the field read through a QUERY alias over a tuple
+  (`from (Tuple {...}) X return X.a contains 2`) takes the listified tuple-projection path
+  (`_listify_tuple_projection`) and is still VARCHAR-typed.
+- Test: `test_comparison_operator_parity.py::test_tuple_list_field_membership_keeps_the_element_type`.

@@ -1,6 +1,6 @@
 # fhir4ds.workload — architecture
 
-Part of: [fhir4ds](../../../AGENTS.md). Working notes: [fhir4ds/workload/AGENTS.md](../../fhir4ds/workload/AGENTS.md).
+Part of: [fhir4ds](../../AGENTS.md). Working notes: [fhir4ds/workload/AGENTS.md](../../fhir4ds/workload/AGENTS.md).
 Decision record: [ADR 0012](../adr/0012-the-workload-contract-is-separate-from-the-finding-model.md).
 
 ## Purpose

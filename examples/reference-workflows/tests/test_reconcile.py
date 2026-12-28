@@ -180,3 +180,43 @@ def test_a_different_package_copy_in_the_command_is_named_and_refused(monkeypatc
     monkeypatch.setattr(runner, "_cli_product", lambda: ("0.0.30", "/elsewhere/fhir4ds/fhir4ds"))
     with pytest.raises(RuntimeError, match=r"this process imports .* the command imports 0.0.30 from /elsewhere/fhir4ds/fhir4ds"):
         runner.assert_same_product()
+
+
+def header(claim="c1", version="0", submitted=100.0, paid=80.0, patient=20.0):
+    return {"claim_id": claim, "claim_version": version, "cancel_flag": "N",
+            "total_submitted": submitted, "total_paid": paid, "patient_paid": patient}
+
+
+def eob_with_amounts(claim="c1", version="0", submitted=100.0, payment=80.0, member=20.0):
+    resource = eob(claim=claim, version=version)
+    totals = []
+    if submitted is not None:
+        totals.append({"category": {"coding": [{"code": "submitted"}]}, "amount": {"value": submitted}})
+    if member is not None:
+        totals.append({"category": {"coding": [{"code": "memberliability"}]}, "amount": {"value": member}})
+    resource["total"] = totals
+    if payment is not None:
+        resource["payment"] = {"amount": {"value": payment}}
+    return resource
+
+
+def test_an_absent_amount_stays_unknown_on_both_sides():
+    """ADR 0016: an absent amount is unavailable, never a zero (REV-D-003)."""
+    expected = reconcile.expected_versions([header(submitted=None, paid=None, patient=None)])
+    observed = reconcile.observed_versions([eob_with_amounts(submitted=None, payment=None, member=None)])
+    assert expected[("c1", "0")][:3] == (None, None, None)
+    assert observed[("c1", "0")][:3] == (None, None, None)
+    assert reconcile.compare_versions(expected, observed) == []
+
+
+def test_a_dropped_amount_is_a_disagreement_not_a_match():
+    """A NULL amount in the source and an EOB without the amount must not compare equal to
+    a zero on either side: only unknown-versus-unknown is equal."""
+    observed = reconcile.observed_versions([eob_with_amounts(submitted=None)])
+    expected_zero = reconcile.expected_versions([header(submitted=0.0)])
+    assert len(reconcile.compare_versions(expected_zero, observed)) == 1
+    expected_absent = reconcile.expected_versions([header(submitted=None)])
+    observed_zero = reconcile.observed_versions([eob_with_amounts(submitted=0.0)])
+    assert len(reconcile.compare_versions(expected_absent, observed_zero)) == 1
+    # ... and the other amounts still compare when they are present
+    assert reconcile.compare_versions(expected_absent, observed) == []

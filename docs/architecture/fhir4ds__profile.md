@@ -1,6 +1,6 @@
 # fhir4ds.profile — architecture
 
-Part of: [fhir4ds](../../../AGENTS.md). Working notes: [fhir4ds/profile/AGENTS.md](../../fhir4ds/profile/AGENTS.md).
+Part of: [fhir4ds](../../AGENTS.md). Working notes: [fhir4ds/profile/AGENTS.md](../../fhir4ds/profile/AGENTS.md).
 Decision record: [ADR 0014](../adr/0014-a-profile-is-passive-the-profiler-never-changes-the-statement.md).
 Plan: `fhir4ds-private/docs/architecture/plans/FEATURE_WORKLOAD_PROFILER.md` (v2).
 

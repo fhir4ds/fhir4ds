@@ -1,5 +1,5 @@
 # fhir4ds.serve — architecture
-Part of: [fhir4ds](../../../AGENTS.md).
+Part of: [fhir4ds](../../AGENTS.md).
 
 ## Purpose
 

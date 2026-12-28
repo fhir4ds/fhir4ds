@@ -223,18 +223,36 @@ a dbt pilot and five reference tutorials.
   dataset (the reference workflow's `variants/` trees) is no longer an error
   (PR #151).
 
+### Release engineering and CI
+
+- The website deploys on every push to `main`, and a check reads the deployed
+  page's version after the build (PR #157).
+- CI stability: every devserver API test binds a free port, the CQL tests no
+  longer leak the native evaluation request into later tests, and the
+  ViewDefinition runner's `jsonschema` import is declared (PR #159).
+- The scheduled conformance run initialises the US-Core content submodule, and
+  a stale desktop/browser parity-ledger entry was removed (PR #160).
+- The external review of the reference workflows (RT-B and RT-D) is closed
+  (PR #141).
+
 ### Conformance
 
+- Official conformance, 3,616 of 3,616, counting each DQM measure as one entry:
+- ViewDefinition v2: 144 of 144.
+- FHIRPath R4: 1038 of 1038.
 - Official CQL: 2226 of 2226 cells the engine owes.
 - DQM QI-Core 2025: 47 of 47 measures, 11,762 cells.
 - DQM US-Core 2025: 74 of 74 measures, 22,145 cells.
+- OMOP CDM v5.5 mapping: 39 of 39.
+- IPS Patient Summary: 48 of 48.
 - Both DQM suites reproduce the release reference digests
   (`6c67fb5cc626f2bff8eeafe9569a8b2b` and `e6769ae4292ada8f2e250fb1c0255d4a`).
 - The Python fallback engine (`FHIR4DS_ALLOW_PYTHON_FALLBACK=1`) reproduces
   the same two DQM digests (PR #131).
 - The full testpaths sweep (the sharded CI jobs `Sweep shard N of 10`, PRs #98
   and #130) was green on `bfbf0987d5e`, merged to `dev` as `aa0059afa67` on
-  2026-12-28.
+  2026-12-28. PR #163 landed on `dev` afterwards (the release candidate is
+  `4fda1c6b9c8`); it changes files under `fhir4ds/operations/tests` only.
 
 ### Known issues
 
@@ -245,9 +263,13 @@ a dbt pilot and five reference tutorials.
   that look reordered between runs are not a changed answer (PR #104).
 - Nine entries in the desktop/browser parity ledger are registered and do
   not fail the parity gate (among them a browser-only `coalesce`
-  macro, and CMS1017, whose lists come back in a different order). Each entry states why it is open, who owns it and when it expires;
+  macro, and CMS1017, whose lists come back in a different order; the CMS1017
+  entry was registered by PR #161). Each entry states why it is open, who owns it and when it expires;
   none is recorded as correct (see
   `fhir4ds/operations/tests/wasm_parity/known_gaps.json`).
+- CMS1218 needs more time than the other Tier C measures on duckdb-wasm; the
+  parity job gives it its own budget and reports a hard timeout as such
+  (PR #163).
 - The reference notebooks pin `fhir4ds-v2==0.0.31` in their install cells
   (four with the `measures` extra, the enrichment tutorial with
   `measures,terminology`); change the pin in the cell to run them against

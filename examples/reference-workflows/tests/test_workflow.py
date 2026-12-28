@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import copy
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -220,18 +221,60 @@ def test_a_corrupted_resource_fails_the_isolation_check(report):
     assert len(reconcile.patient_isolation_violations(patients + [corrupted], beneficiaries)) == 1
 
 
+#: The one place a workflow names a ``fhir4ds.*.tests`` module, and why it is allowed:
+#: the official conformance gate is run as a command, never imported (RT-D).
+TEST_MODULE_COMMANDS = {
+    ("rt_d/dqm_stage.py", "fhir4ds.dqm.tests.conformance.cli"),
+    ("rt_d/profile_stage.py", "fhir4ds.dqm.tests.conformance.cli"),
+}
+
+
+def _workflow_sources() -> list[Path]:
+    """Every workflow module: rt_a..rt_e and the runner (RT-C, RT-D and RT-E included)."""
+    sources = [
+        path
+        for stage in ("rt_a", "rt_b", "rt_c", "rt_d", "rt_e")
+        for path in sorted((ROOT / stage).rglob("*.py"))
+        if "tests" not in path.relative_to(ROOT / stage).parts
+    ]
+    return [*sources, ROOT / "run_reference_workflows.py"]
+
+
+def test_the_workflow_sources_cover_every_stage():
+    stages = {path.relative_to(ROOT).parts[0] for path in _workflow_sources()}
+    assert {"rt_a", "rt_b", "rt_c", "rt_d", "rt_e"} <= stages
+    assert len(_workflow_sources()) > 30
+
+
 def test_the_workflow_imports_no_private_name_and_no_product_internals():
     """Public API only: a private import would be a patch around the product's contract."""
     offenders = []
-    # RT-B and RT-A (AMUX-334) alike: every module and the runner script
-    sources = [*(ROOT / "rt_b").glob("*.py"), *(ROOT / "rt_a").glob("*.py"), ROOT / "run_reference_workflows.py"]
-    assert len(sources) > 10
+    sources = _workflow_sources()
     for path in sorted(sources):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "fhir4ds":
                 offenders += [(path.name, a.name) for a in node.names if a.name.startswith("_")]
             if isinstance(node, ast.Import):
                 offenders += [(path.name, a.name) for a in node.names if a.name.startswith("fhir4ds._") or "._" in a.name]
+    assert offenders == []
+
+
+def test_the_workflow_imports_no_test_support_module():
+    """``fhir4ds.<package>.tests.*`` is test support, not a public API (REV-D-001: rt_c built
+    its fixture database with the enrichment package's test fixture). The official
+    conformance gate is the one exception, and only as a command (TEST_MODULE_COMMANDS)."""
+    offenders = []
+    for path in sorted(_workflow_sources()):
+        relative = path.relative_to(ROOT).as_posix()
+        for node in ast.walk(ast.parse(path.read_text())):
+            module = node.module if isinstance(node, ast.ImportFrom) else None
+            if module is None and isinstance(node, ast.Import):
+                module = node.names[0].name if node.names else None
+            if module and module.startswith("fhir4ds.") and ".tests" in module:
+                offenders.append((relative, module))
+        for quoted in re.findall(r'["\'](fhir4ds\.[a-z_]+\.tests[\w.]*)["\']', path.read_text()):
+            if (relative, quoted) not in TEST_MODULE_COMMANDS:
+                offenders.append((relative, quoted))
     assert offenders == []
 
 

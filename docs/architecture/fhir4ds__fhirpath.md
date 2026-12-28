@@ -1,5 +1,5 @@
 # fhir4ds.fhirpath — architecture
-Part of: [fhir4ds](../../../AGENTS.md).
+Part of: [fhir4ds](../../AGENTS.md).
 
 ## Purpose
 
@@ -104,7 +104,7 @@ Each module issues `CREATE MACRO IF NOT EXISTS` statements on the connection; re
 
 ## How it fits together
 
-1. **Registration.** A caller (usually `fhir4ds/core.py`) calls `register_fhirpath` on a DuckDB connection. `fhir4ds/fhirpath/duckdb/extension.py` probes for the already-loaded C++ extension (`fhirpath_predicate`), stages and `LOAD`s the bundled binary matching the running DuckDB version, or — on any benign failure — registers the Python fallback: scalar UDFs from `udf.py` plus the SQL macros from `fhir4ds/fhirpath/duckdb/macros`.
+1. **Registration.** A caller (usually `fhir4ds/core.py`) calls `register_fhirpath` on a DuckDB connection. `fhir4ds/fhirpath/duckdb/extension.py` probes for the already-loaded C++ extension (`fhirpath_predicate`), stages and `LOAD`s the bundled binary matching the running DuckDB version, or — on any benign failure — registers the Python fallback: scalar UDFs from `udf.py` plus the SQL macros from `fhir4ds/fhirpath/duckdb/macros`. The DuckDB 2.x session tuning (`fhir4ds.core._apply_engine_2x_planner_tuning`) is applied first on this path too, before the already-registered return. `register_fhirpath(con, use_cpp=False)` skips the `LOAD` and registers the Python UDFs only; an extension already active on the connection is not unloaded.
 2. **Query time.** SQL invokes `fhirpath(resource, expression)` → `fhirpath_scalar` (or a typed wrapper such as `fhirpath_number_udf`). Validity questions go through `fhirpath_is_valid_udf`, which runs ~15 static prechecks (literal ranges, arity, literal unions, regex literals, delimiters) before compiling and evaluating against a minimal Patient.
 3. **Prechecks and budgets.** `udf.py` masks strings/identifiers/comments before regex-based static analysis, sizes a Python recursion budget from JSON nesting depth plus expression nesting depth, and short-circuits row-resiliently on statically invalid literals. One logical evaluation owns the recursion-limit lock and propagates that ownership to stack-sized workers, including nested calls; see [the recursion-budget invariant](../reference/invariants-fhir4ds__fhirpath.md#FHIR4-143-CI). The math-literal-operand scan is memoized because the naive recursion is exponential.
 4. **Compile.** `FHIRPathEvaluator.compile` (in `evaluator.py`) runs its own literal prechecks (comments, timezone, week dates, INT32/INT64 ranges), normalizes `10'mg'`-style quantities, and compiles — preferring the in-repo parser, optionally falling back to fhirpathpy, or to a built-in dot-path evaluator for `let`/`$var` forms fhirpathpy cannot parse. The in-repo parser builds the AST with `ASTPathListener`.

@@ -1,5 +1,5 @@
 # fhir4ds.cql — architecture
-Part of: [fhir4ds](../../../AGENTS.md).
+Part of: [fhir4ds](../../AGENTS.md).
 
 ## Purpose
 
@@ -125,7 +125,7 @@ Notes consistently mark these as superseded by the translator expressions sub-pa
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/cql/duckdb/extension.py` | Three-tier registration: native C++ extension load or Python UDF fallback, with conflict shadowing. | `register`, `_try_load_bundled_cpp_extension`, `_PYTHON_PREFERRED_CPP_CONFLICTS` |
+| `fhir4ds/cql/duckdb/extension.py` | Three-tier registration: native C++ extension load or Python UDF fallback, with conflict shadowing. `register(con, use_cpp=False)` registers the Python UDFs for CQL and FHIRPath and attempts no `LOAD`; `fhir4ds.cql.register_udfs(conn, use_cpp_extensions=False)` takes that branch. | `register`, `_try_load_bundled_cpp_extension`, `_PYTHON_PREFERRED_CPP_CONFLICTS` |
 | `fhir4ds/cql/duckdb/macros/aggregate.py` | Statistical/boolean list aggregates as native SQL macros. | `registerAggregateMacros` |
 | `fhir4ds/cql/duckdb/macros/audit.py` | Audit-mode macros propagating boolean results with evidence structs. | `register_audit_macros`, `AUDIT_MACROS_SQL` |
 | `fhir4ds/cql/duckdb/macros/conversion.py` | Type-conversion macros (ToString, ToInteger, ...). | `registerConversionMacros` |

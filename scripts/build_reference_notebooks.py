@@ -744,7 +744,7 @@ def terminology_enrichment() -> dict:
          "from rt_c import enrichment as fixture\n"
          "\n"
          "from fhir4ds.enrichment import EnrichmentContractError, apply_enrichment, compare_runs, parse_result\n"
-         "from fhir4ds.enrichment.measure import measure\n"
+         "from fhir4ds.enrichment.precision import measure\n"
          "from fhir4ds.enrichment.normalize import PolicyError, lookup_code, validate_policy\n"
          "\n"
          "cases = fixture.CASES\n"

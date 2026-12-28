@@ -1,7 +1,7 @@
 # fhir4ds.dqm — architecture
 
 
-Part of: [fhir4ds](../../../AGENTS.md).
+Part of: [fhir4ds](../../AGENTS.md).
 
 The dqm package is the Digital Quality Measure Orchestrator & Audit Engine: it
 turns FHIR R4 Measure resources plus CQL libraries into executable SQL, runs

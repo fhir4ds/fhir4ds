@@ -62,3 +62,17 @@ name is a 400, an absent type a 404, an unreadable part a 422. Implementation:
 `fhir4ds/serve/bulk_publish.py` + `routes` in `writes.py`; clause-named tests in
 `fhir4ds/serve/tests/test_bulk_publish_files.py`.
 
+
+## v0.0.31 (Domain 13 QA)
+
+- Version ids are ASCII digits; `str.isdigit()` alone is not a validation.
+- `NaN`/`Infinity` in a request body is a 400 `structure`, never a stored or emitted token.
+- DELETE of an already deleted resource is idempotent (204, no new version); a
+  never-existing id is 404.
+- Conditional update, one match, body id differs: 400.
+- `Last-Modified` (from `meta.lastUpdated`) accompanies every resource response;
+  `HEAD` mirrors `GET` on resources and `/health`.
+- Rehydration restores one version id once per part, even when a part carries it twice.
+- Still open (LOW, deferred): `transactionTime` is not stable across a restart until the
+  first flush (no persisted commit time), and `_history` reports the creating interaction
+  as `PUT` (the log does not record the method).

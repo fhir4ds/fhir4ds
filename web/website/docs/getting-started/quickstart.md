@@ -60,7 +60,7 @@ result = fhir4ds.evaluate_measure(
     }
 )
 
-print(result.df())
+print(result)  # a pandas.DataFrame
 ```
 
 For production DQM batch runs that start from FHIR `Measure` resources and write

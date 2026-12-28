@@ -5,6 +5,7 @@ from __future__ import annotations
 import duckdb
 import pytest
 
+from fhir4ds import duckdb_version
 from fhir4ds.duckdb_version import DuckDBVersion, parse_version, running_version
 
 
@@ -57,8 +58,25 @@ def test_parse_is_cached() -> None:
 
 
 def test_native_slots_reads_versions_through_the_same_pattern() -> None:
-    """One pattern decides what a release string is, for slots and for dispatch."""
+    """One parser decides what an exact release string is: the slot table and
+    everything else ask ``duckdb_version`` (QA-D10-004 / REV-C-003)."""
     from fhir4ds import native_slots
-    from fhir4ds.duckdb_version import VERSION_PREFIX_RE
+    from fhir4ds.duckdb_version import parse_release
 
-    assert native_slots._VERSION_RE is VERSION_PREFIX_RE
+    assert native_slots._parse_release is parse_release
+
+
+@pytest.mark.parametrize(
+    "version, expected",
+    [("2.0.1", (2, 0, 1)), ("1.5.6", (1, 5, 6)), ("10.20.30", (10, 20, 30))],
+)
+def test_parse_release_accepts_an_exact_release(version, expected):
+    assert tuple(duckdb_version.parse_release(version)) == expected
+
+
+@pytest.mark.parametrize(
+    "version", ["2.0.1-dev1234", "2.0.1rc1", "2.0.1+local", "01.5.6", "1.5", "", None, "v2.0.1"]
+)
+def test_parse_release_refuses_any_other_string(version):
+    """A build of a release is not the release (native_slots matches bundles on this)."""
+    assert duckdb_version.parse_release(version) is None

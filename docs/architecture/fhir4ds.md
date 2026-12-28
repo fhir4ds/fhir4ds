@@ -1,5 +1,5 @@
 # fhir4ds — architecture
-Part of: [fhir4ds](../../../AGENTS.md).
+Part of: [fhir4ds](../../AGENTS.md).
 
 ## Purpose
 
@@ -18,7 +18,7 @@ The top-level files covered here form the package's entry and connection layer: 
 | `fhir4ds/core.py` | Central registration module: registers all DuckDB UDFs (FHIRPath plus CQL) on a connection; delegates to the fhirpath and cql subpackages; applies DuckDB 2.x session tuning. | `register`, `register_cql`, `register_fhirpath`, `_register_in_valueset_cache`, `_register_equivalent_valueset_cache`, `_register_valueset_cache`, `_ensure_valueset_membership_surface`, `_apply_engine_2x_planner_tuning`, `_warn_tuning`, `_SafeConnection`, `_PLANNER_TUNING_WARNED` |
 | `fhir4ds/measure.py` | Thin public wrapper for CQL measure evaluation against FHIR data in DuckDB (cql-py translator under the hood); validates arguments, normalizes kwargs, delegates to the internal evaluator. | `evaluate_measure` |
 | `fhir4ds/native_slots.py` | Single authority deciding which bundled DuckDB native engine binary matches the running DuckDB version, and what happens when none matches (raise / warn-on-override / silent Python fallback). Both the FHIRPath and CQL loaders consult it so they cannot disagree. | `SUPPORTED_SLOTS`, `SUPPORTED_DUCKDB_VERSIONS`, `ALLOW_PYTHON_FALLBACK_ENV`, `FORCED_PYTHON_FALLBACK_VERSION`, `NO_SLOT_ERROR`, `NO_SLOT_OVERRIDE`, `NO_SLOT_SILENT`, `suffix_for`, `no_slot_outcome`, `required_versions_text`, `no_slot_error_message`, `no_slot_override_warning`, `resolve_no_matching_slot`, `require_cpp_message` |
-| `fhir4ds/duckdb_version.py` | Parses the DuckDB version string in one place; `running_version()` reads `duckdb.__version__` each call and caches the parse per string. `native_slots` shares its release-string pattern. | `DuckDBVersion`, `parse_version`, `running_version` |
+| `fhir4ds/duckdb_version.py` | Parses the DuckDB version string in one place; `running_version()` reads `duckdb.__version__` each call and caches the parse per string. `native_slots` reads exact releases through `parse_release` (same module). | `DuckDBVersion`, `parse_version`, `running_version` |
 | `fhir4ds/bulk_insert.py` | Inserts many rows through one dispatch: DuckDB 2.x native appender for batches of `_APPENDER_MIN_ROWS` (3) or more, a prepared statement otherwise. Every plain bulk `INSERT` in the package goes through it; it quotes the table and column names itself. | `insert_rows`, `supports_native_appender`, `_APPENDER_MIN_ROWS` |
 
 How these files cooperate: `fhir4ds/__init__.py` is the facade users import; `create_connection` (defined in `fhir4ds/connection.py`) is the usual way to get a DuckDB connection, and it calls `register` from `fhir4ds/core.py` to attach FHIRPath/CQL UDFs before mounting any SourceAdapter. `evaluate_measure` (in `fhir4ds/measure.py`) runs on such a connection. When the fhirpath/cql subpackage loaders look for a bundled native engine, both ask `fhir4ds/native_slots.py`, which is why the two engines can never disagree about whether the running DuckDB version is supported.
@@ -67,7 +67,8 @@ How these files cooperate: `fhir4ds/__init__.py` is the facade users import; `cr
 - `FORCED_PYTHON_FALLBACK_VERSION` (a fake duckdb version the test suite reports) bypasses both the error and the override requirement and never raises (`fhir4ds/native_slots.py:68`).
 - With `FHIR4DS_REQUIRE_CPP=1` set, even an override or the forced-Python switch still raises RuntimeError (`fhir4ds/native_slots.py:106`).
 - `resolve_no_matching_slot` returns False (meaning "not registered natively") only on the warn paths (`fhir4ds/native_slots.py:97`); callers must treat False as Python-fallback success, not failure.
-- The version regex anchors at the start and tolerates trailing text (e.g. "1.5.6-dev"), so dev builds of supported releases still match (`fhir4ds/native_slots.py:37`).
+- Native slot matching accepts an exact release triple and nothing else: `2.0.1-dev1234`, `2.0.1rc1`, `2.0.1+local` and `01.5.6` get no slot and raise like any other string, through `duckdb_version.parse_release` (`fhir4ds/native_slots.py:50`). The start-anchored `VERSION_PREFIX_RE` remains for planner and feature checks that only need the line.
+- The wheel and the sdist carry the committed bundles `fhir4ds/extension_bundles.json` lists and nothing else: `hatch_build.py` reads that manifest, never a compiler output under `extensions/*/build/` or `DUCKDB_*_EXT`, and writes nothing into the tree (`fhir4ds/tests/test_hatch_build_bundles.py`).
 
 ## Open questions
 

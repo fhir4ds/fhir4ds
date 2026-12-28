@@ -1,7 +1,7 @@
 # fhir4ds.sqlquery — architecture
 
 
-Part of: [fhir4ds](../../../AGENTS.md).
+Part of: [fhir4ds](../../AGENTS.md).
 
 ## Purpose
 

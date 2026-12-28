@@ -863,7 +863,9 @@ def cms124(patient: dict[str, Any], owned: list[dict[str, Any]], membership: Mem
                 flags.append(None)
             elif inside:
                 day = _day(_event_dates(observation, "effectivePeriod", "effectiveDateTime")[1])
-                old_enough = minimum_age is None or (_age_at(patient, day) or 0) >= minimum_age
+                # An unknown age keeps the criterion unknown; it is never a zero (REV-D-004).
+                age_at_test = _age_at(patient, day)
+                old_enough = minimum_age is None or (None if age_at_test is None else age_at_test >= minimum_age)
                 flags.append(day is not None and dt.date(_PERIOD[1].year - years_back, 1, 1) <= day <= _PERIOD[1] and _has_value(observation) and old_enough)
         return _decided(flags)
 

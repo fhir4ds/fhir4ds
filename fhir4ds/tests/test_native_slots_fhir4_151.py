@@ -35,6 +35,13 @@ OVERRIDE = native_slots.ALLOW_PYTHON_FALLBACK_ENV
         ("2.1.0", None),
         ("1.4.4", None),
         ("1.5", None),  # no patch: cannot be matched exactly
+        # A build of a supported release is not that release: DuckDB compares the
+        # bundle's build tag against the whole string (QA-D10-004 / REV-C-003).
+        ("2.0.1-dev1234", None),
+        ("1.5.6-dev12", None),
+        ("2.0.1rc1", None),
+        ("2.0.1+local", None),
+        ("01.5.6", None),
         (FORCED, None),
         ("", None),
     ],
@@ -43,7 +50,10 @@ def test_only_the_latest_patch_of_each_series_has_a_slot(version, suffix):
     assert native_slots.suffix_for(version) == suffix
 
 
-@pytest.mark.parametrize("version", ["1.5.5", "2.0.0", "1.5.7", "2.0.2", "1.6.0", "1.5.7.dev12"])
+@pytest.mark.parametrize(
+    "version",
+    ["1.5.5", "2.0.0", "1.5.7", "2.0.2", "1.6.0", "1.5.7.dev12", "2.0.1-dev1234", "1.5.6-dev12", "2.0.1rc1"],
+)
 def test_a_release_without_a_slot_is_an_error_by_default(version):
     assert native_slots.no_slot_outcome(version) == native_slots.NO_SLOT_ERROR
 
@@ -96,7 +106,9 @@ def test_require_cpp_refuses_the_forced_python_switch_with_its_own_message(monke
     assert "run anyway" not in str(excinfo.value)
 
 
-@pytest.mark.parametrize("version", ["1.5.5", "2.0.0", "1.5.7"])
+@pytest.mark.parametrize(
+    "version", ["1.5.5", "2.0.0", "1.5.7", "2.0.1-dev1234", "1.5.6-dev12", "2.0.1rc1"]
+)
 def test_register_raises_naming_the_required_versions(monkeypatch, version):
     import fhir4ds
 

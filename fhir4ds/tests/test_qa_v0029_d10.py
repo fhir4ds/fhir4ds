@@ -196,44 +196,40 @@ class _RecordingApp:
     ["fhirpath.duckdb201_extension", "cql.duckdb201_extension"],
 )
 def test_a_committed_bundle_is_reported_as_shipped(
-    filename: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    filename: str, tmp_path: Path
 ) -> None:
-    """No build-tree candidate + a committed bundle = it SHIPS, and we say so.
-
-    Runs in an isolated tree so the hook cannot copy anything into the repo: the
-    destination holds the committed bundle and nothing else exists to find.
-    """
+    """A committed bundle = it SHIPS, and we say so. Runs in an isolated tree so
+    the hook cannot copy anything into the repo."""
     import hatch_build
 
-    cfg = next(c for c in hatch_build.EXTENSIONS if c["filename"] == filename)
-    committed = tmp_path / cfg["dst_dir"] / cfg["filename"]
+    committed = tmp_path / "fhir4ds" / filename.split(".")[0] / "duckdb" / "extensions" / filename
     committed.parent.mkdir(parents=True)
     committed.write_bytes(b"committed-bundle-placeholder")
 
-    monkeypatch.chdir(tmp_path)
     hook = _hook_with_app(_RecordingApp(), hatch_build)
     build_data: dict = {}
-    hook._bundle_extension(cfg, build_data)
+    hook._bundle_extension(tmp_path, committed.relative_to(tmp_path), build_data)
 
     assert committed.read_bytes() == b"committed-bundle-placeholder", "the committed bundle was clobbered"
+    assert build_data["artifacts"] == [committed.relative_to(tmp_path).as_posix()]
     joined = " ".join(hook.app.infos)
     assert "raise at runtime" not in joined, joined
-    assert "package data" in joined and filename in joined, joined
+    assert filename in joined, joined
 
 
-def test_an_absent_bundle_still_announces_the_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The truthful half: with no bundle anywhere, the fallback message is right."""
+def test_an_absent_bundle_still_announces_the_fallback(tmp_path: Path) -> None:
+    """The truthful half: with no committed bundle, the runtime message is right
+    (a WARNING now: the manifest lists the slot and the file is not there)."""
     import hatch_build
 
-    cfg = next(c for c in hatch_build.EXTENSIONS if c["filename"] == "cql.duckdb201_extension")
-    monkeypatch.chdir(tmp_path)
+    relative = hatch_build.BUNDLE_DIRS["cql"] / "cql.duckdb201_extension"
     hook = _hook_with_app(_RecordingApp(), hatch_build)
-    hook._bundle_extension(cfg, {})
+    build_data: dict = {}
+    hook._bundle_extension(tmp_path, relative, build_data)
 
-    joined = " ".join(hook.app.infos)
-    assert "will raise at runtime" in joined and "FHIR4DS_ALLOW_PYTHON_FALLBACK" in joined, joined
+    joined = " ".join(hook.app.warnings)
+    assert "will not be in the build" in joined and "FHIR4DS_ALLOW_PYTHON_FALLBACK" in joined, joined
+    assert not (tmp_path / relative).exists(), "nothing was written in place of the missing bundle"
 
 
 # ---------------------------------------------------------------------------
@@ -273,26 +269,22 @@ def test_missing_pandas_names_the_measures_extra() -> None:
     assert "ModuleNotFoundError" not in message, message
 
 
-def test_the_hook_takes_a_fresh_build_from_the_slots_own_release_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """FHIR4-151 review: the build tree names its output `<name>.duckdb_extension`
-    inside `repository/v<release>/`; the hook must pick that up for the slot's
-    release and copy it under the slot's bundled filename — and must never take
-    a binary built for another release."""
+def test_the_hook_ignores_a_fresh_build_in_the_build_tree(tmp_path: Path) -> None:
+    """QA-D10-001 (v0.0.31) reversed the FHIR4-151 review rule: the wheel takes
+    ONLY the committed bundle. A compiler output under
+    ``extensions/<name>/build/release/repository/v<release>/`` is never read, so
+    a stale build-tree binary cannot ship over the verified bundle."""
     import hatch_build
 
-    cfg = next(c for c in hatch_build.EXTENSIONS if c["filename"] == "fhirpath.duckdb201_extension")
-    assert cfg["duckdb"] == "2.0.1"
-    monkeypatch.chdir(tmp_path)
-    for release, payload in (("v2.0.0", b"built-for-2.0.0"), ("v2.0.1", b"built-for-2.0.1")):
-        built = tmp_path / cfg["cpp_dir"] / "build" / "release" / "repository" / release / "linux_amd64"
-        built.mkdir(parents=True)
-        (built / "fhirpath.duckdb_extension").write_bytes(payload)
-    committed = tmp_path / cfg["dst_dir"] / cfg["filename"]
+    committed = tmp_path / "fhir4ds" / "fhirpath" / "duckdb" / "extensions" / "fhirpath.duckdb201_extension"
     committed.parent.mkdir(parents=True)
     committed.write_bytes(b"committed-bundle-placeholder")
+    for release, payload in (("v2.0.0", b"built-for-2.0.0"), ("v2.0.1", b"built-for-2.0.1")):
+        built = tmp_path / "extensions" / "fhirpath" / "build" / "release" / "repository" / release / "linux_amd64"
+        built.mkdir(parents=True)
+        (built / "fhirpath.duckdb_extension").write_bytes(payload)
 
-    _hook_with_app(_RecordingApp(), hatch_build)._bundle_extension(cfg, {})
+    hook = _hook_with_app(_RecordingApp(), hatch_build)
+    hook._bundle_extension(tmp_path, committed.relative_to(tmp_path), {})
 
-    assert committed.read_bytes() == b"built-for-2.0.1"
+    assert committed.read_bytes() == b"committed-bundle-placeholder"

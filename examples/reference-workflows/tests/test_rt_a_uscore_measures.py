@@ -211,6 +211,21 @@ def test_cms124_needs_the_us_core_sex_extension(membership):
     assert old["initial_population"] is False, "over 64 at the end of the period"
 
 
+def test_cms124_an_unknown_age_keeps_the_hpv_criterion_unknown(membership):
+    """A patient without a ``birthDate`` has an unknown age at the test: the age-30
+    criterion is then unknown (None), never decided False through a zero (REV-D-004;
+    the module promises three-valued logic and "never a zero")."""
+    hpv = _code("CMS124", "hpv", membership, LOINC)
+    observation = {"resourceType": "Observation", "status": "final", "code": _codings(*hpv), "effectiveDateTime": "2025-06-01T00:00:00Z", "valueString": "negative"}
+    no_birth_date = gold.cms124(_patient("p1", None), [_encounter("p1", "2026-03-02"), observation], membership)
+    assert no_birth_date["hpv_within_5_years_age_30_plus"] is None
+    assert no_birth_date["numerator"] is None, "PAP is False and HPV unknown: the numerator is unknown"
+    # The same observation on a patient whose age is known is decided, both ways.
+    known_young = gold.cms124(_patient("p1", "1998-05-01"), [_encounter("p1", "2026-03-02"), observation], membership)
+    known_old = gold.cms124(_patient("p1", "1980-05-01"), [_encounter("p1", "2026-03-02"), observation], membership)
+    assert (known_young["hpv_within_5_years_age_30_plus"], known_old["hpv_within_5_years_age_30_plus"]) == (False, True)
+
+
 def test_a_numerator_true_outside_the_population_is_flagged_listed_and_not_counted(membership):
     """Two layers, never blended: the flag is the definition's truth; the count is what scoring would report."""
     patient = _patient("p1", "1986-05-01", "male")

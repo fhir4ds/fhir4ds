@@ -432,8 +432,8 @@ def set_evaluation_request(
 
     Note:
         The Python UDFs are registered per connection but carry no connection
-        state, so the Python engine reads ONE process-wide request; set it
-        once per process for a given evaluation.
+        state, and the native engines read one process-wide request state; set
+        the request once per process for a given evaluation.
     """
     import logging
 
@@ -479,7 +479,6 @@ def set_evaluation_request(
             int(request.timestamp.timestamp() * 1000) if request.timestamp is not None else 0
         )
         connection.execute("SELECT cql_set_evaluation_timestamp(?)", [fixed_ms])
-    return request
     return request
 
 

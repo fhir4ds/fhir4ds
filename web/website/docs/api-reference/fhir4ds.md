@@ -56,7 +56,7 @@ The recommended way to start. Returns a DuckDB connection with all FHIRPath and 
 | `register_udfs` | `bool` | `True` | Automatically register all UDFs on the connection. |
 | `source` | `SourceAdapter` | `None` | A data source to attach during initialization. |
 | `valueset_cache` | `dict` | `None` | Pre-expanded terminology map for `in_valueset`. Values may be sets of `(system, code)` tuples or sets of bare code strings. |
-| `**kwargs` | `Any` | - | Additional arguments passed to `duckdb.connect()`. |
+| `**kwargs` | `Any` | - | Additional DuckDB configuration options, merged into the `config=` argument of `duckdb.connect()` (e.g. `threads=4`, `memory_limit='8GB'`). |
 
 ---
 
@@ -108,7 +108,7 @@ Prepares an existing DuckDB connection for FHIR4DS tasks. Prefers C++ extensions
 ### `evaluate_measure`
 `evaluate_measure(library_path, conn, *, output_columns=None, parameters=None, audit_mode='none', terminology_endpoint=None, closure_loaded=False, **kwargs) -> Any`
 
-The primary API for quality measure evaluation. Translates CQL to SQL and executes it in one step. Returns a `duckdb.DuckDBPyRelation` (use `.df()` for a pandas DataFrame).
+The primary API for quality measure evaluation. Translates CQL to SQL and executes it in one step. Returns a `pandas.DataFrame` with one row per patient and one column per requested definition.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -116,7 +116,7 @@ The primary API for quality measure evaluation. Translates CQL to SQL and execut
 | `conn` | `duckdb.DuckDBPyConnection` | The database connection (UDFs must be registered, e.g. via `fhir4ds.register(con)` or `fhir4ds.create_connection()`). |
 | `output_columns` | `dict` | (Optional) Mapping of SQL column names to CQL definition names. |
 | `parameters` | `dict` | (Optional) Key-value pairs for CQL parameters (e.g. Measurement Period). |
-| `audit_mode` | `str` | `'none'` (default), `'full'`, or `'compact'` — controls population evidence collection. |
+| `audit_mode` | `str` | `'none'` (default), `'population'`, or `'full'` — controls population evidence collection. |
 | `terminology_endpoint` | `TerminologyEndpoint` | (Optional) terminology server for ValueSet expansion. |
 | `closure_loaded` | `bool` | Whether the terminology closure table has already been loaded. |
 
@@ -126,7 +126,7 @@ result = fhir4ds.evaluate_measure(
     con, 
     parameters={"Measurement Period": ("2025-01-01", "2025-12-31")}
 )
-df = result.df()
+df = result  # a pandas.DataFrame
 ```
 
 ---

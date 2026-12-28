@@ -128,9 +128,8 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          # FHIR4-151: only DuckDB 1.5.6 has a bundled engine on 3.10 and the pin is
-          # open-ended (`<2`), so hold the line here instead of resolving a newer 1.5.x.
-          python -m pip install "duckdb==1.5.6"
+          # No pin here: on 3.11 the package requires `duckdb>=2.0.1,<2.0.2`, the slot
+          # `pip install fhir4ds-v2` resolves to on this interpreter (REV-C-002).
           python -m pip install -e ".[dev,measures]"
 
       - name: Pytest compatibility signal
@@ -205,9 +204,11 @@ jobs:
         run: |
           # --ignore rt_e: its tests need RT_E_DBT_PYTHON and would skip here; the RT-E job runs them.
           python -m pytest examples/reference-workflows --ignore=examples/reference-workflows/rt_e -q -p no:cacheprovider -rs 2>&1 | tee reference-workflows-tests.log
-          # A guard written as `! grep ...` never fails this step: under `set -e` a command whose
-          # status is inverted with `!` does not exit. Demonstrated 2026-12-24: dev's run of this
-          # step printed two SKIPPED lines and stayed green. Test, then exit explicitly.
+          # A guard written as `! grep ...` does fail the step when it is the LAST command (the
+          # step's status is that command's), but not when anything follows it: under `set -e` a
+          # `!`-inverted status never exits. Test, then exit explicitly, so the intent is visible
+          # whatever is appended below (REV-C-004). The trap that hid failures in Dec 2026 was
+          # the missing pipefail above, not the `!`.
           if grep -q "^SKIPPED" reference-workflows-tests.log; then echo "a test was skipped: not a green gate"; exit 1; fi
           if grep -q "^ERROR" reference-workflows-tests.log; then echo "a test errored: not a green gate"; exit 1; fi
 
@@ -241,14 +242,18 @@ jobs:
         run: |
           python -c "import duckdb, dbt.version; from dbt.adapters.duckdb.__version__ import version; print('duckdb', duckdb.__version__); print('dbt-core', dbt.version.__version__); print('dbt-duckdb', version)"
 
+      # `shell: bash` = -eo pipefail (REV-C-001): without pipefail `pytest | tee` returned
+      # tee's status, so a FAILING dbt/plugin/runner test left this job green.
       - name: "Pytest: the dbt suite must run in full (any skip fails this job)"
+        shell: bash
         env:
           DBT_SEND_ANONYMOUS_USAGE_STATS: "0"
         run: |
           python -m pytest fhir4ds/dbt/tests fhir4ds/viewdef/tests/runner -q -rs 2>&1 | tee dbt-pilot-tests.log
-          ! grep -q "^SKIPPED" dbt-pilot-tests.log
+          if grep -q "^SKIPPED" dbt-pilot-tests.log; then echo "a dbt test was skipped: not a green gate"; exit 1; fi
 
       - name: Installed CLI smoke test (init, then a real dbt run)
+        shell: bash
         env:
           DBT_SEND_ANONYMOUS_USAGE_STATS: "0"
         run: |

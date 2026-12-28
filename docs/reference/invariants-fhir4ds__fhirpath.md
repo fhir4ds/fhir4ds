@@ -980,3 +980,24 @@ currently observed process limit. Deep JSON parsing uses the same budget path.
 The caller's safe stack capacity decides whether to allocate a worker. The concurrent-budget
 and nested-worker tests in `test_operator_parity.py` exercise restoration, independent calls,
 and nested `fhirpath_repeat_udf` evaluation.
+
+
+<a id="V0031-R1-BOUNDARY-EQUIVALENCE"></a>
+
+## Explicit-precision boundaries, exact Quantity equivalence, root-less calls (v0.0.31)
+
+`lowBoundary(p)`/`highBoundary(p)` return the input's type in both engines (`FP_Date`,
+`FP_DateTime`, `FP_Time`; native `Date`/`DateTime`/`Time`): a Date input widens to a DateTime
+beyond day precision (`@2014.lowBoundary(9)` = `2014-01-01T00`), a Time renders without `T`
+(`@T10:30.highBoundary(9)` = `10:30:59.999`), and a precision that is not an Integer, a
+Boolean input, or several input items is empty. A precision-0 Decimal boundary renders
+without `.0` (`1.587.lowBoundary(0)` = `1`, official cell).
+
+Quantity equivalence (`~`) never compares binary64: same-unit pairs round to the least
+precise operand, cross-unit pairs scale in exact Decimal and require `|l - r| <` half the
+least precise unit, so the exact-boundary pairs (`1 'cm' ~ 15 'mm'`) are false in both
+engines. Multi-item `~` searches a perfect matching (Kuhn's augmenting paths, iterative);
+equivalence is not transitive, so a greedy first match is order dependent.
+
+In the native parser a standalone `ofType(...)`/`extension(...)` is a dedicated node whose
+input is the implicit context resource, like the dotted form.

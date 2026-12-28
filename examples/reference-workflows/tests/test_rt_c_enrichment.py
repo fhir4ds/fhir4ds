@@ -35,7 +35,7 @@ def test_rt_c_duplicate_source_coding_appends_one_target():
 
 def test_rt_c_public_measure_repeated_occurrences_are_one_distinct_code():
     from fhir4ds.enrichment import EnrichmentRun
-    from fhir4ds.enrichment.measure import measure
+    from fhir4ds.enrichment.precision import measure
 
     rows = [
         {

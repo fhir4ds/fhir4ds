@@ -237,3 +237,12 @@ migrated after verifying that the old build-source and current compiled fingerpr
 equal; the bundle bytes and original build commit were retained. See
 [the WASM parity procedure](../procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md)
 and the WP-63 tests in `fhir4ds/operations/tests/test_wasm_parity_stale_source.py`.
+
+## The evaluation-request setters are volatile (REV-A-001, 2026-12-28)
+
+- `cql_set_evaluation_offset` / `cql_set_evaluation_timestamp` change process-wide state
+  and are registered with `SetVolatile(true)` (`extensions/common/evaluation_request_setters.hpp`).
+  With the default stability DuckDB folded them at plan time: `SELECT cql_set_evaluation_offset(60)
+  WHERE false` moved the offset although no row was produced.
+- The behavioural half of `test_fhir4_167_native_evaluation_request.py::test_7_setters_are_volatile_...`
+  needs a bundle built from this source; the source guard half holds now.

@@ -319,32 +319,45 @@ def provenance_deliveries(resources: Iterable[dict[str, Any]]) -> dict[str, list
     return out
 
 
-def expected_versions(
-    header_rows: Iterable[dict[str, Any]],
-) -> dict[tuple[str, str], tuple[float, float, float, bool]]:
-    """Amounts and cancellation per delivered claim version, from the header rows alone."""
-    out: dict[tuple[str, str], tuple[float, float, float, bool]] = {}
+#: The three amounts of a claim version (submitted, paid, patient's share). An amount
+#: the source does not carry is ``None``: unavailable, never a zero (ADR 0016).
+Amounts = tuple[float | None, float | None, float | None, bool]
+
+
+def _amount(value: Any) -> float | None:
+    """A source amount as a float, or None when the source does not carry one."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return float(value)
+
+
+def expected_versions(header_rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str], Amounts]:
+    """Amounts and cancellation per delivered claim version, from the header rows alone.
+
+    A NULL amount column stays ``None``; it is not decided to ``0.0``.
+    """
+    out: dict[tuple[str, str], Amounts] = {}
     for row in header_rows:
         flag = str(row.get("cancel_flag") or "").strip().lower()
         out[(str(row["claim_id"]), str(row.get("claim_version") or "0"))] = (
-            float(row.get("total_submitted") or 0.0),
-            float(row.get("total_paid") or 0.0),
-            float(row.get("patient_paid") or 0.0),
+            _amount(row.get("total_submitted")),
+            _amount(row.get("total_paid")),
+            _amount(row.get("patient_paid")),
             flag in CANCEL_TRUE,
         )
     return out
 
 
-def observed_versions(
-    resources: Iterable[dict[str, Any]],
-) -> dict[tuple[str, str], tuple[float, float, float, bool]]:
+def observed_versions(resources: Iterable[dict[str, Any]]) -> dict[tuple[str, str], Amounts]:
     """The same per claim version, read from the ExplanationOfBenefit content.
 
     On the resource the submitted charge is the ``submitted`` total, the payment
     is ``payment.amount``, and the patient's share is the ``memberliability``
     total. Provenance is used only to name the version, never for the values.
+    A total or payment the resource omits stays ``None``; it is not decided to
+    ``0.0``.
     """
-    out: dict[tuple[str, str], tuple[float, float, float, bool]] = {}
+    out: dict[tuple[str, str], Amounts] = {}
     for resource in resources:
         if resource.get("resourceType") != "ExplanationOfBenefit":
             continue
@@ -354,29 +367,40 @@ def observed_versions(
         totals = {
             t["category"]["coding"][0]["code"]: float(t["amount"]["value"])
             for t in resource.get("total", [])
-            if t.get("category", {}).get("coding")
+            if t.get("category", {}).get("coding") and t.get("amount", {}).get("value") is not None
         }
         out[identity] = (
-            totals.get("submitted", 0.0),
-            float((resource.get("payment") or {}).get("amount", {}).get("value", 0.0)),
-            totals.get("memberliability", 0.0),
+            totals.get("submitted"),
+            _amount((resource.get("payment") or {}).get("amount", {}).get("value")),
+            totals.get("memberliability"),
             resource.get("status") == "cancelled",
         )
     return out
 
 
+def _same_amount(want: float | None, have: float | None) -> bool:
+    """Equal only when both sides know the amount (within half a cent), or both do not."""
+    if want is None or have is None:
+        return want is None and have is None
+    return abs(want - have) < 0.005
+
+
 def compare_versions(
-    expected: dict[tuple[str, str], tuple[float, float, float, bool]],
-    observed: dict[tuple[str, str], tuple[float, float, float, bool]],
+    expected: dict[tuple[str, str], Amounts],
+    observed: dict[tuple[str, str], Amounts],
 ) -> list[dict[str, Any]]:
-    """One row per claim version whose content differs, or that is missing or extra."""
+    """One row per claim version whose content differs, or that is missing or extra.
+
+    An amount known on one side and unknown on the other is a disagreement: an
+    absent amount is never equal to a zero (ADR 0016).
+    """
     rows: list[dict[str, Any]] = []
     for key in sorted(set(expected) | set(observed)):
         want, have = expected.get(key), observed.get(key)
         same = (
             want is not None
             and have is not None
-            and all(abs(a - b) < 0.005 for a, b in zip(want[:3], have[:3], strict=True))
+            and all(_same_amount(a, b) for a, b in zip(want[:3], have[:3], strict=True))
             and want[3] == have[3]
         )
         if not same:

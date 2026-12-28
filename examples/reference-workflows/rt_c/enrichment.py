@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from rt_b.run import assert_same_product, run_cli
+from rt_c.terminology_fixture import build_terminology_db
 
 from fhir4ds.enrichment import (
     EnrichmentContractError,
@@ -30,9 +31,8 @@ from fhir4ds.enrichment import (
     open_terminology_engine,
     parse_result,
 )
-from fhir4ds.enrichment.measure import measure
+from fhir4ds.enrichment.precision import measure
 from fhir4ds.enrichment.normalize import validate_policy
-from fhir4ds.enrichment.tests.terminology_fixture import build_terminology_db
 
 ICD = "http://hl7.org/fhir/sid/icd-10-cm"
 NDC = "http://hl7.org/fhir/sid/ndc"

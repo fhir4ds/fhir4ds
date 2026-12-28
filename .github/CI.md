@@ -43,6 +43,20 @@ The workflow also has a blocking Python 3.11 compatibility job that runs the
 same focused pytest set. Python 3.10 remains the primary CI job because it also
 owns Ruff and the project-wide minimum version.
 
+## Two slots, one sweep
+
+`ci.yml` runs the `testpaths` sweep (`Sweep shard N of 10` plus the required
+`Sweep summary (every test once)`) on Python 3.10 / DuckDB 1.5.6.
+`ci-duckdb2.yml` runs the same sweep, with the same `scripts/shard_testpaths.py`
+plan and check, on Python 3.11 / DuckDB 2.0.1, the engine `pip install
+fhir4ds-v2` resolves to on that interpreter; its status to require is
+`DuckDB 2.0.1 sweep summary (every test once)`. Neither sweep passes a path of
+its own, so a new test directory is covered on both slots by default.
+
+Every step that pipes a command into `tee` runs under `shell: bash` (pipefail),
+so the step reports the command's status, not `tee`'s;
+`fhir4ds/tests/test_ci_workflow_gates.py` fails on a step that does not.
+
 ## Conformance
 
 The `Spec Conformance` workflow runs:

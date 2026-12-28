@@ -161,3 +161,18 @@ supporting evidence expression, where false and unknown are distinct values. Nul
 stratifiers occupy the unknown stratum. Preserve this distinction in normal, population-audit
 and full-audit results. The executable regression is
 `test_nullable_boolean_membership_and_stratifier` in the DQM integration suite.
+
+## A digest names its engine and the measures it never reached (QA-D09-003/004, 2026-12-28)
+
+- `content_digests.json` and `all_measures_summary.json` carry `engine`
+  (`{fhirpath_cpp, cql_cpp, duckdb, fhir4ds}`, from `BenchmarkDatabase.engine_identity()`)
+  and `not_run` / `not_run_ids`. The CLI prints `>>> engine: {...}` once per run, on the
+  non-bind path too. A release digest made on the Python fallback is therefore tellable
+  from a native one after the fact.
+- `repeat_compare --compare` fails when either run has a not-run measure or the two runs
+  answered on different engines.
+- The measure population is gated on IPP only when the group declares an initial
+  population (QA-D04-001); an undeclared column is an all-False mask and silently zeroed
+  every continuous-variable count.
+- Tests: `test_content_digest_fhir4_110.py`, `test_conformance_verdict_fhir4_169.py`,
+  `test_population_evidence_causality.py`, `test_qa_d004_001_cv_measure_without_ipp.py`.

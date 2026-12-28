@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 
-from fhir4ds.duckdb_version import VERSION_PREFIX_RE as _VERSION_RE
+from fhir4ds.duckdb_version import parse_release as _parse_release
 
 #: Supported DuckDB release -> bundled filename suffix.
 SUPPORTED_SLOTS: dict[str, str] = {
@@ -47,11 +47,18 @@ NO_SLOT_SILENT = "silent"
 
 
 def suffix_for(version: str) -> str | None:
-    """The bundled filename suffix for ``version``, or None when none matches."""
-    m = _VERSION_RE.match(version or "")
-    if not m:
+    """The bundled filename suffix for ``version``, or None when none matches.
+
+    Only an exact supported release matches. A pre-release or development build
+    of a supported release (``2.0.1-dev1234``, ``2.0.1rc1``) gets None like any
+    other string: DuckDB compares a bundle's build tag against the whole version
+    string, so that build cannot load the bundle, and the loader then raises the
+    explicit no-native-engine error instead of a failed LOAD and a warning.
+    """
+    release = _parse_release(version or "")
+    if release is None:
         return None
-    return SUPPORTED_SLOTS.get(f"{int(m.group(1))}.{int(m.group(2))}.{int(m.group(3))}")
+    return SUPPORTED_SLOTS.get(f"{release.major}.{release.minor}.{release.patch}")
 
 
 def no_slot_outcome(version: str) -> str:

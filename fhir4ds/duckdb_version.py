@@ -13,9 +13,15 @@ from functools import cache
 from typing import NamedTuple
 
 #: Leading ``major.minor.patch`` of a release string. Trailing text is
-#: tolerated (``"1.5.6-dev12"`` is 1.5.6). ``native_slots`` reads versions
-#: through the same pattern.
+#: tolerated (``"1.5.6-dev12"`` is 1.5.6). For planner and feature checks
+#: that read the line a build belongs to.
 VERSION_PREFIX_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
+
+#: A released DuckDB version and nothing else: ``major.minor.patch`` with no
+#: pre-release, dev or local suffix. ``native_slots`` matches a bundle only on
+#: this, because DuckDB compares a bundle's build tag against the WHOLE version
+#: string, so ``2.0.1-dev1234`` cannot load the 2.0.1 bundle.
+VERSION_RELEASE_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
 
 class DuckDBVersion(NamedTuple):
@@ -34,6 +40,19 @@ def parse_version(version: str) -> DuckDBVersion | None:
     again costs a dictionary lookup.
     """
     match = VERSION_PREFIX_RE.match(version or "")
+    if match is None:
+        return None
+    return DuckDBVersion(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+@cache
+def parse_release(version: str) -> DuckDBVersion | None:
+    """Parse an exact release string, or return None for anything else.
+
+    ``"2.0.1"`` is a release; ``"2.0.1-dev1234"``, ``"2.0.1rc1"`` and
+    ``"2.0.1+local"`` are builds of that release and answer None.
+    """
+    match = VERSION_RELEASE_RE.match(version or "")
     if match is None:
         return None
     return DuckDBVersion(int(match.group(1)), int(match.group(2)), int(match.group(3)))
