@@ -234,7 +234,7 @@ a dbt pilot and five reference tutorials.
   the same two DQM digests (PR #131).
 - The full testpaths sweep (the sharded CI jobs `Sweep shard N of 10`, PRs #98
   and #130) was green on `bfbf0987d5e`, merged to `dev` as `aa0059afa67` on
-  2026-12-28; the release tag names the commit the release is cut from.
+  2026-12-28.
 
 ### Known issues
 
