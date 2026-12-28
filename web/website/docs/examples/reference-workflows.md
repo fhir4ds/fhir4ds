@@ -56,7 +56,7 @@ measure result.
 | # | Notebook | What it shows | Runtime |
 |---|---|---|---|
 | 1 | [Claims to FHIR](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/claims-to-fhir.ipynb) | 23 claims rows become 23 ExplanationOfBenefit resources; what a preflight refuses | about a minute |
-| 2 | [Terminology enrichment](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/terminology-enrichment.ipynb) | what enrichment promises and how each promise is kept, on an invented fixture | seconds |
+| 2 | [Terminology enrichment](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/terminology-enrichment.ipynb) | what enrichment promises and how each promise is kept, then the real `fhir4ds enrich run` on a synthetic terminology database | seconds |
 | 3 | [Data quality against a workload](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/data-quality-workloads.ipynb) | what two measures require of the data, an assessment against that, findings, and a replayed correction | about two and a half minutes |
 | 4 | [Clinical test generation](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/clinical-test-generation.ipynb) | which decisions of an official measure library its official test cases reach | about a minute |
 | 5 | [The reference ACO](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/reference-aco.ipynb) | the whole workflow on the cohort: ingest, linkage, quality, the measure | about forty seconds |
@@ -82,14 +82,13 @@ The public `apply_enrichment` keeps a promise for each answer a terminology
 service gives: a source coding is never modified, a derived coding is added only
 for an answer that says it is automatic, everything else is left for a person to
 review. A second run adds nothing, and one malformed answer leaves every resource
-unchanged. The resources are an invented fixture, and no terminology database is
-queried.
+unchanged. The first four sections use an invented fixture and need no service.
 
-To go beyond this notebook and run `fhir4ds enrich run` against a real
-terminology release, install `fhir4ds-v2[terminology]`, which brings medterm4ds
-0.0.18 or later.
-
-{/* AFTER-FIX SENTENCE, terminology: assumes medterm4ds 0.0.18 is published and the extra's bound is raised. Check before merge. */}
+The last section runs the real command, `fhir4ds enrich run`, against a
+synthetic terminology database that the package's own test fixture builds from
+hand-written rows. It needs the terminology service: install
+`fhir4ds-v2[terminology]`, which brings medterm4ds 0.0.18 or later. Without it,
+the notebook says what to install and stops there without failing.
 
 ### 3. Data quality against a workload
 
@@ -126,7 +125,9 @@ populations.
 * **A pip-only install.** All five need the clone.
 * **A real cohort.** Three synthetic patients generated with Synthea. The
   tutorials show the workflow end to end, not a rate anyone would report.
-* **A terminology service.** Notebook 2 writes its answers from a fixture.
+* **A real terminology release.** Notebook 2's last section runs `fhir4ds enrich
+  run` against a synthetic database of eleven hand-written rows, not a UMLS
+  release, and needs no licensed content.
 * **The workload and enrichment stages of the full runner.** The capstone
   requests the four core stages only.
 
