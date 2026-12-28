@@ -133,7 +133,7 @@ def test_claims_convert_refuses_enrich_without_a_terminology_database(tmp_path, 
     mapping = tmp_path / "mapping.json"
     _write(mapping, mapping_dict({"type": "csv", "tables": write_csvs(tmp_path / "csv")}))
     assert (
-        main(["claims", "convert", str(mapping), "--out", str(tmp_path / "out"), "--enrich"]) == 1
+        main(["claims", "convert", str(mapping), "--out", str(tmp_path / "out"), "--enrich"]) == 2  # invalid command-line/config input exits 2 (documented exit-code table)
     )
     assert "--enrich needs --terminology-db" in capsys.readouterr().err
 

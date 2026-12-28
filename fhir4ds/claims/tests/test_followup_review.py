@@ -28,7 +28,7 @@ def test_partial_redelivery_rejected(tmp_path):
     raw['tables'] = {'medical_header': raw['tables']['medical_header']}
     raw['source']['tables'] = {'medical_header': source['medical_header']}
     first.write_text(json.dumps(raw))
-    assert _convert(first, out, db) == 1
+    assert _convert(first, out, db) == 2
     assert {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()} == prior
 
 
@@ -138,14 +138,14 @@ def test_output_cannot_alias_input_database_or_source(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     db = out / "Patient.ndjson"
-    assert _convert(mapping, out, db) == 1
+    assert _convert(mapping, out, db) == 2
     assert not db.exists()
     raw = json.loads(mapping.read_text())
     source = Path(raw["source"]["tables"]["medical_header"])
     alias = out / "Patient.ndjson"
     alias.hardlink_to(source)
     before = source.read_bytes()
-    assert _convert(mapping, out) == 1
+    assert _convert(mapping, out) == 2  # an output aliasing an input is invalid input
     assert source.read_bytes() == before
 
 

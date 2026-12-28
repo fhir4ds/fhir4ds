@@ -152,7 +152,8 @@ def _strategy_answer(
 
 
 def _search(entry: EnrichmentEntry, spec: StrategySpec, engine: StrategyEngine):
-    assert spec.target is not None
+    if spec.target is None:
+        raise ValueError(f"strategy {spec.mode!r} has no target system")
     try:
         served = engine.covered(spec.mode, spec.target)
     except ImportError as exc:

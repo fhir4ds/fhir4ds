@@ -327,3 +327,16 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
 `PYTHONPATH=$PWD TZ=UTC python3 -m pytest fhir4ds/workload fhir4ds/piqi fhir4ds/cli -q -p no:cacheprovider`
 
 RT-C: `PYTHONPATH="$PWD:$PWD/examples/reference-workflows" python3 -m pytest examples/reference-workflows/tests/test_rt_c_workload.py -q`.
+
+## v0.0.31 rules
+
+- `contract_from_dict` raises `ValueError` for a document that is not a JSON object;
+  `cli/workload.py::_read_contract` names the file for every problem (not JSON, not an
+  object, missing field, hash mismatch). `run()` no longer catches a bare `KeyError`.
+- `table_exists` takes a relation name whose parts are identifiers or double-quoted
+  identifiers (`_require_relation_name`); it never executes anything else.
+- `extract_workload` refuses a `workload_id` that `WorkloadIdentity` would refuse. A
+  `library_loader` signals a missing include with `FileNotFoundError` or
+  `extract.LibraryNotFound`; any other exception is reported.
+- `configure_parser` sets the command family's description, so `fhir4ds workload --help`
+  and `python -m fhir4ds.workload --help` print the same contract.

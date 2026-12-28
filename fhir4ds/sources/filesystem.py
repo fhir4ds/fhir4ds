@@ -18,6 +18,7 @@ from fhir4ds.sources.base import (
     quote_sql_literal,
     validate_schema,
 )
+from fhir4ds.sources.grammar import R4_ID_PATTERN
 
 _CLOUD_PREFIXES = ("s3://", "az://", "abfs://", "gs://", "gcs://")
 
@@ -328,7 +329,7 @@ class FileSystemSource:
         # First candidate entry per element path: an urn:uuid or Patient-typed
         # reference (relative/absolute, optionally version-specific).
         first_typed = (
-            r'^(urn:uuid:.+|Patient/[^/]+|https?://.*/Patient/[^/]+)'
+            f"^(urn:uuid:.+|Patient/{R4_ID_PATTERN}|https?://.*/Patient/{R4_ID_PATTERN})"
             r'(/_history/[^/]+)?$'
         )
         # ``for`` included: Task's patient compartment reference (same
@@ -346,17 +347,16 @@ class FileSystemSource:
                 f"ELSE json_extract_string({resource_expr}, '{path}.reference') END"
             )
             candidates.append(
-                f"NULLIF(regexp_extract({ref_expr}, '^Patient/([^/]+)$', 1), '')"
+                f"NULLIF(regexp_extract({ref_expr}, '^Patient/({R4_ID_PATTERN})$', 1), '')"
             )
             candidates.append(
-                f"NULLIF(regexp_extract({ref_expr}, '^https?://.*/Patient/([^/]+)$', 1), '')"
+                f"NULLIF(regexp_extract({ref_expr}, '^https?://.*/Patient/({R4_ID_PATTERN})$', 1), '')"
             )
             candidates.append(
-                f"NULLIF(regexp_extract({ref_expr}, '^Patient/([^/]+)/_history/[^/]+$', 1), '')"
+                f"NULLIF(regexp_extract({ref_expr}, '^Patient/({R4_ID_PATTERN})/_history/[^/]+$', 1), '')"
             )
             candidates.append(
-                f"NULLIF(regexp_extract({ref_expr}, "
-                f"'^https?://.*/Patient/([^/]+)/_history/[^/]+$', 1), '')"
+                f"NULLIF(regexp_extract({ref_expr}, '^https?://.*/Patient/({R4_ID_PATTERN})/_history/[^/]+$', 1), '')"
             )
             candidates.append(
                 f"NULLIF(regexp_extract({ref_expr}, '^urn:uuid:(.+)$', 1), '')"

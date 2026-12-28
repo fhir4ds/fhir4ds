@@ -15,7 +15,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .concept_map import build_concept_map
     from .contract import EnrichedCoding, EnrichedTarget, EnrichmentContractError, parse_result
     from .findings import to_claims_findings, to_piqi_findings
-    from .measure import measure
+    from .precision import measure
     from .records import EnrichmentEntry, EnrichmentRun
     from .service import Enricher, EnrichmentUnavailable, MedtermEnricher, open_terminology_engine
 
@@ -55,7 +55,7 @@ def __getattr__(name: str):
             "parse_result": "contract",
             "to_claims_findings": "findings",
             "to_piqi_findings": "findings",
-            "measure": "measure",
+            "measure": "precision",
             "EnrichmentEntry": "records",
             "EnrichmentRun": "records",
             "EnrichmentUnavailable": "service",

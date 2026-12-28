@@ -125,8 +125,26 @@ def run(args: argparse.Namespace) -> int:
             return _run_status(args)
     except (ValueError, OSError, duckdb.Error) as exc:
         print(f"claims: {exc}", file=sys.stderr)
-        return 1
+        return 2 if _is_invalid_input(exc) else 1
     return 2
+
+
+#: A path the user named that cannot be what the command needs.
+_INPUT_PATH_ERRORS = (FileNotFoundError, NotADirectoryError, IsADirectoryError)
+
+
+def _is_invalid_input(exc: BaseException) -> bool:
+    import duckdb
+
+    """Exit 2 is for invalid command-line or config input; a failure of the run
+    itself (a completed preflight with findings, a full disk) keeps exit 1."""
+    if isinstance(exc, OSError) and not isinstance(exc, _INPUT_PATH_ERRORS):
+        return False
+    if isinstance(exc, duckdb.IOException):
+        # A read or write that failed while the command ran (a full disk, an
+        # unreadable database) is a run failure, not something the user typed.
+        return False
+    return True
 
 
 def _connection(args: argparse.Namespace):
@@ -416,11 +434,12 @@ def _materialize_and_load(out_dir, resources, report, loader=None, commit=None, 
             if commit is not None:
                 commit()
         except BaseException:
-            for destination in reversed(published):
-                destination.unlink()
-            for destination in reversed(moved):
-                os.replace(backup / destination.name, destination)
-            pending.unlink()
+            from fhir4ds.enrichment.publish import rollback_publication
+
+            # The pending marker and the lock directory stay: the next run
+            # recovers from the backups that could not be put back.
+            if not rollback_publication("claims", backup, published, moved):
+                pending.unlink()
             raise
         try:
             pending.unlink()
@@ -672,7 +691,7 @@ def _run_status(args: argparse.Namespace) -> int:
 
     if not args.db or not Path(args.db).is_file():
         print(f"database file not found: {args.db}", file=sys.stderr)
-        return 1
+        return 2
     con = duckdb.connect(args.db, read_only=True)
     try:
         cols = tuple(
@@ -686,13 +705,20 @@ def _run_status(args: argparse.Namespace) -> int:
         ).fetchall()
         expected = {(v.claim_id, v.version, v.status, v.resource_id, v.mapping_id, v.source_system, v.source_kind)
                     for v in _recovered_active_state(con)}
-        if set(rows) != expected:
-            raise ConversionError("claims state is stale; reconcile with the next claims convert --load")
+        stale = set(rows) != expected
     except (duckdb.Error, ConversionError) as exc:
+        # Not a claims database, or one an earlier converter wrote: invalid input.
         print(f"claims_active_state in {args.db}: {exc}", file=sys.stderr)
-        return 1
+        return 2
     finally:
         con.close()
+    if stale:
+        print(
+            f"claims_active_state in {args.db} is stale; reconcile with the next "
+            "claims convert --load",
+            file=sys.stderr,
+        )
+        return 1
     print(json.dumps([list(map(str, r)) for r in rows], indent=2))
     return 0
 

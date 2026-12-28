@@ -507,7 +507,7 @@ def test_a_database_that_is_not_a_terminology_database_is_an_explicit_error(tmp_
                 str(tmp_path / "o"),
             ]
         )
-        == 1
+        == 2  # invalid command-line/config input exits 2 (documented exit-code table)
     )
     assert "is not a medterm4ds terminology database" in capsys.readouterr().err
 
@@ -688,7 +688,7 @@ def test_an_invalid_policy_stops_before_any_output(tmp_path, terminology_db, cap
                 str(policy),
             ]
         )
-        == 1
+        == 2  # invalid command-line/config input exits 2 (documented exit-code table)
     )
     assert "invalid enrichment policy" in capsys.readouterr().err
     assert not claims_out.exists()
@@ -755,7 +755,7 @@ def test_a_destination_that_is_not_a_regular_file_changes_nothing(tmp_path, term
                 str(terminology_db),
             ]
         )
-        == 1
+        == 2  # invalid command-line/config input exits 2 (documented exit-code table)
     )
     assert sorted(p.name for p in out.iterdir()) == ["conceptmap.json"]
 
@@ -781,7 +781,7 @@ def test_the_output_may_not_alias_the_terminology_database_or_the_policy(tmp_pat
                 str(policy),
             ]
         )
-        == 1
+        == 2  # invalid command-line/config input exits 2 (documented exit-code table)
     )
     assert policy.read_text() == "{}"
 

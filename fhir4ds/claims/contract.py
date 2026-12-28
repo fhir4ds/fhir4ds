@@ -252,6 +252,11 @@ OPTIONAL_TABLES: frozenset[str] = frozenset(
 
 
 def get_table(name: str) -> ContractTable:
+    """The contract table named ``name``.
+
+    Raises:
+        ValueError: no contract table of that name (the valid names are listed).
+    """
     try:
         return CONTRACT_TABLES[name]
     except KeyError:
@@ -260,9 +265,19 @@ def get_table(name: str) -> ContractTable:
         ) from None
 
 
+#: One defect, one rule id: preflight and conversion report a period that ends
+#: before it starts under the same id.
+PERIOD_REVERSED_RULE = "claims.period-reversed"
+#: CARIN BB ExplanationOfBenefit.billablePeriod.start is 1..1 MS (v2.0.0):
+#: a medical header that carries only ``through_date`` has no start to map.
+PERIOD_START_MISSING_RULE = "claims.period-start-missing"
+
+
 __all__ = [
     "CONTRACT_TABLES",
     "CONTRACT_VERSION",
+    "PERIOD_REVERSED_RULE",
+    "PERIOD_START_MISSING_RULE",
     "ContractField",
     "ContractTable",
     "OPTIONAL_TABLES",

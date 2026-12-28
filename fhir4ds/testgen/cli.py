@@ -115,6 +115,10 @@ def load_fixtures(paths: list[str]) -> tuple[dict[str, Fixture], list[str]]:
     seen_dirs: set[Path] = set()
     for entry in paths:
         path = Path(entry)
+        if not path.exists():
+            # An explicitly named input that is not there is invalid input,
+            # never an empty fixture set (the command used to exit 0).
+            raise ValueError(f"fixture path not found: {path}")
         if path.is_dir():
             for root, dirs, names in os.walk(path, followlinks=True):
                 resolved = Path(root).resolve()
@@ -156,7 +160,10 @@ def load_fixtures(paths: list[str]) -> tuple[dict[str, Fixture], list[str]]:
                 else:
                     resources = [document]
         except (OSError, json.JSONDecodeError, AttributeError, TypeError) as exc:
+            # Reported on stderr as well as in the report: a seed that cannot be
+            # read narrows the coverage denominator and must not do so silently.
             skipped.append(f"{path}: {exc}")
+            print(f"testgen: skipping unreadable fixture {path}: {exc}", file=sys.stderr)
             continue
         for resource in resources:
             if (
@@ -433,7 +440,7 @@ class _Setup:
             period_end=_iso_date(args.period_end, "period-end"),
             parameters=_json_object(args.parameters, "parameters"),
             exclusion_template=(
-                json.loads(Path(args.exclusion_template).read_text(encoding="utf-8"))
+                _exclusion_template(Path(args.exclusion_template))
                 if getattr(args, "exclusion_template", None)
                 else None
             ),
@@ -612,6 +619,27 @@ def _edit(raw: dict[str, Any]) -> Edit:
         before=raw.get("before"),
         after=raw.get("after"),
     )
+
+
+def _exclusion_template(path: Path) -> dict[str, Any]:
+    """The exclusion template: a JSON object with a ``resourceType``.
+
+    Raises ``ValueError`` naming ``path`` for text that is not JSON and for a
+    document that is not a resource object (a list used to surface as an
+    ``AttributeError`` deep inside the mutation).
+    """
+    try:
+        template = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"exclusion template {path} is not JSON: {exc.msg}") from exc
+    if not isinstance(template, dict) or not isinstance(template.get("resourceType"), str):
+        raise ValueError(
+            f"exclusion template {path} must be a FHIR resource object with a "
+            f"resourceType, got {type(template).__name__}"
+            if not isinstance(template, dict)
+            else " whose resourceType is not a string"
+        )
+    return template
 
 
 def _write_json(path: Path, payload: Any) -> None:

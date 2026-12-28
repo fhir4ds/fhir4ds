@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from fhir4ds.viewdef.errors import ParseError
 from fhir4ds.viewdef.runner import (
     build_composition_plan,
     infer_view_dependencies,
@@ -92,7 +93,11 @@ def build_dbt_project(
     source_schema = source_parts[0] if len(source_parts) == 2 else "main"
     source_name = source_parts[-1]
 
-    manifest = load_manifest(manifest_path)
+    try:
+        manifest = load_manifest(manifest_path)
+    except ParseError as exc:
+        # The dbt package exports ONE error type for its callers.
+        raise DbtProjectError(f"composition manifest: {exc}") from exc
     schema = manifest.get("view_schema", "omop")
     if not _is_identifier(schema):
         # The schema becomes a directory name, a YAML value and a Jinja string
@@ -109,12 +114,17 @@ def build_dbt_project(
     supported = [step for step in plan["steps"] if _unsupported_reason(step) is None]
     if not supported:
         raise DbtProjectError(f"composition manifest {str(manifest_path)!r} has no steps")
-    bodies = {
-        row["name"]: row["sql"]
-        for row in render_view_sqls({"schema": schema, "steps": supported}, vd_dir, source_table)
-    }
-    all_stems = list(manifest.get("views", {}).keys())
-    join_targets = infer_view_dependencies(vd_dir, all_stems)
+    try:
+        bodies = {
+            row["name"]: row["sql"]
+            for row in render_view_sqls(
+                {"schema": schema, "steps": supported}, vd_dir, source_table
+            )
+        }
+        all_stems = list(manifest.get("views", {}).keys())
+        join_targets = infer_view_dependencies(vd_dir, all_stems)
+    except ParseError as exc:
+        raise DbtProjectError(f"composition manifest {str(manifest_path)!r}: {exc}") from exc
     output_set = {_output_name(step) for step in supported}
 
     models: list[DbtModel] = []

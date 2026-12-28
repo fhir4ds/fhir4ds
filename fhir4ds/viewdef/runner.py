@@ -116,15 +116,17 @@ def sql_without_literals(sql: str) -> str:
     """``sql`` with string literals and comments blanked (same length, newlines kept).
 
     A lexical pass only: single-quoted strings (``''`` escapes an inner quote),
-    double-quoted identifiers are kept verbatim, ``--`` line comments and ``/* */``
-    block comments become spaces. Relation scans run on the result so that a
-    table name inside a string or a comment is never taken for a reference
-    (PR121-R05).
+    PostgreSQL dollar-quoted strings (``$$...$$``, ``$tag$...$tag$``), ``--`` line
+    comments and ``/* */`` block comments become spaces; double-quoted
+    identifiers are kept verbatim (``""`` inside one is an escaped quote, not the
+    end of the name). Relation scans run on the result so that a table name
+    inside a string or a comment is never taken for a reference (PR121-R05).
     """
     out: list[str] = []
     i, n = 0, len(sql)
     while i < n:
         ch = sql[i]
+        tag = _DOLLAR_TAG.match(sql, i) if ch == "$" else None
         if sql.startswith("--", i):
             j = sql.find("\n", i)
             j = n if j < 0 else j
@@ -149,15 +151,33 @@ def sql_without_literals(sql: str) -> str:
                 j = n
             out.append(" " * (j - i))
             i = j
+        elif tag is not None:
+            closing = sql.find(tag.group(0), tag.end())
+            j = n if closing < 0 else closing + len(tag.group(0))
+            out.append("".join("\n" if c == "\n" else " " for c in sql[i:j]))
+            i = j
         elif ch == '"':
-            j = sql.find('"', i + 1)
-            j = n if j < 0 else j + 1
+            j = i + 1
+            while j < n:
+                if sql.startswith('""', j):
+                    j += 2
+                    continue
+                if sql[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            else:
+                j = n
             out.append(sql[i:j])
             i = j
         else:
             out.append(ch)
             i += 1
     return "".join(out)
+
+
+#: The opening delimiter of a dollar-quoted string: ``$$`` or ``$tag$``.
+_DOLLAR_TAG = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$")
 
 
 def _referenced_views(sql: str, schema: str, known: Sequence[str]) -> set:
@@ -202,13 +222,26 @@ def reads_relation(sql: str, schema: str, table: str, *, qualified_only: bool = 
     ``qualified_only`` — by the bare table name (the default-schema spelling)."""
     text = sql_without_literals(sql)
 
+    # The unquoted spelling may start the text (offset 0), so "not part of a
+    # longer identifier" is a lookbehind OR the start of the text.
     def part(name: str) -> str:
-        return f'(?:"{re.escape(name)}"|(?<=[^"A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_"]))'
+        return (
+            f'(?:"{re.escape(name)}"|(?:^|(?<=[^"A-Za-z0-9_])){re.escape(name)}(?![A-Za-z0-9_]))'
+        )
 
     qualified = re.search(part(schema) + r"\s*\.\s*" + part(table), text, re.IGNORECASE) is not None
     if qualified or qualified_only:
         return qualified
-    return re.search(r'(?<![."A-Za-z0-9_])' + re.escape(table) + r"(?![A-Za-z0-9_])", text, re.IGNORECASE) is not None
+    bare = re.compile(
+        r'(?:(?<![."A-Za-z0-9_])|^)(?:"' + re.escape(table) + r'"|' + re.escape(table) + r")(?![A-Za-z0-9_])",
+        re.IGNORECASE,
+    )
+    for match in bare.finditer(text):
+        # ``AS resources`` names an alias (a column label), not a relation.
+        if re.search(r"\bAS\s+$", text[: match.start()], re.IGNORECASE):
+            continue
+        return True
+    return False
 
 
 def _order_sql_queries(entries: Dict[str, str], sql_dir: Path, schema: str,

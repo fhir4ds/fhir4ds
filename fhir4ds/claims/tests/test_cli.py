@@ -119,6 +119,27 @@ def test_reload_does_not_duplicate(csv_mapping_file, tmp_path):
     assert total == 4
 
 
+def test_a_write_failure_during_load_is_a_run_failure_not_invalid_input(
+    csv_mapping_file, tmp_path, capsys, monkeypatch
+):
+    """ARCH-003 (v0.0.31): exit 2 is for what the user typed. An I/O failure of
+    the run itself (a full disk while loading) follows the package rule: exit 1."""
+    import duckdb
+
+    from fhir4ds.cql.loader.fhir_loader import FHIRDataLoader
+
+    def full_disk(self, path, strict=True):
+        raise duckdb.IOException("IO Error: No space left on device")
+
+    monkeypatch.setattr(FHIRDataLoader, "load_ndjson", full_disk)
+    out = tmp_path / "out"
+    code = main(
+        ["claims", "convert", str(csv_mapping_file), "--out", str(out), "--load", "--db", str(tmp_path / "x.db")]
+    )
+    assert code == 1
+    assert "No space left on device" in capsys.readouterr().err
+
+
 def test_status_command(csv_mapping_file, tmp_path, capsys):
     out = tmp_path / "out"
     db = tmp_path / "loaded.db"

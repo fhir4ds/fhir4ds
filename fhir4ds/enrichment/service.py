@@ -7,6 +7,7 @@ imports it lazily, so ``import fhir4ds`` is unchanged.
 from __future__ import annotations
 
 from typing import Any, Protocol
+from pathlib import Path
 
 from .normalize import lookup_code, nullable_sort_key
 
@@ -51,14 +52,29 @@ def _enrich_function():
 
 
 def open_terminology_engine(db_path: str) -> Any:
-    """Open a medterm4ds terminology database read-only for enrichment."""
+    """Open a medterm4ds terminology database read-only for enrichment.
+
+    Raises:
+        EnrichmentUnavailable: medterm4ds is not installed.
+        ValueError: ``db_path`` names no regular file, or not a DuckDB database.
+    """
     try:
         import medterm4ds
     except ImportError as exc:  # pragma: no cover - guarded by _enrich_function in practice
         raise EnrichmentUnavailable("terminology enrichment needs medterm4ds") from exc
     import duckdb
 
-    return medterm4ds.LocalDuckDBEngine(duckdb.connect(db_path, read_only=True))
+    path = Path(db_path) if db_path else None
+    if path is None or not path.is_file():
+        raise ValueError(f"terminology database not found: {db_path!r}")
+    try:
+        connection = duckdb.connect(str(path), read_only=True)
+    except duckdb.IOException as exc:
+        raise ValueError(
+            f"terminology database {db_path!r} is not a DuckDB database: "
+            f"{str(exc).splitlines()[0]}"
+        ) from exc
+    return medterm4ds.LocalDuckDBEngine(connection)
 
 
 def enrich_tuples(

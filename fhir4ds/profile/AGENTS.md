@@ -203,3 +203,12 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
 - A capture's wall time is more than its stages: `fhir4ds.register` (about 3 s
   on the harness connection, 231 `duckdb_functions()` lookups) is not a stage.
 
+
+## v0.0.31 rules
+
+- One capture at a time per process: `_NATIVE_NAMES_CACHE` and the `duckdb.__version__`
+  spoof in `_Capture._register` are process-global and unsynchronised (FHIR4-184, S120).
+- `_Capture._inputs` matches input tables by their three-part name over every catalog
+  (`duckdb_columns()` without a `current_database()` filter): a bare name resolves in
+  the current schema only, a table in an attached catalog is found by its own name, and
+  a name no catalog holds is reported as such.

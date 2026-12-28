@@ -83,7 +83,8 @@ def test_a_directory_where_an_enrichment_artifact_belongs_is_refused_before_any_
     mapping = _delivery(tmp_path / "feed", "d1", ["C1,B1,professional,1,0,P,50"])
     out = tmp_path / "out"
     (out / "conceptmap.json").mkdir(parents=True)
-    assert _convert(mapping, out, "--enrich", "--terminology-db", "unused.duckdb") == 1
+    # Invalid command-line/config input exits 2 (the documented exit-code table).
+    assert _convert(mapping, out, "--enrich", "--terminology-db", "unused.duckdb") == 2
     assert [p.name for p in out.iterdir()] == ["conceptmap.json"]
 
 
@@ -95,12 +96,12 @@ def test_the_output_may_not_alias_the_terminology_database_or_the_policy(tmp_pat
     terminology, policy = out / "conceptmap.json", out / "enrichment_run.json"
     terminology.write_text("database", encoding="utf-8")
     policy.write_text("{}", encoding="utf-8")
-    assert _convert(mapping, out, "--enrich", "--terminology-db", str(terminology)) == 1
+    assert _convert(mapping, out, "--enrich", "--terminology-db", str(terminology)) == 2
     assert (
         _convert(
             mapping, out, "--enrich", "--terminology-db", "x.duckdb", "--enrich-policy", str(policy)
         )
-        == 1
+        == 2  # an output aliasing an input is invalid input
     )
     assert terminology.read_text() == "database" and policy.read_text() == "{}"
     assert sorted(p.name for p in out.iterdir()) == ["conceptmap.json", "enrichment_run.json"]
@@ -116,7 +117,7 @@ def test_an_invalid_policy_is_refused_before_the_feed_is_read(tmp_path, monkeypa
         _convert(
             mapping, out, "--enrich", "--terminology-db", "x.duckdb", "--enrich-policy", str(policy)
         )
-        == 1
+        == 2  # invalid policy is invalid input (exit-code table)
     )
     error = capsys.readouterr().err
     assert "invalid enrichment policy" in error and "automatic_max_target" in error

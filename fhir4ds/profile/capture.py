@@ -1166,16 +1166,37 @@ class _Capture:
         tables: list[TableSize] = []
         scoped: list[PatientScopedSize] = []
         base = _sqlscan.base_tables(self.sql) if self.sql else []
+        # Columns of every catalog, keyed by the three-part name: a table in an
+        # attached catalog (a snapshot attached read-only) is found by its own
+        # name, and a bare table is not matched across every schema of the
+        # current database.
         columns = _execute(
             self.connection,
-            "SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = "
-            "current_database()",
+            "SELECT database_name, schema_name, table_name, column_name FROM duckdb_columns()",
         ).fetchall()
-        have = {(str(table).lower(), str(column).lower()) for table, column in columns}
+        have = {
+            (str(db).lower(), str(schema).lower(), str(table).lower(), str(column).lower())
+            for db, schema, table, column in columns
+        }
+        relations = {key[:3] for key in have}
+        current_db, current_schema = _execute(
+            self.connection, "SELECT current_database(), current_schema()"
+        ).fetchone()
         patient_columns = ("patient_ref", "resourceType")
         for name in sorted(base, key=str.lower):
             quoted = self._quote_relation(name)
-            table = name.split(".")[-1].lower()
+            parts = [part.lower() for part in name.split(".")]
+            if len(parts) == 1:
+                key = (str(current_db).lower(), str(current_schema).lower(), parts[0])
+                # A bare name may be a temporary table: the catalog lists it
+                # under database ``temp`` and the current schema.
+                temp_key = ("temp", str(current_schema).lower(), parts[0])
+                if key not in relations and temp_key in relations:
+                    key = temp_key
+            elif len(parts) == 2:
+                key = (str(current_db).lower(), parts[0], parts[1])
+            else:
+                key = (parts[0], parts[1], parts[2])
             try:
                 rows = _execute(self.connection, f"SELECT count(*) FROM {quoted}").fetchone()[0]
                 tables.append(TableSize(name, measured(int(rows), f"SELECT count(*) FROM {quoted}")))
@@ -1183,15 +1204,21 @@ class _Capture:
                 tables.append(
                     TableSize(name, unavailable(f"count failed: {_error_text(exc)}", f"count(*) of {quoted}"))
                 )
-            missing = [column for column in patient_columns if (table, column.lower()) not in have]
+            missing = [column for column in patient_columns if (*key, column.lower()) not in have]
             if not self.patient_ids or missing:
                 # No silent gap (INV-3): the table is listed with figures that say why there are none.
-                reason = (
-                    f"no patient column: the table has no {', '.join(missing)} column, so its rows "
-                    "cannot be scoped to the profile's patients"
-                    if missing
-                    else "the profile names no patient, so no row can be scoped to one"
-                )
+                if key not in relations:
+                    reason = (
+                        f"no catalog holds a table named {'.'.join(key)} in the current database or in "
+                        "temp (a name the scanner resolved differently), so its columns are unknown"
+                    )
+                elif missing:
+                    reason = (
+                        f"no patient column: the table has no {', '.join(missing)} column, so its "
+                        "rows cannot be scoped to the profile's patients"
+                    )
+                else:
+                    reason = "the profile names no patient, so no row can be scoped to one"
                 scoped.append(PatientScopedSize(
                     name, "", unavailable(reason, "patient-scoped count(*)"),
                     unavailable(reason, "patient-scoped count(DISTINCT)"),

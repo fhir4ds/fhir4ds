@@ -64,13 +64,16 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _measure(args)
     except (ValueError, OSError, RuntimeError, duckdb.Error) as exc:
         detail = str(exc)
-        if isinstance(exc, duckdb.Error) and "does not exist" in detail:
+        if isinstance(exc, duckdb.CatalogException):
+            # Typed, not matched on text: only a missing catalog object says the
+            # file is not a terminology database; an unreadable or absent path is
+            # reported by ``open_terminology_engine`` before any query runs.
             detail = (
-                f"{args.terminology_db} is not a medterm4ds terminology database "
-                f"(a vocabulary table is missing): {detail.splitlines()[0]}"
+                f"{getattr(args, 'terminology_db', None)} is not a medterm4ds terminology "
+                f"database (a vocabulary table is missing): {detail.splitlines()[0]}"
             )
         print(f"enrich: {detail}", file=sys.stderr)
-        return 1 if isinstance(exc, duckdb.Error) else _exit_code(exc)
+        return _exit_code(exc)
 
 
 def _exit_code(exc: Exception) -> int:
@@ -197,10 +200,13 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _compare(args: argparse.Namespace) -> int:
-    from .compare import compare_runs
+    # ``from .compare import ...`` would bind the SUBMODULE as the package's
+    # ``compare`` attribute and shadow the lazily exported function of the same
+    # name (QA-D11-001); import the module and take the function from it.
+    from . import compare as _compare_module
     from .records import EnrichmentRun
 
-    report = compare_runs(
+    report = _compare_module.compare_runs(
         EnrichmentRun.from_dict(_read_json(args.before)),
         EnrichmentRun.from_dict(_read_json(args.after)),
     )
@@ -208,14 +214,14 @@ def _compare(args: argparse.Namespace) -> int:
 
 
 def _measure(args: argparse.Namespace) -> int:
-    from .measure import measure
+    from . import precision as _precision_module
     from .records import EnrichmentRun
 
     expectations = _read_json(args.expectations)
     if not isinstance(expectations, dict):
         raise ValueError("expectations must be a JSON object")
     return _emit(
-        measure(EnrichmentRun.from_dict(_read_json(args.run)), expectations),
+        _precision_module.measure(EnrichmentRun.from_dict(_read_json(args.run)), expectations),
         args.out,
         _inputs(args.run, args.expectations),
     )

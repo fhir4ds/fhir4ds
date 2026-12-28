@@ -101,7 +101,9 @@ class DuckDBProvider:
             qualified = self.table_map[table]
         except KeyError:
             raise ProviderError(f"this provider does not supply table {table!r}") from None
-        parts = [p.strip('"') for p in qualified.split(".")]
+        # One layer of double quotes may quote an identifier; a quote inside a
+        # part (``a"."b``) names a different relation than the one written.
+        parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p for p in qualified.split(".")]
         if not 1 <= len(parts) <= 3 or not all(p.isidentifier() for p in parts):
             raise ProviderError(
                 f"invalid qualified DuckDB table name {qualified!r} for {table!r}"
@@ -211,8 +213,12 @@ def _source_rows(cursor: Any, columns: list[str], table: str) -> Iterator[dict[s
     while True:
         try:
             batch = cursor.fetchmany(8192)
-        except Exception:
-            raise PreflightError(f"unable to read source for mapped table {table!r}") from None
+        except Exception as exc:
+            # The cursor comes from the injected connection: no DSN is in play.
+            raise PreflightError(
+                f"unable to read source for mapped table {table!r}: "
+                f"{type(exc).__name__}: {str(exc).splitlines()[0]}"
+            ) from exc
         if not batch:
             return
         for row in batch:
@@ -244,9 +250,19 @@ def fetch_tables(
         relation = provider.relation_sql(table)
         try:
             cursor = con.execute(f"SELECT * FROM {relation}")
-        except Exception:
-            # Translate errors from the injected connection at the boundary.
-            raise PreflightError(f"unable to read source for mapped table {table!r}") from None
+        except Exception as exc:
+            # Translate errors from the injected connection at the boundary. A
+            # local relation read names a file or a table, so the engine's reason
+            # is kept; a Postgres scan error may quote the attached connection, so
+            # for that provider it stays redacted.
+            if isinstance(provider, PostgresProvider):
+                raise PreflightError(
+                    f"unable to read source for mapped table {table!r}"
+                ) from None
+            raise PreflightError(
+                f"unable to read source for mapped table {table!r}: "
+                f"{type(exc).__name__}: {str(exc).splitlines()[0]}"
+            ) from exc
         columns = [d[0] for d in cursor.description]
         for fname, binding in mapping.tables[table].items():
             if binding.column is not None and binding.column not in columns:

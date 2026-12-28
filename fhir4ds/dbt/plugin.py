@@ -89,7 +89,11 @@ class Plugin(BasePlugin):
         paths = sorted(glob.glob(source_ndjson))
         if not paths:
             raise FileNotFoundError(f"source_ndjson {source_ndjson!r} matches no file")
-        if self.schema == "main" and self.table.startswith(CANDIDATE_PREFIX):
+        # The candidate table is created unqualified, so it lands in the
+        # connection's CURRENT schema: the collision guard must compare with
+        # that schema, not with a hardcoded ``main``.
+        current_schema = str(conn.execute("SELECT current_schema()").fetchone()[0]).lower()
+        if self.schema.lower() == current_schema and self.table.lower().startswith(CANDIDATE_PREFIX.lower()):
             raise ValueError(
                 f"source_table {self.table!r} collides with the staging prefix {CANDIDATE_PREFIX!r}"
             )

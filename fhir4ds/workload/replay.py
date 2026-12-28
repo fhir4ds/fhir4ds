@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import typing as _t
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -268,14 +269,17 @@ def load_valueset_resources(paths: _t.Sequence[Path]) -> list[dict[str, _t.Any]]
     resources: list[dict[str, _t.Any]] = []
     for path in paths:
         if not path.exists():
-            raise FileNotFoundError(str(path))
+            raise FileNotFoundError(f"no such ValueSet file or directory: {path}")
         files = sorted(path.glob("*.json")) + sorted(path.glob("*.ndjson")) if path.is_dir() else [path]
         for file in files:
             text = file.read_text(encoding="utf-8")
             for line in (text.splitlines() if file.suffix == ".ndjson" else [text]):
                 if not line.strip():
                     continue
-                resource = json.loads(line)
+                try:
+                    resource = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"{file} is not JSON: {exc.msg}") from exc
                 if not isinstance(resource, dict) or resource.get("resourceType") != "ValueSet":
                     raise ValueError(f"{file} is not a ValueSet resource")
                 resources.append(resource)
@@ -495,11 +499,36 @@ def _valuesets_in_table(connection, table: str) -> list[dict[str, _t.Any]]:
     return [{"url": url, "codes": codes} for url, codes in grouped.items()]
 
 
+# One part of a relation name: a bare SQL identifier or a double-quoted identifier.
+_RELATION_PART = re.compile(r'"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*')
+
+
+def _require_relation_name(table: str) -> None:
+    """The parts are read left to right, so a dot inside quotes stays in its part."""
+    rest = table
+    count = 0
+    while isinstance(rest, str) and rest:
+        match = _RELATION_PART.match(rest)
+        if match is None:
+            break
+        count += 1
+        rest = rest[match.end():]
+        if rest:
+            if not rest.startswith("."):
+                break
+            rest = rest[1:]
+    if not isinstance(table, str) or not table or rest or not 1 <= count <= 3:
+        raise ValueError(f"not a relation name (catalog.schema.table): {table!r}")
+
+
 def table_exists(connection: _t.Any, table: str) -> bool:
     """Whether a FULLY QUALIFIED table (``catalog.schema.name``) exists: the name is
-    never searched for in another catalog or schema."""
+    never searched for in another catalog or schema. Each part must be an
+    identifier or a double-quoted identifier (``ValueError`` otherwise), so the
+    argument is always a name and can never be SQL."""
     import duckdb
 
+    _require_relation_name(table)
     try:
         connection.execute(f"SELECT 1 FROM {table} LIMIT 0").fetchone()
     except (duckdb.CatalogException, duckdb.BinderException):

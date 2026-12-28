@@ -191,3 +191,29 @@ def test_without_source_ndjson_nothing_is_staged_and_nothing_is_dropped(data_dir
     plugin.initialize({})
     plugin.configure_connection(con)
     assert con.execute("select id from resources").fetchall() == [("external",)]
+
+
+def test_the_staging_prefix_collision_is_checked_against_the_current_schema(data_dir):
+    """The candidate table is created unqualified (in the CURRENT schema); a
+    source table of that name there would be dropped by the staging itself."""
+    _write(data_dir, "01.ndjson", PATIENT % "x")
+    con = _connection()
+    source = f"{CANDIDATE_PREFIX}t"
+    con.execute(f'create schema "s"')
+    con.execute(f'create table "s"."{source}" (id varchar)')
+    con.execute(f"""insert into "s"."{source}" values ('sentinel')""")
+    con.execute("set search_path = 's'")
+    with pytest.raises(ValueError, match="collides with the staging prefix"):
+        _plugin(source_table=f"s.{source}").configure_connection(con)
+    assert con.execute(f'select id from "s"."{source}"').fetchall() == [("sentinel",)]
+
+
+def test_the_same_name_in_another_schema_is_not_a_collision(data_dir):
+    _write(data_dir, "01.ndjson", PATIENT % "x")
+    con = _connection()
+    source = f"{CANDIDATE_PREFIX}t"
+    con.execute(f'create schema "s"')
+    con.execute(f'create table "s"."{source}" (id varchar)')
+    # the connection's current schema is ``main``: the candidate lands there, not in ``s``
+    _plugin(source_table=f"s.{source}").configure_connection(con)
+    assert _ids(con, f"s.{source}") == ["x"]

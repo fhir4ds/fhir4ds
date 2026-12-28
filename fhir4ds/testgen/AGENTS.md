@@ -39,3 +39,10 @@ See [architecture](../../docs/architecture/fhir4ds__testgen.md).
 ```
 python3 -m pytest fhir4ds/testgen/tests -q
 ```
+
+## v0.0.31 rules
+
+- A `--data` path that does not exist is invalid input (exit `2`); a seed file that
+  cannot be read is reported on stderr as well as in `report.fixtures.skipped`.
+- `--exclusion-template` is validated by `cli.py::_exclusion_template`: a `ValueError`
+  naming the file for text that is not JSON and for a document that is not a resource.

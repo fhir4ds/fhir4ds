@@ -109,3 +109,19 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 | (SV003) | Rules: adapter only, plain def handlers under ServeContext.run_locked, ResourceStore never takes the lock, parameters bound never interpolated, OperationOutcome errors, no message-string matching, /metadata stays derived, one … | [text](../../docs/reference/rules-fhir4ds__serve.md#SV003) |
 | (SV004) | Rules (phase 3): one versioning model, _seq never reused, writes hold the lock and the flush loop does not, bundle is one transaction, route registration order, FHIR status codes, token never in this package, search refuses … | [text](../../docs/reference/rules-fhir4ds__serve.md#SV004) |
 | (SV007) | Validation commands: pytest over serve tests and the cql facade suite, ruff on touched files, the container smoke script, the live Hub publish test. | [text](../../docs/reference/procedures-fhir4ds__serve.md#SV007) |
+
+## v0.0.31 rules (HTTP spec)
+
+- Version ids are ASCII digits (`writes.py::is_version_id`): `str.isdigit()` alone
+  accepts `²` and `２` and `int()` then raises or re-reads them.
+- A request body carrying `NaN` / `Infinity` (as a token or as an already decoded
+  float) is a 400 `structure` (`parameters.py::decode_json_body`): the server only
+  emits and stores RFC 8259 JSON.
+- Deleting an already deleted resource answers 204 with no new version
+  (`writer.delete(..., idempotent=True)`); a never-existing id stays 404.
+- A conditional update whose one match has another id than the body is a 400.
+- Every response that carries a resource sends `Last-Modified` from
+  `meta.lastUpdated` (`writes.py::last_modified_header`).
+- `HEAD /{type}/{id}` and `HEAD /health` answer with the GET status and headers.
+- `_offset` is bounded to a 64-bit integer (400 beyond).
+- Rehydration restores one `_seq` once per part (`QUALIFY row_number() ... = 1`).

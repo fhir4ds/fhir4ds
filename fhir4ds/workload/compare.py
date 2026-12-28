@@ -275,6 +275,11 @@ def compare_requirements(contract: WorkloadContract, expected: _t.Mapping[str, _
     when a population reaches it, and ``unreached`` otherwise. Dependencies
     that no population reaches are never held against a requirement.
     """
+    if not isinstance(expected, _t.Mapping) or not isinstance(expected.get("requirements"), list):
+        raise ValueError(
+            "the expected requirements document must be a JSON object with a "
+            f"'requirements' list, got {type(expected).__name__}"
+        )
     expected_items: list[dict[str, _t.Any]] = list(expected["requirements"])
     extracted = [
         r for r in contract.requirements

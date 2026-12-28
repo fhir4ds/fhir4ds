@@ -561,3 +561,15 @@ def test_cli_invalid_input_exits_2(tmp_path, capsys):
 def test_dbt_command_is_registered():
     with pytest.raises(SystemExit):
         main(["dbt", "--help"])
+
+
+def test_a_manifest_that_cannot_be_read_raises_the_package_error():
+    """QA-D11-009: the package exports ``DbtProjectError`` as its error type."""
+    import pytest
+
+    from fhir4ds.dbt import DbtProjectError, build_dbt_project
+    from fhir4ds.viewdef.errors import ParseError
+
+    with pytest.raises(DbtProjectError, match="/missing/manifest.json") as info:
+        build_dbt_project("/missing/manifest.json")
+    assert isinstance(info.value.__cause__, ParseError)

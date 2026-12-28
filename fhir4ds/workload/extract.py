@@ -48,7 +48,13 @@ from .contract import (
     requirement_id,
 )
 
-__all__ = ["ConservationError", "LibraryLoader", "extract_workload", "iter_nodes"]
+__all__ = [
+    "ConservationError",
+    "LibraryLoader",
+    "LibraryNotFound",
+    "extract_workload",
+    "iter_nodes",
+]
 
 #: ``(alias, declared version) -> CQL text``; ``None`` or ``LookupError`` means missing.
 LibraryLoader = _t.Callable[[str, "str | None"], "str | None"]
@@ -154,6 +160,15 @@ _Env = dict[str, "_Binding | str | None"]
 #: dynamic. This alias is the package's one deliberate ``Any``; every use is
 #: a parameter that holds a node of the parser's AST.
 CqlNode = _t.Any
+
+
+class LibraryNotFound(LookupError):
+    """Raised by a ``library_loader`` for an include it does not hold.
+
+    The extractor treats it (and ``FileNotFoundError``) as "include not found".
+    Any other exception from a loader is a failure of the loader and is
+    reported, not mistaken for a missing library.
+    """
 
 
 class ConservationError(RuntimeError):
@@ -1078,32 +1093,34 @@ class _Extractor:
             # an alias bound to an element list (``EncDRC.type T``): a
             # comparison on it is a predicate on that element
             expr = getattr(node, side)
-            if _class_name(expr) == "Identifier" and isinstance(env.get(expr.name), _Binding):
-                binding: _Binding = env[expr.name]  # type: ignore[assignment]
-                if binding.prefix:
-                    other = getattr(node, "right" if side == "left" else "left")
-                    other_path = f"{path}." + ("right" if side == "left" else "left")
-                    side_ids = self._prefix_elements(binding, f"{path}.{side}", env, ctx)
-                    elements = [
-                        self._requirements[rid].requirement for rid in side_ids
-                        if rid in self._requirements
-                        and self._requirements[rid].requirement.element_path is not None
+            if _class_name(expr) != "Identifier":
+                continue
+            candidate = env.get(expr.name)
+            if isinstance(candidate, _Binding) and candidate.prefix:
+                binding = candidate
+                other = getattr(node, "right" if side == "left" else "left")
+                other_path = f"{path}." + ("right" if side == "left" else "left")
+                side_ids = self._prefix_elements(binding, f"{path}.{side}", env, ctx)
+                elements = [
+                    self._requirements[rid].requirement for rid in side_ids
+                    if rid in self._requirements
+                    and self._requirements[rid].requirement.element_path is not None
+                ]
+                value = self._value(other, ctx)
+                for req in elements:
+                    ids = [
+                        self._predicate_for(
+                            ctx, f"{path}.{side}", req, str(req.element_path),
+                            PredicateInfo(_predicate_kind(str(req.element_path)), operator, value),
+                            req.status,
+                        )
                     ]
-                    value = self._value(other, ctx)
-                    for req in elements:
-                        ids = [
-                            self._predicate_for(
-                                ctx, f"{path}.{side}", req, str(req.element_path),
-                                PredicateInfo(_predicate_kind(str(req.element_path)), operator, value),
-                                req.status,
-                            )
-                        ]
-                        _union(ids, self._terminology_requirement(
-                            other, req, str(req.element_path), f"{path}.{side}", ctx))
-                        _union(side_ids, ids)
-                    _union(side_ids, self._visit(other, other_path, env, ctx))
-                    self._account(ctx.loc, path, side_ids or [NO_DATA_DEPENDENCY])
-                    return side_ids
+                    _union(ids, self._terminology_requirement(
+                        other, req, str(req.element_path), f"{path}.{side}", ctx))
+                    _union(side_ids, ids)
+                _union(side_ids, self._visit(other, other_path, env, ctx))
+                self._account(ctx.loc, path, side_ids or [NO_DATA_DEPENDENCY])
+                return side_ids
         sides = (("left", "right"), ("right", "left"))
         for side, other_side in sides:
             expr = getattr(node, side)
@@ -2022,8 +2039,12 @@ def extract_workload(
     """
     if kind not in ("measure", "library"):
         raise ValueError(f"kind must be 'measure' or 'library', got {kind!r}")
-    if not workload_id:
-        raise ValueError("workload_id must be a non-empty string")
+    # The same rule ``WorkloadIdentity.from_dict`` applies later: a value that
+    # would be refused there is refused here, before it is stored.
+    if not isinstance(workload_id, str) or not workload_id.strip():
+        raise ValueError(
+            f"workload_id must be a non-empty string, got {workload_id!r}"
+        )
     if max_call_depth < 1:
         raise ValueError("max_call_depth must be at least 1")
 
@@ -2032,7 +2053,10 @@ def extract_workload(
             return None
         try:
             return library_loader(alias, version)
-        except (LookupError, FileNotFoundError):
+        except (FileNotFoundError, LibraryNotFound):
+            # "include not found". A loader that fails for any OTHER reason
+            # (a KeyError of its own, a permission error) is reported, not
+            # turned into a missing include.
             return None
 
     return _Extractor(

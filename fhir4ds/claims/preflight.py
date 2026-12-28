@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from typing import Any
 
-from .contract import CONTRACT_TABLES, CONTRACT_VERSION
+from .contract import CONTRACT_TABLES, CONTRACT_VERSION, PERIOD_REVERSED_RULE
 from .lifecycle import LifecycleError, canonical_version, claim_status, version_discriminator
 from .mapping import MappingConfig
 from .report import Finding, PreflightReport
@@ -186,7 +186,7 @@ def run_preflight(
         )
         if reversed_periods:
             add(
-                "claims.reversed-period", table, f"{start}+{end}", "HIGH",
+                PERIOD_REVERSED_RULE, table, f"{start}+{end}", "HIGH",
                 f"{reversed_periods} row(s) have a period ending before it starts",
             )
 

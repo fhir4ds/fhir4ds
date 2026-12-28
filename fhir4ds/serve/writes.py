@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -57,6 +59,12 @@ def etag_for(seq: int) -> str:
     return f'W/"{seq}"'
 
 
+def is_version_id(text: str) -> bool:
+    """``str.isdigit()`` is true for ``'²'`` and ``'２'``; ``int()`` then raises or
+    re-reads them as other digits. A version id is ASCII ``[0-9]+``."""
+    return isinstance(text, str) and text.isascii() and text.isdigit()
+
+
 def parse_if_match(value: str | None) -> int | None:
     """Parse ``If-Match`` into a version id.
 
@@ -72,7 +80,7 @@ def parse_if_match(value: str | None) -> int | None:
     if candidate.startswith("W/"):
         candidate = candidate[2:]
     candidate = candidate.strip('"')
-    if not candidate.isdigit():
+    if not is_version_id(candidate):
         raise precondition_failed(f"If-Match {value!r} is not a version id")
     return int(candidate)
 
@@ -185,11 +193,22 @@ class ResourceWriter:
         created = latest is None or latest["deleted"]
         return self._append(resource_type, resource_id, resource, created=created)
 
-    def delete(self, resource_type: str, resource_id: str) -> WriteResult:
-        """Tombstone a resource: gone from reads, still in ``_history``."""
+    def delete(
+        self, resource_type: str, resource_id: str, *, idempotent: bool = False
+    ) -> WriteResult | None:
+        """Tombstone a resource: gone from reads, still in ``_history``.
+
+        With ``idempotent`` a resource that is already deleted is ``None``:
+        FHIR R4 http.html §3.1.0.6.1 says deleting it "has no effect" (the
+        interaction answers 204). A resource that never existed is still 404.
+        """
         validate_id(resource_id)
         latest = versioning.latest_row(self._connection, resource_type, resource_id)
-        if latest is None or latest["deleted"]:
+        if latest is None:
+            raise not_found(f"{resource_type} with id {resource_id!r} not found")
+        if latest["deleted"]:
+            if idempotent:
+                return None
             raise not_found(f"{resource_type} with id {resource_id!r} not found")
         resource = dict(latest["resource"])
         return self._append(resource_type, resource_id, resource, created=False, deleted=True)
@@ -557,6 +576,19 @@ def _pending(request: Request) -> int:
     return flusher.pending() if flusher is not None else 0
 
 
+def last_modified_header(resource: dict) -> dict[str, str]:
+    """``Last-Modified`` from ``meta.lastUpdated``, which every stored version
+    carries (FHIR R4 http.html §3.1.0.1.3: the two are the same instant)."""
+    last_updated = str(resource.get("meta", {}).get("lastUpdated", "") or "")
+    try:
+        moment = datetime.fromisoformat(last_updated.replace("Z", "+00:00"))
+    except ValueError:
+        return {}
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return {"Last-Modified": format_datetime(moment, usegmt=True)}
+
+
 def _resource_response(
     result: WriteResult,
     *,
@@ -565,6 +597,7 @@ def _resource_response(
     status_code: int | None = None,
 ) -> Response:
     headers = {"ETag": etag_for(result.seq), PENDING_HEADER: str(pending)}
+    headers.update(last_modified_header(result.resource))
     if location:
         headers["Location"] = location
     return Response(
@@ -894,6 +927,7 @@ def create_resource(
                     "ETag": _etag_of(existing),
                     PENDING_HEADER: str(_pending(request)),
                     "Location": f"{resource_type}/{existing['id']}",
+                    **last_modified_header(existing),
                 },
             )
         result = payload
@@ -970,6 +1004,11 @@ def conditional_update(
         if matches == 0:
             return "created", context.writer.create(resource_type, resource)
         existing = search.first_match(context.connection, query)
+        body_id = resource.get("id")
+        if body_id is not None and body_id != existing["id"]:
+            # FHIR R4 http.html §3.1.0.4.3, "One Match, resource id provided
+            # but does not match resource found": the client id is the problem.
+            return "mismatch", (body_id, existing["id"])
         result = context.writer.update(
             resource_type,
             existing["id"],
@@ -979,6 +1018,13 @@ def conditional_update(
         return "updated", result
 
     kind, payload = context.run_locked(decide_and_act)
+    if kind == "mismatch":
+        raise bad_request(
+            f"The conditional update filter matches {resource_type}/{payload[1]} but the "
+            f"body names id {payload[0]!r}: the resource id in the body must match the "
+            "one the filter finds",
+            expression=["id"],
+        )
     if kind == "conflict":
         raise precondition_failed(
             f"The conditional update filter matches {payload} resources; it must "
@@ -1001,11 +1047,20 @@ def read_resource(resource_type: str, resource_id: str, request: Request) -> Res
     context = context_for(request)
     resource = context.run_locked(context.writer.read, resource_type, resource_id)
     seq = int(resource.get("meta", {}).get("versionId", 0))
+    headers = {"ETag": etag_for(seq)}
+    headers.update(last_modified_header(resource))
     return Response(
         content=json.dumps(resource, ensure_ascii=False),
         media_type=FHIR_JSON,
-        headers={"ETag": etag_for(seq)},
+        headers=headers,
     )
+
+
+@router.head("/{resource_type}/{resource_id}", summary="Headers of a resource")
+def head_resource(resource_type: str, resource_id: str, request: Request) -> Response:
+    """HEAD is GET without a body (RFC 9110 §9.3.2): same status, same headers."""
+    response = read_resource(resource_type, resource_id, request)
+    return Response(status_code=response.status_code, headers=dict(response.headers))
 
 
 @router.put("/{resource_type}/{resource_id}", summary="Update a resource")
@@ -1038,11 +1093,18 @@ def delete_resource(resource_type: str, resource_id: str, request: Request) -> R
     """Tombstone: gone from reads, still visible in ``_history``.
 
     No Content-Type is required: DELETE carries no body, so a plain
-    ``curl -X DELETE`` is valid.
+    ``curl -X DELETE`` is valid. Deleting an already deleted resource is 204
+    again (FHIR R4 §3.1.0.6.1: it "has no effect"); a never-existing id is 404.
     """
     reject_registry_owned(resource_type)
     context = context_for(request)
-    result = context.run_locked(context.writer.delete, resource_type, resource_id)
+
+    def decide_and_act() -> WriteResult | None:
+        return context.writer.delete(resource_type, resource_id, idempotent=True)
+
+    result = context.run_locked(decide_and_act)
+    if result is None:
+        return Response(status_code=204, headers={PENDING_HEADER: str(_pending(request))})
     _enqueue(request, [result])
     return Response(
         status_code=204,
@@ -1083,7 +1145,7 @@ def read_version(
     resource_type: str, resource_id: str, version_id: str, request: Request
 ) -> Response:
     """vread: one specific version of a resource."""
-    if not version_id.isdigit():
+    if not is_version_id(version_id):
         raise bad_request(
             f"Version id {version_id!r} must be an integer", expression=["version_id"]
         )

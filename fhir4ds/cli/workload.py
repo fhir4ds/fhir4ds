@@ -93,7 +93,29 @@ from pathlib import Path
 __all__ = ["OutputPathError", "configure_parser", "main", "validate_output_paths"]
 
 
+def _read_contract(path: Path):
+    """The contract file as a :class:`WorkloadContract`; every problem names the file."""
+    import json as _json
+
+    import fhir4ds.workload as workload
+
+    try:
+        document = _json.loads(path.read_text(encoding="utf-8"))
+    except _json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not JSON: {exc.msg}") from exc
+    try:
+        return workload.contract_from_dict(document)
+    except KeyError as exc:
+        # ``contract_from_dict`` names a missing field with a KeyError.
+        raise ValueError(f"{path}: {exc}") from exc
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+
 def configure_parser(parser: argparse.ArgumentParser) -> None:
+    # ``fhir4ds workload --help`` (through cli/main.py) shows what ``python -m
+    # fhir4ds.workload --help`` shows: the command family's own description.
+    parser.description = __doc__
     sub = parser.add_subparsers(dest="workload_command", required=True)
 
     extract = sub.add_parser("extract", help="Write the workload contract of a CQL library")
@@ -610,7 +632,7 @@ def _run_candidates(args: argparse.Namespace) -> int:
     from fhir4ds.workload.replay import load_terminology, table_exists
 
     _check_paths(args)
-    contract = workload.contract_from_dict(json.loads(args.contract.read_text(encoding="utf-8")))
+    contract = _read_contract(Path(args.contract))
     snapshot_identity = file_snapshot_identity(args.db)
     with duckdb.connect(config={"allow_unsigned_extensions": "true"}) as connection:
         connection.execute(f"ATTACH {quote_sql_literal(str(args.db.resolve(strict=True)))} AS workload_snapshot (READ_ONLY)")
@@ -675,9 +697,7 @@ def _run_assess(args: argparse.Namespace) -> int:
     from fhir4ds.sources.base import quote_sql_literal
     from fhir4ds.workload.replay import load_terminology, table_exists
 
-    contract = workload.contract_from_dict(
-        json.loads(args.contract.read_text(encoding="utf-8"))
-    )
+    contract = _read_contract(Path(args.contract))
     from fhir4ds.workload.identity import file_snapshot_identity
 
     connection = duckdb.connect(config={"allow_unsigned_extensions": "true"})
@@ -725,7 +745,7 @@ def run(args: argparse.Namespace) -> int:
         if args.workload_command == "candidates":
             return _run_candidates(args)
         return _run_measure(args)
-    except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
         print(f"fhir4ds workload: {exc}", file=sys.stderr)
         return 2
 

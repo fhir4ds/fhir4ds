@@ -105,3 +105,15 @@ The fhir4ds consumer of the medterm4ds enrichment contract (AMUX-315, chunk C5).
 python3 -m pytest fhir4ds/enrichment/tests -q   # 125 run without medterm4ds; the engine and
                                                 # CLI end-to-end tests skip until it is installed
 ```
+
+## v0.0.31 rules
+
+- A lazily exported name (`measure`) must never be the name of a submodule: importing a
+  submodule rebinds the package attribute. The module is `precision.py`; import it as
+  `from . import precision` inside the CLI, never `from .measure import measure`.
+- `publish_files` removes its staging directory by hand: a rollback that could not put
+  every previous file back keeps it (it then holds the only copy) and says so on stderr.
+  `rollback_publication` is shared with `claims`.
+- `open_terminology_engine` raises `ValueError` naming the path for a missing file and
+  for a file that is not a DuckDB database; the CLI maps a `duckdb.CatalogException` to
+  "not a terminology database" by TYPE, never by matching the message.

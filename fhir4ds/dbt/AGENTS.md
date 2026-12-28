@@ -79,3 +79,11 @@ python3 -m pytest fhir4ds/dbt/tests -q          # generator tests run without db
                                                  # and dbt-run tests skip until fhir4ds-v2[dbt]
                                                  # is installed (CI job `dbt-pilot` installs it)
 ```
+
+## v0.0.31 rules
+
+- `build_dbt_project` raises only `DbtProjectError` for a manifest that cannot be read
+  or rendered (a viewdef `ParseError` is wrapped, with its cause).
+- The plugin's staging candidate is created unqualified, so it lands in the connection's
+  CURRENT schema: the prefix collision guard compares `source_table`'s schema with
+  `current_schema()`, not with a hardcoded `main`.

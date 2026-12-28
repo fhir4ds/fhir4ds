@@ -107,3 +107,12 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 | (SR009) | API contract notes: CSVSource and FileSystemSource validate constructor inputs with TypeError/ValueError, MongoFhirServerSchema layouts, MongoFhirServerSource stays read-only, Mongo … | [text](../../docs/reference/rules-fhir4ds__sources.md#SR009) |
 | (SR012) | Cloud secret option doctrine (bug_fix workflow, 2026-09-19): _SECRET_OPTION_ALIASES maps snake_case kwargs to DuckDB secret option names per provider, removed options raise typed errors, … | [text](../../docs/reference/rules-fhir4ds__sources.md#SR012) |
 | (SR013) | CMS BCDA connector doctrine (FHIR4-138, measured 2026-12-11): layering with an import-isolation test, mounting is not downloading, backing table not named resources, no network stack at … | [text](../../docs/reference/rules-fhir4ds__sources.md#SR013) |
+
+## v0.0.31 rules
+
+- The patient-id segment of a reference is the R4 id grammar, written once as
+  `fhir4ds/sources/grammar.py::R4_ID_PATTERN` (a `re` string) and interpolated into
+  `FileSystemSource._raw_fhir_patient_ref_sql` and the loader's `_patient_id_from_reference`;
+  never spell `[A-Za-z0-9.-]{1,64}` again (`sources/tests/unit/test_r4_id_grammar.py`,
+  `cql/tests/unit/test_qa_v0029_d06_ingestion_parity.py`). Interpolate it with `{R4_ID_PATTERN}`;
+  doubling braces is only for literal text.

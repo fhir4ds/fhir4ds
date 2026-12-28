@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from datetime import date, datetime
+from decimal import Decimal, localcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -117,6 +119,14 @@ def _coding_map(data: dict, name: str, required: tuple[str, ...]) -> dict[str, d
 
 
 def mapping_from_dict(data: Any) -> MappingConfig:
+    """Validate a mapping configuration (a decoded JSON/YAML object) into a
+    :class:`MappingConfig`.
+
+    Raises:
+        MappingError: the document is not an object, a required key is missing,
+        a table or column is unknown to the contract, or the declared
+        ``contract_version`` is not this converter's.
+    """
     if not isinstance(data, dict):
         raise MappingError(_MAPPING_FORMAT_ERROR)
     for key in ("mapping_id", "source_system", "tables"):
@@ -279,9 +289,6 @@ def _coerce(field_type: str, value: Any) -> Any:
     Empty values remain absent; malformed nonempty values fail before resource
     generation. Codes and identifiers are strings, including leading zeroes.
     """
-    from datetime import date, datetime
-    from decimal import Decimal, localcontext
-
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     if field_type in ("integer", "decimal"):

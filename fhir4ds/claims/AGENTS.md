@@ -80,3 +80,20 @@ python3 -m pytest fhir4ds/claims -q
 
 `test_postgres_docker.py` needs Docker (skips otherwise; disable with
 `FHIR4DS_CLAIMS_PG_TEST=0`).
+
+## v0.0.31 rules
+
+- Exit codes follow the CLI table: invalid command-line/config input (a missing or
+  malformed mapping, a bad policy, a missing database, an output that aliases an input)
+  exits `2`; a completed run with findings, a stale state or an I/O failure exits `1`
+  (`cli.py::_is_invalid_input`).
+- `sources.py` keeps the engine's reason for a relation that cannot be read
+  (`PreflightError ... from exc`, the class and first line in the message); only the
+  Postgres provider's errors stay redacted. A quoted location may not contain a quote.
+- One defect, one rule id: `contract.py::PERIOD_REVERSED_RULE` and
+  `PERIOD_START_MISSING_RULE` are the only spellings (preflight and convert).
+  `billablePeriod.start` is 1..1 MS in every CARIN BB EOB profile: an end without a
+  start is a HIGH finding.
+- A publication rollback goes through `fhir4ds.enrichment.publish.rollback_publication`:
+  every restore is attempted; when one fails the backups, the `pending` marker and the
+  lock directory stay for the next run's recovery.

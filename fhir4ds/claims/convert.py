@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .contract import CONTRACT_VERSION
+from .contract import CONTRACT_VERSION, PERIOD_REVERSED_RULE, PERIOD_START_MISSING_RULE
 from .identity import resource_id
 from .lifecycle import (
     ACTIVE,
@@ -555,7 +555,7 @@ def convert_tables(
                     f"{table}:{claim_id}:{version}:{child.get(seq_field)}" for child in child_rows
                 )
 
-        period = _period(row, "from_date", "through_date", finding, ref)
+        period = _period(row, "from_date", "through_date", finding, ref, start_required=True)
         if row.get("fill_date"):
             period = {"start": str(row["fill_date"]), "end": str(row["fill_date"])}
         insurer = org_ref(row.get("payer_id"), source_record)
@@ -882,15 +882,27 @@ def _sequence(value: Any, finding, ref: str, path: str) -> int | None:
     return None
 
 
-def _period(row, start_field, end_field, finding, ref) -> dict[str, str]:
+def _period(row, start_field, end_field, finding, ref, *, start_required=False) -> dict[str, str]:
     period = {}
     if row.get(start_field):
         period["start"] = str(row[start_field])
     if row.get(end_field):
         period["end"] = str(row[end_field])
+    if start_required and "start" not in period and "end" in period:
+        # billablePeriod.start is 1..1 MS (CARIN BB EOB, every profile): an
+        # end without a start cannot be mapped, and inventing one is worse
+        # than reporting it.
+        finding(
+            PERIOD_START_MISSING_RULE,
+            ref,
+            start_field,
+            "HIGH",
+            "period has an end but no start; billablePeriod.start is required",
+        )
+        return {}
     if "start" in period and "end" in period and period["end"] < period["start"]:
         finding(
-            "claims.period-reversed",
+            PERIOD_REVERSED_RULE,
             ref,
             f"{start_field}/{end_field}",
             "HIGH",

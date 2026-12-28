@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from fhir4ds.enrichment.compare import compare_runs
-from fhir4ds.enrichment.measure import measure
+from fhir4ds.enrichment.precision import measure
 from fhir4ds.enrichment.records import EnrichmentEntry, EnrichmentRun
 
 from .test_enrichment_contract import DIGEST, RELEASE, wire

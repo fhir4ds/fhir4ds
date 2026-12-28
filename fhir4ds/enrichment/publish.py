@@ -9,9 +9,11 @@ managed file names are touched; everything else in the directory stays as it is.
 from __future__ import annotations
 
 import os
+import shutil
+import sys
 from collections.abc import Mapping
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 
 RUN_FILES = ("enriched.ndjson", "enrichment_run.json", "conceptmap.json", "findings.json")
 _STAGE_PREFIX = ".enrich-"
@@ -47,8 +49,11 @@ def publish_files(out_dir: Path, files: Mapping[str, str]) -> None:
     for destination in (out_dir / name for name in RUN_FILES):
         if destination.is_symlink() or (destination.exists() and not destination.is_file()):
             raise ValueError(f"output destination is not a regular file: {destination}")
-    with TemporaryDirectory(prefix=_STAGE_PREFIX, dir=out_dir) as staging:
-        stage = Path(staging)
+    # The staging directory is removed by hand: a rollback that could not put
+    # every previous file back keeps it, because it then holds the only copy.
+    stage = Path(mkdtemp(prefix=_STAGE_PREFIX, dir=out_dir))
+    keep_stage = False
+    try:
         staged = []
         for name, text in files.items():
             path = stage / name
@@ -68,11 +73,47 @@ def publish_files(out_dir: Path, files: Mapping[str, str]) -> None:
                 os.replace(path, out_dir / path.name)
                 published.append(out_dir / path.name)
         except BaseException:
-            for destination in reversed(published):
-                destination.unlink()
-            for destination in reversed(moved):
-                os.replace(backup / destination.name, destination)
+            if not rollback_publication("enrichment", backup, published, moved):
+                keep_stage = True
             raise
+    finally:
+        if not keep_stage:
+            shutil.rmtree(stage)
+
+
+def rollback_publication(
+    label: str, backup: Path, published: list[Path], moved: list[Path]
+) -> bool:
+    """Undo a failed publication as far as the filesystem allows.
+
+    Every action is attempted: one ``OSError`` never stops the next. Returns
+    ``True`` when the output directory holds the previous set again. Otherwise it
+    reports the failure on stderr (``<label> publication rollback incomplete``)
+    and returns ``False``; the caller keeps ``backup``, which then holds the only
+    copy of what could not be put back. Every publisher reports the same way.
+    """
+    failures = []
+    for destination in reversed(published):
+        try:
+            destination.unlink()
+        except OSError as exc:
+            failures.append(f"new {destination.name} could not be removed ({exc.strerror})")
+    for destination in reversed(moved):
+        try:
+            os.replace(backup / destination.name, destination)
+        except OSError as exc:
+            failures.append(
+                f"previous {destination.name} could not be restored "
+                f"({exc.strerror or exc})"
+            )
+    if failures:
+        print(
+            f"{label} publication rollback incomplete; previous artifacts are "
+            f"kept in {backup}: " + "; ".join(failures),
+            file=sys.stderr,
+        )
+        return False
+    return True
 
 
 def _prepare_private_dir(path: Path) -> None:

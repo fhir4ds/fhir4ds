@@ -19,6 +19,7 @@ Design rules:
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -439,8 +440,33 @@ def _type_error(
     )
 
 
+def _refuse_non_finite(payload: Any, label: str) -> None:
+    """RFC 8259 §6: ``NaN``, ``Infinity`` and ``-Infinity`` are not JSON. Python's
+    decoder accepts the tokens, so a body that reached a dict is walked too."""
+    stack = [payload]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, float) and not math.isfinite(value):
+            raise bad_request(
+                f"{label} contains {value!r}: NaN and Infinity are not JSON numbers "
+                "(RFC 8259 §6)",
+                code="structure",
+            )
+        if isinstance(value, dict):
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+
+
+def _refuse_constant(token: str) -> Any:
+    raise ValueError(f"{token} is not a JSON number (RFC 8259 §6)")
+
+
 def decode_json_body(body: Any, *, label: str = "request body") -> Any:
-    """Normalize the request body to a decoded JSON value (or ``None``)."""
+    """Normalize the request body to a decoded JSON value (or ``None``).
+
+    A body carrying ``NaN`` / ``Infinity`` is refused with a 400 ``structure``:
+    the server only ever emits and stores RFC 8259 JSON."""
     if body is None:
         return None
     if isinstance(body, (bytes, bytearray, memoryview)):
@@ -452,22 +478,27 @@ def decode_json_body(body: Any, *, label: str = "request body") -> Any:
         except UnicodeDecodeError:
             raise bad_request(f"{label} is not valid UTF-8", code="structure") from None
         try:
-            return json.loads(text)
+            return json.loads(text, parse_constant=_refuse_constant)
         except json.JSONDecodeError as exc:
             raise bad_request(
                 f"{label} is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}",
                 code="structure",
             ) from None
+        except ValueError as exc:
+            raise bad_request(f"{label}: {exc}", code="structure") from None
     if isinstance(body, str):
         if not body.strip():
             return None
         try:
-            return json.loads(body)
+            return json.loads(body, parse_constant=_refuse_constant)
         except json.JSONDecodeError as exc:
             raise bad_request(
                 f"{label} is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}",
                 code="structure",
             ) from None
+        except ValueError as exc:
+            raise bad_request(f"{label}: {exc}", code="structure") from None
+    _refuse_non_finite(body, label)
     return body
 
 

@@ -557,9 +557,13 @@ def contract_from_dict(data: _t.Mapping[str, _t.Any]) -> WorkloadContract:
     """Rebuild a :class:`WorkloadContract` from :meth:`WorkloadContract.to_dict`.
 
     Raises ``KeyError`` (naming the missing field) or ``ValueError`` (a value
-    outside its vocabulary, a wrong ``schema_version``); never a bare
-    ``AttributeError``.
+    outside its vocabulary, a wrong ``schema_version``, a document that is not
+    a JSON object); never a bare ``AttributeError``.
     """
+    if not isinstance(data, _t.Mapping):
+        raise ValueError(
+            f"the contract document must be a JSON object, got {type(data).__name__}"
+        )
     if data.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(
             f"unsupported contract schema_version {data.get('schema_version')!r}: "
