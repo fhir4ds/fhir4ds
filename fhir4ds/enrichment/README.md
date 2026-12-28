@@ -165,8 +165,8 @@ top-1 `certain` hit is right 80.4% of the time — hence candidates only.
 - **medterm4ds 0.0.18 was verified from its local wheel, not from PyPI** (2026-12-27; PyPI
   still showed 0.0.17). The integration imports `medterm4ds.services.enrichment` lazily and
   refuses with a clear error when it is absent; the tests that need it skip until the extra
-  is installed. On Python 3.11 install `[terminology]`, not `[ner]`: with this wheel `[ner]`
-  pins NumPy below 2 and the resolving pyarrow then fails to import (see `pyproject.toml`).
+  is installed. On Python 3.11 the `[ner]` extra carries `pyarrow<26`, because medterm4ds
+  0.0.18 holds NumPy below 2 there and pyarrow 26 needs NumPy 2 (measured; see `pyproject.toml`).
 - **The consumer is stale against medterm4ds 0.0.18 (a fhir4ds defect, not an open question).**
   medterm4ds removed the finding `declared_version_differs` on purpose (its commit `57ebd2c`,
   2026-12-26: a declared version is not compared and raises no finding; it rides on the input

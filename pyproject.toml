@@ -129,13 +129,10 @@ mongo = [
 # so fhir4ds's two bundled slots (1.5.6 and 2.0.1) are both inside its range,
 # and `[terminology]` resolves on Python 3.11 as well as 3.10 (installed and
 # `pip check` clean on both).
-# `[ner]` on Python 3.11 is NOT usable with this wheel (measured 2026-12-27):
-# its `extraction` extra pins numpy<2 on Python < 3.12, and the pyarrow that
-# resolves on 3.11 (27.0.0) requires NumPy 2, so `import fhir4ds` raises
-# "pyarrow requires NumPy 2.0 or newer, found 1.26.4". `pip check` reports
-# nothing because pyarrow declares no NumPy requirement. On Python 3.10 the
-# resolving pyarrow (25.0.1) imports with NumPy 1.26. Do not pin pyarrow
-# around this in fhir4ds; it lifts when medterm4ds drops its numpy<2 bound.
+# `[ner]` on Python 3.11 carries a pyarrow<26 constraint (see the extra) because
+# this wheel's extraction extra holds NumPy below 2; `[terminology]` needs no such
+# constraint. With it, `pip install -e ".[terminology,ner]"` imports fhir4ds on
+# Python 3.11 / DuckDB 2.0.1 with `pip check` clean (measured 2026-12-27).
 # Runtime checks on this wheel (2026-12-27, FHIR4 tests on both stacks):
 # fhir4ds/enrichment/tests/test_enrichment_contract.py 33 passed, 0 skipped
 # (line 273 executed for the first time and passed); terminology, resolver and
@@ -174,6 +171,18 @@ terminology = [
 # path remains zero-dep.
 ner = [
     "medterm4ds[extraction]>=0.0.18,<0.0.19",
+    # Measured 2026-12-27 (FHIR4 task on PR #162), Python 3.11, medterm4ds 0.0.18 from
+    # its local wheel: the extraction extra holds numpy at 1.26.4, and pyarrow 26.0.0
+    # and 26.0.1 both fail to import with it ("pyarrow requires NumPy 2.0 or newer,
+    # found 1.26.4"); pyarrow 25.0.1 imports and passes the pyarrow-dependent fhir4ds
+    # tests (bulk_insert, loader, bundle slots). So 26.0.0 is the first pyarrow release
+    # that needs NumPy 2 on 3.11. pyarrow declares no NumPy requirement, so without this
+    # line `pip install fhir4ds-v2[ner]` resolves cleanly on 3.11 and `import fhir4ds`
+    # then fails. Python 3.10 is unaffected (its newest pyarrow is 25.0.1).
+    # This is a compatibility pin of OUR extra, lifted when either medterm4ds drops its
+    # numpy<2 bound or spaCy is built against NumPy 2. Remove it together with that
+    # release, and re-measure before raising it.
+    "pyarrow<26; python_version < '3.12'",
 ]
 # Agentic interfaces: MCP stdio server (fhir4ds-mcp). Optional per the
 # operations-layer FDD — core install stays dependency-lean.
