@@ -63,8 +63,22 @@ def test_every_reference_notebook_has_the_facts_the_plan_requires_up_front(name)
     assert "STATUS: RUNNABLE" in text[0]
     for fact in ("Purpose.", "Expected runtime.", "Data origin and citation.", "Installation.", "Expected result."):
         assert any(fact in t for t in text[:2]), f"{name}: {fact} missing from the first two cells"
-    assert f'%pip install -q "fhir4ds-v2[measures]=={PIN}"' in text[2], "the install cell must pin the released version"
-    assert text[2].strip().startswith("%pip")
+    # the install cell pins the released version, with a lowercase extras list (measures, plus what the
+    # notebook's own sections need: terminology-enrichment adds terminology for its real-command section)
+    assert re.fullmatch(r'%pip install -q "fhir4ds-v2\[[a-z,]+\]==' + re.escape(PIN) + r'"', text[2].strip()), (
+        f"{name}: the install cell must pin the released version: {text[2].strip()!r}"
+    )
+
+
+def test_the_terminology_notebook_installs_the_extra_its_real_command_needs():
+    """Rule: a notebook's last section that runs the real `fhir4ds enrich run` needs the terminology
+    service, so that notebook's install cell installs `[terminology]` (medterm4ds 0.0.18 is on PyPI).
+    The other reference notebooks install `[measures]` only."""
+    cells = [_cell_text(c) for c in _notebook("terminology-enrichment")["cells"]]
+    assert f'%pip install -q "fhir4ds-v2[measures,terminology]=={PIN}"' in cells[2]
+    for name in list(generator.RUNNABLE):
+        if name != "terminology-enrichment":
+            assert f'%pip install -q "fhir4ds-v2[measures]=={PIN}"' in _cell_text(_notebook(name)["cells"][2]), name
 
 
 @pytest.mark.parametrize("name", list(generator.RUNNABLE))

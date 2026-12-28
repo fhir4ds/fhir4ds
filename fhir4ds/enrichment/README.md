@@ -6,7 +6,7 @@ provenance. Source codings are never modified. Everything that is not automatic 
 finding a person can review. Card AMUX-315 (developer tooling opportunity 8).
 
 ```bash
-pip install 'fhir4ds-v2[terminology]'      # medterm4ds 0.0.18+ once published
+pip install 'fhir4ds-v2[terminology]'      # medterm4ds >=0.0.18,<0.0.19
 
 # clinical FHIR inputs (NDJSON or a Bundle)
 fhir4ds enrich run --input resources.ndjson --terminology-db terminology.duckdb --out enriched/
@@ -34,7 +34,7 @@ fhir4ds enrich measure run/enrichment_run.json expectations.json
 | `auto_enriched` | one coding appended per target | applied |
 | `candidate` | nothing | finding with the proposed targets |
 | `unresolved`, `invalid_code`, `inactive` | nothing | finding |
-| `validated` | nothing | counter (a declared-version mismatch is a finding) |
+| `validated` | nothing | counter (a declared version is carried on the answer and yields no finding) |
 
 The appended coding follows the autocoding convention (`is_autocoded` is true, so existing
 consumers treat it as derived) and carries a second extension,
@@ -67,7 +67,7 @@ source coding, with the release verification state), `conceptmap.json` (a FHIR R
 of the applied mappings, `version` = the terminology release, plus the
 `terminology-release-verification` extension) and `findings.json`. The claims stage writes
 the run record and the ConceptMap next to its NDJSON and adds the findings to
-`conversion_report.json` at MEDIUM or LOW — an unresolvable code never fails a feed.
+`conversion_report.json` at MEDIUM — an unresolvable code never fails a feed.
 
 ## Code formats and policy
 
@@ -162,9 +162,21 @@ top-1 `certain` hit is right 80.4% of the time — hence candidates only.
 
 ## Known limits (v0)
 
-- **medterm4ds 0.0.18 is unpublished** (PR fhir4ds/medterm4ds#35). The integration imports
-  `medterm4ds.services.enrichment` lazily and refuses with a clear error when it is absent;
-  the tests that need it skip until a release carries it.
+- **medterm4ds 0.0.18 is on PyPI** (2026-12-28); the integration was verified from the local wheel on
+  2026-12-27 and re-verified from the published wheel on 2026-12-28 (same sha256). The integration imports `medterm4ds.services.enrichment` lazily and
+  refuses with a clear error when it is absent; the tests that need it skip until the extra
+  is installed. On Python 3.11 the `[ner]` extra carries `pyarrow<26`, because medterm4ds
+  0.0.18 holds NumPy below 2 there and pyarrow 26 needs NumPy 2 (measured; see `pyproject.toml`).
+  Install every extra you want in ONE `pip install` command: a later `pip install
+  "fhir4ds-v2[measures]"` or `pip install pandas` upgrades NumPy past that bound and breaks
+  the NER runtime (`pip check` reports thinc's requirement).
+- **A differing declared code-system version yields no finding.** `terminology.version-mismatch`
+  was removed on 2026-12-28 by decision: medterm4ds had removed its own `declared_version_differs`
+  finding on purpose (its commit `57ebd2c`) because it compared a declared code-system version
+  with the terminology release id (two different kinds of id, and the served snapshot carries no
+  per-vocabulary version), so it fired on nearly every real declaration and a consumer-side copy
+  would be the same meaningless check; the declaration itself is still carried on the answer
+  (`declared_source_version`) and on the run entry (`version`).
 - **Other code formats are not normalised.** Only undotted ICD-10-CM is; a code in any
   other non-canonical spelling comes out `unresolved`. The source coding is never rewritten.
 - **Cost grows with distinct codes.** Measured on the synthetic fixture: about 71 distinct

@@ -3,11 +3,13 @@
 Run from the repository root with the worktree and reference workflow directory on
 `PYTHONPATH` and use a fresh **private, local** output directory. The real terminology
 service was merged in medterm4ds PR #35. At the measured dev revision the
-fhir4ds terminology extra pins `medterm4ds>=0.0.17,<0.0.18`, while the service is
-on medterm4ds dev at version 0.0.18. The released dependency does not exercise
-the engine path (FHIR4-158). The measured optional run used the separate
-medterm4ds source checkout at `1d8859f` and the fhir4ds dev worktree. This is
-a development invocation, pending a compatible released dependency.
+fhir4ds terminology extra pinned `medterm4ds>=0.0.17,<0.0.18`, while the service
+was on medterm4ds dev at version 0.0.18, so the released dependency did not
+exercise the engine path (FHIR4-158). The measured optional run used the
+separate medterm4ds source checkout at `1d8859f` and the fhir4ds dev worktree.
+Since 2026-12-27 the extra pins `medterm4ds>=0.0.18,<0.0.19` (verified against
+the local 0.0.18 wheel on 2026-12-27 and against the published wheel from PyPI on 2026-12-28,
+same sha256).
 
 ```bash
 PYTHONPATH="$PWD:$PWD/examples/reference-workflows:$MEDTERM_DEV/src" \
@@ -60,7 +62,9 @@ Across both runs every source survived and the output and findings repeated
 identically, with zero newly added codings on either rerun. The exact
 finding-rule counts were eight in the automatic run and fourteen in the
 candidate-only run, with zero missed or unexpected findings. These counts
-apply only to the invented fixture.
+apply only to the invented fixture. Since `terminology.version-mismatch` was
+removed on 2026-12-28 (a declared version is no longer a finding; expected
+and actual both dropped it), the same run gives seven and thirteen.
 
 ## Linked snapshot observation
 
