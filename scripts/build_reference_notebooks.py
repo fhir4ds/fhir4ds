@@ -694,7 +694,8 @@ def terminology_enrichment() -> dict:
        "> **STATUS: RUNNABLE.** runnable: the enrichment contract in `fhir4ds.enrichment` "
         "and the reference workflow's synthetic terminology fixture are merged. The real command, `fhir4ds enrich "
         "run`, runs in the last section wherever the terminology service `medterm4ds` 0.0.18 or later is "
-        "importable; where it is not, that section says what to install and stops without failing."),
+        "importable; where it is not, that section says what to install and stops without failing. This is the "
+        "one notebook whose install cell adds the `[terminology]` extra, which carries that service."),
     md("## Before you run\n\n"
        "* **Purpose.** see what terminology enrichment promises and how each promise is kept: a source coding is "
        "never modified; a derived coding is added only for an answer that says it is automatic; everything else "
@@ -704,14 +705,14 @@ def terminology_enrichment() -> dict:
         "the hand-written database was designed around; the outcomes it reports are printed, not asserted.\n"
         "* **Expected runtime.** about five seconds after the install cell: `scripts/run_notebooks.py` measured 2.7 s "
         "for the whole notebook on Python 3.11 / DuckDB 2.0.1 and 3.6 s on Python 3.10 / DuckDB 1.5.6 (WSL2, "
-        "medterm4ds 0.0.18 from a local wheel); sections 1 to 4 take under 0.3 s and the real-command section "
+        "medterm4ds 0.0.18 from PyPI); sections 1 to 4 take under 0.3 s and the real-command section "
         "about 1 to 2 s, three command invocations of under a second each\n"
        "* **Data origin and citation.** " + ORIGIN_SYNTHETIC_TERMS + "\n"
-        "* **Installation.** the next cell installs the exact released version `" + PIN + "` with its extras. It does "
-        "NOT install the `[terminology]` extra: its service, `medterm4ds` 0.0.18 or later, is not on PyPI yet. The "
-        "last section needs it and checks for it first: where it is importable the real command runs; where it is "
-        "not, the section prints `pip install \"fhir4ds-v2[terminology]>=0.0.31\"` (available once medterm4ds 0.0.18 "
-        "is published) and stops without failing. Every earlier section needs no service.\n"
+        "* **Installation.** the next cell installs the exact released version `" + PIN + "` with its "
+        "`[measures,terminology]` extras. This is the one notebook that installs `[terminology]`: its last section "
+        "runs the real command, which needs the terminology service `medterm4ds` 0.0.18 or later (on PyPI since "
+        "2026-12-28). The section still checks for that service first, so on an environment without it the section "
+        "prints the command to install and stops without failing. Every earlier section needs no service.\n"
         "* **Expected result.** fifteen source codings survive unchanged; six derived codings are added, one per "
         "resource whose authored outcome is automatic, each carrying its provenance; with candidates-only answers "
         "nothing is added; a second application adds nothing; every malformed answer is refused with the "
@@ -721,7 +722,8 @@ def terminology_enrichment() -> dict:
         "byte-identical resources. Which answers are automatic is printed, not asserted: the fixture's table of "
         "outcomes was measured on this hand-written database when the fixture was made, so it is not an "
         "expectation. Four derivable rows are asserted with the rule and the rows that make them derivable."),
-    code(f'%pip install -q "fhir4ds-v2[measures]=={PIN}"'),
+    # This notebook alone installs the terminology extra: its last section runs the real command.
+    code(f'%pip install -q "fhir4ds-v2[measures,terminology]=={PIN}"'),
 
     md("## 1. The synthetic fixture and its authored outcomes\n\n"
        "Each case is one source coding and the answer its authors expect for it. The outcome decides what may "
@@ -932,11 +934,12 @@ def terminology_enrichment() -> dict:
          "print(f'{time.perf_counter() - started:.1f} s after the install cell')"),
 
     md("## 5. The real command: `fhir4ds enrich run`\n\n"
-       "**Precondition.** This section needs the terminology service `medterm4ds` 0.0.18 or later. That version is "
-       "not on PyPI yet, so the install cell does not install it. The next cell checks: where the service is "
-       "importable, the real command runs; where it is not, this section prints what to install, "
-       "`pip install \"fhir4ds-v2[terminology]>=0.0.31\"` (available once medterm4ds 0.0.18 is on PyPI), and stops "
-       "without failing the notebook. Nothing is installed here.\n\n"
+       "**Precondition.** This section needs the terminology service `medterm4ds` 0.0.18 or later, which this "
+       "notebook's install cell installs through the `[terminology]` extra (medterm4ds 0.0.18 is on PyPI since "
+       "2026-12-28). The next cell checks anyway: where the service is importable, the real command runs; where it "
+       "is not (the install did not succeed, or the extra was removed), this section prints what to install, "
+       "`pip install \"fhir4ds-v2[terminology]>=0.0.31\"`, and stops without failing the notebook. Nothing is "
+       "installed here.\n\n"
        "No service was involved in sections 1 to 4: every answer there was written from the reference workflow's "
        "fixture. Here a service answers. The input is eleven invented codings and the terminology is a synthetic "
        "database that the package's own test fixture builds from hand-written rows: no licensed content, no "
@@ -1185,8 +1188,8 @@ def terminology_enrichment() -> dict:
        "the fixture's own table records them as measurements. Sections 1 to 4 use no service at all: each of their "
        "answers was written from the reference workflow's fixture.\n"
        "* **The service where it is not installed.** The last section checks for `medterm4ds` 0.0.18 or later and "
-       "stops with the command to install it; on an environment with only the install cell (`fhir4ds-v2[measures]`) "
-       "the real command does not run there.\n"
+       "stops with the command to install it; this notebook's install cell installs that extra, so the real command "
+       "does not run only where the install did not succeed or the extra was removed.\n"
        "* **`fhir4ds enrich compare` and `enrich measure` as commands**, and the reference workflow's own "
        "`compare_runs` numbers against a service run. The consumer-side scorer (`measure`) ran in section 2 on "
        "authored answers.\n"

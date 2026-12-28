@@ -8,7 +8,8 @@ was on medterm4ds dev at version 0.0.18, so the released dependency did not
 exercise the engine path (FHIR4-158). The measured optional run used the
 separate medterm4ds source checkout at `1d8859f` and the fhir4ds dev worktree.
 Since 2026-12-27 the extra pins `medterm4ds>=0.0.18,<0.0.19` (verified against
-the local 0.0.18 wheel; re-verify against the PyPI release once published).
+the local 0.0.18 wheel on 2026-12-27 and against the published wheel from PyPI on 2026-12-28,
+same sha256).
 
 ```bash
 PYTHONPATH="$PWD:$PWD/examples/reference-workflows:$MEDTERM_DEV/src" \

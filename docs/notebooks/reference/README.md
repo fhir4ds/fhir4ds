@@ -76,7 +76,7 @@ python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q
 | omop-mapping | 50.5 s | 37.6 s | 67.3 s | 24.1 s | existing; downloads its cohort from Hugging Face UNPINNED, so it is executed, not reproducible data |
 | claims-to-fhir | 4.6 s | 2.8 s | 3.9 s | 2.3 s | runnable |
 | clinical-test-generation | 48.1 s (CMS130) | 48.2 s (CMS130; 2026-12-26, after FHIR4-182 was fixed) | 160.7 s (CMS125, before the change to CMS130) | not yet measured | 12 seeds |
-| terminology-enrichment | 3.6 s | 2.7 s | not yet measured | not yet measured | measured 2026-12-27 on WSL2 with medterm4ds 0.0.18 from a local wheel, so the real-command section ran; an earlier run without medterm4ds (Python 3.11 / DuckDB 2.0.1, a venv that has only the install cell's packages, before that section wrote to a fresh temporary directory) passed in 8.1 s with that section printing NOT RUN |
+| terminology-enrichment | 3.7 s | 3.0 s | not yet measured | not yet measured | measured 2026-12-27 on WSL2 with medterm4ds 0.0.18 from the index, so the real-command section ran; an earlier run without medterm4ds (Python 3.11 / DuckDB 2.0.1, a venv that has only the install cell's packages, before that section wrote to a fresh temporary directory) passed in 8.1 s with that section printing NOT RUN |
 | data-quality-workloads | 101.3 s | 88.1 s | runnable |
 | reference-aco | 37.6 s | 32.5 s | not yet measured | not yet measured | four stages of the reference runner on the tutorial tier; measured 2026-12-25 in the phase-2 full run after the measure assertion was switched on |
 | runner exit (phase 2) | 0 (10 of 10) | 0 (10 of 10; 2026-12-26, after FHIR4-182 was fixed) | not yet measured | not yet measured | local, 2026-12-25; the CI columns are the phase-1 run |

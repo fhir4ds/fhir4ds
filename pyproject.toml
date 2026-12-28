@@ -119,12 +119,12 @@ mongo = [
 # pip install 'fhir4ds-v2[terminology]' pulls both.
 #
 # Bounded to <0.0.19: medterm4ds 0.0.18.
-# VERIFICATION STATE (2026-12-27): verified against the LOCAL wheel
-# medterm4ds-0.0.18-py3-none-any.whl (687903 bytes, sha256
-# f6985072c7bbb572f3aa1079c29eb43384eae245fb549faf86794dba9e89aba1), built
-# from medterm4ds a557b08; PyPI still showed 0.0.17. Re-verify against the
-# PyPI release before publishing fhir4ds with this bound, and confirm the
-# published wheel carries the same sha256.
+# VERIFICATION STATE: verified against the LOCAL wheel on 2026-12-27 and
+# RE-VERIFIED against the PUBLISHED wheel on 2026-12-28, installed from PyPI
+# only (`pip install medterm4ds==0.0.18`): the same file, 687903 bytes, sha256
+# f6985072c7bbb572f3aa1079c29eb43384eae245fb549faf86794dba9e89aba1 (uploaded
+# 2026-12-28T02:12:06Z), the same Requires-Dist, and the same test counts on
+# both stacks.
 # What that wheel's metadata declares (its Requires-Dist): duckdb<2.0.2,>=0.9.0,
 # so fhir4ds's two bundled slots (1.5.6 and 2.0.1) are both inside its range,
 # and `[terminology]` resolves on Python 3.11 as well as 3.10 (installed and

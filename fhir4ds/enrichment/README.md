@@ -162,8 +162,8 @@ top-1 `certain` hit is right 80.4% of the time — hence candidates only.
 
 ## Known limits (v0)
 
-- **medterm4ds 0.0.18 was verified from its local wheel, not from PyPI** (2026-12-27; PyPI
-  still showed 0.0.17). The integration imports `medterm4ds.services.enrichment` lazily and
+- **medterm4ds 0.0.18 is on PyPI** (2026-12-28); the integration was verified from the local wheel on
+  2026-12-27 and re-verified from the published wheel on 2026-12-28 (same sha256). The integration imports `medterm4ds.services.enrichment` lazily and
   refuses with a clear error when it is absent; the tests that need it skip until the extra
   is installed. On Python 3.11 the `[ner]` extra carries `pyarrow<26`, because medterm4ds
   0.0.18 holds NumPy below 2 there and pyarrow 26 needs NumPy 2 (measured; see `pyproject.toml`).
