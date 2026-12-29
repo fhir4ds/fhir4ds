@@ -94,19 +94,51 @@ con = fhir4ds.create_connection()
 ### `register`
 `register(con, *, valueset_cache=None) -> dict`
 
-Prepares an existing DuckDB connection for FHIR4DS tasks. Prefers C++ extensions but falls back to Python UDFs.
+Prepares an existing DuckDB connection for FHIR4DS tasks. It loads the
+bundled C++ extensions (CQL and FHIRPath) for the DuckDB version in use.
+Only the exact release of a bundled slot matches (`1.5.6`, `2.0.1`); any
+other version raises `RuntimeError` naming the supported versions, unless
+`FHIR4DS_ALLOW_PYTHON_FALLBACK=1` is set, in which case the Python UDFs are
+registered and a warning is logged. The call is idempotent.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `con` | `duckdb.DuckDBPyConnection` | The connection to prepare. |
 | `valueset_cache` | `dict` | (Optional) Pre-expanded terminology map (sets of `(system, code)` tuples or bare code strings). |
 
-**Returns**: `dict` showing which C++ extensions were successfully loaded.
+**Returns**: `{'fhirpath_cpp': bool, 'cql_cpp': bool}` — which C++ extensions are active on the connection.
+
+---
+
+### `register_fhirpath`
+`register_fhirpath(con) -> bool`
+
+Registers the FHIRPath UDFs only (C++ when the bundled slot matches, else the same error or override as `register`). On DuckDB 2.x it also applies the planner tuning fhir4ds expects; on 1.5.x that is a no-op.
+
+---
+
+### `register_cql`
+`register_cql(con, *, valueset_cache=None) -> bool`
+
+Registers the CQL UDFs and macros, FHIRPath first. Returns `True` when the CQL C++ extension is active.
+
+---
+
+### `set_evaluation_request`
+`set_evaluation_request(connection, timestamp=None, *, offset_minutes=None) -> EvaluationRequest`
+
+Fixes the evaluation request for one evaluation: the offset that offset-less DateTime values and `Now()` assume (`offset_minutes`; `0` is UTC, the default on every host), and optionally a fixed timezone-aware `timestamp` that makes `Now()`, `Today()` and `TimeOfDay()` repeatable. Call it before the translator is built; `evaluate_measure` accepts the same two values as `evaluation_offset_minutes=` and `evaluation_timestamp=`.
+
+```python
+from datetime import datetime, timezone
+fhir4ds.set_evaluation_request(con, offset_minutes=-360)   # America/Chicago, fixed offset
+fhir4ds.set_evaluation_request(con, datetime(2025, 6, 1, tzinfo=timezone.utc))  # repeatable run
+```
 
 ---
 
 ### `evaluate_measure`
-`evaluate_measure(library_path, conn, *, output_columns=None, parameters=None, audit_mode='none', terminology_endpoint=None, closure_loaded=False, **kwargs) -> Any`
+`evaluate_measure(library_path, conn, *, output_columns=None, parameters=None, audit_mode='none', terminology_endpoint=None, closure_loaded=False, evaluation_timestamp=None, evaluation_offset_minutes=None, **kwargs) -> pandas.DataFrame`
 
 The primary API for quality measure evaluation. Translates CQL to SQL and executes it in one step. Returns a `pandas.DataFrame` with one row per patient and one column per requested definition.
 
@@ -119,6 +151,10 @@ The primary API for quality measure evaluation. Translates CQL to SQL and execut
 | `audit_mode` | `str` | `'none'` (default), `'population'`, or `'full'` — controls population evidence collection. |
 | `terminology_endpoint` | `TerminologyEndpoint` | (Optional) terminology server for ValueSet expansion. |
 | `closure_loaded` | `bool` | Whether the terminology closure table has already been loaded. |
+| `evaluation_timestamp` | `datetime` | (Optional) timezone-aware instant for `Now()`/`Today()`; makes the run repeatable. A naive datetime raises `ValueError`. |
+| `evaluation_offset_minutes` | `int` | (Optional) offset for offset-less DateTimes and `Now()`; `0` is UTC. |
+
+Boolean `True`/`False` is rejected for Integer and Decimal parameters (`TypeError`); a `decimal.Decimal` is accepted for a Decimal parameter.
 
 ```python
 result = fhir4ds.evaluate_measure(
@@ -148,6 +184,47 @@ df = con.execute(sql).df()
 
 ---
 
+### `parse_view_definition`
+`parse_view_definition(json_or_dict) -> ViewDefinition`
+
+Parses a SQL-on-FHIR v2 ViewDefinition from a JSON string or a dict into the `ViewDefinition` dataclass.
+
+---
+
+### `run_sql`
+`run_sql(con, artifact, *, parameters=None, resolver=None, source_table='resources', lint=True)`
+
+Runs any SQL-on-FHIR artifact against a connection: a `SQLQuery`/`SQLView` Library (instance, dict, JSON string or JSON path), an exported Library or ViewDefinition Bundle (dependency resolution and cycle detection included), a ViewDefinition, or a composition manifest such as the OMOP mapping. Returns the rows for a Library or ViewDefinition, or a table → view-name map for a manifest composition. See the [SQL-on-FHIR reference](/docs/api-reference/sqlquery/) for the routing table.
+
+---
+
+### `handle_cql_operation`
+`handle_cql_operation(body, config=None) -> tuple[int, dict]`
+
+Handles a FHIR `$cql` operation request and returns `(status_code, response_body)`; the HTTP server and the tests share this function. A body that is not an object answers `400` with an OperationOutcome.
+
+---
+
+### `create_cql_http_server`
+`create_cql_http_server(config=None) -> CQLHTTPServer`
+
+Creates the local `$cql` facade server (`fhir4ds cql-server`). `CQLServerConfig(host='127.0.0.1', port=8080, base_path='/fhir', use_cpp_extensions=True, debug=False, ...)` configures it.
+
+---
+
+### `FHIRDataLoader`
+`FHIRDataLoader(con, table_name='resources', create_table=True, auto_coder=None, notes_pipeline=None)`
+
+Loads FHIR resources into a table; `load_resources` replaces versions in one transaction and validates `Bundle.type` in every ingestion mode. See [Data Sources](/docs/user-guide/data-sources/).
+
+---
+
+### `sources`
+
+`fhir4ds.sources` exports the `SourceAdapter` protocol (runtime-checkable: any object with `register()` and `unregister()` is accepted by `attach`) and the adapters `FileSystemSource`, `CloudCredentials`, `PostgresSource`, `HapiPostgresSource`, `MongoFhirServerSource`, `ExistingTableSource`, `CSVSource`, `BCDASource`.
+
+---
+
 ## 3. Sub-Package Access
 
 Advanced users can access the underlying specialized modules directly:
@@ -155,4 +232,14 @@ Advanced users can access the underlying specialized modules directly:
 - **`fhir4ds.fhirpath`**: Low-level expression evaluation.
 - **`fhir4ds.cql`**: Advanced translator and ELM handling.
 - **`fhir4ds.viewdef`**: ViewDefinition parser and AST access.
+- **`fhir4ds.sqlquery`**: `SQLQuery`/`SQLView` Libraries and composition manifests.
 - **`fhir4ds.dqm`**: Detailed audit evidence orchestration.
+- **`fhir4ds.sources`**: Zero-ETL source adapters.
+- **`fhir4ds.workload`**: Workload contract, assessment, baseline and replay ([reference](/docs/api-reference/workload/)).
+- **`fhir4ds.enrichment`**: Terminology enrichment through medterm4ds ([reference](/docs/api-reference/enrichment/)).
+- **`fhir4ds.profile`**: Workload profiler ([reference](/docs/api-reference/profile/)).
+- **`fhir4ds.testgen`**: Decision coverage and candidate fixtures ([reference](/docs/api-reference/testgen/)).
+- **`fhir4ds.dbt`**: dbt project pilot ([reference](/docs/api-reference/dbt/)).
+- **`fhir4ds.claims`**: Claims-to-FHIR conversion ([reference](/docs/api-reference/claims/)).
+- **`fhir4ds.devserver`**: The `fhir4ds dev` server ([reference](/docs/api-reference/devserver/)).
+- **`fhir4ds.mcp`**: The stdio MCP server ([reference](/docs/api-reference/mcp/)).

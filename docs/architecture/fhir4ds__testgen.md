@@ -33,3 +33,6 @@ reviewable mutations. Observed outcomes and approved expectations are distinct.
 - Includes resolve through the product's rule, never by reading a directory: testgen loads only the main library's include closure, each library by the identifier the include names (qualified or not) as a `<Name>.cql` file in the `--include-dir`s and then as a bundled library; an unreferenced file is not read, and a referenced include that does not parse fails naming the file.
 - Base R4 metadata determines optional-element deletion and required fields on
   new resources. Full invariants and profile validation require a separate validator.
+- Exit codes (`fhir4ds/testgen/cli.py`): a missing `--data` path exits 2, unreadable
+  seeds are reported on stderr, and an exclusion template is validated with its
+  file named.

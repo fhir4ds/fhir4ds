@@ -26,7 +26,7 @@ codes itself.
 | `concept_map.py` | The run as a FHIR ConceptMap | `build_concept_map`, `release_verification_extension` |
 | `findings.py` | Run entries as claims-report and PIQI findings | `to_claims_findings`, `to_piqi_findings`, `neutral_findings` |
 | `compare.py` | Two runs classified entry by entry | `compare_runs` |
-| `measure.py` | A run scored against a reviewed gold set | `measure` |
+| `precision.py` | A run scored against a reviewed gold set (named `measure.py` until 0.0.31; a submodule called `measure` shadowed the exported function of the same name) | `measure` |
 | `publish.py` | Private, coherent publication of the run files | `publish_files`, `refuse_aliases` |
 | `cli.py` | `fhir4ds enrich run|compare|measure` and the Bundle-or-NDJSON reader | `configure_parser`, `run` |
 

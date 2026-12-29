@@ -235,9 +235,106 @@ a dbt pilot and five reference tutorials.
 - The external review of the reference workflows (RT-B and RT-D) is closed
   (PR #141).
 
+### Release-candidate hardening
+
+A thirteen-domain quality sweep of the release candidate was closed before
+publishing. The user-visible results, all pinned by tests in the collected
+set:
+
+**Engine (FHIRPath and CQL, Python and native together)**
+
+- `lowBoundary` and `highBoundary` on a Time render without the `T`
+  (`10:30:59.999`; it was `T10:30:59.999`). An explicit-precision boundary
+  returns a typed Date, DateTime or Time; several input items, a non-Integer
+  precision or a Boolean input give an empty result.
+- A root-less `ofType(X)[...]` is accepted.
+- `~` on several items is order-independent (a perfect matching of the two
+  lists, as CQL defines set equivalence); a Quantity `~` across units compares
+  in exact Decimal; `now()` handles instants before 1970.
+- The CQL evaluation-request setters (`cql_set_evaluation_offset` and
+  friends) are volatile: a `SELECT … WHERE false` that the planner folds away
+  no longer moves the request.
+- The point-in-interval `during` compares written components; see the known
+  issues.
+
+**Loader and sources**
+
+- `FHIRDataLoader.load_resources` replaces versions in one transaction. A
+  caller that has already opened a transaction keeps ownership of it.
+- `Bundle.type` is validated in every ingestion mode (an unknown type raises
+  `ValueError`); a null `entry` member raises instead of being skipped.
+- `load_directory` accepts extensions with or without a dot, reads `.jsonl`
+  as NDJSON and logs unsupported suffixes.
+- The id segment of a patient reference follows the R4 id grammar
+  (`[A-Za-z0-9.-]{1,64}`) in the loader and in `FileSystemSource`.
+
+**Python API**
+
+- `fhir4ds.enrichment.measure` the **function** keeps its name; the module
+  behind it is now `fhir4ds.enrichment.precision` (`measure.py` →
+  `precision.py`, because a submodule of the same name shadowed the export).
+  `from fhir4ds.enrichment.measure import …` no longer works.
+- `fhir4ds.register_udfs(conn, use_cpp_extensions=False)` now really
+  registers the Python UDFs only and loads no bundle (the flag used to be
+  ignored on the CQL/FHIRPath fallback path). An extension already loaded on
+  the connection stays active.
+- `fhir4ds.register_fhirpath(con)` applies the DuckDB 2.x planner tuning
+  (a no-op on 1.5.x).
+- Terminology: a truncated expansion is logged and counted on both transports
+  and still returns its codes; refused search text raises
+  `TerminologyCapabilityError`; a path that is not a terminology database
+  raises `TerminologyDatabaseUnavailable`; a blank `FHIR4DS_TERMINOLOGY_*`
+  variable reads as unset.
+- DQM: a continuous-variable measure is no longer gated on an undeclared
+  initial population; `content_digests.json` and `all_measures_summary.json`
+  record `engine` and `not_run`; `repeat_compare` refuses a not-run measure or
+  two runs on different engines.
+- IPS `$summary`: a period bound beyond the derived one is an error (it was
+  silently narrowed to a day); `IPSSummary.dangling_references` lists, and a
+  WARNING names, references the document does not carry.
+- `fhir4ds.workload` exports `LibraryNotFound`; an invalid contract or
+  expected file raises `ValueError` naming the file.
+- `fhir4ds.dbt.build_dbt_project` raises only `DbtProjectError`; the
+  staging-prefix guard compares with `current_schema()`.
+
+**CLI exit codes**
+
+- One table for every command: `0` success, `1` a failed run, findings or
+  stale state, `2` invalid command-line or config input. `fhir4ds claims`
+  (`preflight`, `convert`, `status`) and `fhir4ds enrich` now exit **2** on
+  invalid input (they exited 1); an I/O failure while writing still exits 1.
+  `fhir4ds workload` exits 2 for a contract or expected file that cannot be
+  read (no traceback), and `fhir4ds testgen` exits 2 when `--data` is missing.
+
+**Serve**
+
+- A conditional update whose body `id` differs from the URL → `400`.
+- `NaN`/`Infinity` in a body → `400`; `_offset` above 2^63−1 → `400`; a
+  non-ASCII version id → `400` or `412`.
+- `DELETE` of an already-deleted resource → `204` (a resource that never
+  existed still answers `404`).
+- `HEAD` on `/{type}/{id}` and on `/health`; `Last-Modified` on resource
+  responses. Rehydration de-duplicates a version within a part.
+
+**Packaging**
+
+- The wheel carries only the committed extension bundles ([ADR
+  0018](https://github.com/fhir4ds/fhir4ds/blob/dev/docs/adr/0018-the-wheel-carries-only-the-committed-extension-bundles.md)).
+  `hatch_build.py` no longer reads a `DUCKDB_*_EXT` override and no longer
+  discovers a build-tree binary.
+- A dev or pre-release build of a supported release (`2.0.1-dev…`,
+  `2.0.1rc1`) gets the explicit no-native-engine error instead of a failed
+  `LOAD` and a warning; only the exact release of a slot matches.
+- A new CI workflow (`.github/workflows/ci-duckdb2.yml`) runs the full
+  testpath sweep on DuckDB 2.0.1. It had not run on GitHub when these notes
+  were written.
+- All four desktop bundles (cql and fhirpath, DuckDB 1.5.6 and 2.0.1) and the
+  wasm bundles are rebuilt from the 0.0.31 sources.
+
 ### Conformance
 
-- Official conformance, 3,616 of 3,616, counting each DQM measure as one entry:
+- Official conformance, 3,616 of 3,616, counting each DQM measure as one entry
+  (run 2026-12-29 UTC on the four rebuilt bundles, at `9a453b05117`):
 - ViewDefinition v2: 144 of 144.
 - FHIRPath R4: 1038 of 1038.
 - Official CQL: 2226 of 2226 cells the engine owes.
@@ -251,8 +348,12 @@ a dbt pilot and five reference tutorials.
   the same two DQM digests (PR #131).
 - The full testpaths sweep (the sharded CI jobs `Sweep shard N of 10`, PRs #98
   and #130) was green on `bfbf0987d5e`, merged to `dev` as `aa0059afa67` on
-  2026-12-28. PR #163 landed on `dev` afterwards (the release candidate is
-  `4fda1c6b9c8`); it changes files under `fhir4ds/operations/tests` only.
+  2026-12-28. PR #163 landed on `dev` afterwards; it changes files under
+  `fhir4ds/operations/tests` only.
+- The release-candidate hardening (`46a33076eac` to `fef76171ee7` on the
+  release branch) is covered by its own tests and by the conformance run
+  above; the full sharded sweep had not been rerun on those commits when
+  these notes were written.
 
 ### Known issues
 
@@ -279,6 +380,22 @@ a dbt pilot and five reference tutorials.
 - The dbt route and the direct views are compared only against each other;
   parity between them is not correctness, and incremental materialization is
   not supported by the generated project (PRs #121, #135).
+- **Point-in-interval `during` ignores the evaluation-request offset.** A
+  point `during` an interval compares the written components of the point and
+  of the interval bounds; a Z-bound interval against a request offset is not
+  shifted. Pre-existing; a DQM corpus run is required before any fix.
+- **`repeat()` grows without bound on string doubling.** `repeat` on an
+  expression that doubles a string builds the whole list in memory. A
+  long-lived process that evaluates user-supplied FHIRPath can be driven out
+  of memory this way; keep such input behind a bound until this is fixed.
+- **Four measures fall back to population-only audit.** In `--audit-mode
+  full`, CMS2 and CMS871 (both DQM suites), CMS832 and CMS153 (US-Core) are
+  scored population-only because their full-audit SQL does not bind; CMS117,
+  CMS136 and CMS156 audit is skipped for SQL size and expression depth. The
+  scores are unaffected. Three more (CMS0334, CMS144, CMS159) stopped
+  falling back in this release.
+- Integer primitives outside the FHIR 32-bit model, U+0000 in strings and
+  exact-decimal native arithmetic remain open (low).
 
 ### Upgrade
 
@@ -294,6 +411,18 @@ a dbt pilot and five reference tutorials.
   should read `outcome_agreement_occurrences` for the old meaning.
 - To use terminology enrichment or NER, install in one command:
   `pip install "fhir4ds-v2[terminology]"` (add `ner` if you want it).
+- A script that branches on the exit code of `fhir4ds claims` or `fhir4ds
+  enrich`: invalid input is now `2`, not `1`.
+- Code that imported `fhir4ds.enrichment.measure` as a module: import
+  `fhir4ds.enrichment.precision` instead; `from fhir4ds.enrichment import
+  measure` (the function) is unchanged.
+- A build pipeline that set `DUCKDB_FHIRPATH_EXT` or `DUCKDB_CQL_EXT` for
+  the wheel build: the override is ignored; commit the bundle at its slot
+  path instead.
+
+```bash
+pip install --upgrade fhir4ds-v2==0.0.31
+```
 
 ## Version 0.0.30
 *December 2026*

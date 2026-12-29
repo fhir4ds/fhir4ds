@@ -11,7 +11,7 @@ Part of: [fhir4ds](../../AGENTS.md).
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/operations/__init__.py` | Package facade: re-exports the entire public capability surface, declares `__all__`, pins `__version__ = "0.0.30"`; the single import point for adapters | `load_dataset`, `evaluate_library`, `run_tests`, `explain_patient`, `translate_cql`, `measure_from_definitions`, `DiagnosticCode`, `LibraryResolver`, `__version__` |
+| `fhir4ds/operations/__init__.py` | Package facade: re-exports the entire public capability surface, declares `__all__`, pins `__version__ = "0.0.31"`; the single import point for adapters | `load_dataset`, `evaluate_library`, `run_tests`, `explain_patient`, `translate_cql`, `measure_from_definitions`, `DiagnosticCode`, `LibraryResolver`, `__version__` |
 | `fhir4ds/operations/envelopes.py` | Typed envelope building blocks: diagnostic codes, `Diagnostics`/`ErrorLocation`, the shared field mixin, and strict validated input models with `*_from_dict` parsers | `DiagnosticCode`, `Diagnostics`, `ErrorLocation`, `_EnvelopeFields`, `LibraryText`, `DatasetSpec`, `TestCase`, `TestsInput`, `dataset_spec_from_dict`, `tests_input_from_dict` |
 | `fhir4ds/operations/errors.py` | Error taxonomy: total engine-exception → coded-`Diagnostics` mapping plus builders for non-engine codes | `OperationError`, `diagnostic_from_exception`, `input_error`, `not_found`, `dataset_error` |
 | `fhir4ds/operations/library_sources.py` | The §3.3.1 library resolution chain: inline libraries → bundled wheel `.cql` → adapter-supplied extra loaders | `LibraryResolver`, `LibraryResolver.resolve`, `LibraryResolver.unresolved_diagnostic`, `_bundled_index`, `_bundled_text`, `bundled_library_names` |

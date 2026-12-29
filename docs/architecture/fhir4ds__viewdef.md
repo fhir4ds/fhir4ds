@@ -104,7 +104,7 @@ Out of the package (who consumes viewdef):
 - The OMOP views-vs-queries split is contractual: views extract, queries map; vocabulary priorities live in `fhir4ds/viewdef/resources/omop/vocabulary.json`, not in generated SQL (`fhir4ds/viewdef/tests/omop/test_no_vocabulary.py:3`, `fhir4ds/viewdef/resources/omop/manifest.json`).
 - `fhir4ds/viewdef/resources/ips/demo/resources.ndjson` is externally authored (official IG examples, CC0) — corrections belong in the synthetic file (`fhir4ds/viewdef/resources/ips/demo/README.md`).
 - Demo corpora double as test fixtures with exact row counts; changing an ndjson line silently breaks expected-row assertions (`fhir4ds/viewdef/resources/omop/demo/expected-rows.json`).
-- `__version__` in `fhir4ds/viewdef/__init__.py` ("0.0.30") is a separate literal from the one in `fhir4ds/operations/__init__.py`; bump them in lockstep (`fhir4ds/viewdef/__init__.py:56`).
+- `__version__` in `fhir4ds/viewdef/__init__.py` ("0.0.31") is a separate literal from the one in `fhir4ds/operations/__init__.py`; bump them in lockstep (`fhir4ds/viewdef/__init__.py:56`).
 - Every public symbol must be listed in `__all__` or wildcard imports will not see it (`fhir4ds/viewdef/__init__.py:58-79`).
 - The legacy lateral helpers in `fhir4ds/viewdef/unnest.py` are emitted only when `chain is None` (deprecated union.py compatibility); changes there must stay in lockstep with the chain path (`generator.py:2302-2312`).
 - `fhir4ds/viewdef/join.py` uses only the FIRST TWO on-clause paths and ignores the rest silently; the module is a legacy public surface not driving current generation (`join.py:84-96`).

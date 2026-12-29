@@ -212,7 +212,7 @@ step or fixtures drift from browser output.
 - The wheel name is a build-time define (`web/cql-clinic/vite.config.ts:12` via
   `discoverWheelName`); discovery picks the lexically last wheel, so two wheels
   silently select the higher version and zero wheels falls back to a hardcoded
-  0.0.30 name that fails only at runtime fetch (`web/cql-clinic/vite.config.ts:16-18`).
+  0.0.31 name that fails only at runtime fetch (`web/cql-clinic/vite.config.ts:16-18`).
 - `copyExtensionsToAssets` hardcodes exactly two extension filenames and skips
   missing files silently — a stale extension yields a runtime 404, not a build
   error (`web/cql-clinic/vite.config.ts:91-103`).

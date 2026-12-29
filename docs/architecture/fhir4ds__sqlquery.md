@@ -18,7 +18,7 @@ parameter values are bound via prepared statements only
 
 | file | responsibility | key symbols |
 |---|---|---|
-| fhir4ds/sqlquery/__init__.py | Pure re-export façade: parse / validate / plan / execute / lint API and all typed errors; `__version__` (0.0.30) | `__all__`, `__version__` |
+| fhir4ds/sqlquery/__init__.py | Pure re-export façade: parse / validate / plan / execute / lint API and all typed errors; `__version__` (0.0.31) | `__all__`, `__version__` |
 | fhir4ds/sqlquery/types.py | Dataclasses mirroring the two Library profiles plus canonical-URL, content-type and library-type constants | `SQLQuery`, `SQLView`, `SQLContent`, `SQLParameter`, `SQLRelatedArtifact`, `SUPPORTED_CONTENT_TYPES`, `matches_profile_canonical` |
 | fhir4ds/sqlquery/parser.py | Profile-conformant parser: dispatches on `meta.profile`, enforces base-Resource and profile invariants, preserves unmodeled fields in `extra_fields` | `parse_library`, `parse_sqlquery`, `parse_sqlview` |
 | fhir4ds/sqlquery/validator.py | Profile-conformance validation shared by parser path and direct dataclass construction; picks the best supported `content[]` entry | `validate_sql_library`, `select_best_content`, `SQL_NAME_PATTERN` |

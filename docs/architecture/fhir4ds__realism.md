@@ -162,7 +162,7 @@ were found.
 
 ## Open questions
 
-- How the package-local `__version__` "0.0.30" relates to the top-level
+- How the package-local `__version__` "0.0.31" relates to the top-level
   fhir4ds package version, and whether any external consumer relies on the
   package-root re-exports rather than importing from `corpus`/`corrupt`
   directly (raised by the `__init__.py` notes).

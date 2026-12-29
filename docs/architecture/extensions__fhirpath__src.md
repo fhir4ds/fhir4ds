@@ -142,6 +142,18 @@ rebuilt extension must be copied to `fhir4ds/fhirpath/duckdb/extensions/`
 
 ## Invariants and traps
 
+- Boundary and equivalence contracts (0.0.31, Python and native together, each with
+  a parity test): `lowBoundary`/`highBoundary` on a Time render without `T`
+  (`10:30:59.999`); an explicit-precision boundary returns a typed Date, DateTime or
+  Time, and several input items, a non-Integer precision or a Boolean input give
+  empty (`shortestRoundTripText`, `fpDecFromNumberText` in evaluator.cpp:1877 and
+  its declaration at the top of the file - there is ONE definition; a second was
+  removed). A root-less `ofType(X)[...]` is accepted (`parser.cpp:346`). A `~` over
+  several items is a perfect matching (Kuhn's augmenting paths,
+  `evaluator.cpp:10052`), a cross-unit Quantity `~` compares in exact Decimal
+  (`exactCrossUnitQuantityState`, `evaluator.cpp:1877`), and `now()` handles
+  instants before 1970.
+
 - Row resilience is policy, not an accident: `EvaluateFhirpath` returns empty
   for empty expression, unparseable JSON, failed compile and any
   `FHIRPathSpecError`/`std::exception`; only `std::bad_alloc` rethrows. Do

@@ -65,3 +65,13 @@ rules, deterministic output, repeated deliveries, resource references and
 execution of CQL and ViewDefinition queries over loaded claims. The Docker
 Postgres test uses an isolated synthetic database. Full CARIN profile
 validation requires an IG validator and is outside the package's validation gate.
+- `fhir4ds claims` follows the one CLI exit table (`fhir4ds/cli/README.md`): invalid
+  command-line or config input exits 2 (since 0.0.31; it exited 1), findings, stale
+  state and an I/O failure exit 1.
+- A failed publication is rolled back by the shared `rollback_publication`
+  (`fhir4ds/enrichment/publish.py`): the previous output set is restored, and the
+  backups and the pending marker are kept when a restore fails, so a new
+  publication is refused until a person has looked.
+- A `billablePeriod` whose end precedes its start is a HIGH finding under one rule
+  id, `claims.period-reversed`; a quoted location that smuggles a path out of the
+  output directory is refused.
