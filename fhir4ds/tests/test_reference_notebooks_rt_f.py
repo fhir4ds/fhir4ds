@@ -435,13 +435,56 @@ def test_no_assert_statement_touches_a_population_or_a_cms130_figure(name):
     assert _assert_statements("assert (a\n        == 'Numerator')\nx = 1") == ["assert (a == 'Numerator')"]
 
 
+_COLAB_TUTORIAL_LINK = re.compile(
+    r"colab\.research\.google\.com/github/[^)/]+/[^)/]+/blob/[^)/]+/docs/notebooks/reference/(?P<notebook>[\w-]+)\.ipynb"
+)
+_COLAB_CHECKOUT_MARKER = "git clone -q --depth 1 https://github.com/fhir4ds/fhir4ds.git"
+
+
+def live_tutorial_links_without_a_colab_checkout(page: str, tutorials: dict[str, str]) -> list[str]:
+    """Colab links on an Examples page that open a reference tutorial unable to run there.
+
+    A reference tutorial needs an installed package AND a checkout of the repository. A link that
+    opens it in Colab is live only once the notebook itself makes that checkout there (the Colab
+    cell from ``build_reference_notebooks.colab_setup``); before that the link is a broken promise,
+    so the page must not carry it. ``tutorials`` maps a notebook name to its text."""
+    broken = []
+    for match in _COLAB_TUTORIAL_LINK.finditer(page):
+        name = match.group("notebook")
+        if _COLAB_CHECKOUT_MARKER not in tutorials.get(name, ""):
+            broken.append(name)
+    return broken
+
+
 def test_no_reference_notebook_or_website_text_carries_a_live_tutorial_link():
-    for name in list(generator.RUNNABLE):
-        text = (REFERENCE / f"{name}.ipynb").read_text(encoding="utf-8")
-        assert "colab.research.google.com" not in text
+    tutorials = {
+        name: (REFERENCE / f"{name}.ipynb").read_text(encoding="utf-8")
+        for name in generator.RUNNABLE
+    }
+    for text in tutorials.values():
+        assert "colab.research.google.com" not in text  # the notebook never links to itself
+    for page in ("notebooks.md", "reference-workflows.md"):
+        text = (REPO / "web/website/docs/examples" / page).read_text(encoding="utf-8")
+        assert live_tutorial_links_without_a_colab_checkout(text, tutorials) == [], page
     page = (REPO / "web/website/docs/examples/notebooks.md").read_text(encoding="utf-8")
-    assert "colab.research.google.com" not in page.split("## Reference workflow tutorials")[1].split("## Local Usage")[0]
     assert "Scaffold" not in page and "runnable draft" not in page.lower()
+
+
+def test_a_colab_link_is_live_only_for_a_tutorial_that_makes_its_own_checkout():
+    link = ("https://colab.research.google.com/github/fhir4ds/fhir4ds/blob/main/"
+            "docs/notebooks/reference/claims-to-fhir.ipynb")
+    makes_checkout = _cell_text(generator.colab_setup(False))
+    assert generator.COLAB_ROOT in makes_checkout  # the cell the marker is taken from
+    without = " STATUS: RUNNABLE\nprint('hello')\n"
+    page = f"## Run in Google Colab\n\n| Tutorial |\n|---|---|\n| Claims | [![Open In Colab]({link})] |\n"
+    tutorials = {"claims-to-fhir": without}
+    assert live_tutorial_links_without_a_colab_checkout(page, tutorials) == ["claims-to-fhir"]
+    assert live_tutorial_links_without_a_colab_checkout(page, {"claims-to-fhir": makes_checkout}) == []
+    # an unknown notebook name behind a link is refused the same way
+    assert live_tutorial_links_without_a_colab_checkout(page, {}) == ["claims-to-fhir"]
+    # a link to a notebook outside the reference set (the five core notebooks) is not this rule's subject
+    core = page.replace("docs/notebooks/reference/", "docs/notebooks/")
+    assert live_tutorial_links_without_a_colab_checkout(core, {}) == []
 
 
 def test_the_ci_job_invokes_its_step_script_with_bash():

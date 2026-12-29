@@ -31,8 +31,8 @@ from fhir4ds.enrichment import (
     open_terminology_engine,
     parse_result,
 )
-from fhir4ds.enrichment.precision import measure
 from fhir4ds.enrichment.normalize import validate_policy
+from fhir4ds.enrichment.precision import measure
 
 ICD = "http://hl7.org/fhir/sid/icd-10-cm"
 NDC = "http://hl7.org/fhir/sid/ndc"

@@ -164,6 +164,21 @@ def test_boolean_constant_spellings_are_one_definition():
     assert mb.surfaces.normalize_definition("x THEN\n  CAST('f' AS BOOLEAN)") == "x THEN false"
 
 
+def test_a_default_schema_call_is_the_same_macro_unqualified():
+    """DuckDB 1.5.x prints ``list_value()`` as ``main.list_value()``; 2.x keeps the text. The
+    bundle carries the authored text, so the two engines' catalogs must compare equal."""
+    one_five = mb.surfaces.normalize_definition(
+        "COALESCE(struct_extract(a, 'evidence'), main.list_value()) AND (main.\"trim\"(s))"
+    )
+    two = mb.surfaces.normalize_definition(
+        "COALESCE(struct_extract(a, 'evidence'), list_value()) AND (\"trim\"(s))"
+    )
+    assert one_five == two
+    # another schema, a column reference and a string literal are not the default schema
+    for untouched in ("other.f(1) t.main.g(2)", "'it''s main.h(3)'", r"'a\'s main.h(3)'"):
+        assert mb.surfaces.normalize_definition(untouched) == untouched
+
+
 class TestProblems:
     @pytest.fixture
     def generated(self) -> mb.Generated:

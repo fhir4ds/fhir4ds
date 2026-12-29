@@ -270,10 +270,13 @@ class TestDefaultEndpointIsInProcess(_CorpusCase):
             def search_batch(self, pairs, mode="hybrid"):
                 return [[] for _ in pairs]
 
-        with mock.patch(
-            "fhir4ds.cql.terminology.in_process_adapter"
-            ".InProcessTerminologyEndpoint",
-            _FakeInProcess,
+        # Patch the class on its own module: a dotted string would ask the
+        # package for the attribute ``in_process_adapter``, which only exists
+        # once some earlier test has imported the submodule (order-dependent).
+        from fhir4ds.cql.terminology import in_process_adapter
+
+        with mock.patch.object(
+            in_process_adapter, "InProcessTerminologyEndpoint", _FakeInProcess,
         ):
             endpoint = pa._make_endpoint(None)
         self.assertIsInstance(endpoint, _FakeInProcess)

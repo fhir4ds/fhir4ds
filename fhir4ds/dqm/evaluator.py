@@ -8,10 +8,10 @@ import logging
 import re
 import time
 import warnings
+from collections.abc import Collection
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 from html import escape
-from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 

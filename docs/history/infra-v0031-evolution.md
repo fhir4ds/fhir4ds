@@ -89,3 +89,30 @@ Validation (capped on 1.5.6/3.10, plain on 2.0.1/3.11): the 10 failing files —
 198 passed + the two fallible-binary tests on 2.0.1 (expected until the rebuild). Neighbouring
 files (31 referencing files + `piqi/tests`, `cql/tests/unit/loader`, `dedup/tests`): 1037 passed
 on 1.5.6, 1720 passed on 2.0.1 (pytest 9 parametrises more).
+
+## R9-CI (2026-12-29) — the red jobs on the final commit
+
+Environment: Python 3.10.12 + DuckDB 1.5.6 (system) and Python 3.11 + DuckDB 2.0.1
+(`/tmp/jm-final/v311`), both with `PYTHONPATH` to the working tree.
+
+| job | root cause | fix |
+|---|---|---|
+| `Python 3.10 lint and tests`; `Reference workflows (py3.10, py3.11)` | ruff `I001` in `fhir4ds/dqm/evaluator.py` and `examples/reference-workflows/rt_c/enrichment.py`. | import order (ruff's own fix); both CI lint commands are clean. |
+| `Python 3.11 compatibility` | Two tests in `test_qa_v0031_d12_parity.py` build the real in-process endpoint / open the real terminology engine, which import `medterm4ds`; that job does not install it. | `pytest.importorskip("medterm4ds")` in those two tests; assertions unchanged, 22 pass where it is installed. |
+| `Sweep shard 6 of 10` | `test_default_endpoint_is_the_in_process_adapter` patched `fhir4ds.cql.terminology.in_process_adapter.InProcessTerminologyEndpoint` by dotted string. `mock` resolves that as an attribute of the *package*, which a submodule never is until something has imported it; the test passed only when an earlier test in the same worker had imported the submodule (xdist gave that worker this one test). | `mock.patch.object` on the imported module. No product change. |
+| `Sweep shard 0`; `DuckDB 2.0.1 sweep shard 0`; `Reference notebooks (3.11)` | `test_no_reference_notebook_or_website_text_carries_a_live_tutorial_link` split `notebooks.md` on a heading (`## Reference workflow tutorials`) that commit 0e71fe16789 renamed. | The guard encodes its reason instead of a heading: a Colab link to a reference tutorial is allowed only for a notebook that carries the Colab checkout cell (`colab_setup`), on both Examples pages; an unknown notebook, or one without the cell, fails. New test `test_a_colab_link_is_live_only_for_a_tutorial_that_makes_its_own_checkout`. |
+| `CQL Cleanroom (… WASM parity Tier B + C)` | The regenerated macro bundle carries authored text (`list_value()`). The CI simulation runs on DuckDB 1.5.6, which prints that as `main.list_value()`; duckdb-wasm 2.0.1 prints `list_value()`. 17 macros differed by that alone (the bundle used to carry catalog-rendered text, so both sides agreed). | `surfaces.normalize_definition` folds the default-schema qualifier on a call (quoted or not, never inside a string literal). `map_contains_entry` leaves `tier_b.ENGINE_MACRO_DIFFS["1.5.6","2.0.1"]`: it no longer differs (it differed by `main.struct_pack()` only). Macro bundle, browser catalog and web sources untouched. |
+
+Decision on the Colab links: kept. The guard's documented reason (RT-F review, bc04616ac2d) was
+that the tutorials "do not run in the browser: they need the installed package and a clone"; the
+notebooks now make the clone themselves in Colab, so the reason no longer holds, and commit
+0e71fe16789 added the links deliberately. Both pages now point only at notebooks with the
+checkout cell.
+
+Validation: both CI lint commands clean (ruff 0.15.2 locally; CI installs 0.17.8). On 1.5.6:
+`test_piqi_autocoding_single_pass` + `test_qa_v0031_d12_parity` 47 passed; `test_reference_notebooks_rt_f`
+52 passed; macro bundle, step 0, surface parity, macro sync 105 passed; Tier B 15 passed, 1 skipped.
+On 2.0.1: 47 passed, 2 skipped; 52; 105; 15 passed, 1 skipped. `build_extension_bundles.py --verify`
+OK; `build_wasm_extensions.py --verify --require-source` OK (2 bundles). The cleanroom Playwright
+suite was not run: no macro bundle or web source changed. Not touched: `fhir4ds/realism` has 58
+pre-existing ruff findings outside the CI lint scope (`benchmark.py` F822 among them).

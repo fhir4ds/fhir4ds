@@ -100,7 +100,6 @@ ENGINE_MACRO_DIFFS: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {
             "ln",
             "log",
             "logbase",
-            "map_contains_entry",
             "md5_number_lower",
             "md5_number_upper",
             "median",

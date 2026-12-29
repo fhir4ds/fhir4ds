@@ -19,7 +19,7 @@ import atexit
 import re
 import shutil
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -151,17 +151,37 @@ def catalog(
 
 
 _BOOLEAN_CAST_RE = re.compile(r"CAST\('([tf])' AS BOOLEAN\)")
+# ``main.f(`` / ``main."f"(``: a call to a function of the default schema.
+_DEFAULT_SCHEMA_CALL_RE = re.compile(r'(?<![\w".])main\.("?)([A-Za-z_][A-Za-z0-9_]*)\1(?=\s*\()')
+# A single-quoted string literal (``'`` escaped by doubling or by a backslash).
+_STRING_LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.|'')*'")
+
+
+def _outside_strings(text: str, rewrite: Callable[[str], str]) -> str:
+    """``rewrite`` applied to every run of ``text`` that is outside a string literal."""
+    out: list[str] = []
+    end = 0
+    for literal in _STRING_LITERAL_RE.finditer(text):
+        out.append(rewrite(text[end : literal.start()]))
+        out.append(literal.group(0))
+        end = literal.end()
+    out.append(rewrite(text[end:]))
+    return "".join(out)
 
 
 def normalize_definition(text: str) -> str:
-    """Whitespace collapsed, and boolean constants in one spelling.
+    """Whitespace collapsed, boolean constants in one spelling, default-schema calls unqualified.
 
     DuckDB prints a boolean constant in a macro body as ``true`` when it bound the
     body at creation and as ``CAST('t' AS BOOLEAN)`` when it stored the text as
-    written; the two are the same macro.
+    written; the two are the same macro. DuckDB 1.5.x prints a call whose text has no
+    schema (``list_value()``) as ``main.list_value()`` and 2.x keeps it as written;
+    both name the same function of the default schema. Another schema is kept, and a
+    string literal is never rewritten.
     """
-    folded = _BOOLEAN_CAST_RE.sub(lambda m: "true" if m.group(1) == "t" else "false", text)
-    return " ".join(folded.split())
+    boolean_folded = _BOOLEAN_CAST_RE.sub(lambda m: "true" if m.group(1) == "t" else "false", text)
+    unqualified = _outside_strings(boolean_folded, lambda part: _DEFAULT_SCHEMA_CALL_RE.sub(r"\1\2\1", part))
+    return " ".join(unqualified.split())
 
 
 def macro_definitions(con: duckdb.DuckDBPyConnection) -> dict[str, str]:

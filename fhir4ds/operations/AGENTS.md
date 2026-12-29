@@ -25,6 +25,7 @@ Where things live, the rules that hold this package together, and how to check y
 - Population-role semantics come from exactly one authority: the DQM MeasureParser (`measure_population_map`). Never add a name-based resolver.
 - Generate SQL verbatim on the caller's connection; never rewrite or "improve" generated SQL at this layer.
 - The reference macro bundle is rendered from the CREATE MACRO statements desktop ran (recorded by ``macro_bundle.desktop_macros``), never from ``duckdb_functions().macro_definition``: DuckDB 2.0 prints the same macro differently from 1.5.x, and the bundle must be one file on both lines. ``macro_bundle --write`` output is engine-independent (verify: generate on 1.5.6 and 2.0.1, diff).
+- Two macro bodies are the same macro when they differ only in a spelling an engine adds: boolean constants, and the default-schema qualifier on a call (1.5.x prints `list_value()` as `main.list_value()`). Both are folded by `surfaces.normalize_definition`; a string literal is never rewritten. Tier B compares catalogs only through it, so a new rendering difference goes there, not into `tier_b.ENGINE_MACRO_DIFFS`.
 ## Traps
 
 - `ok` vs `passed` vs `valid`: a `compare_evidence` diff sets `passed=False` with `ok=True`; a loader `ValueError` in `validate_resource` sets `valid=False` with `ok` still True. Don't conflate them.

@@ -16,7 +16,7 @@ from fhir4ds.cql.terminology.in_process_adapter import (
     TerminologyDatabaseUnavailable,
 )
 
-from .test_http_adapter import _MockClient, _MockResponse, _expand_payload
+from .test_http_adapter import _expand_payload, _MockClient, _MockResponse
 from .test_in_process_adapter import (
     _install_medterm4ds_stub,
     _install_search_service_stub,
@@ -152,6 +152,9 @@ class TestConstructionAndMalformedItems:
             HTTPTerminologyEndpoint("http://localhost:8001/fhir", timeout_seconds=bad)
 
     def test_a_non_database_path_is_the_typed_configuration_error(self, tmp_path):
+        # The real package is under test (the adapter imports it before it
+        # opens the path); where it is not installed this is an environment skip.
+        pytest.importorskip("medterm4ds")
         not_db = tmp_path / "notes.txt"
         not_db.write_text("not a database", encoding="utf-8")
         for path in (str(not_db), str(tmp_path)):
@@ -192,6 +195,9 @@ class TestConstructionAndMalformedItems:
 
 
 def test_the_enrichment_engine_names_a_bad_terminology_path(tmp_path):
+    # The error under test is raised by the engine opened through medterm4ds,
+    # not by its absence: where it is not installed this is an environment skip.
+    pytest.importorskip("medterm4ds")
     from fhir4ds.enrichment.service import open_terminology_engine
 
     with pytest.raises(ValueError, match="terminology database not found: '/nope/x.duckdb'"):
