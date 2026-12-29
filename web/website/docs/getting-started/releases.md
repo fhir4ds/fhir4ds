@@ -26,40 +26,37 @@ a dbt pilot and five reference tutorials.
 
 - **Two supported DuckDB versions: 1.5.6 and 2.0.1.** The 1.5.5 and 2.0.0 native
   engines are no longer shipped, so the wheel is smaller. Patches are compatible
-  within a minor series; move with one command: `pip install --upgrade duckdb`
-  (PR #99).
+  within a minor series; move with one command: `pip install --upgrade duckdb`.
 - **An unsupported DuckDB version is an explicit error.** It used to fall back
   silently to the much slower Python engine. `register()` now raises
-  `RuntimeError` naming the supported versions (PR #99).
+  `RuntimeError` naming the supported versions.
 - **An explicit override.** `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` runs on the Python
   engine anyway, with a warning on every registration that the override is
-  active and the engine is slower (PR #99).
+  active and the engine is slower.
 - **Quality findings reports.** Measure-independent PIQI quality findings can be
-  reported (PR #92).
+  reported.
 - **Claims-to-FHIR mapping and ingestion.** `fhir4ds claims preflight`, `convert`
   and `status` take a tabular claims feed (CSV, Parquet, DuckDB or Postgres
   tables, or any `TableProvider`) through a JSON or YAML mapping to FHIR R4
   `ExplanationOfBenefit`, `Patient`, `Coverage`, `Organization` and
   `Practitioner` resources, targeting the CARIN Blue Button profiles. `convert`
   always writes NDJSON first and loads with `--load --db`; each delivery keeps
-  its claim versions and a `claims_active_state` table for latest-version review
-  (PRs #116, #120). The CARIN BB profile canonicals and the contract-column to
+  its claim versions and a `claims_active_state` table for latest-version review. The CARIN BB profile canonicals and the contract-column to
   code-system table ship as packaged data (`fhir4ds/claims/resources/cbb_registry.json`)
-  that a mapping can override (PR #126).
+  that a mapping can override.
 - **Coverage-guided clinical test generation.** `fhir4ds testgen coverage`
   reports which decisions of a CQL measure the authored test cases exercise,
   `generate` proposes small deterministic fixture edits for the unexercised ones,
   and `replay` re-applies the recorded edits and re-checks the result. The
   engine's result on a generated fixture is recorded as observed; every
   candidate is `needs_review` and nothing is written to `tests.json` without a
-  person (PR #118).
+  person.
 - **Workload-aware data-quality reporting.** `fhir4ds workload extract` derives a
   versioned workload contract from a CQL library and its includes, `assess`
   answers it on a snapshot table, `baseline` and `replay` record and re-check
   per-patient population flags, and `candidates` proposes values for missing
   required fields. A quality findings report given `--workload` adds a
-  `workloads` projection to each finding and a `workload_coverage` table
-  (PRs #119, #149).
+  `workloads` projection to each finding and a `workload_coverage` table.
 - **Terminology enrichment.** `fhir4ds enrich run` validates the codings of FHIR
   resources through medterm4ds and, only where the mapping relationship allows
   it, appends a normalized coding with provenance; the source coding is never
@@ -67,28 +64,26 @@ a dbt pilot and five reference tutorials.
   compare` reports two runs, `enrich measure` scores a run against expectations,
   and `fhir4ds claims convert --enrich` runs the same step inside a claims
   conversion. A catalogue entry can name further matching strategies (`search`,
-  `umls_hierarchy`) beyond the identifier path (PRs #123, #125).
+  `umls_hierarchy`) beyond the identifier path.
 - **Workload profiler.** `fhir4ds profile run` records one evaluation of a CQL
   library on a dataset (stage timings, operator shares, which CQL definition
   each CTE belongs to, and what ran on which engine) as a versioned JSON
   profile; `profile compare` checks two profiles for equal results before
   comparing cost, and `profile report` renders Markdown and HTML. The profiler
-  executes the statement as the translator wrote it and changes nothing in it
-  (PRs #124, #134).
+  executes the statement as the translator wrote it and changes nothing in it.
 - **dbt pilot (opt-in).** `pip install 'fhir4ds-v2[dbt]'` and `fhir4ds dbt init
   --manifest <composition>/manifest.json --out <dir>` render a composition
   manifest as a dbt project for DuckDB with the SQL exactly as fhir4ds
-  generates it. It is a feasibility pilot, not a supported adapter (PR #121).
+  generates it. It is a feasibility pilot, not a supported adapter.
 - **Faster row writes on DuckDB 2.x.** A bulk insert of three or more rows goes
   through DuckDB 2.x's native appender instead of one prepared statement per
-  row; smaller writes and DuckDB 1.x are unchanged (PR #127).
-- **Reference workflows (RT-A to RT-F).** `examples/reference-workflows/` in the
+  row; smaller writes and DuckDB 1.x are unchanged.
+- **Reference workflows.** `examples/reference-workflows/` in the
   repository holds six workflows that call only the public CLI and Python API:
-  RT-A reference datasets and one repeatable runner, RT-B data ingestion and
-  patient identity, RT-C quality assessment and terminology, RT-D clinical
-  authoring and verification, RT-E analytical delivery (direct views against
-  the dbt route) and RT-F the tutorials. Nothing in the directory ships in the
-  wheel (PRs #128, #133, #135, #136, #138).
+  reference datasets and one repeatable runner, data ingestion and patient
+  identity, quality assessment and terminology, clinical authoring and
+  verification, analytical delivery (direct views against the dbt route) and
+  the tutorials. Nothing in the directory ships in the wheel.
 - **The runner and its data.** `python run_reference_workflows.py --tier
   tutorial --out <dir>` (from `examples/reference-workflows`) runs ingest,
   identity, quality, measures, workload and enrichment stages against the
@@ -104,20 +99,20 @@ a dbt pilot and five reference tutorials.
   clone and the two eCQM submodules; `claims-to-fhir` also reads
   `examples/reference-workflows/`. The enrichment tutorial's install cell adds
   the `terminology` extra and its last section runs the real `enrich run`
-  against a synthetic database (PRs #143, #154, #158, #162).
-- **A walkthrough on the website.** The site's "Reference workflow tutorials"
+  against a synthetic database.
+- **A walkthrough on the website.** The site's "Claims-to-Measure Walkthrough"
   page takes the five in order, with what each needs installed and what it
-  does not show, and links each notebook (PR #156).
+  does not show, and links each notebook.
 
 ### Breaking changes
 
 - **DuckDB 1.5.5 and 2.0.0 are no longer supported.** The package requirement is
   now `duckdb>=1.5.6,<2` on Python 3.10 and `duckdb>=2.0.1,<2.0.2` on Python
   3.11+. The `[duckdb1]` extra pins `duckdb>=1.5.6,<2`; the `[duckdb2]` extra
-  pins `>=2.0.1,<2.0.2` on Python 3.11+ and adds nothing on 3.10 (PR #99). An
+  pins `>=2.0.1,<2.0.2` on Python 3.11+ and adds nothing on 3.10. An
   install pinned to 1.5.5 or 2.0.0 no longer resolves.
 - **A DuckDB version without a bundled engine raises at `register()`** instead
-  of silently running on Python (PR #99).
+  of silently running on Python.
 - **The `terminology` and `ner` extras now install on Python 3.11+, with one
   rule: install every extra you want in a single `pip install`.** They require
   `medterm4ds>=0.0.18,<0.0.19`; medterm4ds 0.0.18 allows DuckDB 2.0.1, so
@@ -126,7 +121,7 @@ a dbt pilot and five reference tutorials.
   medterm4ds's extraction stack needs NumPy 1 while pyarrow 26 needs NumPy 2.
   A later, separate `pip install` of `[measures]`, `[hapi]`, `[mongo]` or
   plain pandas can pull a NumPy 2 package and break the NER runtime; one
-  command lets the resolver keep the set consistent (PR #162).
+  command lets the resolver keep the set consistent.
 - **CQL evaluates in UTC unless told otherwise.** `Now()`, `Today()`,
   `TimeOfDay()` and a DateTime literal without an offset used to follow the
   host's `TZ`; the DQM QI-Core gate read 47/47 in UTC and 44/47 in
@@ -134,17 +129,17 @@ a dbt pilot and five reference tutorials.
   To evaluate in another zone call `fhir4ds.set_evaluation_request(connection,
   offset_minutes=...)` before building the translator, or pass
   `offset_minutes=` (a fixed aware `timestamp=` also works); on the Python
-  engine it must be set per connection for the evaluation (PR #129).
+  engine it must be set per connection for the evaluation.
 - **An enrichment batch whose release verification is `manifest_mismatch` is
   refused before anything is written.** The state travels with the answer, the
   run record and the ConceptMap (`terminology-release-verification` extension
   next to `version`). To apply such a batch where policy requires it, pass
   `refused_verifications=()` to `apply_enrichment` or `enrich_resources`; the
-  default refuses `manifest_mismatch` and nothing else (PR #147).
+  default refuses `manifest_mismatch` and nothing else.
 - **`outcome_agreement` counts distinct gold keys.** In `enrich measure` it is
   now the share of distinct expectation keys (system, code, version) whose
   expected outcome was returned by at least one occurrence; the per-occurrence
-  ratio is reported separately as `outcome_agreement_occurrences` (PR #146).
+  ratio is reported separately as `outcome_agreement_occurrences`.
 - **A missing required field is reported as a candidate, not a finding with a
   replacement.** In the workload tool an absent required field is OBSERVED per
   record and requirement, a value derived from the requirement's expected value
@@ -152,88 +147,84 @@ a dbt pilot and five reference tutorials.
   that moves the population flags records CONFIRMED; the three are never
   summed. `fhir4ds workload replay` accepts a new edit op, `add_field`, which
   adds one absent field, validates the value against its FHIR type and never
-  creates a parent (PR #149).
+  creates a parent.
 - **Named-code equivalence folds the code system on both sides.** A `~`, `~in`
   or `!~` comparison on a Code now compares the system case-insensitively with
   whitespace collapsed, for the record's system and for every declared
   spelling of the literal (URL, OID, SNOMED module URL). An assessment that
   read no match for a system URL whose letter case differed, which every
-  `terminology.hl7.org/CodeSystem/...` URL has, now reads a match (PR #155).
+  `terminology.hl7.org/CodeSystem/...` URL has, now reads a match.
 - **Enrichment no longer emits a `terminology.version-mismatch` finding.**
   The finding rested on an engine comparison that medterm4ds 0.0.18 removed:
   it set a declared code-system version against the terminology release id,
   two different kinds of identifier, so it fired on nearly every coding that
   declared a version. The declared version is still carried on each answer;
-  a findings file simply no longer contains that rule (PR #162).
+  a findings file simply no longer contains that rule.
 - **Enrichment appends one coding per target per CodeableConcept.** Two source
   codings in one concept that resolve to the same target no longer add it
-  twice (PR #145).
+  twice.
 
 ### Fixes you may notice
 
 - Precision-qualified interval inclusion (`includes [precision]`) compares the
   effective bounds on both sides, so an interval with an open bound includes
-  itself (PR #94).
+  itself.
 - The Python and native engines agree on precision-qualified containment:
   timezone offsets are honoured, a Quantity bound includes itself, and Integer
-  and Decimal bounds compare numerically (PR #97).
-- CQL translator fixes (PRs #93, #96, #100, #102, #105, #106): list-source,
+  and Decimal bounds compare numerically.
+- CQL translator fixes: list-source,
   alias and overload defects; a navigation or query argument that must stay
   inside the patient now does; `IndexOf` over an authored retrieve query is
   correlated to the patient; a fluent overload of a navigation resolves by the
   receiver's resource type. The in-process `fhirpath(NULL)` receiver family is
-  correlated per patient (PR #100) and pinned by regression tests (PR #103).
+  correlated per patient  and pinned by regression tests.
 - A library-level named code or parameter referenced inside the body of a
   fluent function is the literal, not the caller's query alias of the same
   name; the alias used to hide it and the comparison silently used the aliased
-  row (PR #110).
+  row.
 - Interval operators (`start of`, `end of`, `before`, `same as`, `meets`,
   `overlaps`, `included in` and their mirrors) follow the reference engine on
   the Python and native engines: an open low bound starts at the successor of
   its value, a comparison reaches only the coarser operand's precision, and
-  the logical operators are three-valued (PR #113). DateTime bounds that carry
-  a timezone offset compare as instants; a trailing `Z` is an offset (PR #117).
+  the logical operators are three-valued. DateTime bounds that carry
+  a timezone offset compare as instants; a trailing `Z` is an offset.
 - The SQL of a population definition prepares the definition metadata it needs
-  itself; calling it without the preparation step no longer fails (PR #122).
+  itself; calling it without the preparation step no longer fails.
 - A failure to load an included library raises a `TranslationError` that keeps
   the loader's exception as its cause, so the traceback names the frame that
-  failed (PR #137).
+  failed.
 - CMS832 raises `TypeError: unhashable type: 'dict'` on the Python fallback
   engine no more: a JSON object that merely contains `value` and `unit`, and a
   Quantity whose `code` is an object, are handled as the native engine handles
-  them (PR #131).
+  them.
 - The DQM conformance CLI never prints `BASELINE OK` for a run in which a
   measure errored; the summary JSON reports `errored` and `errored_ids`
   separately from `failed`, which no longer counts errors (the old figure is
-  kept for this release as `legacy_failed_errors`) (PR #132).
+  kept for this release as `legacy_failed_errors`).
 - `fhir4ds testgen` resolves an include named by its qualified identifier
   (`hl7.fhir.uv.cql.FHIRHelpers`) like the unqualified one, and reads no file
-  in an include directory that the library does not name (PR #152).
+  in an include directory that the library does not name.
 - `fhir4ds workload assess` gives the same answer on a connection where
   `fhir4ds.register()` registered the CQL macros as on plain DuckDB: its SQL
-  qualifies `trim` and `lower` as `system.trim` and `system.lower` (PR #148).
+  qualifies `trim` and `lower` as `system.trim` and `system.lower`.
 - The profiler reads the DuckDB version text through the shared
-  `fhir4ds.duckdb_version.version_text()` helper, the one reader of that string
-  (PR #134).
+  `fhir4ds.duckdb_version.version_text()` helper, the one reader of that string.
 - A claims conversion keeps the evidence of a re-delivered claim version and
   the integrity of a multi-table delivery: the loader refuses overlapping
-  versions that omit tables and would discard previously supplied evidence
-  (PR #120).
+  versions that omit tables and would discard previously supplied evidence.
 - In the reference notebooks' data helper, a file placed beside a pinned
-  dataset (the reference workflow's `variants/` trees) is no longer an error
-  (PR #151).
+  dataset (the reference workflow's `variants/` trees) is no longer an error.
 
 ### Release engineering and CI
 
 - The website deploys on every push to `main`, and a check reads the deployed
-  page's version after the build (PR #157).
+  page's version after the build.
 - CI stability: every devserver API test binds a free port, the CQL tests no
   longer leak the native evaluation request into later tests, and the
-  ViewDefinition runner's `jsonschema` import is declared (PR #159).
+  ViewDefinition runner's `jsonschema` import is declared.
 - The scheduled conformance run initialises the US-Core content submodule, and
-  a stale desktop/browser parity-ledger entry was removed (PR #160).
-- The external review of the reference workflows (RT-B and RT-D) is closed
-  (PR #141).
+  a stale desktop/browser parity-ledger entry was removed.
+- The external review of the reference workflows (ingestion and authoring) is closed.
 
 ### Release-candidate hardening
 
@@ -345,11 +336,10 @@ set:
 - Both DQM suites reproduce the release reference digests
   (`6c67fb5cc626f2bff8eeafe9569a8b2b` and `e6769ae4292ada8f2e250fb1c0255d4a`).
 - The Python fallback engine (`FHIR4DS_ALLOW_PYTHON_FALLBACK=1`) reproduces
-  the same two DQM digests (PR #131).
-- The full testpaths sweep (the sharded CI jobs `Sweep shard N of 10`, PRs #98
-  and #130) was green on `bfbf0987d5e`, merged to `dev` as `aa0059afa67` on
-  2026-12-28. PR #163 landed on `dev` afterwards; it changes files under
-  `fhir4ds/operations/tests` only.
+  the same two DQM digests.
+- The full testpaths sweep (the sharded CI jobs `Sweep shard N of 10`) was green
+  on `bfbf0987d5e`, merged to `dev` as `aa0059afa67` on 2026-12-28. One later
+  commit changes files under `fhir4ds/operations/tests` only.
 - The release-candidate hardening (`46a33076eac` to `fef76171ee7` on the
   release branch) is covered by its own tests and by the conformance run
   above; the full sharded sweep had not been rerun on those commits when
@@ -361,16 +351,14 @@ set:
   database) never run on CI; they are skipped there and pass only on a machine
   that has the database.
 - CQL leaves the order of a query result without `sort by` undefined; results
-  that look reordered between runs are not a changed answer (PR #104).
+  that look reordered between runs are not a changed answer.
 - Nine entries in the desktop/browser parity ledger are registered and do
   not fail the parity gate (among them a browser-only `coalesce`
-  macro, and CMS1017, whose lists come back in a different order; the CMS1017
-  entry was registered by PR #161). Each entry states why it is open, who owns it and when it expires;
+  macro, and CMS1017, whose lists come back in a different order). Each entry states why it is open, who owns it and when it expires;
   none is recorded as correct (see
   `fhir4ds/operations/tests/wasm_parity/known_gaps.json`).
 - CMS1218 needs more time than the other Tier C measures on duckdb-wasm; the
-  parity job gives it its own budget and reports a hard timeout as such
-  (PR #163).
+  parity job gives it its own budget and reports a hard timeout as such.
 - The reference notebooks pin `fhir4ds-v2==0.0.31` in their install cells
   (four with the `measures` extra, the enrichment tutorial with
   `measures,terminology`); change the pin in the cell to run them against
@@ -379,7 +367,7 @@ set:
   repository clone; they are not in the wheel.
 - The dbt route and the direct views are compared only against each other;
   parity between them is not correctness, and incremental materialization is
-  not supported by the generated project (PRs #121, #135).
+  not supported by the generated project.
 - **Point-in-interval `during` ignores the evaluation-request offset.** A
   point `during` an interval compares the written components of the point and
   of the interval bounds; a Z-bound interval against a request offset is not

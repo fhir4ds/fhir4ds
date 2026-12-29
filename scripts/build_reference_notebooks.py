@@ -84,6 +84,48 @@ def header(title: str, status: str, waits_on: str, purpose: str, runtime: str, o
     return [md(banner), md(facts), code(f'%pip install -q "fhir4ds-v2[measures]=={PIN}"')]
 
 
+SUBMODULES = ("tests/data/dqm-content-cms-2025", "tests/data/ecqm-content-qicore-2025")
+COLAB_ROOT = "/content/fhir4ds"
+
+
+def colab_setup(needs_submodules: bool) -> dict:
+    """The cell after the install cell: inside Google Colab there is no fhir4ds checkout, so the notebook
+    clones the repository (shallow) and continues inside it. Elsewhere the cell does nothing.
+
+    ``tutorial_data.py`` reads ``FHIR4DS_REPO_ROOT`` first, so naming the clone there is enough for every
+    later lookup. The two eCQM content submodules are about 4 GB together and only three notebooks read
+    them, so they are fetched only where needed."""
+    text = ("# Google Colab has no fhir4ds checkout: clone the repository (shallow) and continue inside it.\n"
+            "# Anywhere else this cell does nothing.\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "\n"
+            "_in_colab = 'google.colab' in sys.modules or Path('/content').is_dir()\n"
+            "if _in_colab and not os.environ.get('FHIR4DS_REPO_ROOT'):\n"
+            "    _root = Path('" + COLAB_ROOT + "')\n"
+            "    if not (_root / '.git').exists():\n"
+            "        get_ipython().system(f'git clone -q --depth 1 https://github.com/fhir4ds/fhir4ds.git {_root}')\n"
+            "    os.environ['FHIR4DS_REPO_ROOT'] = str(_root)\n"
+            "    get_ipython().run_line_magic('cd', str(_root))\n"
+            "    print('fhir4ds checkout:', _root)\n")
+    if needs_submodules:
+        text += ("    # The official eCQM content this notebook reads (about 4 GB; several minutes the first time).\n"
+                 "    _sm = ['" + "', '".join(SUBMODULES) + "']\n"
+                 "    get_ipython().system('git -C ' + str(_root) + ' submodule update --init --depth 1 ' + ' '.join(_sm))\n")
+    return code(text)
+
+
+def colab_note(needs_submodules: bool) -> dict:
+    text = ("**Running in Google Colab?** The next cell clones the fhir4ds repository into the notebook and "
+            "continues inside it; the reference workflow this tutorial exercises lives in the repository, "
+            "not in the package. ")
+    if needs_submodules:
+        text += ("It also fetches the two official eCQM content submodules the notebook reads (about 4 GB; "
+                 "allow several minutes). ")
+    text += "Anywhere else the cell does nothing."
+    return md(text)
+
+
 def bootstrap() -> dict:
     helper = HELPER.read_text(encoding="utf-8")
     placeholder = ('    if "__TUTORIAL_CHECKSUMS__" in globals():\n'
@@ -128,6 +170,8 @@ def claims_to_fhir() -> dict:
         md("## 1. The source files\n\nThe claims contract is tabular. We count the source rows with the standard "
            "library and compare with `expected/synthea_v4_tutorial.json`, which the reference workflow derives from "
            "these CSV files by separate code. Those counts are the expectation; the converter is checked against them."),
+        colab_note(False),
+        colab_setup(False),
         bootstrap(),
         code("import csv, json\n"
              "def rows(name):\n"
@@ -224,6 +268,8 @@ def clinical_test_generation() -> dict:
     cells += [
         md("## 1. The official cases\n\nThe cases live in the content submodule. We count them with the standard "
            "library before anything is evaluated."),
+        colab_note(True),
+        colab_setup(True),
         bootstrap(),
         code("suite = repo_path('tests', 'data', 'dqm-content-cms-2025')\n"
              "qi_core = repo_path('tests', 'data', 'ecqm-content-qicore-2025')\n"
@@ -314,6 +360,8 @@ def reference_aco() -> dict:
            "clinical FHIR for the same people. A manifest is the contract between the tiers, the variants and the "
            "expected values. We count the source rows with the standard library and read what the manifest and the "
            "gold say; both were derived from these files by separate code."),
+        colab_note(True),
+        colab_setup(True),
         bootstrap(),
         code("import csv, json\n"
              "def rows(name):\n"
@@ -438,8 +486,8 @@ def reference_aco() -> dict:
     return notebook(cells)
 
 
-CLONE_NOTE = ("This notebook needs a CLONE of the fhir4ds repository with its submodules initialised, next to the "
-              "install cell: the reference workflow (`examples/reference-workflows/`) is not in the package.")
+CLONE_NOTE = ("This notebook needs a CLONE of the fhir4ds repository next to the install cell (in Google Colab the "
+              "cell after the install line makes one): the reference workflow (`examples/reference-workflows/`) is not in the package.")
 
 ORIGIN_SYNTHETIC_TERMS = (
     "no dataset. The resources are invented for the reference workflow's terminology fixture "
@@ -481,6 +529,8 @@ def data_quality_workloads() -> dict:
        "public `fhir4ds.workload.extract_workload`: every element path, terminology and predicate a definition "
        "reads, each tied to the definitions and populations that reach it. The contract is checked against the "
        "gold, which records the library file and the measurement period every run of this tier was given."),
+    colab_note(True),
+    colab_setup(True),
     bootstrap(),
     code("import collections, hashlib, json, re, sys, time\n"
          "started = time.perf_counter()\n"
@@ -735,6 +785,8 @@ def terminology_enrichment() -> dict:
        "The fixture deliberately repeats one coding, spells an ICD-10-CM code the way a claims feed does "
        "(`E119`), declares an old version, and uses a code system that does not exist. The counts below are the "
        "ones the fixture's own write-up records."),
+    colab_note(False),
+    colab_setup(False),
     bootstrap(),
     code("import collections, copy, json, sys, time\n"
          "from dataclasses import replace\n"

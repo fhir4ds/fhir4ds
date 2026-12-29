@@ -1,10 +1,10 @@
 ---
 id: reference-workflows
-title: Reference workflow tutorials
-description: Five Jupyter notebooks that follow one synthetic cohort from tabular claims to a scored quality measure, with every expected value taken from data that was derived independently of the engine.
+title: Claims-to-Measure Walkthrough
+description: Five tutorials that follow one synthetic cohort from tabular claims to a scored quality measure, with every expected value taken from data that was derived independently of the engine. Run them in Google Colab or locally.
 ---
 
-# Reference workflow tutorials
+# Claims-to-Measure Walkthrough
 
 Five notebooks follow one small synthetic cohort from tabular claims to a scored
 quality measure. Each runs end to end and checks its result: every expected
@@ -12,20 +12,42 @@ value a result is compared with was derived from the source files, authored
 with a fixture, or derived from a fixture by a documented rule, never read back
 from the engine.
 
-They do not run in the browser. The reference workflow they exercise is
-repository content, not part of the package, so each notebook needs a clone of
-the repository next to the installed package.
+The reference workflow they exercise is repository content, not part of the
+package, so the notebooks need a checkout of the repository next to the
+installed package. In Google Colab the second cell makes one for you.
 
-## What you need
+## Run in Google Colab
+
+| # | Tutorial | What it shows | Runtime | Open in Colab |
+|---|---|---|---|---|
+| 1 | Claims to FHIR | 23 claims rows become 23 ExplanationOfBenefit resources; what a preflight refuses | about a minute | [![Open In Colab](https://img.shields.io/badge/Open%20In%20Colab-F9AB00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/claims-to-fhir.ipynb) |
+| 2 | Terminology enrichment | what enrichment promises and how each promise is kept, then the real `fhir4ds enrich run` on a synthetic terminology database | seconds | [![Open In Colab](https://img.shields.io/badge/Open%20In%20Colab-F9AB00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/terminology-enrichment.ipynb) |
+| 3 | Data quality against a workload | what two measures require of the data, an assessment against that, findings, and a replayed correction | about two and a half minutes | [![Open In Colab](https://img.shields.io/badge/Open%20In%20Colab-F9AB00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/data-quality-workloads.ipynb) |
+| 4 | Clinical test generation | which decisions of an official measure library its official test cases reach | about a minute | [![Open In Colab](https://img.shields.io/badge/Open%20In%20Colab-F9AB00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/clinical-test-generation.ipynb) |
+| 5 | The reference ACO | the whole workflow on the cohort: ingest, linkage, quality, the measure | about forty seconds | [![Open In Colab](https://img.shields.io/badge/Open%20In%20Colab-F9AB00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/reference-aco.ipynb) |
+
+Each notebook installs `fhir4ds-v2` at the released version in its first cell.
+The next cell runs only in Colab: it clones the repository into the notebook
+(under a minute) and continues inside it. Tutorials 3, 4 and 5 also fetch the
+two official eCQM content submodules they read, about 4 GB together, so allow
+several minutes for that cell the first time. Tutorial 2's last section
+installs the terminology extra (medterm4ds 0.0.18); where that stack cannot be
+installed the notebook says what is missing and stops that section without
+failing.
+
+Colab runs Python 3.11 or newer, where `pip install fhir4ds-v2` resolves to
+DuckDB 2.0.1, a supported version. Each runtime above is what the notebook took
+on one machine after the install cell, measured on both supported stacks.
+
+## Run locally
 
 * **Python 3.10 with DuckDB 1.5.x**, or **Python 3.11 or newer with DuckDB
   2.0.1** (the default there), or the `duckdb1` extra to stay on DuckDB 1.5.x.
   FHIR4DS supports exactly DuckDB 1.5.6 and 2.0.1; any other release fails at
   `fhir4ds.register()` with an explicit error. See
   [Installation](/docs/getting-started/installation/).
-* **A clone with two of its submodules.** The measure libraries, value sets and
-  official test cases are git submodules; the two named below are the only
-  ones the tutorials read.
+* **A clone with the submodules the tutorials read.** The measure libraries,
+  value sets and official test cases are git submodules.
 * **Jupyter.** Start it from inside the clone: the notebooks locate the
   checkout from their working directory.
 
@@ -55,28 +77,9 @@ pip install "fhir4ds-v2[measures,duckdb1]==0.0.31" jupyterlab
 Every expected value in these notebooks comes from the repository: a manifest,
 a committed file of expected results derived from the source files by separate
 code, expectations authored with the workflow's fixtures, or rows derived from
-a fixture by a documented rule. The clinical test
-generation tutorial compares no result with an expected file: it checks that
-its run over the official cases completes without an error, and asserts no
-measure result.
-
-## The five, in order
-
-| # | Notebook | What it shows | Runtime |
-|---|---|---|---|
-| 1 | [Claims to FHIR](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/claims-to-fhir.ipynb) | 23 claims rows become 23 ExplanationOfBenefit resources; what a preflight refuses | about a minute |
-| 2 | [Terminology enrichment](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/terminology-enrichment.ipynb) | what enrichment promises and how each promise is kept, then the real `fhir4ds enrich run` on a synthetic terminology database | seconds |
-| 3 | [Data quality against a workload](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/data-quality-workloads.ipynb) | what two measures require of the data, an assessment against that, findings, and a replayed correction | about two and a half minutes |
-| 4 | [Clinical test generation](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/clinical-test-generation.ipynb) | which decisions of an official measure library its official test cases reach | about a minute |
-| 5 | [The reference ACO](https://github.com/fhir4ds/fhir4ds/blob/main/docs/notebooks/reference/reference-aco.ipynb) | the whole workflow on the cohort: ingest, linkage, quality, the measure | about forty seconds |
-
-Each link opens the notebook rendered on GitHub; **Raw** or **Download** on
-that page saves the `.ipynb` file. To read one without running it, that page is
-enough.
-
-The runtimes are what the notebooks took on one machine, after the install
-cell, measured on both supported stacks. The notebooks' own first cells carry
-the measured figures.
+a fixture by a documented rule. The clinical test generation tutorial compares
+no result with an expected file: it checks that its run over the official cases
+completes without an error, and asserts no measure result.
 
 ### 1. Claims to FHIR
 
@@ -132,7 +135,7 @@ populations.
 
 ## What these tutorials do not show
 
-* **A pip-only install.** All five need the clone.
+* **A pip-only install.** All five need the clone (Colab makes one for you).
 * **A real cohort.** Three synthetic patients generated with Synthea. The
   tutorials show the workflow end to end, not a rate anyone would report.
 * **A real terminology release.** Notebook 2's last section runs `fhir4ds enrich

@@ -29,16 +29,15 @@ needed).
 New to the mapping? [FHIR → OMOP](/docs/examples/fhir-to-omop/)
 builds `person` and the concept map by hand first.
 
-## Reference workflow tutorials
+## Claims-to-Measure Walkthrough
 
-Five further tutorials follow one synthetic cohort through the whole reference workflow: tabular
+Five further tutorials follow one synthetic cohort from tabular claims to a scored quality measure:
 claims to FHIR, terminology enrichment, data quality against a measure's requirements, clinical test
 generation, and the measure itself as the last one. Each asserts its result against values derived
 independently of the engine.
 
-They do not run in the browser: they need the installed package and a clone of the repository. The
-[reference workflow tutorials](/docs/examples/reference-workflows/) page takes you through the five in
-order and says what each needs installed.
+The [Claims-to-Measure Walkthrough](/docs/examples/reference-workflows/) page takes you through
+the five in order, with an Open in Colab link for each and the local setup.
 
 ## Local Usage
 

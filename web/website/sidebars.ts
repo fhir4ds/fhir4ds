@@ -269,68 +269,49 @@ const sidebars: SidebarsConfig = {
       label: 'Examples',
       items: [
         {
-          type: 'doc',
-          id: 'examples/dqm-recipes',
-          label: 'DQM Production Recipes',
+          type: 'category',
+          label: 'Interactive Apps',
+          items: [
+            'examples/cql-playground',
+            'examples/cql-cleanroom',
+            'examples/cql-clinic',
+            'examples/viewing-room',
+            'examples/sdc-playground',
+            'examples/smart-demo',
+          ],
         },
         {
-          type: 'doc',
-          id: 'examples/cql-playground',
-          label: 'CQL Playground',
-        },
-        {
-          type: 'doc',
-          id: 'examples/cql-clinic',
-          label: 'CQL Clinic',
-        },
-        {
-          type: 'doc',
-          id: 'examples/cql-cleanroom',
-          label: 'CQL Cleanroom',
-        },
-        {
-          type: 'doc',
-          id: 'examples/cms-measures',
-          label: 'Quality Measures',
-        },
-        {
-          type: 'doc',
-          id: 'examples/viewing-room',
-          label: 'Viewing Room',
-        },
-        {
-          type: 'doc',
-          id: 'examples/fhir-to-omop',
-        },
-        {
-          type: 'doc',
-          id: 'examples/autocoding',
-          label: 'NLP',
-        },
-        {
-          type: 'doc',
-          id: 'examples/sdc-playground',
-          label: 'SDC Forms',
-        },
-        {
-          type: 'doc',
-          id: 'examples/smart-demo',
-          label: 'SMART on FHIR',
-        },
-        {
-          type: 'doc',
-          id: 'examples/bulk-publish',
-          label: 'Bulk Publish',
-        },
-        {
-          type: 'doc',
-          id: 'examples/notebooks',
+          type: 'category',
           label: 'Notebooks',
+          items: [
+            'examples/notebooks',
+            {
+              type: 'doc',
+              id: 'examples/reference-workflows',
+              label: 'Claims-to-Measure Walkthrough',
+            },
+          ],
         },
         {
-          type: 'doc',
-          id: 'examples/reference-workflows',
-          label: 'Reference workflow tutorials',
+          type: 'category',
+          label: 'Quality Measures',
+          items: [
+            'examples/cms-measures',
+            'examples/dqm-recipes',
+            'examples/bulk-publish',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Data & Mapping',
+          items: [
+            'examples/fhir-to-omop',
+            {
+              type: 'doc',
+              id: 'examples/autocoding',
+              label: 'NLP',
+            },
+          ],
         },
       ],
     },
