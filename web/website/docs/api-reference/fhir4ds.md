@@ -239,7 +239,7 @@ Advanced users can access the underlying specialized modules directly:
 - **`fhir4ds.enrichment`**: Terminology enrichment through medterm4ds ([reference](/docs/api-reference/enrichment/)).
 - **`fhir4ds.profile`**: Workload profiler ([reference](/docs/api-reference/profile/)).
 - **`fhir4ds.testgen`**: Decision coverage and candidate fixtures ([reference](/docs/api-reference/testgen/)).
-- **`fhir4ds.dbt`**: dbt project pilot ([reference](/docs/api-reference/dbt/)).
+- **`fhir4ds.dbt`**: dbt pipeline (opt-in pilot; [reference](/docs/api-reference/dbt/)).
 - **`fhir4ds.claims`**: Claims-to-FHIR conversion ([reference](/docs/api-reference/claims/)).
 - **`fhir4ds.devserver`**: The `fhir4ds dev` server ([reference](/docs/api-reference/devserver/)).
 - **`fhir4ds.mcp`**: The stdio MCP server ([reference](/docs/api-reference/mcp/)).

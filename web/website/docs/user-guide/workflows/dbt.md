@@ -1,11 +1,11 @@
 ---
 id: dbt
-title: dbt Project (Pilot)
-sidebar_label: dbt project (pilot)
-description: "Render a fhir4ds composition manifest as a dbt-duckdb project whose SQL is exactly what fhir4ds generates, with fhir4ds dbt init."
+title: dbt Pipeline
+sidebar_label: dbt pipeline
+description: "Render (opt-in pilot) a fhir4ds composition manifest as a dbt-duckdb project whose SQL is exactly what fhir4ds generates, with fhir4ds dbt init."
 ---
 
-# dbt Project (Pilot)
+# dbt Pipeline
 
 `fhir4ds dbt init` renders a composition manifest — ViewDefinitions plus the
 SQLQuery tables that read them — as a [dbt](https://docs.getdbt.com/) project

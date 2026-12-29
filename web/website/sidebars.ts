@@ -81,7 +81,7 @@ const sidebars: SidebarsConfig = {
           label: 'Identity & Matching',
           items: [
             'user-guide/matching/patient-matching',
-            // 'user-guide/matching/resource-dedup',  // hidden pre-launch (draft)
+            'user-guide/matching/resource-dedup',
           ],
         },
         {
@@ -94,12 +94,18 @@ const sidebars: SidebarsConfig = {
         },
         {
           type: 'category',
-          label: 'Authoring & Data Tools',
+          label: 'Authoring & Test Tools',
           items: [
             'user-guide/workflows/workload',
-            'user-guide/workflows/enrichment',
-            'user-guide/workflows/profile',
             'user-guide/workflows/testgen',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Data Tools',
+          items: [
+            'user-guide/workflows/profile',
+            'user-guide/workflows/enrichment',
             'user-guide/workflows/dbt',
           ],
         },
