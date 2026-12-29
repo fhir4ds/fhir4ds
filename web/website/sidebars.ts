@@ -94,6 +94,17 @@ const sidebars: SidebarsConfig = {
         },
         {
           type: 'category',
+          label: 'Authoring & Data Tools',
+          items: [
+            'user-guide/workflows/workload',
+            'user-guide/workflows/enrichment',
+            'user-guide/workflows/profile',
+            'user-guide/workflows/testgen',
+            'user-guide/workflows/dbt',
+          ],
+        },
+        {
+          type: 'category',
           label: 'Interfaces',
           link: {type: 'doc', id: 'user-guide/interfaces/operations'},
           items: [
@@ -193,6 +204,46 @@ const sidebars: SidebarsConfig = {
               type: 'doc',
               id: 'api-reference/piqi/piqi',
               label: 'piqi',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/workload/workload-api',
+              label: 'workload',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/enrichment/enrichment-api',
+              label: 'enrichment',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/profile/profile-api',
+              label: 'profile',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/testgen/testgen-api',
+              label: 'testgen',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/dbt/dbt-api',
+              label: 'dbt',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/claims/claims-api',
+              label: 'claims',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/devserver/devserver-api',
+              label: 'devserver',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/mcp/mcp-api',
+              label: 'mcp',
             },
             {
               type: 'category',

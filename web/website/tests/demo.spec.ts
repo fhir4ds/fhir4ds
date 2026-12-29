@@ -28,7 +28,7 @@ test.describe("Landing page", () => {
     await expect(subtitle).toContainText("auditable", { ignoreCase: true });
 
     // Stats bar — mean per-patient timing
-    await expect(page.getByText("~6.9ms").first()).toBeVisible();
+    await expect(page.getByText("~6.0ms").first()).toBeVisible();
     await expect(page.getByText("SQL median / patient").first()).toBeVisible();
     await expect(page.getByText("Zero").first()).toBeVisible();
     await expect(page.getByText("Audit Evidence").first()).toBeVisible();
@@ -61,7 +61,7 @@ test.describe("Landing page", () => {
     // Per-patient metric row in table (mean)
     await expect(page.getByRole("cell", { name: "SQL execution per patient, median (all 47 measures)" })).toBeVisible();
     // Speedup row
-    await expect(page.getByRole("cell", { name: /83×/ })).toBeVisible();
+    await expect(page.getByRole("cell", { name: /~99×/ })).toBeVisible();
     // Benchmarking report link is present
     await expect(page.getByRole("link", { name: /View Full Benchmarking Report/ })).toBeVisible();
   });
