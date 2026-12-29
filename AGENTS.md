@@ -31,7 +31,7 @@ Each rule is the short form; the linked page is authoritative.
   `conformance/reports/`. ([S007](docs/procedures/S007-official-compliance-testing.md), [S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
 - **Release gate:** ViewDefinition 144 + FHIRPath R4 1038 + CQL 2226 + DQM `qi-core-2025` 47 + DQM
   `us-core-2025` 74 + OMOP 39 + IPS Patient Summary 48 = 3616/3616 (0.0.31 release-candidate run,
-  recorded 2026-12-28); CQL cells awaiting an
+  2026-12-29 UTC, at `9a453b05117`, on the four bundles that commit carries); CQL cells awaiting an
   upstream fixture are ledgered, not counted. Suite names carry the release year. ([S113](docs/procedures/S113-conformance-suite-names-qi-core-us-core-2026-11-12.md))
 - **Pytest:** keep `-p no:benchmark` in `pyproject.toml`; benchmarks have their own scripts. Never use
   `pytest.skip` to hide behavior that should work: use `xfail(raises=...)` for known gaps, and skip
