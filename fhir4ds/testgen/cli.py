@@ -21,6 +21,8 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from fhir4ds.cli.exit_codes import exit_code_for
+
 from .coverage import compute
 from .decisionpoints import DecisionPointSet, extract_from_measure_workspace
 from .generate import GenerateOptions, RunEvaluator, generate_candidates, reidentify
@@ -664,4 +666,4 @@ def run(args: argparse.Namespace) -> int:
         return run_replay(args)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+        return exit_code_for(exc)

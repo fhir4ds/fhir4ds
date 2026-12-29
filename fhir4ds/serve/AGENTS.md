@@ -120,6 +120,8 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 - Deleting an already deleted resource answers 204 with no new version
   (`writer.delete(..., idempotent=True)`); a never-existing id stays 404.
 - A conditional update whose one match has another id than the body is a 400.
+- A body whose `meta` is not a JSON object (a scalar, an array or null) is a 400 `value`
+  on `meta` (`resources.py::require_object_meta`), on every write path, never a 500.
 - Every response that carries a resource sends `Last-Modified` from
   `meta.lastUpdated` (`writes.py::last_modified_header`).
 - `HEAD /{type}/{id}` and `HEAD /health` answer with the GET status and headers.

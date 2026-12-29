@@ -156,3 +156,20 @@ def test_measure_counts_distinct_gold_keys_not_occurrences_amux_348(tmp_path, ca
     assert stats["outcome_agreement"] == 1.0  # one distinct gold key, was 2.0
     assert stats["outcome_agreement_occurrences"] == 1.0  # 2 of 2 occurrences, separately labelled
     assert stats["outcomes"] == {"auto_enriched": 2}
+
+
+def test_an_output_location_that_cannot_be_written_is_a_run_failure(tmp_path, capsys):
+    """CR2-P-003: exit 2 is for what the user typed; an I/O failure of the run
+    itself is exit 1 in every CLI (ARCH-003)."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    before, after = tmp_path / "b.json", tmp_path / "a.json"
+    _write(before, _record("unresolved", [], []))
+    _write(after, _record("auto_enriched", TARGET, ["1"]))
+    try:
+        code = main(["enrich", "compare", str(before), str(after), "--out", str(locked / "r.json")])
+    finally:
+        locked.chmod(0o700)
+    assert code == 1, capsys.readouterr()
+    assert "Permission denied" in capsys.readouterr().err

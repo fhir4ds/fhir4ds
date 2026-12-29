@@ -91,3 +91,17 @@ def test_an_exclusion_condition_is_accepted(workspace):
         ]
     )
     assert code in (0, 1)  # never a traceback; the outcome depends on the seeds
+
+
+def test_an_output_location_that_cannot_be_written_is_a_run_failure(workspace, capsys):
+    """CR2-P-003: exit 2 is for what the user typed on the command line; an I/O
+    failure of the run itself is exit 1 in every CLI (ARCH-003)."""
+    locked = workspace / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        code = main(["testgen", "coverage", *_common(workspace), "--out", str(locked / "r.json")])
+    finally:
+        locked.chmod(0o700)
+    assert code == 1, capsys.readouterr()
+    assert "Permission denied" in capsys.readouterr().err

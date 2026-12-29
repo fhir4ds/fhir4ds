@@ -86,7 +86,7 @@ python3 -m pytest fhir4ds/claims -q
 - Exit codes follow the CLI table: invalid command-line/config input (a missing or
   malformed mapping, a bad policy, a missing database, an output that aliases an input)
   exits `2`; a completed run with findings, a stale state or an I/O failure exits `1`
-  (`cli.py::_is_invalid_input`).
+  (`fhir4ds/cli/exit_codes.py::exit_code_for`, shared with every package CLI).
 - `sources.py` keeps the engine's reason for a relation that cannot be read
   (`PreflightError ... from exc`, the class and first line in the message); only the
   Postgres provider's errors stay redacted. A quoted location may not contain a quote.

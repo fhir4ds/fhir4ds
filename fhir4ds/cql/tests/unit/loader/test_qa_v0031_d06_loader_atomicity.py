@@ -47,6 +47,33 @@ class TestStrictBatchKeepsThePreviousVersion:
             "SELECT resource->>'$.gender' FROM resources"
         ).fetchall() == [("new",)]
 
+    def test_a_failing_rollback_does_not_mask_the_original_error(self, monkeypatch, caplog):
+        """CR2-C-006: a dead connection makes ROLLBACK raise too; the caller
+        still sees the error that failed the write, and the rollback failure
+        is logged."""
+        con, loader = _caller_owned_table()
+
+        class DeadOnRollback:
+            def __getattr__(self, name):
+                return getattr(con, name)
+
+            def execute(self, sql, *args, **kwargs):
+                if sql.strip().upper() == "ROLLBACK":
+                    raise duckdb.ConnectionException("Connection already closed!")
+                return con.execute(sql, *args, **kwargs)
+
+        loader.con = DeadOnRollback()
+
+        def failing_write(self, seen, final_rows):
+            raise duckdb.ConstraintException("NOT NULL constraint failed: resources.id")
+
+        monkeypatch.setattr(FHIRDataLoader, "_replace_rows", failing_write)
+        with caplog.at_level(logging.WARNING, logger="fhir4ds.cql.loader.fhir_loader"):
+            with pytest.raises(duckdb.ConstraintException, match="NOT NULL constraint"):
+                loader.load_resources([_patient("p2")])
+        assert "rollback" in caplog.text.lower()
+        assert "Connection already closed" in caplog.text
+
     def test_a_caller_transaction_stays_the_callers(self):
         con, loader = _caller_owned_table()
         loader.load_resource(_patient("p1", "old"))

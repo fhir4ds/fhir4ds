@@ -143,3 +143,29 @@ def test_a_part_that_carries_one_row_twice_restores_it_once(connection, tmp_path
     assert dupes == [], f"double-inserted versions: {dupes}"
     history = second.get("/Slot/slot-1/_history").json()["entry"]
     assert len(history) == 1
+
+
+@pytest.mark.parametrize("meta", ['"x"', "1", "true", "[]", "null"])
+def test_a_non_object_meta_is_a_client_error(client, meta):
+    """FHIR R4 json.html §2.6: a complex element is a JSON object, never a
+    scalar, an array or null (CR2-P-001: it used to answer 500)."""
+    for method, path in (("post", "/Patient"), ("put", "/Patient/m1")):
+        body = '{"resourceType":"Patient","id":"m1","meta":%s}' % meta
+        response = getattr(client, method)(path, content=body.encode("utf-8"), headers=FHIR_JSON)
+        assert response.status_code == 400, response.text
+        outcome = response.json()
+        assert outcome["resourceType"] == "OperationOutcome"
+        assert outcome["issue"][0]["expression"] == ["meta"]
+        assert outcome["issue"][0]["code"] == "value"
+    assert client.get("/Patient/m1").status_code == 404
+
+
+def test_an_object_meta_keeps_the_client_tags(client):
+    body = '{"resourceType":"Patient","id":"m2","meta":{"tag":[{"system":"s","code":"t"}]}}'
+    response = client.post(
+        "/Patient", content=body.encode("utf-8"), headers=FHIR_JSON
+    )
+    assert response.status_code == 201, response.text
+    stored = client.get("/Patient/m2").json()["meta"]
+    assert stored["tag"] == [{"system": "s", "code": "t"}]
+    assert stored["versionId"] == "1"

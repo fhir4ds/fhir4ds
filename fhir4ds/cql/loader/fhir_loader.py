@@ -739,7 +739,15 @@ class FHIRDataLoader:
             self._replace_rows(seen, final_rows)
         except BaseException:
             if owns_transaction:
-                self.con.execute("ROLLBACK")
+                try:
+                    self.con.execute("ROLLBACK")
+                except duckdb.Error as rollback_exc:
+                    # A dead connection fails the rollback too; the caller
+                    # must still see the error that failed the write.
+                    _logger.warning(
+                        "ROLLBACK after a failed replace of %s did not run: %s",
+                        self.table_name, rollback_exc,
+                    )
             raise
         if owns_transaction:
             self.con.execute("COMMIT")

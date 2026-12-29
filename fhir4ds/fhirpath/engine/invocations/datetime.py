@@ -190,6 +190,7 @@ def _time_boundary(data, precision, fill):
     tz = match_list[4] if len(match_list) > 4 and match_list[4] else ""
 
     if precision is not None and precision > 0:
+        precision = min(precision, DATETIME_MAX_PRECISION)
         # Explicit precision: FHIRPath §5.2.8 returns the same type as the
         # input, so the result is an FP_Time (year=.. thresholds are the
         # shared digit-precision scale: hour <=2, minute <=4, second <=6,
@@ -224,17 +225,17 @@ def _date_boundary(data, precision, fill, is_high):
 
     if precision is not None and precision > 0:
         # §5.2.8: same type as the input.  A Date cannot carry a time, so a
-        # precision beyond day (8) widens to a DateTime, as native does.
-        if precision <= 4:
-            result, cls = year, FP_Date
-        elif precision <= 6:
-            result, cls = f"{year}-{month}", FP_Date
-        elif precision <= 8:
-            result, cls = f"{year}-{month}-{day}", FP_Date
-        else:
-            result, cls = f"{year}-{month}-{day}T{fill['hour']}", FP_DateTime
-        parsed = cls(result)
-        return [] if parsed is None else [parsed]
+        # precision beyond day (8) widens to a DateTime at the requested
+        # precision (the day's midnight boundary), as native does.
+        if precision <= 8:
+            result = year if precision <= 4 else (
+                f"{year}-{month}" if precision <= 6 else f"{year}-{month}-{day}"
+            )
+            parsed = FP_Date(result)
+            return [] if parsed is None else [parsed]
+        # Components the Date does not carry take the boundary fill.
+        widened = FP_DateTime(f"{year}-{month}-{day}T{fill['hour']}:{fill['minute']}")
+        return [] if widened is None else _datetime_boundary(widened, precision, fill, is_high)
 
     dp = data._precision
     if dp == 1:
@@ -266,6 +267,7 @@ def _datetime_boundary(data, precision, fill, is_high):
         # At most day precision the result has no time part, so it is a Date
         # (the same shape as native); finer precisions are a DateTime.  The
         # digit precision scale is year 4 .. millisecond 17.
+        precision = min(precision, DATETIME_MAX_PRECISION)
         h_p = match_list[3] if match_list[3] is not None else "00"
         m_p = match_list[4] if match_list[4] is not None else "00"
         if precision <= 4:
@@ -314,6 +316,30 @@ def _datetime_boundary(data, precision, fill, is_high):
         return [FP_DateTime(result)]
 
 
+# FHIRPath unit precisions on the shared digit scale (year 4 .. millisecond 17).
+DATETIME_MAX_PRECISION = 17
+INVALID_PRECISION = object()
+
+
+def _normalize_precision(precision):
+    """Bring the precision argument to an int or to ``None`` (omitted).
+
+    A single null item (evaluated to an empty collection) is an omitted
+    argument (like ``substring(1, null)``), the same as native.  Anything
+    else that is not one Integer is ``INVALID_PRECISION``.
+    """
+    if isinstance(precision, (list, tuple)):
+        if len(precision) == 0 or (len(precision) == 1 and precision[0] is None):
+            return None
+        if len(precision) == 1:
+            precision = precision[0]
+    if precision is None:
+        return None
+    if isinstance(precision, bool) or not isinstance(precision, int):
+        return INVALID_PRECISION
+    return precision
+
+
 def _boundary(ctx, coll, precision, fill, is_high):
     """Shared entry point for lowBoundary/highBoundary."""
     if not coll or len(coll) == 0:
@@ -323,7 +349,8 @@ def _boundary(ctx, coll, precision, fill, is_high):
         # §5.2.8: multiple input items is an error; the public UDF boundary
         # turns it into an empty result (row resilience).
         return []
-    if precision is not None and (isinstance(precision, bool) or not isinstance(precision, int)):
+    precision = _normalize_precision(precision)
+    if precision is INVALID_PRECISION:
         return []  # signature: precision is an Integer
 
     value = coll[0]

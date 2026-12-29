@@ -18,6 +18,8 @@ from .convert import (
     ConversionError,
     convert_tables,
 )
+from fhir4ds.cli.exit_codes import exit_code_for
+
 from .lifecycle import ClaimVersion, active_state
 from .mapping import load_mapping_file
 from .sources import FileProvider, PostgresProvider, fetch_tables, provider_from_spec
@@ -125,26 +127,8 @@ def run(args: argparse.Namespace) -> int:
             return _run_status(args)
     except (ValueError, OSError, duckdb.Error) as exc:
         print(f"claims: {exc}", file=sys.stderr)
-        return 2 if _is_invalid_input(exc) else 1
+        return exit_code_for(exc)
     return 2
-
-
-#: A path the user named that cannot be what the command needs.
-_INPUT_PATH_ERRORS = (FileNotFoundError, NotADirectoryError, IsADirectoryError)
-
-
-def _is_invalid_input(exc: BaseException) -> bool:
-    import duckdb
-
-    """Exit 2 is for invalid command-line or config input; a failure of the run
-    itself (a completed preflight with findings, a full disk) keeps exit 1."""
-    if isinstance(exc, OSError) and not isinstance(exc, _INPUT_PATH_ERRORS):
-        return False
-    if isinstance(exc, duckdb.IOException):
-        # A read or write that failed while the command ran (a full disk, an
-        # unreadable database) is a run failure, not something the user typed.
-        return False
-    return True
 
 
 def _connection(args: argparse.Namespace):
@@ -436,8 +420,9 @@ def _materialize_and_load(out_dir, resources, report, loader=None, commit=None, 
         except BaseException:
             from fhir4ds.enrichment.publish import rollback_publication
 
-            # The pending marker and the lock directory stay: the next run
-            # recovers from the backups that could not be put back.
+            # On a complete rollback the pending marker goes. On an incomplete
+            # one it stays, and the next run recovers from the backups that
+            # could not be put back.
             if not rollback_publication("claims", backup, published, moved):
                 pending.unlink()
             raise

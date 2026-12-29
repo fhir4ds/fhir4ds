@@ -114,6 +114,32 @@ TYPED_BOUNDARY_CASES = [
     ("@T10:30.lowBoundary(5)", "10:30:00"),
     ("@T10:30.highBoundary(9)", "10:30:59.999"),
     ("@T10:30:00.highBoundary(9)", "10:30:00.999"),
+    # A Date widens to a DateTime beyond day precision at every finer step,
+    # not only at hour (CR2-C-002).
+    ("@2014.lowBoundary(10).type().name", "DateTime"),
+    ("@2014.lowBoundary(17)", "2014-01-01T00:00:00.000+14:00"),
+    ("@2014.highBoundary(17)", "2014-12-31T23:59:59.999-12:00"),
+    ("@2014-01.lowBoundary(12)", "2014-01-01T00:00"),
+]
+
+# CR2-C-002: a `null` precision is an omitted one, and a precision beyond
+# the finest unit of the input type is taken at that finest unit (the
+# reference clamps; no official cell exists).  Both engines agree.
+BOUNDARY_ARGUMENT_CASES = [
+    ("@2014.lowBoundary(null)", "2014-01-01"),
+    ("@2014.lowBoundary(null).type().name", "Date"),
+    ("@T10:30.lowBoundary(null)", "10:30:00.000"),
+    ("1.587.lowBoundary(null)", "1.58650000"),
+    ("@2014.lowBoundary(99)", "2014-01-01T00:00:00.000+14:00"),
+    ("@2014.highBoundary(99)", "2014-12-31T23:59:59.999-12:00"),
+    ("@2014-01-01T08.lowBoundary(99)", "2014-01-01T08:00:00.000+14:00"),
+    ("@T10:30.lowBoundary(99)", "10:30:00.000"),
+    ("@T10:30.highBoundary(99)", "10:30:59.999"),
+    # The precision-0 marker survives toString() (official cell renders `-2`).
+    ("(-1.587).lowBoundary(0).toString()", "-2"),
+    ("1.587.lowBoundary(0).toString()", "1"),
+    ("(-9).highBoundary(0).toString()", "-8"),
+    ("1.toDecimal().toString()", "1.0"),
 ]
 
 
@@ -140,6 +166,23 @@ def test_explicit_precision_boundary_is_typed_native() -> None:
     con = _native_connection()
     try:
         _assert_texts(con, PATIENT, TYPED_BOUNDARY_CASES)
+        _assert_texts(con, PATIENT, BOUNDARY_ARGUMENT_CASES)
+    finally:
+        con.close()
+
+
+def test_boundary_argument_agrees_across_engines_fallback() -> None:
+    con = _fallback_connection()
+    try:
+        _assert_texts(con, PATIENT, BOUNDARY_ARGUMENT_CASES)
+    finally:
+        con.close()
+
+
+def test_boundary_argument_agrees_across_engines_native() -> None:
+    con = _native_connection()
+    try:
+        _assert_texts(con, PATIENT, BOUNDARY_ARGUMENT_CASES)
     finally:
         con.close()
 

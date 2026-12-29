@@ -434,9 +434,12 @@ def _perfect_matching(left_items, right_items, pair_equivalent):
     transitive and a greedy first-match pairing can miss an existing pairing
     (`(1.0 | 1.04) ~ (1.0 | 1.06)`). Kuhn's augmenting-path algorithm finds a
     perfect matching; the search is iterative so a large collection cannot
-    overflow the recursion limit.
+    overflow the recursion limit.  The augmenting paths revisit pairs, so the
+    pair verdicts are computed once into an n x n matrix (n² evaluations,
+    not O(n³)) and the search only reads the matrix.
     """
     n = len(left_items)
+    equivalent = [[pair_equivalent(left, right) for right in right_items] for left in left_items]
     match_of_right = {}
     match_of_left = {}
 
@@ -450,7 +453,7 @@ def _perfect_matching(left_items, right_items, pair_equivalent):
             while next_index < n:
                 j = next_index
                 next_index += 1
-                if j in visited or not pair_equivalent(left_items[i], right_items[j]):
+                if j in visited or not equivalent[i][j]:
                     continue
                 visited.add(j)
                 parent_left[j] = i

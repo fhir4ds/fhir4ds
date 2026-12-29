@@ -32,7 +32,12 @@ from . import bulk_publish, search, versioning
 from .config import context_for
 from .errors import Issue, ServeError, bad_request, not_found, unprocessable, unsupported
 from .parameters import decode_json_body
-from .resources import paging_links, search_controls, searchset_bundle
+from .resources import (
+    paging_links,
+    require_object_meta,
+    search_controls,
+    searchset_bundle,
+)
 
 FHIR_JSON = "application/fhir+json"
 JSON_CONTENT_TYPES = ("application/fhir+json", "application/json")
@@ -535,6 +540,7 @@ def _decode(request: Request, body: Any) -> dict:
             f"Request body must be a FHIR resource; got {type(payload).__name__}",
             code="structure",
         )
+    require_object_meta(payload)
     return payload
 
 

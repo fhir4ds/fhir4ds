@@ -45,3 +45,53 @@ items. Branch `release/v0.0.31` from `4fda1c6b9c8`.
 ## C++ files changed
 
 `extensions/common/evaluation_request_setters.hpp` only (both setters volatile). No rebuild done.
+
+## Review 2 remediation (R7-REVIEW2, 2026-12-29)
+
+Scope: the MEDIUM findings of code review 2 plus the small LOW ones. Python only: no C++
+source changed, so no bundle was rebuilt (the four native md5s and the wasm manifest are
+those of the release-readiness rebuild).
+
+### Decisions
+
+- Boundary precision argument (CR2-C-002). No official cell covers a `null` precision or a
+  precision beyond a type's finest unit. Decided: `null` is an omitted argument (the same
+  rule as `substring(1, null)` and the native engine); a precision beyond millisecond (17)
+  is taken at 17 (the native behaviour; the reference clamps rather than errors, while
+  the official Decimal cells `lowBoundary(32)`/`(39)` stay empty as pinned). The fallback
+  also widened a Date only to the hour step (`@2014.lowBoundary(17)` = `2014-01-01T00`);
+  it now fills every step like native.
+- Exit codes (CR2-P-003). One classifier, `fhir4ds/cli/exit_codes.py`. A refused write is
+  exit 1 everywhere; an existing file the process may not read stays exit 2 (the `testgen`
+  include-closure rule pins it and was not weakened).
+
+### Fixed
+
+| Id | Root cause | Fix |
+|---|---|---|
+| CR2-C-002 | fallback `_boundary` rejected a null/empty precision collection; `_date_boundary` beyond day built `T{hour}` only; `to_string` dropped the precision-0 marker | `datetime.py::_normalize_precision`, Date widens through `_datetime_boundary`, precision capped at 17; `misc.py::to_string` keeps the marker |
+| CR2-C-001 | Kuhn's augmenting paths re-evaluated pairs | n x n verdict matrix in `equality.py::_perfect_matching` (Python). C++ half DEFERRED (needs a rebuild of every slot) |
+| CR2-P-001 | `meta` shape never validated at the boundary; the writer called `.get` on it | `resources.py::require_object_meta`, called by `parse_resource_body` and `writes.py::_decode`: 400 `value` on `meta` |
+| CR2-P-002 | a conditional `pytest.skip` turned a failed premise green | the premise (the composer carries three hops) is asserted |
+| CR2-P-003 | three CLIs, three exit-code rules | shared `exit_code_for`; `enrich` and `testgen` call it, `claims` keeps its behaviour through it |
+| CR2-P-004 | comment described the other branch | reworded |
+| CR2-C-006 | `ROLLBACK` in the `except` path could replace the original error | rollback failure logged at WARNING, original re-raised |
+
+### Deferred
+
+CR2-C-003 (doc entry outside my area: `docs/reference/`), CR2-C-004 (C++ exponent bound,
+needs a rebuild), CR2-C-005, C-007, C-008, C-009, C-010, CR2-P-005, P-006, P-007 (LOW,
+pre-existing, not v0.0.31 regressions or net-new behaviour).
+
+### Validation
+
+- `test_v0031_r1_fhirpath.py` 17 passed; every test file naming a boundary function: 418 passed.
+- `fhir4ds/fhirpath/tests/unit/test_perfect_matching_memo.py` 2 passed (first run: red).
+- `fhir4ds/cql/tests/unit/loader` 323 passed; `fhir4ds/viewdef/tests/ips` 86 passed, 0 skipped.
+- `fhir4ds/cli/tests/test_exit_codes.py` + `fhir4ds/{enrichment,claims,testgen}/tests`: 437 passed.
+- `fhir4ds/serve/tests`: 390 passed, 1 skipped (HF environment). FHIRPath R4 1038/1038
+  (report under /tmp); `build_extension_bundles.py --verify` 4/4.
+
+### C++ files changed
+
+None.

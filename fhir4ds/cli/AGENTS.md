@@ -107,6 +107,18 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   - `1` for a completed command with failed measure records or validation
     errors.
   - `2` for invalid command-line/config input.
+  - One classifier decides which: `fhir4ds/cli/exit_codes.py::exit_code_for` (a path
+    that cannot be what the command names, an existing file the process may not
+    read, or a value that does not parse, is `2`; a refused write, a database I/O
+    error or any other failure of the run is `1`). `claims`, `enrich` and `testgen`
+    call it; a new CLI does the same
+    instead of writing its own.
+  - One classifier decides which: `fhir4ds/cli/exit_codes.py::exit_code_for` (a path
+    that cannot be what the command names, an existing file the process may not
+    read, or a value that does not parse, is `2`; a refused write, a database I/O
+    error or any other failure of the run is `1`). `claims`, `enrich` and `testgen`
+    call it; a new CLI does the same
+    instead of writing its own.
 - Print machine-readable details only where the command promises them. `dqm
   inspect` prints JSON; `dqm run` prints concise human status lines.
 - Keep secrets out of rendered command output. Do not echo connection strings,

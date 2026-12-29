@@ -41,8 +41,10 @@ def test_a_reference_beyond_three_hops_is_reported_not_dropped_silently(caplog):
         summary = _compose(_chain(), patient_id="p1")[0]
     keys = _keys(summary)
     assert {"Organization/o1", "Organization/o2"} <= keys
-    if "Organization/o3" in keys:
-        pytest.skip("the composer carries the whole chain; nothing dangles")
+    # The premise, asserted: the composer carries three hops, so the fourth
+    # is not in the document. If the composer ever carries the whole chain
+    # this fails loudly instead of skipping (CR2-P-002).
+    assert "Organization/o3" not in keys, "the composer carried the whole chain; this test needs a longer one"
     assert summary.dangling_references == ("Organization/o3",)
     assert "Organization/o3" in caplog.text and "p1" in caplog.text
 

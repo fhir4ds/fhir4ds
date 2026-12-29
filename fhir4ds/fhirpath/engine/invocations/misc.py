@@ -7,6 +7,7 @@ from decimal import Decimal
 from ...engine import util as util
 from ...engine import nodes as nodes
 from ...engine.errors import FHIRPathError
+from .datetime import FP_IntegerPrecisionBoundary
 
 _logger = logging.getLogger(__name__)
 
@@ -590,7 +591,9 @@ def to_string(ctx, coll):
         return 'true' if value else 'false'
     if isinstance(value, Decimal):
         text = format(value, "f")
-        if "." not in text:
+        # A precision-0 boundary is rendered without a fraction (official
+        # `(-1.587).lowBoundary(0)` = `-2`), like the UDF result formatter.
+        if "." not in text and not isinstance(value, FP_IntegerPrecisionBoundary):
             text += ".0"
         return text
 

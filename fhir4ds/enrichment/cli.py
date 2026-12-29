@@ -11,6 +11,8 @@ from typing import Any
 
 import duckdb
 
+from fhir4ds.cli.exit_codes import EXIT_RUN_FAILED, exit_code_for
+
 _RUN_FILES = ("enriched.ndjson", "enrichment_run.json", "conceptmap.json", "findings.json")
 
 
@@ -80,7 +82,11 @@ def _exit_code(exc: Exception) -> int:
     from .contract import EnrichmentContractError
     from .service import EnrichmentUnavailable
 
-    return 1 if isinstance(exc, (EnrichmentContractError, EnrichmentUnavailable)) else 2
+    # A resource the run needs but cannot use is a failure of the run; every
+    # other error is classified by the shared CLI rule (CR2-P-003).
+    if isinstance(exc, (EnrichmentContractError, EnrichmentUnavailable)):
+        return EXIT_RUN_FAILED
+    return exit_code_for(exc)
 
 
 def _read_resources(path: str) -> list[dict[str, Any]]:
