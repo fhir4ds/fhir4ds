@@ -2425,6 +2425,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	auto fhirpath_func = ScalarFunction("fhirpath", {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                                    LogicalType::LIST(LogicalType::VARCHAR), FhirpathFunction, FHIR4DS_BIND_FN(FhirpathBind));
 
+	fhirpath_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(fhirpath_func);
 
 	// fhirpath_text(JSON, VARCHAR) → VARCHAR
@@ -2432,6 +2433,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                LogicalType::VARCHAR, FhirpathTextFunction, FHIR4DS_BIND_FN(FhirpathBind));
 	text_func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 
+	text_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(text_func);
 
 	// fhirpath_number(JSON, VARCHAR) → DOUBLE
@@ -2439,6 +2441,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                  LogicalType::DOUBLE, FhirpathNumberFunction, FHIR4DS_BIND_FN(FhirpathBind));
 	number_func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 
+	number_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(number_func);
 
 	// fhirpath_date(JSON, VARCHAR) → VARCHAR
@@ -2446,6 +2449,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                LogicalType::VARCHAR, FhirpathDateFunction, FHIR4DS_BIND_FN(FhirpathBind));
 	date_func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 
+	date_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(date_func);
 
 	// fhirpath_bool(JSON, VARCHAR) → BOOLEAN
@@ -2453,6 +2457,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                LogicalType::BOOLEAN, FhirpathBoolFunction, FHIR4DS_BIND_FN(FhirpathBind));
 	bool_func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 
+	bool_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(bool_func);
 
 	// fhirpath_json(JSON, VARCHAR) → VARCHAR
@@ -2460,6 +2465,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                LogicalType::VARCHAR, FhirpathJsonFunction, FHIR4DS_BIND_FN(FhirpathBind));
 	json_func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 
+	json_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(json_func);
 
 	// fhirpath_timestamp(JSON, VARCHAR) → VARCHAR
@@ -2467,6 +2473,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                     LogicalType::VARCHAR, FhirpathTimestampFunction, FHIR4DS_BIND_FN(FhirpathBind));
 	timestamp_func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 
+	timestamp_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(timestamp_func);
 
 	// fhirpath_quantity(JSON, VARCHAR) → VARCHAR
@@ -2474,23 +2481,27 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                    LogicalType::VARCHAR, FhirpathQuantityFunction, FHIR4DS_BIND_FN(FhirpathBind));
 	quantity_func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 
+	quantity_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(quantity_func);
 
 	// fhirpath_is_valid(VARCHAR) → BOOLEAN
 	auto is_valid_func = ScalarFunction("fhirpath_is_valid", {LogicalType::VARCHAR}, LogicalType::BOOLEAN,
 	                                    FhirpathIsValidFunction, FHIR4DS_BIND_FN(FhirpathBind));
 
+	is_valid_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(is_valid_func);
 
 	// fhirpath_predicate(JSON, VARCHAR) → VARCHAR[]
 	auto predicate_func = ScalarFunction("fhirpath_predicate", {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                                     LogicalType::LIST(LogicalType::VARCHAR), FhirpathPredicateFunction, FHIR4DS_BIND_FN(FhirpathBind));
+	predicate_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(predicate_func);
 
 	// fhirpath_repeat(JSON, VARCHAR) → VARCHAR[]
 	auto repeat_func = ScalarFunction("fhirpath_repeat", {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                                  LogicalType::LIST(LogicalType::VARCHAR), FhirpathRepeatFunction, FHIR4DS_BIND_FN(FhirpathBind));
 	repeat_func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	repeat_func.SetFallible(); // evaluator errors are caller-facing; DuckDB 2.0 needs the mark (see cql RegisterSpecialScalar)
 	loader.RegisterFunction(repeat_func);
 
 	// The evaluation request setters (FHIR4-167): the SAME two names the CQL

@@ -766,51 +766,41 @@ class FHIRDataLoader:
         return first == self.con.execute(probe).fetchone()[0]
 
     def _replace_rows(self, seen: dict, final_rows: list) -> None:
-        """Delete the replaced versions and insert ``final_rows`` (one write)."""
+        """Delete the replaced versions and insert ``final_rows`` (one write).
+
+        The Arrow tables reach DuckDB through its Python replacement scan (a
+        local variable named in the SQL), never through ``con.register``: a
+        registered table is catalog state, and DuckDB 2.0 refuses to
+        ``unregister`` it inside the aborted transaction a failed write leaves
+        behind, so the cleanup masked the constraint error the caller must see.
+        """
         dedup_keys = [(rid, rtype) for rid, rtype in seen.keys()]
         used_arrow = False
         try:
             import pyarrow as pa
 
             if dedup_keys:
-                key_table = pa.table({
+                bulk_dedup_keys = pa.table({
                     "id": pa.array([k[0] for k in dedup_keys], pa.string()),
                     "resourceType": pa.array([k[1] for k in dedup_keys], pa.string()),
                 })
-                key_temp = f"_{self.table_name}_bulk_dedup"
-                quoted_key_temp = quote_identifier(key_temp)
-                # DuckDB 2.0: a parameterized execute above leaves its
-                # result open and con.register() then fails with
-                # ResourceInUseException. A trivial no-param execute
-                # closes it (verified; 1.5-equivalent no-op).
-                self.con.execute("SELECT 1").fetchall()
-                self.con.register(key_temp, key_table)
-                try:
-                    self.con.execute(
-                        f"DELETE FROM {self._quoted_table_name} "
-                        f"WHERE (id, resourceType) IN "
-                        f"(SELECT id, resourceType FROM {quoted_key_temp})"
-                    )
-                finally:
-                    self.con.unregister(key_temp)
+                self.con.execute(
+                    f"DELETE FROM {self._quoted_table_name} "
+                    f"WHERE (id, resourceType) IN "
+                    f"(SELECT id, resourceType FROM bulk_dedup_keys)"
+                )
             if final_rows:
-                arrow_table = pa.table({
+                bulk_rows = pa.table({
                     "id": pa.array([r[0] for r in final_rows], pa.string()),
                     "resourceType": pa.array([r[1] for r in final_rows], pa.string()),
                     "resource": pa.array([r[2] for r in final_rows], pa.string()),
                     "patient_ref": pa.array([r[3] for r in final_rows], pa.string()),
                 })
-                row_temp = f"_{self.table_name}_bulk_rows"
-                quoted_row_temp = quote_identifier(row_temp)
-                self.con.register(row_temp, arrow_table)
-                try:
-                    self.con.execute(
-                        f"INSERT INTO {self._quoted_table_name} "
-                        f"SELECT id, resourceType, resource::JSON, patient_ref "
-                        f"FROM {quoted_row_temp}"
-                    )
-                finally:
-                    self.con.unregister(row_temp)
+                self.con.execute(
+                    f"INSERT INTO {self._quoted_table_name} "
+                    f"SELECT id, resourceType, resource::JSON, patient_ref "
+                    f"FROM bulk_rows"
+                )
             used_arrow = True
         except ImportError:
             used_arrow = False

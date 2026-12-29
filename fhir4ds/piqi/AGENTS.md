@@ -46,7 +46,7 @@
   mutation poisons the process-wide cache.
 - Custom SAM dicts must not reuse a packaged canonical url; the packaged
   registry always wins in the fallback resolver (`fhir4ds/piqi/scorecard.py:189`, `193`).
-
+- Hand-written PIQI SQL (``authoring.py``, ``reporting.py``) uses the ``lambda x:`` form only, never the ``->`` arrow: it runs on caller-owned connections that never pass through ``fhir4ds.register`` (no 2.x session tuning), and DuckDB 2.0 rejects the arrow. Packaged Library SQL is base64 in ``resources/sams/*.json``; after editing a SAM template run ``python3 -m fhir4ds.piqi.authoring`` (``test_completeness.py`` pins the regeneration). Guard: ``test_acceptance.py::test_d24b_packaged_sql_uses_portable_lambda_syntax``.
 ## Traps
 
 - Medication is special-cased everywhere: FROM helpers branch on the literal

@@ -277,14 +277,14 @@ def _run_check(connection, table: str, patient_column: str, check: Check) -> tup
         """
     elif check.coding_path:
         evidence = """
-            CASE WHEN COALESCE(len(list_filter(TRY_CAST(raw_codings AS JSON[]), coding ->
+            CASE WHEN COALESCE(len(list_filter(TRY_CAST(raw_codings AS JSON[]), lambda coding:
                 NULLIF(trim(json_extract_string(coding, '$.code')), '') IS NOT NULL
                 AND (len($allowed::VARCHAR[]) = 0 OR
                      list_contains($allowed::VARCHAR[], json_extract_string(coding, '$.code')))
                 AND (len($systems::VARCHAR[]) = 0 OR
                      list_contains($systems::VARCHAR[], json_extract_string(coding, '$.system')))
                 AND COALESCE(len(list_filter(
-                    TRY_CAST(json_extract(coding, '$.extension') AS JSON[]), extension ->
+                    TRY_CAST(json_extract(coding, '$.extension') AS JSON[]), lambda extension:
                     list_contains($autocoding_urls::VARCHAR[], json_extract_string(extension, '$.url'))
                 )), 0) = 0
             )), 0) = 0 THEN 'No matching source coding' END

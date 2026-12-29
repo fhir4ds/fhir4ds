@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import duckdb
 import pytest
@@ -15,6 +16,17 @@ from fhir4ds.fhirpath.duckdb.udf import (
     fhirpath_scalar,
     fhirpath_text_udf,
 )
+
+
+def _py_re_311() -> bool:
+    """Whether the Python ``re`` the fallback engine runs on is the 3.11+ one.
+
+    Python 3.11 changed the dialect twice and both sides of each change are
+    pinned below: a global inline flag that is not at the very start of the
+    expression (``a(?i)B``, ``^(?i)a``) became an error, and possessive
+    quantifiers (``a++``) became supported. The native engine does not move.
+    """
+    return sys.version_info >= (3, 11)
 
 
 def _connection() -> duckdb.DuckDBPyConnection:
@@ -470,7 +482,9 @@ def test_string_transform_regex_dialect_documented_divergences_fp10_skeptic2(
     ]
     fallback_expectations = [
         ("'abc'.matches('(?<=a)b')", (["true"], "true", "[true]", True, None)),
-        ("'ab'.matches('a(?i)B')", (["true"], "true", "[true]", True, None)),
+        # Mid-pattern global flag: Python < 3.11 applies it from that point; 3.11+ errors.
+        ("'ab'.matches('a(?i)B')",
+         (["true"], "true", "[true]", True, None) if not _py_re_311() else ([], None, None, None, None)),
         ("'AB'.matches('(?i:a)b')", (["false"], "false", "[false]", False, None)),
         (r"'café'.matches('caf\\u00E9')", (["true"], "true", "[true]", True, None)),
     ]
@@ -691,13 +705,17 @@ def test_string_transform_regex_dialect_documented_divergences_d2_explorer(
         (r"'abc'.matches('abc\\z')", ([], None, None, None, None, False)),
         (r"'abc'.matches('abc\\Z')", (["true"], "true", "[true]", True, None, True)),
         (r"'A'.matches('\\101')", (["true"], "true", "[true]", True, None, True)),
-        ("'aaa'.matches('a++')", ([], None, None, None, None, False)),
+        # Possessive quantifier: Python < 3.11 errors; 3.11+ matches like the native engine.
+        ("'aaa'.matches('a++')",
+         ([], None, None, None, None, False) if not _py_re_311() else (["true"], "true", "[true]", True, None, True)),
         ("'ab'.matches('a(?#c)b')", (["true"], "true", "[true]", True, None, True)),
         ("'a'.matches('a{10000}')", (["false"], "false", "[false]", False, None, True)),
         ("'a'.matches('a{100000}')", (["false"], "false", "[false]", False, None, True)),
         ("'a{2'.matches('a{2')", (["true"], "true", "[true]", True, None, True)),
         ("'Ab'.matches('(?i)(?m)ab')", (["true"], "true", "[true]", True, None, True)),
-        ("'ab'.matches('^(?i)a')", (["true"], "true", "[true]", True, None, True)),
+        # Global flag after an anchor: applied by Python < 3.11, an error on 3.11+.
+        ("'ab'.matches('^(?i)a')",
+         (["true"], "true", "[true]", True, None, True) if not _py_re_311() else ([], None, None, None, None, False)),
         ("'[:alpha:]'.matches('[:alpha:]')", (["false"], "false", "[false]", False, None, True)),
         ("'a'.matches('a{1/*c*/,2}')", (["false"], "false", "[false]", False, None, True)),
     ]

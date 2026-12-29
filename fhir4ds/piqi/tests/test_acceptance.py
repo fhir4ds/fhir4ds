@@ -620,3 +620,32 @@ def test_d26_taxonomy_alias_table():
         assert isinstance(dim, PIQIDimension)
     with pytest.raises(ValueError):
         resolve_dimension("Bogus.Dimension")
+
+
+def test_d24b_packaged_sql_uses_portable_lambda_syntax():
+    """Generated PIQI SQL binds on an untuned connection on BOTH DuckDB lines.
+
+    DuckDB 2.0 rejects the deprecated `->` lambda unless the session is re-tuned,
+    and PIQI SQL runs on caller-owned connections (see
+    ``piqi/tests/test_reporting.py``) that never pass through
+    ``fhir4ds.register``. The `lambda x:` form is the only one both lines
+    accept, so every packaged SAM, view and check expression must use it.
+    """
+    import base64
+    import inspect
+    import re
+
+    from fhir4ds.piqi.authoring import build_sam_catalog, generate_all
+    from fhir4ds.piqi.reporting import _run_check
+
+    arrow = re.compile(r"[(,]\s*\w+\s*->\s*[\w(]")
+    for spec in build_sam_catalog():
+        assert arrow.search(spec.sql) is None, spec.instance_id
+    for name, text in generate_all().items():
+        # Library SQL is packaged base64; check the decoded statement, not the envelope.
+        for content in json.loads(text).get("content", []):
+            if content.get("contentType", "").startswith("application/sql"):
+                assert arrow.search(base64.b64decode(content["data"]).decode()) is None, name
+        assert arrow.search(text) is None, name
+    # The coding check carries the only nested lambdas in the reporting module.
+    assert arrow.search(inspect.getsource(_run_check)) is None

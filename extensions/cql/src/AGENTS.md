@@ -25,7 +25,7 @@ Architecture page: [docs/architecture/extensions__cql__src.md](../../../docs/arc
 - **Exact decimals**: divide quantizes half-up at scale 8; quantity add/subtract uses integer 1e-8 unit counts with overflow checks before each ×10; don't reintroduce binary64 paths where exact-text paths exist.
 - Keep snake_case aliases alongside CamelCase UDF registrations — callers use both.
 - **The evaluation request is explicit state, never the host clock (FHIR4-167).** Read the request offset ONLY through `cql::evaluation_request_offset_minutes()` and the "current" instant ONLY through `fhir4ds::evaluation_now_epoch_ms()` / `evaluation_now_components()` (`extensions/common/evaluation_request.hpp`); do not add `localtime_r`, `tzset`, `getenv("TZ")` or another `system_clock::now()` reader - a source test fails on it. `fhir4ds.set_evaluation_request` sets the state through `cql_set_evaluation_offset` / `cql_set_evaluation_timestamp`, which both bundled extensions register over the ONE shared object.
-
+- Every scalar function that can throw a runtime error calls `SetFallible()` (`RegisterSpecialScalar` does; so do the evaluation-request setters and every fhirpath registration). DuckDB 2.0 rethrows an execution error from a non-fallible scalar as an INTERNAL error and invalidates the database; 1.5.x has the same setter and ignores it.
 ## Traps
 
 - Renaming a `*PreciseFunc` silently disables its uncertainty guard — `PrecisionIntervalUncertainFor` dispatches on the function NAME string (`cql_extension.cpp:1751-1767`).

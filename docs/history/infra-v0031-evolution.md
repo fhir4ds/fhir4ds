@@ -68,3 +68,24 @@ it produced live in `docs/adr/0018-…md`, the architecture pages and `.github/C
 | docs | — | S121 and `deploy/hf-space/README.md` describe the ADR 0018 build rule; root `AGENTS.md` links the `dbt` and `enrichment` architecture pages. | — |
 
 Deferred (LOW): REV-A-004, 005, 007, 008, 009; REV-C-007, 010. `conformance/reports/*` restored to `HEAD`.
+
+## R8-DUCKDB201 (2026-12-29) — the DuckDB 2.0.1 / Python 3.11 CI sweep, 14 failing tests
+
+Environment: `uv` CPython 3.11.10 + `duckdb==2.0.1` in `/tmp/jm-v0031/r8/venv311`, `PYTHONPATH` to
+the working tree; every failure reproduced locally before the fix and re-run on 1.5.6/3.10 after.
+
+| test | root cause | fix |
+|---|---|---|
+| `piqi/tests/test_acceptance.py::test_d24_dual_engine_parity`, `test_reporting.py::test_feed_expectations…` | Hand-written PIQI SQL used the `->` lambda (`authoring.py` ×8, `reporting.py` ×2; packaged SAM SQL is base64 in `resources/sams/*.json`). DuckDB 2.0 rejects the arrow on a connection that never passed through `fhir4ds.register` (no 2.x session tuning). | `lambda c:` form everywhere, 82 SAM JSON files regenerated; guard `test_d24b_packaged_sql_uses_portable_lambda_syntax` (decodes the base64). |
+| `dedup/…::test_quantity_convert_digit_only_unit_returns_none_not_crash` | Not DuckDB: pint 0.25 (pulled by the 3.11 venv) parses `"0"` as a dimensionless Quantity instead of raising, so unit `"0"` converted to `"1"`. | `quantity._is_bare_number_unit` rejects a digit-only code at source and target (`"1"` stays unity); regression `test_quantity_udf.py::test_quantity_convert_digit_only_source_unit_is_not_a_unit`. |
+| `cql/tests/unit/loader/test_qa_v0031_d06_loader_atomicity.py` ×2 | DuckDB 2.0 refuses `con.unregister` inside the aborted transaction a failed INSERT leaves; the `finally` cleanup raised `TransactionException` and masked the `ConstraintException` (and a ROLLBACK drops the registration anyway). Not the `current_transaction_id()` probe, which behaves the same on both lines. | `_replace_rows` feeds Arrow through the replacement scan (`FROM bulk_rows`), no `register`/`unregister` at all. |
+| `test_fhir4_167…::test_5_setters_validate…`, `test_list_part1_parity…singletonfrom…` | DuckDB 2.0 `ThrowNonFallibleFunctionError`: an execution error from a scalar not marked `SetFallible()` becomes an INTERNAL error and invalidates the database. | C++: `SetFallible()` in `RegisterSpecialScalar` (265 functions), the two evaluation-request setters, and all 11 fhirpath registrations; source guard `test_6b_every_native_scalar_is_marked_fallible_for_duckdb_2`. **Needs the release engineer's rebuild of both slots; stays red on 2.0.1 until then.** |
+| `fhirpath/…/test_string_transform_parity.py` ×2 | Not DuckDB: Python 3.11 `re` made a mid-expression global flag an error and added possessive quantifiers; the fallback pins assumed 3.10. | Version-explicit pins through `_py_re_311()` (three entries), native pins untouched. |
+| `operations/tests/test_qa_v0029_d11_contract.py::test_every_documented_parameter_exists[run_sql]` | The API reference page lost the `-> return` part of the `run_sql` and `FHIRDataLoader` fences (commit 9740b22133e); with `re.S` the parser ran into the next section. Fails on 1.5.6 too. | Page lines restored; parser is line-bound and names any fence without `->`. |
+| `operations/tests/test_wasm_parity_step0.py` ×2 | `macro_bundle.desktop_macros` rendered the bundle from `duckdb_functions().macro_definition`, which DuckDB 2.0 prints differently from 1.5.x (72 of 209 macros, 17 in the drift ledger's scope). | The bundle is rendered from the recorded CREATE MACRO statements (`_declared_body`, TEMP-aware `_NAME_RE`, comments stripped); regenerated with `--write`, output byte-identical on 1.5.6 and 2.0.1. |
+| `operations/tests/test_wasm_parity_tier_a.py::test_corpus_parity[fhirpath]` | Pre-existing desktop defect, independent of the DuckDB line (also red on 1.5.6 at HEAD): both desktop FHIRPath engines drop the `T` prefix of a Time boundary (`@T10:30.lowBoundary(9)` → `10:30:00.000`). | Registered as `desktop-defect-fhirpath-time-boundary-t-prefix` (DESKTOP_DEFECT, expires 2027-01-28); the fix is a renderer change plus a wasm bundle rebuild. |
+
+Validation (capped on 1.5.6/3.10, plain on 2.0.1/3.11): the 10 failing files — 201 passed on 1.5.6;
+198 passed + the two fallible-binary tests on 2.0.1 (expected until the rebuild). Neighbouring
+files (31 referencing files + `piqi/tests`, `cql/tests/unit/loader`, `dedup/tests`): 1037 passed
+on 1.5.6, 1720 passed on 2.0.1 (pytest 9 parametrises more).

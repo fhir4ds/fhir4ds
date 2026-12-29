@@ -62,6 +62,19 @@
       "expires": "2027-02-22"
     },
     {
+      "id": "desktop-defect-fhirpath-time-boundary-t-prefix",
+      "kind": "DESKTOP_DEFECT",
+      "suite": "fhirpath",
+      "target": [
+        "HighBoundary/HighBoundaryTimeMillisecond",
+        "LowBoundary/LowBoundaryTimeMillisecond"
+      ],
+      "reason": "Fail on BOTH surfaces against the official corpus (`@T10:30.lowBoundary(9)` must be `T10:30:00.000`, both the native C++ renderer (`formatDateTimeBoundary` in extensions/fhirpath/src/fhirpath/evaluator.cpp) and the Python UDF answer `10:30:00.000`: the Time prefix is dropped by design comment 'Time values render without the T on both engines', while the official expectation and the pure-Python core keep it). Independent of the DuckDB line: it reproduces on desktop 1.5.6 and 2.0.1 and on the browser contract, which runs the same native renderer. It is NOT accepted as correct: the fix is to render the `T` prefix in both desktop renderers, mirror the browser bundles (rebuild the wasm extension bundles), and delete this entry; until then the two cases are a known desktop defect, not a parity gap.",
+      "owner": "fhir4ds lane",
+      "since": "2026-12-29",
+      "expires": "2027-01-28"
+    },
+    {
       "id": "cql-desktop-defects-corpus-f724ee4",
       "kind": "DESKTOP_DEFECT",
       "suite": "cql",

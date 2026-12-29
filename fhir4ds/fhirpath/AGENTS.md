@@ -23,7 +23,7 @@ Working rules for editing the FHIRPath package. Architecture overview: [docs/arc
 - **Root-less calls are dedicated nodes.** A standalone `ofType(...)`/`extension(...)` must parse to `OfTypeCall`/`ExtensionCall` in `parser.cpp` (implicit context input); a plain `FunctionCall` named `ofType` evaluates to empty.
 - **Guard-on-empty for choice-type rescues.** Rescue helpers return None/[] to defer to the engine rather than clobbering correct results (udf.py:1951, 2074-2095); single-option `CHOICE_TYPES` entries are plain fields, never choices (udf.py:1550).
 - **Deferred imports across layers.** duckdb modules import engine helpers inside function bodies to avoid circular imports (e.g. duckdb/collection.py:21-23, subsetting.py:3, operators.py:632) — keep that pattern when adding cross-layer calls.
-
+- Regex-dialect pins for the Python fallback are per interpreter: Python 3.11 made a mid-expression global flag an error and added possessive quantifiers. Write such pins through ``_py_re_311()`` in ``duckdb/tests/integration/test_string_transform_parity.py``; the native engine does not move.
 ## Traps
 
 - Temporal constructors (`FP_Date`/`FP_Time`/`FP_DateTime`) return **None** for invalid input instead of raising — always None-check (nodes.py:1707-1729, 1812-1835, 1983-1999); `FP_TimeBase.plus` raises bare `ValueError`, not `FHIRPathError` (nodes.py:1484-1489).

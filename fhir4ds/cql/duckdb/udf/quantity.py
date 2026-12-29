@@ -405,6 +405,21 @@ def _require_ureg():
     return ureg
 
 
+def _is_bare_number_unit(unit: object) -> bool:
+    """True for a digit-only unit code such as ``"0"`` (never a UCUM symbol).
+
+    ``"1"`` (unity) is a real unit; every other bare number is not. pint < 0.25
+    raised UndefinedUnitError for it, but pint >= 0.25 parses it as a plain
+    dimensionless Quantity, which would silently convert the CMS72 fixture
+    quirk ``{"value":100,"unit":"0"}`` to any target.
+    """
+    return (
+        isinstance(unit, str)
+        and unit.strip() != "1"
+        and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", unit.strip()) is not None
+    )
+
+
 def _ucum_to_pint_unit(ucum_code: str) -> str:
     """Convert UCUM code to Pint-compatible unit name."""
     # Check mapping first
@@ -417,7 +432,6 @@ def _ucum_to_pint_unit(ucum_code: str) -> str:
         return _ucum_to_pint_unit(parts[0]) + " / " + _ucum_to_pint_unit(parts[1])
 
     # Handle power notation like "cm2" → "centimeter ** 2"
-    import re
     m = re.match(r'^([a-zA-Z\[\]]+)(\d+)$', ucum_code)
     if m:
         base = _ucum_to_pint_unit(m.group(1))
@@ -719,6 +733,8 @@ def _quantity_to_pint(q_dict: dict | None):
 
     try:
         ucum_code = q_dict["code"]
+        if _is_bare_number_unit(ucum_code):
+            raise UndefinedUnitError(ucum_code)
         value = float(value)
         pint_unit = _ucum_to_pint_unit(ucum_code)
         parsed_unit = ureg(pint_unit)
@@ -1371,6 +1387,10 @@ def quantityConvert(q_json: str | None, target_unit: str | None) -> str | None:
     pint_q = _quantity_to_pint(q_dict)
 
     if pint_q is None:
+        return None
+
+    if _is_bare_number_unit(target_unit):
+        # Not a UCUM symbol: the specified "units not comparable" null.
         return None
 
     ureg = _get_ureg()

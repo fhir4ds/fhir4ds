@@ -192,7 +192,7 @@ Parses a SQL-on-FHIR v2 ViewDefinition from a JSON string or a dict into the `Vi
 ---
 
 ### `run_sql`
-`run_sql(con, artifact, *, parameters=None, resolver=None, source_table='resources', lint=True)`
+`run_sql(con, artifact, *, parameters=None, resolver=None, source_table='resources', lint=True) -> list[tuple] | dict[str, str]`
 
 Runs any SQL-on-FHIR artifact against a connection: a `SQLQuery`/`SQLView` Library (instance, dict, JSON string or JSON path), an exported Library or ViewDefinition Bundle (dependency resolution and cycle detection included), a ViewDefinition, or a composition manifest such as the OMOP mapping. Returns the rows for a Library or ViewDefinition, or a table → view-name map for a manifest composition. See the [SQL-on-FHIR reference](/docs/api-reference/sqlquery/) for the routing table.
 
@@ -213,7 +213,7 @@ Creates the local `$cql` facade server (`fhir4ds cql-server`). `CQLServerConfig(
 ---
 
 ### `FHIRDataLoader`
-`FHIRDataLoader(con, table_name='resources', create_table=True, auto_coder=None, notes_pipeline=None)`
+`FHIRDataLoader(con, table_name='resources', create_table=True, auto_coder=None, notes_pipeline=None) -> FHIRDataLoader`
 
 Loads FHIR resources into a table; `load_resources` replaces versions in one transaction and validates `Bundle.type` in every ingestion mode. See [Data Sources](/docs/user-guide/data-sources/).
 

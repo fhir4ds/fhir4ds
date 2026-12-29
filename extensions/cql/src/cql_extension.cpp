@@ -7878,6 +7878,13 @@ static void RegisterSpecialScalar(ExtensionLoader &loader, const std::string &na
                                   scalar_function_t func) {
 	auto sf = ScalarFunction(CQL_FN_IDENTIFIER(name), args, ret, func);
 	sf.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	// DuckDB 2.0 rethrows any execution error from a scalar function that is
+	// not marked fallible as an INTERNAL error and invalidates the database
+	// (ThrowNonFallibleFunctionError). The sanctioned throwing paths
+	// (SingletonFrom on a multi-element list, interval width/size, inverted
+	// bounds, range validation, ...) are caller-facing InvalidInput errors, so
+	// every CQL scalar is fallible. 1.5.x has the same setter and ignores it.
+	sf.SetFallible();
 	loader.RegisterFunction(sf);
 }
 

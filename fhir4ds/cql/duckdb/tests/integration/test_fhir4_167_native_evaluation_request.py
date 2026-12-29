@@ -457,6 +457,25 @@ def test_6_shared_state_is_default_visible_so_two_extensions_bind_to_one_object(
         assert "RegisterEvaluationRequestSetters(loader)" in (REPO_ROOT / source).read_text(), source
 
 
+def test_6b_every_native_scalar_is_marked_fallible_for_duckdb_2():
+    """DuckDB 2.0 rethrows an execution error from a non-fallible scalar as an
+    INTERNAL error and invalidates the database (ThrowNonFallibleFunctionError),
+    so the setters' range check and SingletonFrom's multi-element error must come
+    from functions that call SetFallible(). Source-level guard: the bundled
+    binaries are rebuilt apart from this tree."""
+    cql = (REPO_ROOT / "extensions/cql/src/cql_extension.cpp").read_text()
+    helper = cql[cql.index("static void RegisterSpecialScalar(") :]
+    helper = helper[: helper.index("\n}\n")]
+    assert "sf.SetFallible();" in helper
+    setters = (REPO_ROOT / "extensions/common/evaluation_request_setters.hpp").read_text()
+    assert "set_offset.SetFallible();" in setters and "set_timestamp.SetFallible();" in setters
+    fhirpath = (REPO_ROOT / "extensions/fhirpath/src/fhirpath_extension.cpp").read_text()
+    registered = re.findall(r"loader\.RegisterFunction\((\w+)\);", fhirpath)
+    assert len(registered) > 5
+    for name in registered:
+        assert f"{name}.SetFallible();" in fhirpath, name
+
+
 def test_6_python_setter_sets_the_python_state_in_step():
     from fhir4ds.evaluation import EvaluationRequest, current_evaluation_request, set_evaluation_request
 

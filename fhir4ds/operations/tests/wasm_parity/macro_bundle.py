@@ -71,8 +71,10 @@ RESOLVE = "resolve"
 # Browser-only macros with Joel's approval (ledger ``wasm-only-coalesce``).
 APPROVED_WASM_ONLY = frozenset({"coalesce"})
 
+# ``TEMP``: desktop declares a few helpers as temporary macros; the bundle re-emits
+# their body as an ordinary macro, so the name must be read either way.
 _NAME_RE = re.compile(
-    r'CREATE\s+(?:OR\s+REPLACE\s+)?MACRO\s+(?:IF\s+NOT\s+EXISTS\s+)?("?)([A-Za-z_][A-Za-z0-9_]*)\1',
+    r'CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP\s+)?MACRO\s+(?:IF\s+NOT\s+EXISTS\s+)?("?)([A-Za-z_][A-Za-z0-9_]*)\1',
     re.IGNORECASE,
 )
 _CALL_RE = re.compile(r'"([A-Za-z_][A-Za-z0-9_]*)"\s*\(|([A-Za-z_][A-Za-z0-9_]*)\s*\(')
@@ -183,6 +185,46 @@ def _parameter_text(statement: str) -> str:
     return statement[start + 1 : _close_paren(statement, start)]
 
 
+def _declared_body(statement: str) -> str:
+    """The macro body of a CREATE MACRO statement as desktop authored it."""
+    match = _NAME_RE.match(statement.lstrip())
+    if match is None:
+        raise BundleError(f"not a CREATE MACRO statement: {statement[:80]!r}")
+    start = statement.index("(", match.end())
+    rest = statement[_close_paren(statement, start) + 1 :].lstrip()
+    if not rest.upper().startswith("AS"):
+        raise BundleError(f"CREATE MACRO without a body: {statement[:80]!r}")
+    return _strip_line_comments(rest[2:].strip())
+
+
+def _strip_line_comments(body: str) -> str:
+    """Drop ``-- …`` comments, which the catalog never keeps.
+
+    A comment can read as a call (``-- … no Decimal overload (only …)``), and the
+    authored bodies carry their rationale in comments.
+    """
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(body):
+        char = body[i]
+        if quote:
+            out.append(char)
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+            out.append(char)
+        elif body.startswith("--", i):
+            end = body.find("\n", i)
+            i = len(body) if end == -1 else end
+            continue
+        else:
+            out.append(char)
+        i += 1
+    return "".join(out).strip()
+
+
 def _close_paren(text: str, start: int) -> int:
     depth = 0
     quote = ""
@@ -242,6 +284,12 @@ def desktop_macros() -> dict[str, Macro]:
             declared = recorder.statements.get(low)
             parameter_text = None
             if declared is not None:
+                # The body is the text desktop ran, not the catalog's rendering of
+                # it: DuckDB 2.0 prints the same macro differently from 1.5.x
+                # (``list_value()`` for ``main.list_value()``, ``"system".abs`` for
+                # ``system.abs``, ``NOT (x IN ...)`` for ``x NOT IN ...``), and the
+                # bundle must be one file on both lines.
+                definition = _declared_body(declared)
                 parameter_text = _parameter_text(declared)
                 declared_names = tuple(
                     re.split(r"\s*:=|\s+AS\s+", part.strip(), maxsplit=1)[0].strip('"')
@@ -536,7 +584,7 @@ def render(
         "// GENERATED FILE — do not edit by hand.",
         "//",
         "// Written by `python -m fhir4ds.operations.tests.wasm_parity.macro_bundle --write` from the",
-        "// DuckDB catalog after desktop registration. Each statement is the desktop body of the same",
+        "// CREATE MACRO statements desktop ran after registration. Each statement is the desktop",
         "// macro. A macro the browser already answers natively is left out; a macro that needs a",
         "// Python-only helper stays in cql-macros.overlay.ts until that helper is ported. Portability",
         "// is judged against browser_catalog.json (the real duckdb-wasm catalog). Step 0 fails when",
