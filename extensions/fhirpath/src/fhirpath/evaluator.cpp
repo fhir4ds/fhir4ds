@@ -7879,17 +7879,6 @@ static std::string fpDecToPlainText(const FpDecimalDigits &d) {
 	return (d.neg ? "-" : "") + text;
 }
 
-// Shortest round-trip plain text of a finite double (Python `repr(float)`):
-// the smallest precision p for which `%.{p}g` reads back as the same double.
-static std::string shortestRoundTripText(double value) {
-	char buf[64];
-	for (int precision = 1; precision <= 17; ++precision) {
-		std::snprintf(buf, sizeof(buf), "%.*g", precision, value);
-		if (std::strtod(buf, nullptr) == value) break;
-	}
-	return std::string(buf);
-}
-
 // Exact decimal digits of a number text (plain or exponent notation).
 static bool fpDecFromNumberText(const std::string &text, FpDecimalDigits &out) {
 	out.neg = false;

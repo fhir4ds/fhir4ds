@@ -490,7 +490,7 @@ def test_7_setters_are_volatile_a_folded_call_does_not_move_the_request():
     this source).
     """
     setters = (REPO_ROOT / "extensions/common/evaluation_request_setters.hpp").read_text()
-    assert setters.count("SetVolatile(true)") == 2, "both setters must be registered volatile"
+    assert setters.count("SetVolatile()") == 2, "both setters must be registered volatile"
     con = _fresh_native_connection()
     try:
         fhir4ds.set_evaluation_request(con, None)
@@ -498,7 +498,7 @@ def test_7_setters_are_volatile_a_folded_call_does_not_move_the_request():
         con.execute("SELECT CASE WHEN 1 = 2 THEN cql_set_evaluation_offset(75) END")
         con.execute("SELECT cql_set_evaluation_timestamp(1) FROM range(0)")
         assert con.execute("SELECT cqlTimezoneOffset('2024-01-01T10:00')").fetchone()[0] == 0.0
-        assert con.execute("SELECT abs(date_diff('second', dateTimeNow()::TIMESTAMP, now())) < 60").fetchone()[0]
+        assert con.execute("SELECT abs(date_diff('second', dateTimeNow()::TIMESTAMP, now()::TIMESTAMP)) < 60").fetchone()[0]
         con.execute("SELECT cql_set_evaluation_offset(60) WHERE true")
         assert con.execute("SELECT cqlTimezoneOffset('2024-01-01T10:00')").fetchone()[0] == 1.0
     finally:

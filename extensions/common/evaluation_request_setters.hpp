@@ -78,11 +78,11 @@ inline void RegisterEvaluationRequestSetters(Loader &loader) {
 	// move the offset although no row was produced).
 	ScalarFunction set_offset(FHIR4DS_EVAL_FN_NAME("cql_set_evaluation_offset"), {LogicalType::INTEGER},
 	                          LogicalType::INTEGER, SetEvaluationOffsetFunc);
-	set_offset.SetVolatile(true);
+	set_offset.SetVolatile();
 	loader.RegisterFunction(set_offset);
 	ScalarFunction set_timestamp(FHIR4DS_EVAL_FN_NAME("cql_set_evaluation_timestamp"),
 	                             {LogicalType::BIGINT}, LogicalType::BIGINT, SetEvaluationTimestampFunc);
-	set_timestamp.SetVolatile(true);
+	set_timestamp.SetVolatile();
 	loader.RegisterFunction(set_timestamp);
 }
 
