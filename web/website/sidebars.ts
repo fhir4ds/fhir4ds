@@ -33,6 +33,7 @@ const sidebars: SidebarsConfig = {
           items: [
             'user-guide/sources/filesystem',
             'user-guide/sources/relational',
+            'user-guide/sources/claims-ingestion',
             'user-guide/sources/mongo-fhir-server',
             'user-guide/sources/csv',
             'user-guide/sources/existing',
@@ -142,11 +143,6 @@ const sidebars: SidebarsConfig = {
           type: 'doc',
           id: 'integrations/cms-bcda',
           label: 'CMS BCDA',
-        },
-        {
-          type: 'doc',
-          id: 'integrations/claims-ingestion',
-          label: 'Claims Ingestion',
         },
         {
           type: 'doc',

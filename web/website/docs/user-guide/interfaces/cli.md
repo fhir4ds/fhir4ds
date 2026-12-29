@@ -403,7 +403,7 @@ fhir4ds claims status    --db FILE                                    # active c
 
 Invalid mapping or flags exit `2`; findings or stale state exit `1`. Output
 files are `0600` in a `0700` directory. The mapping language and lifecycle
-rules: [Claims-to-FHIR Ingestion](/docs/integrations/claims-ingestion/).
+rules: [Claims-to-FHIR Ingestion](/docs/user-guide/sources/claims-ingestion/).
 
 ## Workload Commands
 

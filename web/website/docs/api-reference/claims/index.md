@@ -12,7 +12,7 @@ Postgres tables, or any `TableProvider`) into FHIR R4 `ExplanationOfBenefit`
 plus `Patient`, `Coverage`, `Organization` and `Practitioner`, targeting the
 CARIN Blue Button profiles, through a declarative JSON or YAML mapping. The
 conversion is deterministic: two runs on the same input write byte-identical
-NDJSON. The how-to is the [Claims-to-FHIR ingestion guide](/docs/integrations/claims-ingestion/).
+NDJSON. The how-to is the [Claims-to-FHIR ingestion guide](/docs/user-guide/sources/claims-ingestion/).
 
 ## 1. At a Glance
 
