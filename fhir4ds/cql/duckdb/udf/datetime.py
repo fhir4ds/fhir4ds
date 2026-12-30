@@ -413,14 +413,24 @@ def _compute_duration(s: datetime, e: datetime, unit: str, is_week: bool) -> int
         return _duration_in_calendar_years(s, e)
     if unit in ('month', 'months'):
         return _duration_in_calendar_months(s, e)
-    total_seconds = _elapsed_seconds(s, e)
-    if total_seconds is None:
+    # CQL §Duration: operands with different offsets are normalized to the
+    # evaluation-request offset "only when the comparison precision is hours,
+    # minutes, seconds, or milliseconds". Day and week therefore read the
+    # WRITTEN components, as wall-clock periods truncated toward zero
+    # (cql-tests c93dd1e: `days between @2017-03-12T00:00:00-07:00 and
+    # @2017-03-13T00:00:00-06:00` is 1, not 0; the uncertainty minimum of
+    # `days between DateTime(2014, 1, 15) and DateTime(2014, 2)` is 16).
+    wall_seconds = _elapsed_seconds(_wall_clock(s), _wall_clock(e))
+    if wall_seconds is None:
         return None
     # Use int(x / divisor) for truncation toward zero, NOT // (floor)
     if is_week or unit in ('week', 'weeks'):
-        return int(total_seconds / 86400 / 7)
+        return int(wall_seconds / 86400 / 7)
     if unit in ('day', 'days'):
-        return int(total_seconds / 86400)
+        return int(wall_seconds / 86400)
+    total_seconds = _elapsed_seconds(s, e)
+    if total_seconds is None:
+        return None
     if unit in ('hour', 'hours'):
         return int(total_seconds / 3600)
     if unit in ('minute', 'minutes'):

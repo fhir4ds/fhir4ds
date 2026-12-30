@@ -916,6 +916,27 @@ static bool TryClosedTextBound(const string_t &text, bool want_start, Vector &re
 	return found;
 }
 
+// Serialize the closed uncertainty Interval[low, high] that §Start/§End
+// return for an OPEN null boundary.  An Integer point type keeps JSON numbers
+// (every other Integer interval serializes its bounds as numbers); a Quantity
+// bound is already JSON and is embedded as the object it is.
+static std::string EscapeJsonString(const std::string &value);
+
+static std::string UncertaintyIntervalJson(const std::string &low_text, const std::string &high_text,
+                                           bool integer_point_type) {
+	auto bound_json = [&](const std::string &text) -> std::string {
+		if (!text.empty() && text.front() == '{') {
+			return text;
+		}
+		if (integer_point_type && text.find_first_not_of("-0123456789") == std::string::npos) {
+			return text;
+		}
+		return "\"" + EscapeJsonString(text) + "\"";
+	};
+	return "{\"low\": " + bound_json(low_text) + ", \"high\": " + bound_json(high_text) +
+	       ", \"lowClosed\": true, \"highClosed\": true}";
+}
+
 static void IntervalBoundFunc(DataChunk &args, ExpressionState &state, Vector &result, bool want_start) {
 	idx_t count = args.size();
 	const bool has_peer = args.ColumnCount() > 1;
@@ -980,8 +1001,49 @@ static void IntervalBoundFunc(DataChunk &args, ExpressionState &state, Vector &r
 		}
 		const bool closed = want_start ? iv->low_closed : iv->high_closed;
 		if (!closed) {
-			// An OPEN null bound is an unknown boundary (§2), never an extremum.
-			result_mask.SetInvalid(i);
+			// CQL §Start / §End: an OPEN null boundary is an UNCERTAINTY from
+			// the point-type extremum to the other boundary (determined with the
+			// other accessor's semantics): `start of Interval(null, 5]` is
+			// Interval[-2147483648, 5], `end of Interval(1, null)` is
+			// Interval[2, 2147483647].  When the other boundary is itself an
+			// open null (a nested uncertainty) or the point type is unknown,
+			// the result stays unknown.  Mirrors Python `_open_null_start_uncertainty`
+			// / `_open_null_end_uncertainty`.
+			const bool other_closed = want_start ? iv->high_closed : iv->low_closed;
+			const bool other_missing = want_start ? !iv->high : !iv->low;
+			if (other_missing && !other_closed) {
+				result_mask.SetInvalid(i);
+				continue;
+			}
+			std::string extremum;
+			std::string other;
+			if (other_missing) {
+				cql::Optional<cql::Interval> peer_only;
+				const cql::Interval *peer_only_ptr = nullptr;
+				if (has_peer) {
+					auto peer_idx = peer_data.sel->get_index(i);
+					if (peer_data.validity.RowIsValid(peer_idx)) {
+						peer_only = cql::Interval::parse(peers[peer_idx].GetString());
+					}
+				}
+				if (peer_only) {
+					peer_only_ptr = &*peer_only;
+				}
+				extremum = SentinelForNullBound(*iv, peer_only_ptr, want_start);
+				other = SentinelForNullBound(*iv, peer_only_ptr, !want_start);
+			} else {
+				extremum = SentinelForNullBound(*iv, nullptr, want_start);
+				other = iv->accessor_string(!want_start);
+			}
+			if (extremum.empty() || other.empty()) {
+				result_mask.SetInvalid(i);
+				continue;
+			}
+			const bool integer_point_type = iv->bound_type == cql::BoundType::Integer;
+			const std::string uncertainty =
+			    want_start ? UncertaintyIntervalJson(extremum, other, integer_point_type)
+			               : UncertaintyIntervalJson(other, extremum, integer_point_type);
+			result_data[i] = StringVector::AddString(result, uncertainty);
 			continue;
 		}
 		cql::Optional<cql::Interval> peer_iv;
@@ -1589,7 +1651,6 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalMeetsBeforeFunc, {
 		result_data[i] = false;
 		continue;
 	}
-		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
 	auto res = iv1->meets_before_nullable(*iv2);
 	if (!res) {
 		result_mask.SetInvalid(i);
@@ -1605,7 +1666,6 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalMeetsAfterFunc, {
 		result_data[i] = false;
 		continue;
 	}
-		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
 	auto res = iv1->meets_after_nullable(*iv2);
 	if (!res) {
 		result_mask.SetInvalid(i);
@@ -2698,11 +2758,12 @@ ExpandTimeInterval(const cql::Interval &iv, const ExpandStep &step) {
 	// (official fixture: expand Interval[@T10:00, @T12:30) per hour ->
 	// {T10, T11, T12}).
 	int64_t low_ms_trunc = TimeMillisOfDay(*iv.low->dt_val);
+	// One unit of the per PRECISION (a `3 hours` step is three of these).
+	int64_t unit_ms = TimeStepMillis(1.0, unit);
+	if (unit_ms <= 0) {
+		unit_ms = MS_PER_HOUR;
+	}
 	if (input_rank > per_rank) {
-		int64_t unit_ms = TimeStepMillis(1.0, unit);
-		if (unit_ms <= 0) {
-			unit_ms = MS_PER_HOUR;
-		}
 		low_ms_trunc = (low_ms_trunc / unit_ms) * unit_ms;
 	}
 
@@ -2727,10 +2788,27 @@ ExpandTimeInterval(const cql::Interval &iv, const ExpandStep &step) {
 	if (end < start) {
 		return result;
 	}
-	while (start <= end && result.size() < MAX_EXPAND_POINTS) {
-		std::string point = FormatTimeMillisForRank(start, per_rank);
-		result.push_back({point, point, true});
-		start += step_ms;
+	while (result.size() < MAX_EXPAND_POINTS) {
+		// CQL §Expand: "contribute all the intervals of size per that start on
+		// or after the lower boundary and end on or before the upper boundary".
+		// A Time plus a `per` that leaves the day is null, so a step that would
+		// cross midnight contributes nothing (cql-tests #210/#211); the partition
+		// is a whole number of per-units, so its last point is one per-unit
+		// short of the next start (`Interval[@T20, @T22]` for `per 3 hours`,
+		// `Interval[@T10, @T10]` for `per hour`). Mirrors Python `_expand_time`.
+		const int64_t next_start = start + step_ms;
+		if (next_start > MS_PER_DAY) {
+			break;
+		}
+		int64_t iv_end = (next_start / unit_ms) * unit_ms - unit_ms;
+		if (iv_end < start) {
+			iv_end = start;
+		}
+		if (iv_end > end) {
+			break;
+		}
+		result.push_back({FormatTimeMillisForRank(start, per_rank), FormatTimeMillisForRank(iv_end, per_rank), true});
+		start = next_start;
 	}
 	return result;
 }
@@ -3795,11 +3873,18 @@ static cql::Optional<int64_t> ComputeDurationBetweenValue(const cql::DateTimeVal
 		return cql::NullOpt<int64_t>();
 	}
 	int64_t delta = ToEpochMillisForElapsed(end) - ToEpochMillisForElapsed(start);
+	// CQL §Duration: different offsets are normalized to the evaluation-request
+	// offset "only when the comparison precision is hours, minutes, seconds, or
+	// milliseconds". Day and week read the WRITTEN components as wall-clock
+	// periods truncated toward zero (cql-tests c93dd1e: `days between
+	// @2017-03-12T00:00:00-07:00 and @2017-03-13T00:00:00-06:00` is 1). Mirrors
+	// Python `_compute_duration`.
+	int64_t wall_delta = end.to_epoch_millis() - start.to_epoch_millis();
 	if (is_week || u == "week") {
-		return static_cast<int64_t>(static_cast<double>(delta) / static_cast<double>(MS_PER_DAY * 7));
+		return static_cast<int64_t>(static_cast<double>(wall_delta) / static_cast<double>(MS_PER_DAY * 7));
 	}
 	if (u == "day") {
-		return static_cast<int64_t>(static_cast<double>(delta) / static_cast<double>(MS_PER_DAY));
+		return static_cast<int64_t>(static_cast<double>(wall_delta) / static_cast<double>(MS_PER_DAY));
 	}
 	if (u == "hour") {
 		return static_cast<int64_t>(static_cast<double>(delta) / static_cast<double>(MS_PER_HOUR));

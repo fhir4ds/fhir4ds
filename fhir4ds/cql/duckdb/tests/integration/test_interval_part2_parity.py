@@ -282,9 +282,11 @@ def test_cql_interval_part2_boundary_regressions_match_no_python_cpp() -> None:
         (
             "SELECT intervalMeetsAfter(intervalFromBounds('__null__', '5', false, true), "
             "intervalFromBounds('11', '__null__', true, false))",
-            # Official fixture TestMeetsAfterNull: open/unknown null bounds
-            # make meets-after indeterminate -> null (not false).
-            (None,),
+            # Official fixture TestMeetsAfterOpenNullFalse (1.5; it supersedes
+            # TestMeetsAfterNull): the start of Interval(null, 5] is at most 5
+            # and the end of Interval[11, null) at least 11, so the first
+            # interval cannot start immediately after the second ends -> false.
+            (False,),
         ),
         (
             "SELECT intervalProperlyContains("

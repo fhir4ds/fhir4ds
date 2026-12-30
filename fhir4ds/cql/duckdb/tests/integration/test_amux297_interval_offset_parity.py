@@ -109,12 +109,16 @@ CASES = [
      ("2026-07-01T00:00:01+00:00", "2026-12-31T00:00:00", True, True)),
     # An OPEN millisecond end written with an offset is stepped at its authored
     # precision: its predecessor is ``23:59:59.999+00:00``, not a finer value.
-    # Its successor and the second-precision start are equal only down to the
-    # coarser precision, so ``meets`` is null, not true.
-    ("intervalMeets", None,
+    # The second interval therefore covers the whole day, so the first
+    # interval's point is INSIDE it: the two overlap and cannot meet.  That is
+    # determined (false, not null) because a second-precision DateTime bound
+    # compares as ``.000`` next to a millisecond one: "seconds and milliseconds
+    # are combined as a single precision" (CQL 1.4; cql-tests a3cb48b,
+    # DateTimeIncludedInNoMillisecondsTrue).
+    ("intervalMeets", False,
      ("2026-07-01T00:00:00", "2026-07-01T00:00:00", True, True),
      ("2026-07-01T00:00:00.000", "2026-07-01T00:00:00.000+00:00", True, False)),
-    ("intervalMeetsAfter", None,
+    ("intervalMeetsAfter", False,
      ("2026-07-01T00:00:00", "2026-07-01T00:00:00", True, True),
      ("2026-07-01T00:00:00.000", "2026-07-01T00:00:00.000+00:00", True, False)),
     # A point exactly on an open end is outside, whichever way it is written.
@@ -130,8 +134,8 @@ CASES = [
     ("intervalIncludes", False,
      ("2024-01-01T00:00:00", "2026-07-01T00:00:00", True, False),
      ("2026-07-01T00:00+00:00", "2026-07-01T00:00+00:00", True, True)),
-    # Mixed precision: equal down to the coarser precision is still null, as
-    # it is without offsets (CqlIntervalOperatorsTest DateTimeIncludedInNull).
+    # Mixed precision at the same rank (minute vs second): equal down to the
+    # coarser precision is still null, as it is without offsets.
     ("intervalOverlaps", None,
      ("2026-06-30T23:59:59.000Z", "2026-06-30T23:59:59.000Z", True, True),
      ("2024-01-01T00:00:00+00:00", "2026-07-01T00:00:00+00:00", True, False)),

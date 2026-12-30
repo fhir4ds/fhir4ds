@@ -411,14 +411,17 @@ define ExpandPerMinuteEmpty: expand { Interval[@T10, @T10] } per minute
             assert py_result == cpp_result == no_py_result
             assert len(py_result) == 6
 
-            # Per 2 hours: T10, T12, T14
+            # Per 2 hours over [T10, T14]: the partitions are [T10, T11] and
+            # [T12, T13].  The one starting at T14 would run to T16, past the
+            # upper boundary, so it is not contributed (CQL §Expand: "all the
+            # intervals of size per that start on or after the lower boundary
+            # and end on or before the upper boundary"; cql-tests #210/#211).
             sql = f"SELECT {translated['ExpandPer2Hours'].to_sql()}"
             py_result = _load_json(py.execute(sql).fetchone()[0])
             cpp_result = _load_json(cpp.execute(sql).fetchone()[0])
             no_py_result = _load_json(no_py.execute(sql).fetchone()[0])
             assert py_result == cpp_result == no_py_result
-            assert len(py_result) == 3
-            assert [iv["low"] for iv in py_result] == ["T10", "T12", "T14"]
+            assert [(iv["low"], iv["high"]) for iv in py_result] == [("T10", "T11"), ("T12", "T13")]
 
             # Spec example: less-precise boundary + more-precise per = empty
             sql = f"SELECT {translated['ExpandPerMinuteEmpty'].to_sql()}"
