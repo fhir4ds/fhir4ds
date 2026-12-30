@@ -2596,10 +2596,12 @@ class OperatorsMixin:
         Returns ``None`` for anything that is not provably a Time value at
         second-or-finer (but no finer than millisecond) precision:
 
-        * Date / DateTime operands — a second-vs-millisecond precision
-          mismatch at a DATE/TIME BOUNDARY is *uncertain* per the official
-          fixture ``CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull``
-          (CQL-16/CQL-03 doctrine), which ``intervalContains`` does not model.
+        * Date / DateTime operands — out of scope here: this helper types
+          Time values only.  (A second-vs-millisecond mismatch at a
+          DATE/TIME BOUNDARY is *determined*, not uncertain: CQL 1.4 combines
+          them as one decimal precision for every interval operator, and
+          ``CqlIntervalOperatorsTest.xml::DateTimeIncludedInNoMillisecondsTrue``
+          supersedes ``DateTimeIncludedInNull``, `versionTo` 1.3.)
         * hour/minute-precision Time operands — the CQL comparison of those is
           *uncertain* (precision mismatch), not a lexicographic verdict; that
           is an orthogonal, still-unpinned gap.

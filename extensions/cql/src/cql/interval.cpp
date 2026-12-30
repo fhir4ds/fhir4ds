@@ -776,7 +776,9 @@ Optional<bool> Interval::includes_precise_nullable(const Interval &other, DateTi
 // for a precision and the other does not, comparison stops and the
 // result is null. For interval equality (which uses Start/End
 // semantics), this means mixed-precision temporal bounds make the
-// equality uncertain (null). Returns NullOpt for uncertain.
+// equality uncertain (null) - EXCEPT seconds vs milliseconds, which every
+// interval operator combines as one decimal precision first (CQL 1.4).
+// Returns NullOpt for uncertain.
 static Optional<bool> bound_equals_nullable(const BoundValue &left, const BoundValue &right) {
 	if ((left.type == BoundType::DateTime || left.type == BoundType::Time) &&
 	    left.type == right.type && left.dt_val && right.dt_val) {
@@ -788,11 +790,19 @@ static Optional<bool> bound_equals_nullable(const BoundValue &left, const BoundV
 			return Optional<bool>(false);
 		}
 		if (left_rank != right_rank) {
-			// AMUX-171: TIME bounds combine seconds+milliseconds with a null
-			// millisecond read as .0 (§Time), so mixed second/ms precision is
-			// a DETERMINED equality rather than uncertainty.  DATE/DATETIME
-			// keep the DateTimeIncludedInNull uncertainty.
-			if (left.type == BoundType::Time) {
+			// Seconds and milliseconds are ONE combined decimal precision for
+			// Time AND DateTime ("seconds and milliseconds are combined as a
+			// single precision using a decimal ... performed before any
+			// comparisons used in the operation", CQL 1.4; every interval
+			// operator repeats it), so a mixed second/ms pair is a DETERMINED
+			// equality: cql-tests DateTimeIncludedInNoMillisecondsTrue (1.4)
+			// supersedes the pre-1.4 DateTimeIncludedInNull.  Every OTHER
+			// mixed-precision pair stays uncertain, as in `compare_bounds_nullable`.
+			const int second_rank = interval_precision_rank(DateTimeValue::Precision::Second);
+			const int millisecond_rank = interval_precision_rank(DateTimeValue::Precision::Millisecond);
+			const bool second_vs_millisecond = std::min(left_rank, right_rank) == second_rank &&
+			                                   std::max(left_rank, right_rank) == millisecond_rank;
+			if (left.type == BoundType::Time || second_vs_millisecond) {
 				int fine = left.dt_val->compare_at_precision(
 				    *right.dt_val, DateTimeValue::Precision::Millisecond);
 				return Optional<bool>(fine == 0);

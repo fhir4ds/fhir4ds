@@ -113,9 +113,10 @@ def test_cql_interval_part3_translated_sql_matches_cpp_registration() -> None:
         # CQL §Start / §End (2.0): an OPEN null boundary is an uncertainty
         # from the point-type extremum to the other boundary, returned as a
         # closed interval (cql-tests StartOfOpenNullLowInterval /
-        # EndOfOpenNullHighInterval).  Integer bounds are JSON numbers.
-        "StartOpenNullInteger": ('{"low": -2147483648, "high": 5, "lowClosed": true, "highClosed": true}',),
-        "EndOpenNullInteger": ('{"low": 5, "high": 2147483647, "lowClosed": true, "highClosed": true}',),
+        # EndOfOpenNullHighInterval).  Integer bounds are the quoted point
+        # text, as `intervalFromBounds` serializes them.
+        "StartOpenNullInteger": ('{"low": "-2147483648", "high": "5", "lowClosed": true, "highClosed": true}',),
+        "EndOpenNullInteger": ('{"low": "5", "high": "2147483647", "lowClosed": true, "highClosed": true}',),
         "StartClosedNullDate": ("0001-01-01",),
         "EndClosedNullDate": ("9999-12-31",),
         "StartClosedNullTime": ("T00:00:00.000",),
@@ -221,16 +222,17 @@ def test_cql_interval_part3_direct_udf_surface_matches_cpp_registration() -> Non
         # CQL §Start / §End (2.0): an OPEN null boundary is an uncertainty
         # from the point-type extremum to the other boundary, returned as a
         # closed interval (cql-tests StartOfOpenNullLowInterval /
-        # EndOfOpenNullHighInterval).
+        # EndOfOpenNullHighInterval); Integer bounds are the quoted point
+        # text, as `intervalFromBounds` serializes them.
         (
             "SELECT intervalStart(intervalFromBounds('__null__', '5', false, true))",
             [],
-            ('{"low": -2147483648, "high": 5, "lowClosed": true, "highClosed": true}',),
+            ('{"low": "-2147483648", "high": "5", "lowClosed": true, "highClosed": true}',),
         ),
         (
             "SELECT intervalEnd(intervalFromBounds('5', '__null__', true, false))",
             [],
-            ('{"low": 5, "high": 2147483647, "lowClosed": true, "highClosed": true}',),
+            ('{"low": "5", "high": "2147483647", "lowClosed": true, "highClosed": true}',),
         ),
         (
             "SELECT intervalStart(intervalFromBounds('__null__', '2024-01-01', true, true))",

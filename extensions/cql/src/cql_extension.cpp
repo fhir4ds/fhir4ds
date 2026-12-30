@@ -917,19 +917,19 @@ static bool TryClosedTextBound(const string_t &text, bool want_start, Vector &re
 }
 
 // Serialize the closed uncertainty Interval[low, high] that §Start/§End
-// return for an OPEN null boundary.  An Integer point type keeps JSON numbers
-// (every other Integer interval serializes its bounds as numbers); a Quantity
-// bound is already JSON and is embedded as the object it is.
+// return for an OPEN null boundary.  Every bound is serialized the way
+// `Interval::to_json` (what intervalFromBounds emits) serializes it: an
+// Integer, Long or Decimal bound is the QUOTED point text; a Quantity bound
+// is the canonical Quantity object (value/unit/code/system,
+// `quantity_json_for_bound`), so the point-type extremum carries the same
+// shape as the authored boundary beside it.
 static std::string EscapeJsonString(const std::string &value);
 
-static std::string UncertaintyIntervalJson(const std::string &low_text, const std::string &high_text,
-                                           bool integer_point_type) {
-	auto bound_json = [&](const std::string &text) -> std::string {
+static std::string UncertaintyIntervalJson(const std::string &low_text, const std::string &high_text) {
+	auto bound_json = [](const std::string &text) -> std::string {
 		if (!text.empty() && text.front() == '{') {
-			return text;
-		}
-		if (integer_point_type && text.find_first_not_of("-0123456789") == std::string::npos) {
-			return text;
+			auto bound = cql::BoundValue::from_string(text);
+			return bound ? bound->raw_str : text;
 		}
 		return "\"" + EscapeJsonString(text) + "\"";
 	};
@@ -1039,10 +1039,8 @@ static void IntervalBoundFunc(DataChunk &args, ExpressionState &state, Vector &r
 				result_mask.SetInvalid(i);
 				continue;
 			}
-			const bool integer_point_type = iv->bound_type == cql::BoundType::Integer;
 			const std::string uncertainty =
-			    want_start ? UncertaintyIntervalJson(extremum, other, integer_point_type)
-			               : UncertaintyIntervalJson(other, extremum, integer_point_type);
+			    want_start ? UncertaintyIntervalJson(extremum, other) : UncertaintyIntervalJson(other, extremum);
 			result_data[i] = StringVector::AddString(result, uncertainty);
 			continue;
 		}

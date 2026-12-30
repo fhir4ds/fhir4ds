@@ -1083,30 +1083,19 @@ def _point_type_maximum_text(iv: dict, peer_iv: dict | None) -> str | None:
     return None if sample is None else _cql_maximum_for_peer_bound(*sample)
 
 
-def _integer_point_type(iv: dict, peer_iv: dict | None) -> bool:
-    """True when the interval's point type is Integer (a JSON-number bound)."""
-    sample = _peer_point_type_sample(iv) or _peer_point_type_sample(peer_iv)
-    return sample is not None and isinstance(sample[0], int) and not isinstance(sample[0], bool)
-
-
-def _uncertainty_interval_json(low_text: str, high_text: Any, integer_point_type: bool) -> str:
+def _uncertainty_interval_json(low_text: str, high_text: Any) -> str:
     """Serialize a closed uncertainty ``Interval[low, high]`` (§Start/§End).
 
-    ``integer_point_type`` keeps an Integer point type as JSON numbers, the
-    way every other Integer interval serializes; a Quantity bound unwraps to
-    its object shape.  The text is the engine's interval text (the shape
-    ``intervalFromBounds`` emits), so it round-trips as an interval value.
+    Both bounds go through the same serializer ``intervalFromBounds`` uses
+    (``_unwrap_bound_for_json``): an Integer, Long or Decimal bound is the
+    QUOTED point text, a Quantity bound its object shape.  The text is the
+    engine's interval text, so it round-trips as an interval value.
     """
     import json as _json
 
-    def _bound_value(text: Any) -> Any:
-        unwrapped = _unwrap_bound_for_json(text)
-        if integer_point_type and isinstance(unwrapped, str) and re.fullmatch(r"-?\d+", unwrapped):
-            return int(unwrapped)
-        return unwrapped
     return _json.dumps({
-        "low": _bound_value(low_text),
-        "high": _bound_value(high_text),
+        "low": _unwrap_bound_for_json(low_text),
+        "high": _unwrap_bound_for_json(high_text),
         "lowClosed": True,
         "highClosed": True,
     })
@@ -1125,7 +1114,7 @@ def _open_null_start_uncertainty(iv: dict, peer_iv: dict | None, interval: str) 
     high = _interval_end(interval, peer_iv)
     if minimum is None or high is None:
         return None
-    return _uncertainty_interval_json(minimum, high, _integer_point_type(iv, peer_iv))
+    return _uncertainty_interval_json(minimum, high)
 
 
 def _open_null_end_uncertainty(iv: dict, peer_iv: dict | None, interval: str) -> str | None:
@@ -1137,7 +1126,7 @@ def _open_null_end_uncertainty(iv: dict, peer_iv: dict | None, interval: str) ->
     low = _interval_start(interval, peer_iv)
     if maximum is None or low is None:
         return None
-    return _uncertainty_interval_json(low, maximum, _integer_point_type(iv, peer_iv))
+    return _uncertainty_interval_json(low, maximum)
 
 
 def intervalEnd(interval: str | None) -> str | None:
@@ -2878,7 +2867,9 @@ def intervalEquals(interval1: str | None, interval2: str | None) -> bool | None:
     """CQL interval equality using semantic Start/End boundaries.
 
     Per CQL 1.5.3 §Equal (interval) + §Equal (Date/DateTime/Time),
-    mixed-precision temporal bounds make the equality uncertain (null).
+    mixed-precision temporal bounds make the equality uncertain (null),
+    except seconds vs milliseconds, which are one combined decimal
+    precision for every interval operator (CQL 1.4).
     """
     if interval1 is None or interval2 is None:
         return None
@@ -3159,7 +3150,12 @@ def _meets_before_with_uncertain_bounds(iv1: dict, iv2: dict) -> bool | None:
     end_range = _end_range(iv1)
     start_range = _start_range(iv2)
     if end_range is None or start_range is None:
-        return _interval_definitely_after(iv1, iv2) or None
+        # The range is unknowable (e.g. a String point type has no maximum,
+        # so End of an open null high is unbounded): still FALSE when iv1
+        # starts after iv2 ends, because then no end of iv1 can precede any
+        # start of iv2.  Never TRUE here.  Same rule as the native
+        # `meets_before_over_uncertainties` fallback.
+        return False if _interval_definitely_after(iv1, iv2) else None
     # Predecessor of the possible starts; None means the step left the point
     # type, i.e. that side of the range is unbounded.
     pred_low = _bound_predecessor(start_range[0], iv2, "low")

@@ -34,3 +34,25 @@ second-precision bound included in a millisecond interval),
 `test_interval_part2_parity.py` (`meets after` with open null bounds) and
 `test_interval_part1_parity.py` (`per 2 hours` over `[T10, T14]` no longer
 clips a partial last interval).
+
+## Round 3 (code review of rounds 1–2, 2026-12-30)
+
+Review findings on the runtime area, after both native bundles had been rebuilt from
+the round-2 tree (so the probes below measured the CURRENT native engine, on a
+no-Python connection and through translated CQL).
+
+| id | What the review found | Root cause | Rule (CQL reference) | Fix |
+|---|---|---|---|---|
+| REV-001 | `Interval['z', null) meets Interval['a','b']` → Python TRUE, native NULL | the "range unknowable" fallback of `_meets_before_with_uncertain_bounds` returned `definitely_after or None` | Meets: false when no possible end / predecessor-of-start pair is equal | Python returns FALSE there, else NULL. Native: unchanged — its interval engine has no String point type (`BoundValue::from_string('z')` is empty), so it answers NULL for every String interval relation; modelling String bounds is feature-sized and was deferred |
+| REV-007 | Integer uncertainty bounds were JSON numbers where `intervalFromBounds` quotes them | round-1 emitters (`_uncertainty_interval_json`, `UncertaintyIntervalJson`) special-cased Integer | the engine's interval text is what `intervalFromBounds` emits | both emitters serialize a bound exactly as `intervalFromBounds` does (quoted Integer/Long/Decimal) |
+| REV-002 | a Quantity uncertainty carried `{"value":-1e+20,"unit":"mg"}` natively, the full object in Python | the native emitter embedded the extremum sentinel raw; every other emitter canonicalizes a Quantity bound (`quantity_json_for_bound`) | CQL-17 QA-004 canonical Quantity shape (value/unit/code/system) | `UncertaintyIntervalJson` passes an object bound through `BoundValue::from_string` |
+| REV-006 | `intervalEquals` of a second-precision and a millisecond interval: native NULL (`~` FALSE), Python TRUE — the branch the review called latent was live on the native engine | `bound_equals_nullable` combined seconds and milliseconds for Time only, citing the superseded `DateTimeIncludedInNull` | Interval Equal / Equivalent carry the "seconds and milliseconds are combined" sentence (1.4) | the branch combines for DateTime too, like `compare_bounds_nullable`; three stale citations replaced |
+| REV-005 | `start of Interval(null, 5] + 1` raises `ConversionException` on both engines | `start of` is typed as the point type; the §Start uncertainty is an interval value and no point operator propagates it | Start: signature `T`, result "an uncertainty"; no operator on a T-typed uncertainty is defined | deferred as a known gap: rule in `fhir4ds/cql/AGENTS.md`, strict `xfail` pin |
+
+Verification: `test_cql_tests_915af70_runtime_parity.py`,
+`test_interval_part3_parity.py`, `test_interval_shadow_retirement.py`,
+`test_interval_part1_parity.py`, `test_interval_part2_parity.py`,
+`test_amux297_interval_offset_parity.py` on both interpreters (Python-only
+surfaces green; the native-bound ids stay red until the rebuild). The two
+changed C++ translation units pass `-fsyntax-only` against the duckdb 1.5.6
+source headers; the native answers are unverified until the rebuild.

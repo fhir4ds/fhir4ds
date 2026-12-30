@@ -34,6 +34,7 @@ import pytest
 
 from fhir4ds import register
 from fhir4ds.cql.duckdb.extension import _register_python_supplements
+from fhir4ds.cql.translator import translate_cql
 
 from .wasm_runtime_helpers import no_python_connection
 
@@ -135,12 +136,18 @@ def test_expand_points_over_time_intervals(connection, bounds, closed, per, expe
 # (function, interval, expected as a JSON object)
 START_END_CASES = [
     # CQL 2.0 fixtures: an open null boundary is an uncertainty.
-    ("intervalStart", _iv(None, 5, low_closed=False), {"low": -2147483648, "high": 5, "lowClosed": True, "highClosed": True}),
+    # Integer / Long / Decimal bounds are the QUOTED point text, exactly as
+    # `intervalFromBounds` serializes them (REV-007).
+    ("intervalStart", _iv(None, 5, low_closed=False),
+     {"low": "-2147483648", "high": "5", "lowClosed": True, "highClosed": True}),
     ("intervalStart", _iv(None, 5, low_closed=False, high_closed=False),
-     {"low": -2147483648, "high": 4, "lowClosed": True, "highClosed": True}),
-    ("intervalEnd", _iv(1, None, high_closed=False), {"low": 1, "high": 2147483647, "lowClosed": True, "highClosed": True}),
+     {"low": "-2147483648", "high": "4", "lowClosed": True, "highClosed": True}),
+    ("intervalEnd", _iv(1, None, high_closed=False),
+     {"low": "1", "high": "2147483647", "lowClosed": True, "highClosed": True}),
     ("intervalEnd", _iv(1, None, low_closed=False, high_closed=False),
-     {"low": 2, "high": 2147483647, "lowClosed": True, "highClosed": True}),
+     {"low": "2", "high": "2147483647", "lowClosed": True, "highClosed": True}),
+    ("intervalEnd", _iv("3000000000", None, high_closed=False),
+     {"low": "3000000000", "high": "9223372036854775807", "lowClosed": True, "highClosed": True}),
     # The extremum is the POINT TYPE's: Date, Time, Decimal.
     ("intervalStart", _iv(None, "2020-01-01", low_closed=False),
      {"low": "0001-01-01", "high": "2020-01-01", "lowClosed": True, "highClosed": True}),
@@ -156,6 +163,17 @@ START_END_CASES = [
      {"low": "1.5", "high": "99999999999999999999.99999999", "lowClosed": True, "highClosed": True}),
 ]
 
+# A Quantity uncertainty (REV-002): the point-type extremum is a Quantity in
+# the canonical shape (value/unit/code/system, CQL-17 QA-004), like the
+# authored boundary beside it.  The VALUE is the engine's own Decimal
+# extremum read as a number, so no float spelling is pinned.
+QUANTITY_START_END_CASES = [
+    ("intervalStart", ("_open_low_", "3 'mg'")),
+    ("intervalEnd", ("3 'mg'", "_open_high_")),
+    ("intervalStart", ("_open_low_", "2.5 'km'")),
+    ("intervalEnd", ("2.5 'km'", "_open_high_")),
+]
+
 
 @pytest.mark.parametrize(("function", "interval", "expected"), START_END_CASES,
                          ids=[f"{case[0]}-{index}" for index, case in enumerate(START_END_CASES)])
@@ -163,13 +181,75 @@ def test_start_and_end_of_an_open_null_boundary_are_an_uncertainty(connection, f
     assert _as_json(_one(connection, f"SELECT {function}(?)", [interval])) == expected
 
 
+def _q(text: object) -> str:
+    """A VARCHAR SQL literal."""
+    return "CAST(%s AS VARCHAR)" % ("'" + str(text).replace("'", "''") + "'")
+
+
+def _quantity_literal(cql: str) -> str:
+    """SQL text of a CQL quantity literal, the way the translator emits it."""
+    number, unit = cql.split(" ", 1)
+    payload = json.dumps({"value": float(number), "unit": unit.strip("'\""), "system": "http://unitsofmeasure.org"})
+    return "parse_quantity('%s')" % payload.replace("'", "''")
+
+
 def test_start_and_end_uncertainty_text_is_the_engine_interval_text(connection):
     # The uncertainty is an interval VALUE: its text is the engine's interval
-    # text (the spacing `intervalFromBounds` and stdlib json.dumps emit), not
-    # a compact variant, so a consumer that compares text sees one shape on
-    # every engine.
+    # text (the spacing `intervalFromBounds` emits), not a compact variant,
+    # and every bound is serialized the way `intervalFromBounds` serializes
+    # a bound of that point type (REV-007: Integer/Long/Decimal quoted,
+    # Date/Time strings; REV-002: a Quantity in the canonical object shape).
+    # So the uncertainty equals, AS TEXT, what `intervalFromBounds` builds
+    # from the engine's own point-type extremum and the authored boundary.
     for function, interval, expected in START_END_CASES:
-        assert _one(connection, f"SELECT {function}(?)", [interval]) == json.dumps(expected), (function, interval)
+        text = _one(connection, f"SELECT {function}(?)", [interval])
+        assert text == json.dumps(expected), (function, interval)
+        # The extremum is what the same interval answers for a CLOSED null
+        # boundary; the other boundary is the other accessor on the authored
+        # interval.  Both are points of this engine.
+        closed = json.loads(interval)
+        extremum_side = "low" if function == "intervalStart" else "high"
+        closed[f"{extremum_side}Closed"] = True
+        extremum_point = _one(connection, f"SELECT {function}(?)",
+                              [_iv(closed["low"], closed["high"], closed["lowClosed"], closed["highClosed"])])
+        other_point = _one(connection, f"SELECT {'intervalEnd' if extremum_side == 'low' else 'intervalStart'}(?)",
+                           [interval])
+        rebuilt = _one(connection, "SELECT intervalFromBounds(?, ?, TRUE, TRUE)",
+                       [extremum_point, other_point] if extremum_side == "low" else [other_point, extremum_point])
+        assert text == rebuilt, (function, interval)
+    for function, (low, high) in QUANTITY_START_END_CASES:
+        open_low, open_high = low == "_open_low_", high == "_open_high_"
+        authored = high if open_low else low
+        bound_sql = _quantity_literal(authored)
+        low_sql = "NULL" if open_low else bound_sql
+        high_sql = "NULL" if open_high else bound_sql
+        text = _one(connection, f"SELECT {function}(intervalFromBounds({low_sql}, {high_sql}, "
+                                f"{'TRUE' if not open_low else 'FALSE'}, {'TRUE' if not open_high else 'FALSE'}))")
+        # The point-type extremum is the Quantity the engine returns for a
+        # CLOSED null boundary of the same interval (minimum for start, maximum
+        # for end), here read as a point ...
+        closed_null_side = "low" if open_low else "high"
+        point_of = "intervalStart" if open_low else "intervalEnd"
+        closed_iv = (f"intervalFromBounds(NULL, {bound_sql}, TRUE, TRUE)" if open_low
+                     else f"intervalFromBounds({bound_sql}, NULL, TRUE, TRUE)")
+        extremum_point = _one(connection, f"SELECT {point_of}({closed_iv})")
+        # ... and the uncertainty text is exactly what `intervalFromBounds`
+        # emits for Interval[extremum, boundary] on this engine.
+        rebuilt = _one(connection, f"SELECT intervalFromBounds({_q(extremum_point)}, {bound_sql}, TRUE, TRUE)" if open_low
+                       else f"SELECT intervalFromBounds({bound_sql}, {_q(extremum_point)}, TRUE, TRUE)")
+        assert text == rebuilt, (function, low, high)
+        # Parsed: the extremum carries the canonical Quantity keys, and the
+        # value and unit of the point-type extremum; the other bound is the
+        # authored Quantity.
+        parsed = json.loads(text)
+        assert parsed == json.loads(rebuilt)
+        extremum = json.loads(extremum_point)
+        extremum_bound = parsed[closed_null_side]
+        assert set(extremum_bound) == {"value", "unit", "code", "system"}
+        assert extremum_bound["code"] == extremum_bound["unit"] == extremum["unit"]
+        assert extremum_bound["value"] == extremum["value"]
+        assert parsed["high" if open_low else "low"] == json.loads(_one(connection, f"SELECT {bound_sql}"))
+        assert parsed["lowClosed"] is True and parsed["highClosed"] is True
 
 
 @pytest.mark.parametrize(("function", "interval"), [
@@ -217,10 +297,57 @@ MEETS_CASES = [
     # Finite operands are unchanged.
     (_iv(11, 20), _iv(1, 10), "intervalMeetsAfter", True),
     (_iv(44, 50), _iv(1, 10), "intervalMeetsAfter", False),
+    # A String point type has no computable maximum, so End of an open null
+    # high is unbounded and the range itself is unknowable.  The relation is
+    # still FALSE when the first interval starts after the second ends
+    # (REV-001: the Python engine answered True here) and unknown otherwise.
+    (_iv("z", None, high_closed=False), _iv("a", "b"), "intervalMeetsBefore", False),
+    (_iv("z", None, high_closed=False), _iv("a", "b"), "intervalMeets", False),
+    (_iv("a", "b"), _iv("z", None, high_closed=False), "intervalMeetsAfter", False),
+    (_iv("m", None, high_closed=False), _iv("b", "c"), "intervalMeetsBefore", False),
+    (_iv("a", None, high_closed=False), _iv("b", "c"), "intervalMeetsBefore", None),
 ]
+
+# The native interval engine has no String point type (a non-numeric,
+# non-temporal bound does not parse), so it answers NULL for every String
+# interval relation, the FALSE ones included; these ids clear at the rebuild
+# that models String bounds (REV-001, native half deferred).
+NATIVE_STRING_GAP = {"meets-13", "meets-14", "meets-15", "meets-16"}
 
 
 @pytest.mark.parametrize(("left", "right", "function", "expected"), MEETS_CASES,
                          ids=[f"meets-{index}" for index in range(len(MEETS_CASES))])
-def test_meets_over_open_null_boundaries(connection, left, right, function, expected):
+def test_meets_over_open_null_boundaries(connection, left, right, function, expected, request):
+    surface, case_id = request.node.nodeid.split("[", 1)[1][:-1].split("-", 1)
+    if case_id in NATIVE_STRING_GAP and surface == "cpp_only":
+        pytest.xfail("native engine: no String point type in interval bounds (REV-001 native half)")
     assert _one(connection, f"SELECT {function}(?, ?)", [left, right]) is expected
+
+
+def test_interval_equal_and_equivalent_combine_seconds_and_milliseconds(connection):
+    # CQL §Interval Equal / §Equivalent: "seconds and milliseconds are
+    # combined as a single precision using a decimal ... performed before any
+    # comparisons used in the operation" (cql-tests
+    # DateTimeIncludedInNoMillisecondsTrue supersedes DateTimeIncludedInNull).
+    assert _one(connection, "SELECT intervalEquals(?, ?)",
+                [_iv("2020-01-01T00:00:00", "2020-01-01T00:00:00"), _iv("2020-01-01T00:00:00.000", "2020-01-01T00:00:00.000")]) is True
+    assert _one(connection, "SELECT intervalEquivalent(?, ?)",
+                [_iv("2020-01-01T00:00:00", "2020-01-01T00:00:00"), _iv("2020-01-01T00:00:00.000", "2020-01-01T00:00:00.000")]) is True
+    # Control: every other mixed precision stays uncertain (equal) and
+    # therefore not equivalent.
+    minute = _iv("2017-09-01T00:00", "2017-09-01T00:00")
+    assert _one(connection, "SELECT intervalEquals(?, ?)", [minute, SECOND]) is None
+    assert _one(connection, "SELECT intervalEquivalent(?, ?)", [minute, SECOND]) is False
+    # And a second-precision bound that differs stays unequal.
+    assert _one(connection, "SELECT intervalEquals(?, ?)",
+                [_iv("2020-01-01T00:00:01", "2020-01-01T00:00:01"), _iv("2020-01-01T00:00:00.000", "2020-01-01T00:00:00.000")]) is False
+
+
+@pytest.mark.xfail(strict=True, raises=duckdb.ConversionException,
+                   reason="REV-005 (deferred): `start of` / `end of` of an open null boundary is typed as "
+                          "the point T but carries the §Start/§End uncertainty interval; point arithmetic "
+                          "on it is not modelled and raises")
+def test_arithmetic_on_a_start_end_uncertainty(connection):
+    sql = translate_cql("library Conformance version '1.0'\ndefine \"R\": start of Interval(null, 5] + 1",
+                        connection=connection)["R"].to_sql()
+    assert connection.execute(f"SELECT {sql}").fetchone()[0] is None
