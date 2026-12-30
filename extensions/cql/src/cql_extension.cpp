@@ -8343,6 +8343,170 @@ static void SuccessorOfDoubleFunc(DataChunk &args, ExpressionState &state, Vecto
 	}
 }
 
+// --- DECIMAL operands of the ordinal helpers -----------------------------
+//
+// The translator emits `predecessorOf(1.00000000)`, a DECIMAL(9,8) literal
+// (and `HighBoundary(1.00000000, 8)` likewise). The DOUBLE overloads above
+// cannot carry the authored scale: 1.00000000 read as a double is "1", so
+// the step fell back to 0.1 (predecessor 0.9) and the high boundary to
+// 1.99999999. The overloads below take the DECIMAL as it is typed - the
+// declared scale is the authored precision the Python authority reads from
+// `Decimal.as_tuple().exponent` (udf/math.py `_decimal_step`) - and work on
+// the unscaled integer, never on a binary64.
+
+// DuckDB stores DECIMAL(width, scale) as int16 (width <= 4), int32 (<= 9),
+// int64 (<= 18) or hugeint_t (two's complement, layout-compatible with
+// __int128 - see CqlDivideFunc).
+static __int128 decimal_units_at(const UnifiedVectorFormat &data, idx_t index, uint8_t width) {
+	if (width <= 4) {
+		return UnifiedVectorFormat::GetData<int16_t>(data)[index];
+	}
+	if (width <= 9) {
+		return UnifiedVectorFormat::GetData<int32_t>(data)[index];
+	}
+	if (width <= 18) {
+		return UnifiedVectorFormat::GetData<int64_t>(data)[index];
+	}
+	const hugeint_t &value = UnifiedVectorFormat::GetData<hugeint_t>(data)[index];
+	return (static_cast<__int128>(value.upper) << 64) | static_cast<__int128>(value.lower);
+}
+
+static void write_decimal_units(Vector &result, idx_t index, uint8_t width, __int128 units) {
+	if (width <= 4) {
+		fhir4ds_compat::data<int16_t>(result)[index] = static_cast<int16_t>(units);
+	} else if (width <= 9) {
+		fhir4ds_compat::data<int32_t>(result)[index] = static_cast<int32_t>(units);
+	} else if (width <= 18) {
+		fhir4ds_compat::data<int64_t>(result)[index] = static_cast<int64_t>(units);
+	} else {
+		memcpy(&fhir4ds_compat::data<hugeint_t>(result)[index], &units, sizeof(__int128));
+	}
+}
+
+// One integer digit more than the operand, so a step that carries fits
+// (predecessor of DECIMAL(9,8) -9.99999999 is -10.00000000). A scale of 0
+// steps by 10^-8, so the result then carries 8 fractional digits.
+static LogicalType decimal_step_result_type(const LogicalType &operand) {
+	const idx_t width = DecimalType::GetWidth(operand);
+	const int scale = static_cast<int>(DecimalType::GetScale(operand));
+	const int result_scale = scale > 0 ? scale : 8;
+	const idx_t result_width =
+	    MinValue<idx_t>(38, width + static_cast<idx_t>(result_scale - scale) + 1);
+	return LogicalType::DECIMAL(result_width, result_scale);
+}
+
+template <int Direction>
+static void DecimalStepFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+	idx_t count = args.size();
+	const auto &operand_type = args.data[0].GetType();
+	const auto &result_type = result.GetType();
+	const uint8_t operand_width = DecimalType::GetWidth(operand_type);
+	const uint8_t result_width = DecimalType::GetWidth(result_type);
+	const int scale = static_cast<int>(DecimalType::GetScale(operand_type));
+
+	UnifiedVectorFormat a_data;
+	args.data[0].ToUnifiedFormat(count, a_data);
+
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto &result_mask = fhir4ds_compat::validity(result);
+
+	for (idx_t i = 0; i < count; i++) {
+		auto ai = a_data.sel->get_index(i);
+		if (!a_data.validity.RowIsValid(ai)) { result_mask.SetInvalid(i); continue; }
+		cql::DecimalUnits operand = {decimal_units_at(a_data, ai, operand_width), scale};
+		auto stepped = cql::decimal_units_step(operand, Direction);
+		// A step that leaves the CQL Decimal range is null (§6 Arithmetic
+		// Operators header); so is one that no DECIMAL(38, scale) can hold.
+		if (!stepped || !cql::decimal_units_fit(stepped->units, result_width)) {
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		write_decimal_units(result, i, result_width, stepped->units);
+	}
+}
+
+// The overload is declared with the type family alone (LogicalTypeId::DECIMAL
+// has no width or scale); DuckDB hands it the operand's own DECIMAL type, and
+// the callback fixes the result type from it. Any other numeric argument the
+// family accepts implicitly (HUGEINT) keeps the DOUBLE behaviour.
+#ifdef FHIR4DS_DUCKDB_V2
+template <int Direction>
+static void ResolveDecimalStep(ResolveScalarFunctionTypesInput &input) {
+	auto &bound_function = input.GetBoundFunction();
+	const auto &operand_type = input.GetArgumentType(0);
+	if (operand_type.id() != LogicalTypeId::DECIMAL) {
+		bound_function.GetArguments()[0] = LogicalType::DOUBLE;
+		bound_function.SetReturnType(LogicalType::DOUBLE);
+		bound_function.SetFunctionCallback(Direction > 0 ? SuccessorOfDoubleFunc : PredecessorOfDoubleFunc);
+		return;
+	}
+	bound_function.SetReturnType(decimal_step_result_type(operand_type));
+}
+#else
+template <int Direction>
+static unique_ptr<FunctionData> BindDecimalStep(ClientContext &context, ScalarFunction &bound_function,
+                                                vector<unique_ptr<Expression>> &arguments) {
+	const auto &operand_type = arguments[0]->return_type;
+	if (operand_type.id() != LogicalTypeId::DECIMAL) {
+		bound_function.arguments[0] = LogicalType::DOUBLE;
+		bound_function.return_type = LogicalType::DOUBLE;
+		bound_function.function = Direction > 0 ? SuccessorOfDoubleFunc : PredecessorOfDoubleFunc;
+		return nullptr;
+	}
+	bound_function.return_type = decimal_step_result_type(operand_type);
+	return nullptr;
+}
+#endif
+
+template <int Direction>
+static void RegisterDecimalStepScalar(ExtensionLoader &loader, const char *name) {
+	auto sf = ScalarFunction(CQL_FN_IDENTIFIER(name), {LogicalTypeId::DECIMAL}, LogicalTypeId::DECIMAL,
+	                         DecimalStepFunc<Direction>);
+	sf.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	sf.SetFallible(); // see RegisterSpecialScalar
+#ifdef FHIR4DS_DUCKDB_V2
+	sf.SetResolveTypesCallback(ResolveDecimalStep<Direction>);
+#else
+	sf.bind = BindDecimalStep<Direction>;
+#endif
+	loader.RegisterFunction(sf);
+}
+
+// HighBoundary / LowBoundary of a DECIMAL: the operand's exact text at its
+// declared scale goes through the string helpers (the same text path Python's
+// str(Decimal) takes), so DECIMAL(9,8) 1.00000000 has scale 8, not the 0 a
+// double would show.
+template <bool High, bool HasPrecision>
+static void DecimalBoundaryFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+	idx_t count = args.size();
+	const auto &operand_type = args.data[0].GetType();
+	const uint8_t operand_width = DecimalType::GetWidth(operand_type);
+	const int scale = static_cast<int>(DecimalType::GetScale(operand_type));
+
+	UnifiedVectorFormat a_data, p_data;
+	args.data[0].ToUnifiedFormat(count, a_data);
+	if (HasPrecision) {
+		args.data[1].ToUnifiedFormat(count, p_data);
+	}
+
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto result_data = fhir4ds_compat::data<string_t>(result);
+	auto &result_mask = fhir4ds_compat::validity(result);
+
+	for (idx_t i = 0; i < count; i++) {
+		auto ai = a_data.sel->get_index(i);
+		const idx_t pi = HasPrecision ? p_data.sel->get_index(i) : 0;
+		if (!a_data.validity.RowIsValid(ai)) { result_mask.SetInvalid(i); continue; }
+		std::string text = cql::decimal_units_text(decimal_units_at(a_data, ai, operand_width), scale);
+		auto prec = HasPrecision ? boundary_precision_or_default(p_data, pi, text)
+		                         : cql::default_boundary_precision(text);
+		if (!prec) { result_mask.SetInvalid(i); continue; }
+		auto out = High ? cql::high_boundary(text, static_cast<int>(*prec)) : cql::low_boundary(text, static_cast<int>(*prec));
+		if (!out) { result_mask.SetInvalid(i); continue; }
+		result_data[i] = StringVector::AddString(result, *out);
+	}
+}
+
 static void CQLPrecisionFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
 	UnifiedVectorFormat a_data;
@@ -9358,7 +9522,10 @@ static bool ConvertsStringValue(const std::string &text, ConversionTarget target
 	case ConversionTarget::BOOLEAN:
 		return ConvertsBooleanString(text);
 	case ConversionTarget::DATE:
-		return ConvertsValidDateText(text);
+		// §3.16: ConvertsToDate(String) is "ToDate(String) is not null", and
+		// §3.25 ToDate accepts a datetime formatted string (the time is
+		// ignored), so the date predicate is the DateTime one.
+		return ConvertsValidDateTimeText(text);
 	case ConversionTarget::DATETIME:
 		return ConvertsValidDateTimeText(text);
 	case ConversionTarget::DECIMAL:
@@ -10532,6 +10699,17 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                      LogicalType::BIGINT, SuccessorOfBigIntFunc);
 	RegisterSpecialScalar(loader, "successorOf", {LogicalType::DOUBLE},
 	                      LogicalType::DOUBLE, SuccessorOfDoubleFunc);
+	// DECIMAL operands: step at the declared scale (see RegisterDecimalStepScalar).
+	RegisterDecimalStepScalar<-1>(loader, "predecessorOf");
+	RegisterDecimalStepScalar<+1>(loader, "successorOf");
+	RegisterSpecialScalar(loader, "HighBoundary", {LogicalTypeId::DECIMAL},
+	                      LogicalType::VARCHAR, DecimalBoundaryFunc<true, false>);
+	RegisterSpecialScalar(loader, "HighBoundary", {LogicalTypeId::DECIMAL, LogicalType::BIGINT},
+	                      LogicalType::VARCHAR, DecimalBoundaryFunc<true, true>);
+	RegisterSpecialScalar(loader, "LowBoundary", {LogicalTypeId::DECIMAL},
+	                      LogicalType::VARCHAR, DecimalBoundaryFunc<false, false>);
+	RegisterSpecialScalar(loader, "LowBoundary", {LogicalTypeId::DECIMAL, LogicalType::BIGINT},
+	                      LogicalType::VARCHAR, DecimalBoundaryFunc<false, true>);
 	RegisterSpecialScalar(loader, "CQLPrecision", {LogicalType::VARCHAR},
 	                      LogicalType::BIGINT, CQLPrecisionFunc);
 	RegisterSpecialScalar(loader, "cqlTimezoneOffset", {LogicalType::VARCHAR},

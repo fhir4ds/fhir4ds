@@ -103,6 +103,19 @@
       "expires": "2027-03-30"
     },
     {
+      "id": "parity-gap-cql-convertstodate-datetime-string",
+      "kind": "PARITY_GAP",
+      "suite": "cql",
+      "target": [
+        "CqlTypeOperatorsTest.xml::ConvertsToDateIgnoresTime",
+        "CqlTypeOperatorsTest.xml::ConvertsToDateFromDateTime"
+      ],
+      "reason": "Desktop passes the official expectation, the browser contract does not: ConvertsToDate('2014-01-01T12:30:00') and ConvertsToDate('2014-01-01T12:30:00.000') (the text the translator emits for ConvertsToDate(DateTime(2014, 1, 1, 12, 30, 0, 0))) must be true (CQL 1.5 §3.16 ConvertsToDate: true when ToDate of the argument is not null; §3.25 ToDate(String) accepts a datetime formatted string and ignores the time portion). On desktop the name is Python-preferred (fhir4ds/cql/duckdb/extension.py _PYTHON_PREFERRED_CPP_CONFLICTS) and the Python UDF validates a 'T' string with the datetime grammar (fhir4ds/cql/duckdb/udf/conversion.py ConvertsToDate). The browser has only the native ConvertsToDate, whose string branch is ConvertsValidDateText (extensions/cql/src/cql_extension.cpp:9146), and that requires the date prefix to cover the WHOLE string (date_len == len), so any datetime formatted string answers false while the native ToDate of the same string correctly answers 2014-01-01: the native ConvertsToDate == (ToDate IS NOT NULL) twin is broken for VARCHAR. Not a stale capture and not a macro gap: the browser catalog lists convertsToDate, so the generator classifies the name 'native' and emits nothing (macro_bundle.py S119 rule: no browser macro without a desktop macro), and the catalog was re-captured after the rebuild from 3daf1066e3c. Reproduced on the simulator and on real duckdb-wasm 2.0.1 with the cql wasm bundle 765164a5 (2026-12-30). What removes it: in extensions/cql/src/cql_extension.cpp make ConvertsValidDateText accept a valid date followed by 'T' and a valid time-and-offset (ToDateValidDatePrefix covers len, or date_len == 10 with ToDateValidTimeAndTz on the rest), keeping ConvertsToDateInvalidTime ('T25:00:00') false; rebuild the x86 and wasm CQL bundles; then delete this entry. Both cells are new in the cql-tests corpus at a29e1da (upstream PR #207).",
+      "owner": "fhir4ds",
+      "since": "2026-12-30",
+      "expires": "2027-03-30"
+    },
+    {
       "id": "tier-c-cms1017-order-only",
       "kind": "PARITY_GAP",
       "suite": "qi-core-2025",
