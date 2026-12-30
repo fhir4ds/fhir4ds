@@ -3829,7 +3829,7 @@ def _extend_bound_by_per(iv: dict, per_ext: tuple) -> tuple | str | None:
                     iv, (7.0 * (per_value if per_value else 1.0), "days")
                 )
             return "PRECISION_MEETS"
-        from .datetime import dateAddQuantity
+        from .datetime import _format_result_at_input_precision, dateAddQuantity
         raw = iv.get("high_raw")
         raw_str = str(raw) if raw is not None else str(high)
         per_json_text = orjson.dumps(
@@ -3837,7 +3837,23 @@ def _extend_bound_by_per(iv: dict, per_ext: tuple) -> tuple | str | None:
         ).decode("utf-8")
         extended_raw = dateAddQuantity(raw_str, per_json_text)
         if extended_raw is None:
-            return None
+            # dateAddQuantity answers None for an unsupported operand too, and
+            # only an unsupported operand means "no extension". Adding ZERO of
+            # the same unit passes every operand check and never leaves the
+            # range, so a None probe is the unsupported case.
+            zero_per = orjson.dumps({"value": 0, "unit": per_unit}).decode("utf-8")
+            if dateAddQuantity(raw_str, zero_per) is None:
+                return None
+            # The extension left the Date/DateTime range (CQL 1.5 §1.6/§1.7
+            # ... @9999-12-31T23:59:59.999). The merge window is [low,
+            # high + per] (§9.1 Collapse): every point of the type lies
+            # within `per` of such a high bound, so the window stops at the
+            # range maximum - it is neither an error nor the unextended
+            # bound, which would keep @9999-12-29 and @9999-12-31 apart
+            # under a 3-day per. The native extend_high answers the same
+            # point (MaxCqlDateTimeLike).
+            maximum = datetime(9999, 12, 31, 23, 59, 59, 999000)
+            extended_raw = _format_result_at_input_precision(maximum, raw_str)
         extended_val = _parse_interval_bound(extended_raw)
         if extended_val is None:
             return None

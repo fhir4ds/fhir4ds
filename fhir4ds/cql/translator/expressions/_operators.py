@@ -4991,7 +4991,7 @@ class OperatorsMixin:
                 same = (
                     self._interval_same_at_precision(left_interval, right_interval, precision)
                     if right_for_precision_is_interval
-                    else self._point_same_as_interval_boundary_at_precision(left_interval, right_interval, precision)
+                    else self._point_is_unit_interval_at_precision(left_interval, right_interval, precision)
                 )
                 return SQLBinaryOp(operator="AND", left=includes, right=SQLUnaryOp(operator="NOT", operand=same))
             if right_is_interval:
@@ -5096,7 +5096,7 @@ class OperatorsMixin:
                 same = (
                     self._interval_same_at_precision(left_interval, right_interval, precision)
                     if left_for_precision_is_interval
-                    else self._point_same_as_interval_boundary_at_precision(right_interval, left_interval, precision)
+                    else self._point_is_unit_interval_at_precision(right_interval, left_interval, precision)
                 )
                 return SQLBinaryOp(operator="AND", left=included, right=SQLUnaryOp(operator="NOT", operand=same))
             left_is_interval = self._is_fhir_interval_expression(left)
@@ -9006,7 +9006,7 @@ class OperatorsMixin:
         return SQLBinaryOp(operator="AND", left=starts_same, right=ends_same)
 
     @staticmethod
-    def _point_same_as_interval_boundary_at_precision(
+    def _point_is_unit_interval_at_precision(
         interval: SQLExpression,
         point_interval: SQLExpression,
         precision: str,

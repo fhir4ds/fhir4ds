@@ -62,3 +62,51 @@ and by 0.01 natively; CQL literals carry their authored digits, so no corpus cel
   with the four corpus cells above and the Tier A/C runs that let the orchestrator delete the
   ledger entries `parity-gap-cql-convertstodate-datetime-string` and
   `parity-gap-cql-ordinal-decimal-authored-scale`.
+
+## Round 2 (code review 2, 2026-12-30)
+
+**REV2-001 (CRITICAL, 1.5.6 slot).** The Round 1 DECIMAL overloads were declared with the
+incomplete `LogicalTypeId::DECIMAL` and relied on DuckDB to complete it. DuckDB 2.0.1 does
+(`ResolveIncompleteArgumentTypes`, `function_binder.cpp:1522-1534`, before `resolve_types`);
+DuckDB 1.5.6 does not (0 hits in its `function_binder.cpp`): after `bind` (`:641-646`),
+`CastToFunctionArguments` (`:282-309`) would cast the `DECIMAL(9,8)` operand to the incomplete
+type (cast cost 0, `cast_rules.cpp:543-546`), a type with no width, scale or physical type
+(`types.cpp:1491-1496`). Every DECIMAL `predecessor of` / `successor of` / `HighBoundary` /
+`LowBoundary` on the default slot would have failed at run time. Fix: both bind shims write the
+operand's own type into `arguments[0]` (`ResolveDecimalStep` / `ResolveDecimalBoundary` on 2.0,
+`BindDecimalStep` / `BindDecimalBoundary` on 1.5.6, the `NopDecimalBind` pattern of DuckDB's own
+`arithmetic.cpp:303`); the boundary overloads, which had no callback at all, are registered by
+`RegisterDecimalBoundaryScalar`. A non-DECIMAL operand of the boundary overloads throws
+`InternalException` at bind (unreachable by cast cost on both trees).
+
+**REV2-002 / REV2-004.** The collapse merge window (`extend_high`, `cql_extension.cpp`) called
+`ApplyQuantityAtInputPrecision` uncaught, so `collapse(... per 2 days)` over a high bound at
+`@9999-12-31` raised natively while Python kept the unextended bound. Decision (CQL 1.5 §9.1
+Collapse: intervals whose boundaries overlap or meet within `per` merge; §1.6/§1.7: the type
+ends at `@9999-12-31` / `@9999-12-31T23:59:59.999`): an extension that leaves the range reaches
+every point of the type, so the window stops at the type maximum in BOTH engines
+(`MaxCqlDateTimeLike`; Python `_extend_bound_by_per`, which tells a range stop from an
+unsupported operand by a zero-quantity probe of `dateAddQuantity`). The range signal is now a
+dedicated `CqlDateTimeRangeError` (a `std::exception`), caught at exactly four sites.
+
+**REV2-003 / REV2-005.** `test_cql_temporal_arithmetic_boundary_overflow_remains_invalid_per_official_conformance`
+is `test_cql_temporal_arithmetic_in_range_regression`; `_point_same_as_interval_boundary_at_precision`
+is `_point_is_unit_interval_at_precision`.
+
+**Not changed.** REV2-008 (`int32_t int_value = static_cast<int32_t>(effective_value)`): every
+caller of `ApplyQuantityAtInputPrecision` first applies `IsSupportedDateQuantityValue` (year
+10000, month 120000, week 600000, day 4e6, hour 1e8, minute 6e9, second 3.456e11, millisecond
+3.456e14), and the largest of those is 3.6e14 after conversion to milliseconds, inside int64; the
+int32 paths (year, month, week x 7) stay below 2^31. The wrap is unreachable; no guard added.
+
+## Round 2 verification without a build
+
+- `cql_extension.cpp` passes `g++ -std=c++17 -fsyntax-only` against BOTH vendored header trees:
+  `extensions/fhirpath/duckdb/src/include` (v1.5.6; 0 errors, 0 warnings) and
+  `extensions/cql/duckdb/src/include` (v2.0.1; 0 errors, the pre-existing deprecation notes only).
+  The 1.5.6 branch is the one the round-1 handoff could not compile.
+- New `fhir4ds/cql/duckdb/tests/integration/test_collapse_per_range_parity.py` (three surfaces,
+  27 ids): desktop 9 and Python-only 9 pass; C++-only 4 pass and 5 fail BY DESIGN on the pre-fix
+  bundle: `cpp_only-days-overflow`, `cpp_only-datetime-overflow`, `cpp_only-seconds-overflow`,
+  `cpp_only-years-overflow`, `cpp_only-months-overflow`. Together with the 18 Round 1 ids they are
+  the native acceptance list for the rebuild, to be run on BOTH slots.

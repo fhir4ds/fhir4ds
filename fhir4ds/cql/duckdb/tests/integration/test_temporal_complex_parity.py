@@ -444,7 +444,7 @@ def test_cql_quantity_compound_unit_arithmetic_reduces_per_spec() -> None:
         cpp.close()
 
 
-def test_cql_temporal_arithmetic_boundary_overflow_remains_invalid_per_official_conformance() -> None:
+def test_cql_temporal_arithmetic_in_range_regression() -> None:
     """In-range temporal arithmetic works on both surfaces.
 
     Until cql-tests a29e1da the corpus marked `DateTime(2005, 10, 10) +

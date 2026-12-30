@@ -6452,10 +6452,37 @@ static std::string UnitForPrecisionRank(int rank) {
 // into this typed signal, and the Date/DateTime Add/Subtract scalars convert
 // it to NULL (§6 Arithmetic Operators: overflow "will result in null, rather
 // than a run-time error"), like the Python dateAddQuantity.
+// The one out-of-range signal. It is not a DuckDB exception on purpose: only
+// the four callers of ApplyQuantityAtInputPrecision catch it, each with its own
+// documented answer (NULL for the arithmetic scalars, the range maximum for the
+// Collapse merge window), and an uncaught one must never read as a user error.
+struct CqlDateTimeRangeError : std::exception {
+	const char *what() const noexcept override {
+		return "CQL Date/DateTime arithmetic result is out of range";
+	}
+};
+
 static void ValidateCqlDateTimeRange(const cql::DateTimeValue &dt) {
 	if (dt.year < 1 || dt.year > 9999) {
-		throw InvalidInputException("CQL Date/DateTime arithmetic result is out of range");
+		throw CqlDateTimeRangeError();
 	}
+}
+
+// The last point of the type `like` belongs to (CQL 1.5 §1.6 Date
+// @9999-12-31, §1.7 DateTime @9999-12-31T23:59:59.999), at the precision and
+// with the timezone offset of `like`.
+static cql::DateTimeValue MaxCqlDateTimeLike(const cql::DateTimeValue &like) {
+	cql::DateTimeValue out = like;
+	out.year = 9999;
+	out.month = 12;
+	out.day = 31;
+	if (PrecisionRank(like.precision) >= PrecisionRank(cql::DateTimeValue::Precision::Hour)) {
+		out.hour = 23;
+		out.minute = 59;
+		out.second = 59;
+		out.millisecond = 999;
+	}
+	return out;
 }
 
 static bool IsDayPrecisionDateTimeMarker(const std::string &value) {
@@ -6627,8 +6654,8 @@ static void DateAddQuantityFunc(DataChunk &args, ExpressionState &state, Vector 
 		cql::DateTimeValue new_dt;
 		try {
 			new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
-		} catch (InvalidInputException &) {
-			// ValidateCqlDateTimeRange: outside the CQL range -> null, not an error.
+		} catch (const CqlDateTimeRangeError &) {
+			// Outside the CQL range -> null, not an error.
 			result_mask.SetInvalid(i);
 			continue;
 		}
@@ -6696,8 +6723,8 @@ static void DateSubtractQuantityFunc(DataChunk &args, ExpressionState &state, Ve
 		cql::DateTimeValue new_dt;
 		try {
 			new_dt = ApplyQuantityAtInputPrecision(*dt, -value, unit);
-		} catch (InvalidInputException &) {
-			// ValidateCqlDateTimeRange: outside the CQL range -> null, not an error.
+		} catch (const CqlDateTimeRangeError &) {
+			// Outside the CQL range -> null, not an error.
 			result_mask.SetInvalid(i);
 			continue;
 		}
@@ -6766,8 +6793,8 @@ static void CqlDateTimeAddFunc(DataChunk &args, ExpressionState &state, Vector &
 		cql::DateTimeValue new_dt;
 		try {
 			new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
-		} catch (InvalidInputException &) {
-			// ValidateCqlDateTimeRange: outside the CQL range -> null, not an error.
+		} catch (const CqlDateTimeRangeError &) {
+			// Outside the CQL range -> null, not an error.
 			result_mask.SetInvalid(i);
 			continue;
 		}
@@ -7061,8 +7088,18 @@ static void CollapseIntervalsPerFunc(DataChunk &args, ExpressionState &state, Ve
 				    !IsSupportedDateQuantityValue(per_value, per_unit)) {
 					return high;
 				}
+				// The merge window is [low, high + per]. An extension that leaves
+				// the Date/DateTime range stops at the range maximum: every point
+				// of the type is within `per` of such a high bound, and an
+				// unextended bound would wrongly keep two intervals apart
+				// (@9999-12-29 + 3 days reaches @9999-12-31). Python
+				// `_extend_bound_by_per` answers the same maximum.
 				cql::BoundValue ext = high;
-				ext.dt_val = ApplyQuantityAtInputPrecision(*high.dt_val, per_value, per_unit);
+				try {
+					ext.dt_val = ApplyQuantityAtInputPrecision(*high.dt_val, per_value, per_unit);
+				} catch (const CqlDateTimeRangeError &) {
+					ext.dt_val = MaxCqlDateTimeLike(*high.dt_val);
+				}
 				return ext;
 			}
 			if (high.type == cql::BoundType::Integer && high.int_val) {
@@ -8425,10 +8462,27 @@ static void DecimalStepFunc(DataChunk &args, ExpressionState &state, Vector &res
 	}
 }
 
-// The overload is declared with the type family alone (LogicalTypeId::DECIMAL
-// has no width or scale); DuckDB hands it the operand's own DECIMAL type, and
-// the callback fixes the result type from it. Any other numeric argument the
-// family accepts implicitly (HUGEINT) keeps the DOUBLE behaviour.
+// The overloads are declared with the type family alone (LogicalTypeId::DECIMAL
+// has no width or scale), and the bind-time callback writes the operand's own
+// DECIMAL(w,s) into the bound argument type. The two ABIs need different
+// halves of that:
+//   * 2.0.1 resolves the incomplete parameter itself before `resolve_types`
+//     (function_binder.cpp ResolveIncompleteArgumentTypes); writing it again
+//     is the explicit form of what DuckDB's own decimal functions do
+//     (arithmetic.cpp ResolveDecimalArithmeticTypes).
+//   * 1.5.6 has no such step: after `bind`, CastToFunctionArguments
+//     (function_binder.cpp) casts DECIMAL(w,s) to whatever `arguments[0]`
+//     says. Left incomplete, that cast has no physical type and no scale
+//     info (types.cpp DecimalType::GetScale) and the call fails; so `bind`
+//     must set `arguments[0]` exactly as NopDecimalBind does
+//     (arithmetic.cpp: `bound_function.arguments[0] = arguments[0]->return_type`).
+// No other type reaches these overloads on either bundled tree: a DECIMAL
+// operand scores 0, and every other numeric type scores lower on the BIGINT or
+// DOUBLE overload than on DECIMAL (cast_rules.cpp: HUGEINT 104 vs 105, INTEGER
+// 101 vs 105, FLOAT/DOUBLE not implicit to DECIMAL). The step overload keeps a
+// DOUBLE swap for that unreachable case so a future cast-cost change cannot
+// turn a working call into a binder error; the boundary overloads have no
+// DOUBLE callback to swap to and fail fast.
 #ifdef FHIR4DS_DUCKDB_V2
 template <int Direction>
 static void ResolveDecimalStep(ResolveScalarFunctionTypesInput &input) {
@@ -8440,7 +8494,18 @@ static void ResolveDecimalStep(ResolveScalarFunctionTypesInput &input) {
 		bound_function.SetFunctionCallback(Direction > 0 ? SuccessorOfDoubleFunc : PredecessorOfDoubleFunc);
 		return;
 	}
+	bound_function.GetArguments()[0] = operand_type;
 	bound_function.SetReturnType(decimal_step_result_type(operand_type));
+}
+
+static void ResolveDecimalBoundary(ResolveScalarFunctionTypesInput &input) {
+	auto &bound_function = input.GetBoundFunction();
+	const auto &operand_type = input.GetArgumentType(0);
+	if (operand_type.id() != LogicalTypeId::DECIMAL) {
+		throw InternalException("HighBoundary/LowBoundary DECIMAL overload received a %s operand",
+		                        operand_type.ToString());
+	}
+	bound_function.GetArguments()[0] = operand_type;
 }
 #else
 template <int Direction>
@@ -8453,10 +8518,23 @@ static unique_ptr<FunctionData> BindDecimalStep(ClientContext &context, ScalarFu
 		bound_function.function = Direction > 0 ? SuccessorOfDoubleFunc : PredecessorOfDoubleFunc;
 		return nullptr;
 	}
+	bound_function.arguments[0] = operand_type;
 	bound_function.return_type = decimal_step_result_type(operand_type);
 	return nullptr;
 }
+
+static unique_ptr<FunctionData> BindDecimalBoundary(ClientContext &context, ScalarFunction &bound_function,
+                                                    vector<unique_ptr<Expression>> &arguments) {
+	const auto &operand_type = arguments[0]->return_type;
+	if (operand_type.id() != LogicalTypeId::DECIMAL) {
+		throw InternalException("HighBoundary/LowBoundary DECIMAL overload received a %s operand",
+		                        operand_type.ToString());
+	}
+	bound_function.arguments[0] = operand_type;
+	return nullptr;
+}
 #endif
+
 
 template <int Direction>
 static void RegisterDecimalStepScalar(ExtensionLoader &loader, const char *name) {
@@ -8505,6 +8583,26 @@ static void DecimalBoundaryFunc(DataChunk &args, ExpressionState &state, Vector 
 		if (!out) { result_mask.SetInvalid(i); continue; }
 		result_data[i] = StringVector::AddString(result, *out);
 	}
+}
+
+// Registered with a bind callback: see the DECIMAL-family note above RegisterDecimalStepScalar.
+static void RegisterDecimalBoundaryScalar(ExtensionLoader &loader, const char *name, bool high,
+                                          bool has_precision) {
+	vector<LogicalType> args = {LogicalTypeId::DECIMAL};
+	if (has_precision) {
+		args.push_back(LogicalType::BIGINT);
+	}
+	auto sf = ScalarFunction(CQL_FN_IDENTIFIER(name), args, LogicalType::VARCHAR,
+	                         high ? (has_precision ? DecimalBoundaryFunc<true, true> : DecimalBoundaryFunc<true, false>)
+	                              : (has_precision ? DecimalBoundaryFunc<false, true> : DecimalBoundaryFunc<false, false>));
+	sf.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	sf.SetFallible(); // see RegisterSpecialScalar
+#ifdef FHIR4DS_DUCKDB_V2
+	sf.SetResolveTypesCallback(ResolveDecimalBoundary);
+#else
+	sf.bind = BindDecimalBoundary;
+#endif
+	loader.RegisterFunction(sf);
 }
 
 static void CQLPrecisionFunc(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -10702,14 +10800,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// DECIMAL operands: step at the declared scale (see RegisterDecimalStepScalar).
 	RegisterDecimalStepScalar<-1>(loader, "predecessorOf");
 	RegisterDecimalStepScalar<+1>(loader, "successorOf");
-	RegisterSpecialScalar(loader, "HighBoundary", {LogicalTypeId::DECIMAL},
-	                      LogicalType::VARCHAR, DecimalBoundaryFunc<true, false>);
-	RegisterSpecialScalar(loader, "HighBoundary", {LogicalTypeId::DECIMAL, LogicalType::BIGINT},
-	                      LogicalType::VARCHAR, DecimalBoundaryFunc<true, true>);
-	RegisterSpecialScalar(loader, "LowBoundary", {LogicalTypeId::DECIMAL},
-	                      LogicalType::VARCHAR, DecimalBoundaryFunc<false, false>);
-	RegisterSpecialScalar(loader, "LowBoundary", {LogicalTypeId::DECIMAL, LogicalType::BIGINT},
-	                      LogicalType::VARCHAR, DecimalBoundaryFunc<false, true>);
+	RegisterDecimalBoundaryScalar(loader, "HighBoundary", true, false);
+	RegisterDecimalBoundaryScalar(loader, "HighBoundary", true, true);
+	RegisterDecimalBoundaryScalar(loader, "LowBoundary", false, false);
+	RegisterDecimalBoundaryScalar(loader, "LowBoundary", false, true);
 	RegisterSpecialScalar(loader, "CQLPrecision", {LogicalType::VARCHAR},
 	                      LogicalType::BIGINT, CQLPrecisionFunc);
 	RegisterSpecialScalar(loader, "cqlTimezoneOffset", {LogicalType::VARCHAR},
