@@ -11,6 +11,43 @@ entry follows the same format: **highlights**, **breaking changes** (always
 listed, even when there are none), topic sections, **conformance** (where
 recorded), **known issues**, and **upgrade** notes.
 
+## Version 0.0.32
+*December 2026*
+
+Version 0.0.32 is a corrective release. **Do not use 0.0.31: it has been
+yanked.** The 0.0.31 wheel on PyPI was built from a stale tree, before the last
+fixes were committed. 0.0.32 is the intended release of that code, with the
+version number changed and nothing else.
+
+### Highlights
+
+- **Same content as 0.0.31.** Everything in the 0.0.31 notes below applies to
+  0.0.32.
+- **Fallible scalars on DuckDB 2.x.** An error raised inside a CQL or FHIRPath
+  scalar function now surfaces as that error. In the stale 0.0.31 wheel it
+  became an `INTERNAL error`, which also invalidated the database connection.
+- **DuckDB 2.0.1 fixes.** PIQI queries use the lambda syntax DuckDB 2.x
+  requires; an Arrow bulk load rolls back after a failed insert; a unit that is
+  only digits is refused.
+
+### Breaking changes
+
+None beyond those of 0.0.31.
+
+### Conformance
+
+The release gate is the 0.0.31 result, run on this same source: 3,616 of 3,616.
+
+### Known issues
+
+Those of 0.0.31.
+
+### Upgrade
+
+```bash
+pip install --upgrade fhir4ds-v2==0.0.32
+```
+
 ## Version 0.0.31
 *December 2026*
 
