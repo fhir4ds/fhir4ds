@@ -25,6 +25,6 @@
     "claims-to-fhir": "docs/notebooks/reference/claims-to-fhir.ipynb",
     "clinical-test-generation": "docs/notebooks/reference/clinical-test-generation.ipynb"
   },
-  "pin": "0.0.31",
+  "pin": "0.0.32",
   "known_defects": []
 }

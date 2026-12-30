@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs" / "notebooks" / "reference"
 HELPER = OUT / "tutorial_data.py"
-PIN = "0.0.31"  # the released version every notebook installs (pyproject.toml on dev at the time of writing)
+PIN = "0.0.32"  # the released version every notebook installs (pyproject.toml on dev at the time of writing)
 
 RUNNABLE = {
     "data-quality-workloads": "runnable: the reference workflow's quality stage (RT-C) and the tutorial tier it "
@@ -990,7 +990,7 @@ def terminology_enrichment() -> dict:
        "notebook's install cell installs through the `[terminology]` extra (medterm4ds 0.0.18 is on PyPI since "
        "2026-12-28). The next cell checks anyway: where the service is importable, the real command runs; where it "
        "is not (the install did not succeed, or the extra was removed), this section prints what to install, "
-       "`pip install \"fhir4ds-v2[terminology]>=0.0.31\"`, and stops without failing the notebook. Nothing is "
+       "`pip install \"fhir4ds-v2[terminology]>=0.0.32\"`, and stops without failing the notebook. Nothing is "
        "installed here.\n\n"
        "No service was involved in sections 1 to 4: every answer there was written from the reference workflow's "
        "fixture. Here a service answers. The input is eleven invented codings and the terminology is a synthetic "
@@ -1031,7 +1031,7 @@ def terminology_enrichment() -> dict:
          "    return text\n"
          "\n"
          "SERVICE = terminology_service_version()\n"
-         "NEEDED = ('pip install \"fhir4ds-v2[terminology]>=0.0.31\"'\n"
+         "NEEDED = ('pip install \"fhir4ds-v2[terminology]>=0.0.32\"'\n"
          "          ' (available once medterm4ds 0.0.18 is on PyPI)')\n"
          "if SERVICE is None:\n"
          "    print(f'SECTION 5 NOT RUN: `fhir4ds enrich run` needs the terminology service medterm4ds 0.0.18 or later.\\n'\n"
