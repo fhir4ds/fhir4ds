@@ -6446,9 +6446,15 @@ static std::string UnitForPrecisionRank(int rank) {
 	}
 }
 
+// CQL 1.5 reference §1.6 Date / §1.7 DateTime: a point outside @0001-01-01..
+// @9999-12-31T23:59:59.999 is not representable. The arithmetic helpers
+// answer with an out-of-range year; ApplyQuantityAtInputPrecision turns that
+// into this typed signal, and the Date/DateTime Add/Subtract scalars convert
+// it to NULL (§6 Arithmetic Operators: overflow "will result in null, rather
+// than a run-time error"), like the Python dateAddQuantity.
 static void ValidateCqlDateTimeRange(const cql::DateTimeValue &dt) {
 	if (dt.year < 1 || dt.year > 9999) {
-		throw InvalidInputException("DateTime arithmetic overflow");
+		throw InvalidInputException("CQL Date/DateTime arithmetic result is out of range");
 	}
 }
 
@@ -6618,7 +6624,14 @@ static void DateAddQuantityFunc(DataChunk &args, ExpressionState &state, Vector 
 			continue;
 		}
 
-		cql::DateTimeValue new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
+		cql::DateTimeValue new_dt;
+		try {
+			new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
+		} catch (InvalidInputException &) {
+			// ValidateCqlDateTimeRange: outside the CQL range -> null, not an error.
+			result_mask.SetInvalid(i);
+			continue;
+		}
 		result_data[i] = StringVector::AddString(result, FormatQuantityDateTimeResult(new_dt, input));
 	}
 }
@@ -6680,7 +6693,14 @@ static void DateSubtractQuantityFunc(DataChunk &args, ExpressionState &state, Ve
 			continue;
 		}
 
-		cql::DateTimeValue new_dt = ApplyQuantityAtInputPrecision(*dt, -value, unit);
+		cql::DateTimeValue new_dt;
+		try {
+			new_dt = ApplyQuantityAtInputPrecision(*dt, -value, unit);
+		} catch (InvalidInputException &) {
+			// ValidateCqlDateTimeRange: outside the CQL range -> null, not an error.
+			result_mask.SetInvalid(i);
+			continue;
+		}
 		result_data[i] = StringVector::AddString(result, FormatQuantityDateTimeResult(new_dt, input));
 	}
 }
@@ -6743,7 +6763,14 @@ static void CqlDateTimeAddFunc(DataChunk &args, ExpressionState &state, Vector &
 			continue;
 		}
 
-		cql::DateTimeValue new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
+		cql::DateTimeValue new_dt;
+		try {
+			new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
+		} catch (InvalidInputException &) {
+			// ValidateCqlDateTimeRange: outside the CQL range -> null, not an error.
+			result_mask.SetInvalid(i);
+			continue;
+		}
 		if (dt->is_time) {
 			// Python-authority rendering for Time inputs: date components
 			// (0001-01-01) + T + time at the input's precision. The Python
@@ -8885,8 +8912,10 @@ static bool ToDateValidDatePrefix(const char *s, idx_t len, idx_t &date_len) {
 	return true;
 }
 
-// Validates the CQL datetime suffix after 'T': HH[[:MM[:SS[.fff]]]][tz].
-static bool ToDateValidTimeAndTz(const char *s, idx_t len) {
+// Validates the CQL time-of-day HH[[:MM[:SS[.fff]]]] starting at `s`; on
+// success `pos` receives the length consumed. A Time carries no timezone
+// offset (CQL 1.5 reference §1.14 Time, §3.26 ToTime: "hh:mm:ss.fff").
+static bool ToDateValidTimePrefix(const char *s, idx_t len, idx_t &pos) {
 	if (len < 2) {
 		return false;
 	}
@@ -8894,7 +8923,7 @@ static bool ToDateValidTimeAndTz(const char *s, idx_t len) {
 	if (!ToDateTryParseFixedInt(s, 2, hour) || hour < 0 || hour > 23) {
 		return false;
 	}
-	idx_t pos = 2;
+	pos = 2;
 	if (pos < len && s[pos] == ':') {
 		int minute = 0;
 		if (pos + 3 > len || !ToDateTryParseFixedInt(s + pos + 1, 2, minute) || minute < 0 ||
@@ -8921,6 +8950,15 @@ static bool ToDateValidTimeAndTz(const char *s, idx_t len) {
 				}
 			}
 		}
+	}
+	return true;
+}
+
+// Validates the CQL datetime suffix after 'T': HH[[:MM[:SS[.fff]]]][tz].
+static bool ToDateValidTimeAndTz(const char *s, idx_t len) {
+	idx_t pos = 0;
+	if (!ToDateValidTimePrefix(s, len, pos)) {
+		return false;
 	}
 	if (pos == len) {
 		return true;
@@ -9128,7 +9166,12 @@ static bool ConvertsValidTimeText(const std::string &text) {
 		chars++;
 		len--;
 	}
-	return ToDateValidTimeAndTz(chars, len);
+	// A Time literal has no timezone offset (§3.26 ToTime: "hh:mm:ss.fff"):
+	// 'T14:30:00.0+05:30' and 'T14:30:00.0Z' are not Time strings -> null
+	// (cql-tests a29e1da ToTime2/3/4, PR #222). Mirrors the Python
+	// `_is_valid_cql_time`.
+	idx_t pos = 0;
+	return ToDateValidTimePrefix(chars, len, pos) && pos == len;
 }
 
 static std::string CompactIntegralQuantityValue(const std::string &json) {
@@ -9496,23 +9539,9 @@ static void ToTimeFunc(DataChunk &args, ExpressionState &state, Vector &result) 
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		// Drop the timezone suffix and normalize to the CQL T-prefixed form.
-		auto *chars = text.c_str();
-		idx_t len = static_cast<idx_t>(text.size());
-		if (len > 0 && chars[0] == 'T') {
-			chars++;
-			len--;
-		}
-		// Find the tz start: 'Z' or '+'/'-' after the time digits.
-		idx_t tz_pos = len;
-		for (idx_t p = 0; p < len; p++) {
-			if ((chars[p] == 'Z') || ((chars[p] == '+' || chars[p] == '-') && p > 0)) {
-				tz_pos = p;
-				break;
-			}
-		}
+		// Normalize to the CQL T-prefixed form (no offset survives the check).
 		std::string normalized = "T";
-		normalized.append(chars, tz_pos);
+		normalized.append(text.substr(text.front() == 'T' ? 1 : 0));
 		result_data[i] = StringVector::AddString(result, normalized);
 	}
 }

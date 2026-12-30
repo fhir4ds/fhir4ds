@@ -9015,6 +9015,15 @@ class OperatorsMixin:
             expression=SQLFunctionCall(name="intervalStart", args=[point_interval]),
             target_type="VARCHAR",
         )
+        # CQL §Properly Includes / §Properly Included In (point overload): true
+        # "if the interval contains (i.e. includes) the point, and the interval
+        # is not a unit interval containing only the point".  The excluded
+        # case is the UNIT interval (start AND end are the point at the
+        # precision), not a point on either boundary: a closed boundary point
+        # is properly included, as the no-precision lowering
+        # (``intervalProperlyContains``) and cql-tests afa54db
+        # (``TimeProperContainsPrecisionStart``, the Java strict reading is
+        # clinical_quality_language#1854) both say.
         starts_same = SQLFunctionCall(
             name="cqlSameAsP",
             args=[
@@ -9037,7 +9046,7 @@ class OperatorsMixin:
                 SQLLiteral(value=precision),
             ],
         )
-        return SQLBinaryOp(operator="OR", left=starts_same, right=ends_same)
+        return SQLBinaryOp(operator="AND", left=starts_same, right=ends_same)
 
     def _translate_before_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""

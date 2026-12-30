@@ -1739,34 +1739,63 @@ def dateAddQuantity(date_val: str | None, quantity_json: str | None) -> str | No
         # Perform arithmetic at the effective precision
         if effective_unit in _YEAR_UNITS or effective_unit in ('years',):
             target_year = dt.year + int(effective_value)
+            if not _CQL_MIN_YEAR <= target_year <= _CQL_MAX_YEAR:
+                return None
             max_day = calendar.monthrange(target_year, dt.month)[1]
             result = dt.replace(year=target_year, day=min(dt.day, max_day))
         elif effective_unit in _MONTH_UNITS or effective_unit in ('months',):
             new_month = dt.month + int(effective_value)
             new_year = dt.year + (new_month - 1) // 12
+            if not _CQL_MIN_YEAR <= new_year <= _CQL_MAX_YEAR:
+                return None
             new_month = ((new_month - 1) % 12) + 1
             max_day = calendar.monthrange(new_year, new_month)[1]
             result = dt.replace(year=new_year, month=new_month, day=min(dt.day, max_day))
         elif effective_unit in ('weeks', 'week', 'wk'):
-            result = dt + timedelta(weeks=int(effective_value))
+            result = _shift_within_cql_range(dt, weeks=int(effective_value))
         elif effective_unit in _TIMEDELTA_UNITS:
-            result = dt + timedelta(**{_TIMEDELTA_UNITS[effective_unit]: effective_value})
+            result = _shift_within_cql_range(
+                dt, **{_TIMEDELTA_UNITS[effective_unit]: effective_value})
         elif effective_unit in ('days',):
-            result = dt + timedelta(days=int(effective_value))
+            result = _shift_within_cql_range(dt, days=int(effective_value))
         elif effective_unit in ('hours',):
-            result = dt + timedelta(hours=int(effective_value))
+            result = _shift_within_cql_range(dt, hours=int(effective_value))
         elif effective_unit in ('minutes',):
-            result = dt + timedelta(minutes=int(effective_value))
+            result = _shift_within_cql_range(dt, minutes=int(effective_value))
         elif effective_unit in ('seconds',):
-            result = dt + timedelta(seconds=int(effective_value))
+            result = _shift_within_cql_range(dt, seconds=int(effective_value))
         elif effective_unit in ('milliseconds',):
-            result = dt + timedelta(milliseconds=int(effective_value))
+            result = _shift_within_cql_range(dt, milliseconds=int(effective_value))
         else:
             return None
 
+        if result is None:
+            return None
         return _format_result_at_input_precision(result, date_val)
     except (ValueError, OverflowError) as e:
-        raise ValueError(f"DateTime arithmetic overflow: {e}") from e
+        raise ValueError(f"Invalid Date/DateTime arithmetic input: {e}") from e
+
+
+# CQL 1.5 reference §1.6 Date ("@0001-01-01 to @9999-12-31") and §1.7 DateTime
+# ("@0001-01-01T00:00:00.0 to @9999-12-31T23:59:59.999"): the year of a
+# representable point. A Date/DateTime arithmetic result outside it is null,
+# never a run-time error (§6 Arithmetic Operators header).
+_CQL_MIN_YEAR = 1
+_CQL_MAX_YEAR = 9999
+
+
+def _shift_within_cql_range(dt: _dt_class, **delta: int) -> _dt_class | None:
+    """``dt + timedelta(**delta)``, or None when the shift leaves the CQL range.
+
+    ``datetime``'s own range (0001-01-01T00:00:00 .. 9999-12-31T23:59:59.999999)
+    contains the CQL DateTime range, and the addition raises ``OverflowError``
+    exactly when the result falls outside it, so that one typed error is the
+    out-of-range signal (mirrors C++ ``ValidateCqlDateTimeRange``).
+    """
+    try:
+        return dt + timedelta(**delta)
+    except OverflowError:
+        return None
 
 
 def dateSubtractQuantity(date_val: str | None, quantity_json: str | None) -> str | None:

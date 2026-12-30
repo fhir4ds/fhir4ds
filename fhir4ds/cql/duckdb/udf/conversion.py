@@ -153,17 +153,17 @@ def _is_valid_cql_datetime(text: str) -> bool:
 
 
 def _is_valid_cql_time(text: str) -> bool:
-    # hh:mm:ss.fff (any precision). The official cql-tests fixtures
-    # (CqlTypeOperatorsTest ToTime2/3/4) accept a trailing timezone marker
-    # and normalize it away — fixtures outrank spec prose — so offsets are
-    # parsed and validated but not retained in the Time result.
+    # hh:mm:ss.fff (any precision). CQL 1.5 reference §1.14 Time and §3.26
+    # ToTime: the string is "formatted using ISO-8601 time representation
+    # hh:mm:ss.fff" — a Time carries no timezone offset, so a marker (Z or
+    # +hh:mm) is "not formatted correctly" and the result is null
+    # (cql-tests a29e1da CqlTypeOperatorsTest ToTime2/3/4, PR #222).
     match = _TIME_RE.fullmatch(text)
     if match is None:
         return False
     groups = match.groupdict()
-    return (
+    return groups["tz"] is None and (
         _valid_time_parts(groups["hour"], groups["minute"], groups["second"])
-        and _valid_timezone(groups["tz"])
     )
 
 
@@ -381,18 +381,11 @@ def ToTime(value) -> str | None:
     if not isinstance(value, str):
         return None
     text = value
-    match = _TIME_RE.fullmatch(text)
-    if match is None or not _is_valid_cql_time(text):
+    if not _is_valid_cql_time(text):
         return None
-    # Drop any timezone marker (official fixtures: ToTime('T14:30:00.0+05:30')
-    # -> @T14:30:00.000 — the CQL Time type carries no offset; the marker is
-    # accepted on input and normalized away).
-    groups = match.groupdict()
-    if groups["tz"] is not None:
-        text = text[: match.start("tz")] if match.start("tz") else text
     # CQL Time values are transported as T-prefixed strings (same convention
-    # as Time literals and TimeOfDay()); stripping the marker breaks
-    # component extraction and time comparisons downstream.
+    # as Time literals and TimeOfDay()); the prefix is what component
+    # extraction and time comparisons downstream read.
     return "T" + (text[1:] if text.startswith("T") else text)
 
 

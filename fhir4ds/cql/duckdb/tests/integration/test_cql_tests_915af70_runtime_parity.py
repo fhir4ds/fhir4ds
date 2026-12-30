@@ -351,3 +351,57 @@ def test_arithmetic_on_a_start_end_uncertainty(connection):
     sql = translate_cql("library Conformance version '1.0'\ndefine \"R\": start of Interval(null, 5] + 1",
                         connection=connection)["R"].to_sql()
     assert connection.execute(f"SELECT {sql}").fetchone()[0] is None
+
+
+# (expression, expected) - Properly Includes / Properly Included In with an
+# explicit precision, point overload (cql-tests afa54db / issue #214).
+PROPERLY_POINT_PRECISION_CASES = [
+    # The two renamed cells.  At second precision the start @T12:00:00.001 and
+    # the point are the same second, so the point is included, and the
+    # interval is not a unit interval -> true.
+    ("Interval[@T12:00:00.001, @T21:59:59.999] properly includes second of @T12:00:00", True),
+    ("@T12:00:00 properly included in second of Interval[@T12:00:00.001, @T21:59:59.999]", True),
+    # The same closed START boundary at an exact precision (the twin of the
+    # no-precision TimeProperContainsStart, which is true).
+    ("Interval[@T12:00:00.000, @T21:59:59.999] properly includes second of @T12:00:00", True),
+    # The END boundary is the same rule.
+    ("Interval[@T12:00:00.001, @T21:59:59.999] properly includes second of @T21:59:59", True),
+    ("@T21:59:59 properly included in second of Interval[@T12:00:00.001, @T21:59:59.999]", True),
+    # A point strictly inside stays true; outside stays false.
+    ("Interval[@T12:00:00.000, @T21:59:59.999] properly includes second of @T12:00:01", True),
+    ("@T12:00:01 properly included in second of Interval[@T12:00:00.000, @T21:59:59.999]", True),
+    ("Interval[@T12:00:00.001, @T21:59:59.999] properly includes second of @T11:59:59", False),
+    ("@T22:00:00 properly included in second of Interval[@T12:00:00.001, @T21:59:59.999]", False),
+    # The excluded case is the UNIT interval (start and end are the point at
+    # the precision).
+    ("Interval[@T12:00:00, @T12:00:00] properly includes second of @T12:00:00", False),
+    ("@T12:00:00 properly included in second of Interval[@T12:00:00, @T12:00:00]", False),
+    ("Interval[@T12:00:00.500, @T12:00:00.900] properly includes second of @T12:00:00.700", False),
+    # A point one second past the start is not on the boundary.
+    ("Interval[@T12:00:00.001, @T21:59:59.999] properly includes second of @T12:00:01", True),
+    # `includes` at the precision keeps its answer on the boundary.
+    ("Interval[@T12:00:00.001, @T21:59:59.999] includes second of @T12:00:00", True),
+    ("@T12:00:00 included in second of Interval[@T12:00:00.001, @T21:59:59.999]", True),
+    ("Interval[@T12:00:00, @T12:00:00] includes second of @T12:00:00", True),
+    # Millisecond precision with a second-precision point stays unknown
+    # (TimeProperContainsPrecisionNull / TimeProperInPrecisionNull).
+    ("Interval[@T12:00:00.001, @T21:59:59.999] properly includes millisecond of @T12:00:00", None),
+    ("@T12:00:00 properly included in millisecond of Interval[@T12:00:00.001, @T21:59:59.999]", None),
+    # Date and DateTime carry the same clause.
+    ("Interval[@2024-01-01, @2024-01-31] properly includes day of @2024-01-01", True),
+    ("@2024-01-31 properly included in day of Interval[@2024-01-01, @2024-01-31]", True),
+    ("Interval[@2024-01-01, @2024-01-01] properly includes day of @2024-01-01", False),
+    ("Interval[@2024-01-01T00, @2024-01-31T23:59] properly includes day of @2024-01-01T00:00", True),
+    ("Interval[@2024-01-01T00:00:00.500, @2024-01-01T00:00:00.900] properly includes second of @2024-01-01T00:00:00.700", False),
+]
+
+
+@pytest.mark.parametrize(("expression", "expected"), PROPERLY_POINT_PRECISION_CASES,
+                         ids=[f"proper-point-{index}" for index in range(len(PROPERLY_POINT_PRECISION_CASES))])
+def test_properly_includes_a_point_at_a_precision_excludes_only_the_unit_interval(connection, expression, expected):
+    # CQL §Properly Includes / §Properly Included In (Interval<T>, T): "true if
+    # the interval contains (i.e. includes) the point, and the interval is not
+    # a unit interval containing only the point", comparisons at the precision.
+    sql = translate_cql("library Conformance version '1.0'\ndefine \"R\": " + expression,
+                        connection=connection)["R"].to_sql()
+    assert _one(connection, f"SELECT {sql}") is expected
