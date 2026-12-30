@@ -75,32 +75,6 @@
       "expires": "2027-01-28"
     },
     {
-      "id": "cql-desktop-defects-corpus-f724ee4",
-      "kind": "DESKTOP_DEFECT",
-      "suite": "cql",
-      "target": [
-        "CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval",
-        "CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2"
-      ],
-      "reason": "Fail on BOTH surfaces against the official corpus (first seen at f724ee4, re-triaged at 0a8f7d3). UPSTREAM FIXTURE LAG, not an engine fault (diagnosis corrected 2026-12-25; the first registration of 2026-11-24 called these desktop conformance defects in flight with test fixes). Each cell is listed in conformance/scripts/run_cql.py::UPSTREAM_PENDING_FIXTURES against the cql-tests PR that carries the correction (#183 'Count duration uncertainties from the end of an imprecise start'; #184 'Compare a value without milliseconds as .000 in interval includes'), and that ledger records that the engine already answers the corrected value. Covered here until the corpus pin moves past those PRs (FHIR4-135, parked by Joel's ruling). A cell shown to fail for another reason becomes its own product card. Re-registered 2026-12-25 after the first registration expired.",
-      "owner": "fhir4ds lane",
-      "since": "2026-11-24",
-      "expires": "2027-01-24"
-    },
-    {
-      "id": "cql-desktop-defects-strict-boolean-fhir4-33",
-      "kind": "DESKTOP_DEFECT",
-      "suite": "cql",
-      "target": [
-        "CqlIntervalOperatorsTest.xml::TimeProperContainsNull",
-        "CqlIntervalOperatorsTest.xml::TimeProperInNull"
-      ],
-      "reason": "Registered 2026-11-24 when dev landed the strict Boolean comparison in the official CQL gate (FHIR4-33); seven of the nine cases first registered no longer reproduce after FHIR4-34/38/39/40. The two that remain: UPSTREAM FIXTURE LAG, not an engine fault (diagnosis corrected 2026-12-25; the first registration of 2026-11-24 called these desktop conformance defects in flight with test fixes). Each cell is listed in conformance/scripts/run_cql.py::UPSTREAM_PENDING_FIXTURES against the cql-tests PR that carries the correction (#183 'Count duration uncertainties from the end of an imprecise start'; #184 'Compare a value without milliseconds as .000 in interval includes'), and that ledger records that the engine already answers the corrected value. Covered here until the corpus pin moves past those PRs (FHIR4-135, parked by Joel's ruling). A cell shown to fail for another reason becomes its own product card. Re-registered 2026-12-25 after the first registration expired.",
-      "owner": "fhir4ds lane",
-      "since": "2026-11-24",
-      "expires": "2027-01-24"
-    },
-    {
       "id": "cql-engine-diff-duckdb-2-0-1",
       "kind": "ENGINE_DIFF",
       "suite": "cql",

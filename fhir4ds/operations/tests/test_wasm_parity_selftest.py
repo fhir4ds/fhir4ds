@@ -179,6 +179,56 @@ def test_translation_errors_and_green_cases_are_not_gated():
     assert evaluators.judge(result(case("GREEN"), outcome), [], today=TODAY) == []
 
 
+# ------------------------------------------------------------------ Tier A, CQL: library-shaped cells
+
+
+_LIBRARY_CELL = """<?xml version="1.0" encoding="UTF-8"?>
+<tests xmlns="http://hl7.org/fhirpath/tests" name="SyntheticLib" version="1.0">
+    <group name="Overloads">
+        <test name="ScoresTheNamedDefine" version="1.0">
+            <library>
+                library ScoresTheNamedDefine version '1.0.0'
+                define function A(foo Decimal): 'DecimalOverload'
+                define other: 'not the scored define'
+                define output: A(1)
+            </library>
+            <output name="output">'DecimalOverload'</output>
+        </test>
+        <test name="RejectsAmbiguousCall" version="1.5">
+            <library invalid="semantic">
+                library RejectsAmbiguousCall version '1.0.0'
+                define function A(foo Long): 'LongOverload'
+                define function A(foo Decimal): 'DecimalOverload'
+                define output: A(1)
+            </library>
+        </test>
+    </group>
+</tests>
+"""
+
+
+def test_cql_parity_reader_scores_a_library_cell_like_the_gate(wasm_desktop, tmp_path):
+    """Lockstep with ``run_cql.run_test``: a ``<library>`` cell is translated as
+    written and scored on the define its ``<output name>`` names (never wrapped
+    in the dummy expression library); an ``invalid="semantic"`` library that the
+    translator rejects is a translation-layer finding, not gated."""
+    from fhir4ds.operations.tests.wasm_parity.evaluators import cql
+
+    run_cql = cql.runner()
+    (tmp_path / "SyntheticLib.xml").write_text(_LIBRARY_CELL, encoding="utf-8")
+    cells = {t.name: t for t in run_cql.iter_corpus_tests(tmp_path)}
+
+    sql, pre = cql._translate(run_cql, cells["ScoresTheNamedDefine"], wasm_desktop, wasm_desktop)
+    assert pre is None and sql
+    assert run_cql.assess_test(
+        cells["ScoresTheNamedDefine"].test_elem,
+        run_cql.execute_test_select(wasm_desktop, sql, with_type=True),
+    ) == (True, "")
+
+    sql, pre = cql._translate(run_cql, cells["RejectsAmbiguousCall"], wasm_desktop, wasm_desktop)
+    assert sql is None and pre.outcome == evaluators.TRANSLATE_ERROR
+
+
 # ------------------------------------------------------------------ Step 0
 
 

@@ -320,6 +320,165 @@ def test_a_cap_at_or_above_2_0_is_never_superseded_by_a_later_pin(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# run_cql: the library-shaped cell (tests/testSchema.xsd ``Test``: exactly one of
+# <expression> / <library>, results matched by <output name="...">)
+# ---------------------------------------------------------------------------
+
+_LIBRARY_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<tests xmlns="http://hl7.org/fhirpath/tests" name="SyntheticLib" version="1.0">
+    <capability code="arithmetic-operators"/>
+    <group name="Overloads" version="1.0">
+        <capability code="decimal-precision-and-scale" value="28,8"/>
+        <test name="PicksTheDecimalOverload" version="1.0">
+            <capability code="system.long"/>
+            <library>
+                library PicksTheDecimalOverload version '1.0.0'
+
+                define function A(foo Decimal): 'DecimalOverload'
+
+                define output: A(1)
+            </library>
+            <output name="output">'DecimalOverload'</output>
+        </test>
+        <test name="RejectsAmbiguousCall" version="1.5">
+            <capability code="system.long" value="1"/>
+            <library invalid="semantic">
+                library RejectsAmbiguousCall version '1.0.0'
+
+                define function A(foo Long): 'LongOverload'
+                define function A(foo Decimal): 'DecimalOverload'
+
+                define output: A(1)
+            </library>
+        </test>
+        <test name="TranslatesDespiteSemanticMarker" version="1.0">
+            <library invalid="semantic">
+                library TranslatesDespiteSemanticMarker version '1.0.0'
+
+                define output: 1 + 1
+            </library>
+        </test>
+    </group>
+</tests>
+"""
+
+
+def _library_corpus(corpus_dir: Path) -> Path:
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    (corpus_dir / "SyntheticLib.xml").write_text(_LIBRARY_XML, encoding="utf-8")
+    return corpus_dir
+
+
+def test_library_cell_is_translated_whole_and_scored_on_its_named_output(cql_env, capsys):
+    """BUGFIX-001. A ``<library>`` cell carries the WHOLE library, not an expression.
+
+    ``testSchema.xsd`` (``Test``): "Use 'library' instead of 'expression' when the
+    test requires library-level declarations (e.g. function overloads ...); the
+    expected results are then matched to the library's defines via the 'name'
+    attribute on 'output'". The gate used to read only ``<expression>`` and
+    scored every such cell ``"No expression found"`` before asking the engine.
+    """
+    corpus, report, manifest = cql_env
+    _library_corpus(corpus)
+    _write_manifest(manifest, xml_files=1, tests=3)
+
+    assert run_cql.main([]) == 0
+
+    cells = {
+        t["name"]: t["result"]
+        for t in json.loads(report.read_text(encoding="utf-8"))["SyntheticLib.xml"]["tests"]
+    }
+    assert cells["PicksTheDecimalOverload"]["passed"] is True, cells
+    assert cells["PicksTheDecimalOverload"]["shape"] == "library"
+    assert cells["PicksTheDecimalOverload"]["output_name"] == "output"
+    # <capability> is declared metadata: recorded on the cell, never a skip.
+    assert cells["PicksTheDecimalOverload"]["capabilities"] == [
+        {"code": "arithmetic-operators", "value": None},
+        {"code": "decimal-precision-and-scale", "value": "28,8"},
+        {"code": "system.long", "value": None},
+    ]
+    # ``invalid="semantic"`` on <library> is "translation error expected", exactly
+    # as it is on <expression> (xsd ``Library``/``InvalidType``): the translator
+    # rejects the ambiguous call (CQL Developers Guide §Conversion Precedence),
+    # so this cell scores a pass on the translation error, with no <output>.
+    assert cells["RejectsAmbiguousCall"] == {
+        "passed": True,
+        "shape": "library",
+        "output_name": None,
+        "capabilities": [
+            {"code": "arithmetic-operators", "value": None},
+            {"code": "decimal-precision-and-scale", "value": "28,8"},
+            {"code": "system.long", "value": "1"},
+        ],
+    }
+    assert "No expression found" not in capsys.readouterr().out
+
+
+def test_a_library_marked_semantic_that_translates_is_a_failure(cql_env):
+    """``invalid`` is an assertion, not a skip: a library the gate accepts although
+    the fixture says it must not translate has to be a red cell."""
+    corpus, report, manifest = cql_env
+    _library_corpus(corpus)
+    _write_manifest(manifest, xml_files=1, tests=3)
+
+    run_cql.main([])
+
+    cells = {
+        t["name"]: t["result"]
+        for t in json.loads(report.read_text(encoding="utf-8"))["SyntheticLib.xml"]["tests"]
+    }
+    bad = cells["TranslatesDespiteSemanticMarker"]
+    assert bad["passed"] is False
+    assert "translation error" in bad["error"]
+    assert bad["failure_class"] == run_cql.FAILURE_ASSERTS_STATIC_ERROR
+
+
+def test_library_cell_attributes_reach_the_corpus_test(tmp_path):
+    """``invalid`` is read from ``<library>`` too, and ``<capability>`` is
+    declared metadata recorded on the cell (suite -> group -> test, a later
+    ``code`` overriding an earlier one)."""
+    tests = {t.name: t for t in run_cql.iter_corpus_tests(_library_corpus(tmp_path / "lib"))}
+    picks = tests["PicksTheDecimalOverload"]
+    assert picks.is_library is True
+    assert picks.output_name == "output"
+    assert picks.invalid_kind is None
+    assert picks.capabilities == (
+        ("arithmetic-operators", None),
+        ("decimal-precision-and-scale", "28,8"),
+        ("system.long", None),
+    )
+    rejects = tests["RejectsAmbiguousCall"]
+    assert rejects.is_library is True and rejects.output_name is None
+    assert rejects.invalid_kind == "semantic"
+    assert ("system.long", "1") in rejects.capabilities
+    assert tests["TranslatesDespiteSemanticMarker"].invalid_kind == "semantic"
+    # The expression shape is unchanged.
+    plain = {t.name: t for t in run_cql.iter_corpus_tests(_write_corpus(tmp_path / "expr"))}
+    assert plain["OnePlusOne"].is_library is False
+    assert plain["OnePlusOne"].output_name is None
+    assert plain["OnePlusOne"].capabilities == ()
+
+
+def test_version_to_superseding_compares_the_item_under_test(tmp_path):
+    """For a library-shaped cell the analogue of expression text is the library
+    text: a capped library is superseded only by a sibling carrying the SAME
+    library at a later version - never by an expression nor by another library."""
+    lib = "library X version '1.0' define output: 1 + 1"
+    other = "library Y version '1.0' define output: 2 + 2"
+    cells = [
+        f'<test name="CappedLib" version="1.0" versionTo="1.5.3"><library>{lib}</library></test>',
+        f'<test name="ReplacementLib" version="2.0"><library>{lib}</library></test>',
+        f'<test name="OtherLib" version="1.0" versionTo="1.5.2"><library>{other} </library>'
+        '<output name="output">4</output></test>',
+        f'<test name="ExpressionLookalike" version="2.0"><expression>{other}</expression></test>',
+    ]
+    superseded = _superseded(tmp_path, cells)
+    assert superseded["CappedLib"] is True, "the same library at a later version supersedes"
+    assert superseded["ReplacementLib"] is False
+    assert superseded["OtherLib"] is False, "an expression is not a library's replacement"
+
+
+# ---------------------------------------------------------------------------
 # run_all: child failures and stale reports must reach the master status
 # ---------------------------------------------------------------------------
 
@@ -586,18 +745,16 @@ def test_an_expired_ledger_fails_the_gate(cql_env, monkeypatch, capsys):
     assert "expired" in capsys.readouterr().out
 
 
-def test_the_shipped_ledger_names_only_cells_the_corpus_still_asserts():
-    """Every shipped entry must be a real, pre-2.0 cell in the vendored corpus.
+def _assert_ledger_names_only_asserted_cells(ledger: dict, corpus: Path) -> None:
+    """Every ledger entry must be a real, pre-2.0 cell of ``corpus``.
 
-    Cheap and connection-free: it is what makes the ledger auditable without
-    running the whole gate, and it fails if a refresh renames or drops a cell.
+    Connection-free: it is what makes a ledger auditable without running the
+    whole gate, and it fails if a refresh renames or drops a cell.
     """
     import xml.etree.ElementTree as ET
 
-    corpus = run_cql.default_corpus_dir()
     ns = {"ns": "http://hl7.org/fhirpath/tests"}
-    assert run_cql.UPSTREAM_PENDING_FIXTURES, "the ledger exists to be checked"
-    for (filename, test_name), pr in run_cql.UPSTREAM_PENDING_FIXTURES.items():
+    for (filename, test_name), pr in ledger.items():
         path = corpus / filename
         assert path.is_file(), f"{filename} is gone (#{pr})"
         tests = {
@@ -610,6 +767,45 @@ def test_the_shipped_ledger_names_only_cells_the_corpus_still_asserts():
             "about CQL 2.0 semantics rather than a fixture awaiting a correction: "
             f"version={version!r}. Do not put an engine disagreement on this ledger."
         )
+
+
+def test_a_ledger_names_only_cells_its_corpus_still_asserts(tmp_path):
+    """The audit rule, exercised on a NON-EMPTY ledger (so it still bites)."""
+    corpus = _write_failing_corpus(tmp_path / "corpus")  # AwaitingUpstream, version 1.0
+    good = {("SyntheticPending.xml", "AwaitingUpstream"): "999"}
+    _assert_ledger_names_only_asserted_cells(good, corpus)
+
+    renamed = tmp_path / "renamed"
+    renamed.mkdir()
+    (renamed / "SyntheticPending.xml").write_text(
+        _FAILING_XML.replace('version="1.0"', 'version="2.0"'), encoding="utf-8"
+    )
+    with pytest.raises(AssertionError, match="not a pre-2.0 pin"):
+        _assert_ledger_names_only_asserted_cells(good, renamed)
+    with pytest.raises(AssertionError, match="is gone"):
+        _assert_ledger_names_only_asserted_cells(
+            {("SyntheticPending.xml", "RenamedAway"): "999"}, corpus
+        )
+
+
+def test_the_shipped_ledger_names_only_cells_the_corpus_still_asserts():
+    """The shipped ledger, audited with the same rule (it may legitimately be empty:
+    every entry is deleted the moment its upstream PR lands)."""
+    _assert_ledger_names_only_asserted_cells(
+        run_cql.UPSTREAM_PENDING_FIXTURES, run_cql.default_corpus_dir()
+    )
+
+
+def test_an_empty_ledger_does_not_trip_the_expiry(cql_env, monkeypatch):
+    """The expiry guards a CLAIM ("upstream still owes this"); with no claim there
+    is nothing to re-verify, so an empty ledger must let the gate pass."""
+    corpus, _report, manifest = cql_env
+    _write_corpus(corpus, files=1)
+    _write_manifest(manifest, xml_files=1, tests=1)
+    monkeypatch.setattr(run_cql, "UPSTREAM_PENDING_FIXTURES", {})
+    monkeypatch.setattr(run_cql, "UPSTREAM_PENDING_EXPIRY", "2000-01-01")
+
+    assert run_cql.main([]) == 0
 
 
 def test_run_all_excludes_upstream_pending_cells_from_the_master_total():
