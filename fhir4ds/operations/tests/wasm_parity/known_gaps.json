@@ -41,7 +41,7 @@
         "highboundary",
         "lowboundary"
       ],
-      "reason": "Desktop wraps a Python UDF in a same-name macro; the browser contract runs the native C++ namesake. Both match the official expectation, but the declared type differs: desktop DECIMAL(2,0) vs native INTEGER (predecessor/successor) and typed UNION vs VARCHAR (High/LowBoundary). Values agree.",
+      "reason": "Desktop wraps a Python UDF in a same-name macro; the browser contract runs the native C++ namesake. Both match the official expectation, but the declared type differs: desktop DECIMAL(2,0) vs native INTEGER (predecessor/successor) and typed UNION vs VARCHAR (High/LowBoundary). Values agree, except the two DECIMAL-authored-scale cases registered separately as parity-gap-cql-ordinal-decimal-authored-scale (2026-12-30).",
       "owner": "fhir4ds lane",
       "since": "2026-11-24",
       "expires": "2027-02-22"
@@ -88,6 +88,19 @@
       "owner": "fhir4ds lane",
       "since": "2026-12-04",
       "expires": "2027-03-04"
+    },
+    {
+      "id": "parity-gap-cql-ordinal-decimal-authored-scale",
+      "kind": "PARITY_GAP",
+      "suite": "cql",
+      "target": [
+        "CqlArithmeticFunctionsTest.xml::DecimalMostPrecisePredecessor",
+        "CqlArithmeticFunctionsTest.xml::DecimalMostPreciseSuccessor"
+      ],
+      "reason": "Desktop passes the official expectation, the browser contract does not: `predecessor of 1.00000000` must be 0.99999999 and `successor of 1.00000000` must be 1.00000001 (CQL 2.0 §22.25/§22.26: one step at the AUTHORED precision). The translator emits `predecessorOf(1.00000000)`; DuckDB types that literal DECIMAL(9,8). On desktop the same-name macro forwards it to the Python UDF, which receives Decimal('1.00000000') and reads scale 8. The browser has only the native C++ namesakes (VARCHAR, BIGINT, DOUBLE); the DECIMAL argument binds to the DOUBLE overload, and a DOUBLE cannot carry the authored scale, so the step falls back to 1e-1/1e-8 of the rendered text and the engine answers 0.9 / 1.1. It is a native-engine deficit, not a stale artifact: reproduced on the simulator and on real duckdb-wasm 2.0.1 with the cql wasm bundle c425ad53 (2026-12-30); the explicit-VARCHAR call answers correctly on every surface. Not fixable in the macro bundle: the browser answers the name natively, so the generator emits nothing for it (S119 'native' class). What removes it: register a DECIMAL-typed overload of predecessorOf/successorOf in extensions/cql/src/cql (step by the declared DECIMAL scale), rebuild the x86 and wasm CQL bundles, then delete this entry. The two cells are new in the cql-tests corpus at 3a1baae; desktop is correct, so this is a parity gap, not a desktop defect.",
+      "owner": "fhir4ds",
+      "since": "2026-12-30",
+      "expires": "2027-03-30"
     },
     {
       "id": "tier-c-cms1017-order-only",
