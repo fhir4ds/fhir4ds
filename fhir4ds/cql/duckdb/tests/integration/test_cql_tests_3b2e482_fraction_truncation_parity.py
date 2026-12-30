@@ -113,6 +113,13 @@ UDF_CASES = [
     ("ToTime", "T14:30:00.0Z", None),
     ("ConvertsToTime", "23:59:59.9996", True),
     ("ConvertsToTime", "T14:30:00.0Z", False),
+    # Truncation drops fractional digits, never the suffix after them: the
+    # timezone offset survives with exactly three digits, with more, and as Z.
+    ("ToDateTime", "2014-01-01T12:05:05.955+01:30", "2014-01-01T12:05:05.955+01:30"),
+    ("ToDateTime", "2014-01-01T12:05:05.955-01:15", "2014-01-01T12:05:05.955-01:15"),
+    ("ToDateTime", "2014-01-01T12:05:05.955Z", "2014-01-01T12:05:05.955+00:00"),
+    ("ToDateTime", "2017-12-21T02:00:00.99999+05:30", "2017-12-21T02:00:00.999+05:30"),
+    ("ToDateTime", "2017-12-21T02:00:00.123456789Z", "2017-12-21T02:00:00.123+00:00"),
 ]
 
 

@@ -9189,7 +9189,10 @@ static std::string ToDateTruncateFraction(const std::string &text) {
 	while (dot + 1 + digits < text.size() && text[dot + 1 + digits] >= '0' && text[dot + 1 + digits] <= '9') {
 		digits++;
 	}
-	return text.substr(0, dot + 1 + std::min<idx_t>(digits, 3));
+	// Keep the first three fractional digits and everything AFTER the fractional
+	// run (a timezone offset such as +01:30 or Z): truncation drops digits, not
+	// the suffix that follows them.
+	return text.substr(0, dot + 1 + std::min<idx_t>(digits, 3)) + text.substr(dot + 1 + digits);
 }
 
 // Validates the CQL time-of-day HH[[:MM[:SS[.f+]]]] starting at `s`; on
