@@ -1,11 +1,13 @@
 """Regression tests for iteration-2 QA findings.
 
 QA-002 — intervalIncludes precision mismatch (HIGH):
-    Confirms the CQL §18 / CqlIntervalOperatorsTest.xml
-    ``DateTimeIncludedInNull`` precedent: when two temporal bounds share
-    the same wall-clock value but differ in precision (e.g. millisecond
-    vs second), the comparison is uncertain and propagates as NULL.
-    This is the spec-compliant behavior, not a bug.
+    Pins how ``_precision_aware_compare`` treats a precision mismatch.
+    Seconds and milliseconds are ONE combined decimal precision from CQL
+    1.4 (CqlIntervalOperatorsTest.xml ``DateTimeIncludedInNoMillisecondsTrue``,
+    v1.4), so a second-precision bound reads as ``.000`` next to a
+    millisecond one and the comparison is determined; every other mixed
+    precision pair stays uncertain.  The pre-1.4 ``DateTimeIncludedInNull``
+    null pin is superseded.
 
 QA-004 — ``exists from [Resource].field C where ...`` (LOW):
     The unsupported retrieve-then-navigate query source form must raise
@@ -27,24 +29,31 @@ def _translate(cql: str) -> str:
 
 
 class TestIntervalPrecisionAwareCompare:
-    """QA-002: confirm precision mismatch returns None (uncertain).
+    """QA-002: how the helper treats a precision mismatch.
 
-    Per CQL §18.4 and the official CQL conformance test
-    ``DateTimeIncludedInNull`` (CqlIntervalOperatorsTest.xml:914-918),
-    when two temporal bounds share the same wall-clock value but differ
-    in precision, the comparison is uncertain → NULL — not certain-equal
-    as the original QA report conjectured.
+    Seconds and milliseconds are combined as a single decimal precision
+    (CQL 1.4; CqlIntervalOperatorsTest.xml
+    ``DateTimeIncludedInNoMillisecondsTrue``), so that pair is determined.
+    Any other precision mismatch (e.g. minute vs second) is still uncertain.
     """
 
-    def test_precision_aware_compare_returns_none_for_ms_vs_second(self):
-        """When precisions differ, the helper returns None (uncertain)."""
+    def test_precision_aware_compare_returns_zero_for_ms_vs_second(self):
+        """A second-precision value reads as ``.000`` next to a millisecond one."""
         from ...duckdb.udf.interval import _precision_aware_compare
 
-        result = _precision_aware_compare(
+        assert _precision_aware_compare(
             "2026-01-01T00:00:00.000",
             "2026-01-01T00:00:00",
-        )
-        assert result is None
+        ) == 0
+
+    def test_precision_aware_compare_returns_none_for_second_vs_minute(self):
+        """Every other precision mismatch stays uncertain (None)."""
+        from ...duckdb.udf.interval import _precision_aware_compare
+
+        assert _precision_aware_compare(
+            "2026-01-01T00:00:30",
+            "2026-01-01T00:00",
+        ) is None
 
     def test_precision_aware_compare_returns_zero_for_same_precision(self):
         """Same precision comparisons remain certain."""

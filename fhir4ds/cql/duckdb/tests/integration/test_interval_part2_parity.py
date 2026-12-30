@@ -25,9 +25,10 @@ from .wasm_runtime_helpers import no_python_connection
 #
 # AMUX-171 applies that rule to TIME interval boundaries
 # (fhir4ds/cql/duckdb/udf/interval.py::_precision_aware_compare).  DateTime
-# bounds are deliberately exempt: the official fixture
-# CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull pins interval-boundary
-# second-vs-millisecond mismatch as UNCERTAIN, and fixtures outrank prose.
+# bounds follow the same rule from CQL 1.4: cql-tests
+# CqlIntervalOperatorsTest.xml::DateTimeIncludedInNoMillisecondsTrue (v1.4)
+# supersedes the pre-1.4 ``DateTimeIncludedInNull`` null pin (see
+# test_cql_tests_915af70_runtime_parity.py).
 #
 # The bundled C++ engine implements the §Time rule as of the AMUX-171
 # rebuild (extensions/cql/src/cql/interval.cpp compare_bounds_nullable

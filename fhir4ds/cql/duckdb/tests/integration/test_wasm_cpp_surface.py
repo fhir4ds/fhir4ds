@@ -417,20 +417,20 @@ def test_cql_browser_interval_and_boundary_udfs_run_without_python_fallback(cpp_
     june_30_noon = cpp_only_con.execute(
         "SELECT intervalFromBounds('2026-06-30T23:59:59.000+00:00', '2026-06-30T23:59:59.000+00:00', true, true)"
     ).fetchone()[0]
-    # AMUX-287: NULL, not True.  End of the open upper bound is the
-    # predecessor of @2026-07-01T00:00:00, i.e. @2026-06-30T23:59:59 at SECOND
-    # precision (CQL 1.5 §9.5 End, §6.14 Predecessor), and the overlap
-    # asks whether @2026-06-30T23:59:59.000 is same-or-before it: §8.14 Same
-    # Or Before - "if either input has no value for the precision, the
-    # comparison stops and the result is null".  A second-versus-millisecond
-    # mismatch at an interval boundary is uncertain, which is what the
-    # official CqlIntervalOperatorsTest DateTimeIncludedInNull pins.  (The
-    # instant/offset handling this assertion was written for is still
-    # exercised: the bounds carry +00:00 and are compared as instants.)
+    # AMUX-287: True.  End of the open upper bound is the predecessor of
+    # @2026-07-01T00:00:00, i.e. @2026-06-30T23:59:59 at SECOND precision
+    # (CQL 1.5 §9.5 End, §6.14 Predecessor), and the overlap asks whether
+    # @2026-06-30T23:59:59.000 is same-or-before it.  Seconds and
+    # milliseconds are ONE combined decimal precision from CQL 1.4, so the
+    # comparison is determined: cql-tests CqlIntervalOperatorsTest
+    # ``DateTimeIncludedInNoMillisecondsTrue`` (v1.4) supersedes the pre-1.4
+    # ``DateTimeIncludedInNull`` null pin.  (The instant/offset handling this
+    # assertion was written for is still exercised: the bounds carry +00:00
+    # and are compared as instants; the evaluation-request default is UTC.)
     assert cpp_only_con.execute(
         "SELECT intervalOverlaps(?, ?)",
         [june_30_noon, first_half_2026],
-    ).fetchone()[0] is None
+    ).fetchone()[0] is True
     collapsed = cpp_only_con.execute(
         """
         SELECT collapse_intervals(to_json([

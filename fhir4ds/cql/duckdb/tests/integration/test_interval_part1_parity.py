@@ -1344,7 +1344,7 @@ define DateTimeLiteral: @2012-06-01T12:00:00 in Interval[@2012-01-01T00:00:00, @
     # Hour/minute-precision Time operands stay on the raw comparison: CQL
     # precision-uncertainty for those is a separate, unpinned gap.
     assert "BETWEEN" in translated["HourPrecisionTime"].to_sql()
-    # Date/DateTime points keep the raw comparison too (interval-boundary
-    # second-vs-millisecond is UNKNOWN for dateTime per the official
-    # DateTimeIncludedInNull fixture, which intervalContains does not model).
+    # Date/DateTime points keep the raw comparison too: precision is
+    # resolved inside the interval UDFs (seconds and milliseconds are one
+    # combined precision from CQL 1.4, every other mismatch is uncertain).
     assert "BETWEEN" in translated["DateTimeLiteral"].to_sql()

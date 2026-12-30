@@ -862,8 +862,16 @@ def test_a_ledger_names_only_cells_its_corpus_still_asserts(tmp_path):
 
     renamed = tmp_path / "renamed"
     renamed.mkdir()
+    # Rewrite only the <test> cell's version: a blanket ``version="1.0"`` replace
+    # also rewrites the ``<?xml version="1.0"?>`` declaration, and a libexpat that
+    # enforces XML 1.x rejects ``<?xml version="2.0"?>`` with a ParseError
+    # (GitHub's hosted Python does; expat 2.4-2.5 tolerate it).
     (renamed / "SyntheticPending.xml").write_text(
-        _FAILING_XML.replace('version="1.0"', 'version="2.0"'), encoding="utf-8"
+        _FAILING_XML.replace(
+            '<test name="AwaitingUpstream" version="1.0">',
+            '<test name="AwaitingUpstream" version="2.0">',
+        ),
+        encoding="utf-8",
     )
     with pytest.raises(AssertionError, match="not a pre-2.0 pin"):
         _assert_ledger_names_only_asserted_cells(good, renamed)

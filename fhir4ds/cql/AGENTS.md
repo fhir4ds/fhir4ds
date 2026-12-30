@@ -80,6 +80,9 @@ python3 conformance/scripts/run_all.py
 - The whole official conformance gate is `python3 conformance/scripts/run_all.py`; reports land in `conformance/reports/`.
 - Run long test lists through `scripts/capped.sh` (an abort inside `LOAD` of the bundled extension late in a long run is the address-space cap, not a crash).
 - A loaded extension is permanent in a process: stage each bundle once per process (`fhir4ds/cql/duckdb/tests/extension_staging.py::staged_extension_path`).
+- A strict `xfail` mark is a claim that turns into `[XPASS(strict)]` the moment the behaviour lands: un-mark exactly the cells that pass and keep the rest (`STAGE2` in `duckdb/tests/integration/test_overload_resolution_parity.py`).
+- An old `None`/`NULL` pin for a second-versus-millisecond bound is the superseded pre-1.4 reading (`DateTimeIncludedInNull`); the cell is determined (`DateTimeIncludedInNoMillisecondsTrue`, v1.4). A probe that relied on that null for its discriminating power must be re-designed, not just re-pinned (`_offset_sensitive_probe` in `test_fhir4_167_engine_agreement.py`).
+- When a test rewrites a `version="..."` attribute of an XML corpus fixture, target the element: a blanket replace also rewrites `<?xml version="1.0"?>`, and some libexpat builds (GitHub's hosted Python) reject `<?xml version="2.0"?>` where expat 2.4-2.5 accept it (`test_cql_corpus_gate_integrity.py`).
 
 ## Where to look
 
