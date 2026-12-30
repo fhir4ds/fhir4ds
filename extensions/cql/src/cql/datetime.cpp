@@ -76,8 +76,18 @@ static Optional<DateTimeValue> parse_time_value(const std::string &str) {
 			dt.precision = DateTimeValue::Precision::Second;
 			if (*end == '.') {
 				s = end + 1;
-				dt.millisecond = static_cast<int32_t>(std::strtol(s, &end, 10));
-				int digits = static_cast<int>(end - s);
+				// Any number of fractional digits, truncated to milliseconds (never
+				// rounded): the first three digits are the milliseconds, the rest are
+				// skipped. Read digit by digit, not with strtol: more than 18 digits
+				// saturate a long and the divisions below would not truncate.
+				int digits = 0;
+				dt.millisecond = 0;
+				while (s[digits] >= '0' && s[digits] <= '9') {
+					if (digits < 3) {
+						dt.millisecond = dt.millisecond * 10 + (s[digits] - '0');
+					}
+					digits++;
+				}
 				if (digits <= 0) {
 					return NullOpt<DateTimeValue>();
 				}
@@ -85,11 +95,8 @@ static Optional<DateTimeValue> parse_time_value(const std::string &str) {
 					dt.millisecond *= 100;
 				} else if (digits == 2) {
 					dt.millisecond *= 10;
-				} else if (digits > 3) {
-					for (int i = 3; i < digits; i++) {
-						dt.millisecond /= 10;
-					}
 				}
+				end = const_cast<char *>(s + digits);
 				if (dt.millisecond < 0 || dt.millisecond > 999) {
 					return NullOpt<DateTimeValue>();
 				}
@@ -213,10 +220,17 @@ Optional<DateTimeValue> DateTimeValue::parse(const std::string &str) {
 				dt.precision = Precision::Second;
 				if (*end == '.') {
 					s = end + 1;
-					dt.millisecond = static_cast<int32_t>(std::strtol(s, &end, 10));
 					dt.precision = Precision::Millisecond;
-					// Handle various fractional second lengths
-					int digits = static_cast<int>(end - s);
+					// Any number of fractional digits, truncated to milliseconds (never
+					// rounded): read digit by digit, as parse_time_value does.
+					int digits = 0;
+					dt.millisecond = 0;
+					while (s[digits] >= '0' && s[digits] <= '9') {
+						if (digits < 3) {
+							dt.millisecond = dt.millisecond * 10 + (s[digits] - '0');
+						}
+						digits++;
+					}
 					if (digits <= 0) {
 						return NullOpt<DateTimeValue>();
 					}
@@ -224,11 +238,8 @@ Optional<DateTimeValue> DateTimeValue::parse(const std::string &str) {
 						dt.millisecond *= 100;
 					} else if (digits == 2) {
 						dt.millisecond *= 10;
-					} else if (digits > 3) {
-						for (int i = 3; i < digits; i++) {
-							dt.millisecond /= 10;
-						}
 					}
+					end = const_cast<char *>(s + digits);
 					if (dt.millisecond < 0 || dt.millisecond > 999) {
 						return NullOpt<DateTimeValue>();
 					}

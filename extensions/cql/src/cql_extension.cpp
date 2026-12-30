@@ -9174,7 +9174,25 @@ static bool ToDateValidDatePrefix(const char *s, idx_t len, idx_t &date_len) {
 	return true;
 }
 
-// Validates the CQL time-of-day HH[[:MM[:SS[.fff]]]] starting at `s`; on
+// CQL DateTime/Time strings carry ANY number of fractional second digits; a
+// value is "quantized to the millisecond by truncating any additional digits,
+// not by rounding" (CQL 1.5 reference §1.7 DateTime, §1.14 Time; cql-tests
+// 3b2e482 CqlTypeOperatorsTest, PR #224). Applied to a string that
+// ToDateValidTimePrefix / ToDateValidTimeAndTz accepted: the only '.' is the
+// fractional part. Mirrors the Python `_truncated_to_millisecond`.
+static std::string ToDateTruncateFraction(const std::string &text) {
+	auto dot = text.find('.');
+	if (dot == std::string::npos) {
+		return text;
+	}
+	idx_t digits = 0;
+	while (dot + 1 + digits < text.size() && text[dot + 1 + digits] >= '0' && text[dot + 1 + digits] <= '9') {
+		digits++;
+	}
+	return text.substr(0, dot + 1 + std::min<idx_t>(digits, 3));
+}
+
+// Validates the CQL time-of-day HH[[:MM[:SS[.f+]]]] starting at `s`; on
 // success `pos` receives the length consumed. A Time carries no timezone
 // offset (CQL 1.5 reference §1.14 Time, §3.26 ToTime: "hh:mm:ss.fff").
 static bool ToDateValidTimePrefix(const char *s, idx_t len, idx_t &pos) {
@@ -9207,7 +9225,7 @@ static bool ToDateValidTimePrefix(const char *s, idx_t len, idx_t &pos) {
 					pos++;
 					digits++;
 				}
-				if (digits < 1 || digits > 3) {
+				if (digits < 1) {
 					return false;
 				}
 			}
@@ -9216,7 +9234,7 @@ static bool ToDateValidTimePrefix(const char *s, idx_t len, idx_t &pos) {
 	return true;
 }
 
-// Validates the CQL datetime suffix after 'T': HH[[:MM[:SS[.fff]]]][tz].
+// Validates the CQL datetime suffix after 'T': HH[[:MM[:SS[.f+]]]][tz].
 static bool ToDateValidTimeAndTz(const char *s, idx_t len) {
 	idx_t pos = 0;
 	if (!ToDateValidTimePrefix(s, len, pos)) {
@@ -9746,6 +9764,7 @@ static void ToDateTimeFunc(DataChunk &args, ExpressionState &state, Vector &resu
 			result_mask.SetInvalid(i);
 			continue;
 		}
+		text = ToDateTruncateFraction(text);
 		if (!text.empty() && text.back() == 'Z') {
 			text = text.substr(0, text.size() - 1) + "+00:00";
 		}
@@ -9804,9 +9823,10 @@ static void ToTimeFunc(DataChunk &args, ExpressionState &state, Vector &result) 
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		// Normalize to the CQL T-prefixed form (no offset survives the check).
+		// Normalize to the CQL T-prefixed form (no offset survives the check),
+		// at millisecond precision.
 		std::string normalized = "T";
-		normalized.append(text.substr(text.front() == 'T' ? 1 : 0));
+		normalized.append(ToDateTruncateFraction(text).substr(text.front() == 'T' ? 1 : 0));
 		result_data[i] = StringVector::AddString(result, normalized);
 	}
 }

@@ -38,14 +38,19 @@ _DATE_RE = re.compile(r"^(?P<year>\d{4})(?:-(?P<month>\d{2})(?:-(?P<day>\d{2}))?
 _DATETIME_RE = re.compile(
     r"^(?P<year>\d{4})(?:-(?P<month>\d{2})(?:-(?P<day>\d{2})"
     r"(?:T(?P<hour>\d{2})(?::(?P<minute>\d{2})(?::(?P<second>\d{2})"
-    r"(?:\.(?P<millisecond>\d{1,3}))?)?)?(?P<tz>Z|[+-]\d{2}:\d{2})?)?)?)?$",
+    r"(?:\.(?P<millisecond>\d+))?)?)?(?P<tz>Z|[+-]\d{2}:\d{2})?)?)?)?$",
     re.ASCII,
 )
 _TIME_RE = re.compile(
     r"^T?(?P<hour>\d{2})(?::(?P<minute>\d{2})(?::(?P<second>\d{2})"
-    r"(?:\.(?P<millisecond>\d{1,3}))?)?)?(?P<tz>Z|[+-]\d{2}:\d{2})?$",
+    r"(?:\.(?P<millisecond>\d+))?)?)?(?P<tz>Z|[+-]\d{2}:\d{2})?$",
     re.ASCII,
 )
+# The second is "quantized to the millisecond by truncating any additional
+# digits, not by rounding" (CQL 1.5 reference §1.7 DateTime, §1.14 Time). A
+# DateTime/Time string carries any number of fractional second digits; a value
+# is written with at most three.
+_MILLISECOND_DIGITS = 3
 _TZ_RE = re.compile(r"^(?P<sign>[+-])(?P<hour>\d{2}):(?P<minute>\d{2})$", re.ASCII)
 
 
@@ -165,6 +170,15 @@ def _is_valid_cql_time(text: str) -> bool:
     return groups["tz"] is None and (
         _valid_time_parts(groups["hour"], groups["minute"], groups["second"])
     )
+
+
+def _truncated_to_millisecond(text: str, match: re.Match) -> str:
+    """``text`` with its fractional seconds cut to ``_MILLISECOND_DIGITS``
+    digits (truncation; a shorter or absent fraction is left as written)."""
+    start, end = match.span("millisecond")
+    if end - start <= _MILLISECOND_DIGITS:
+        return text
+    return text[: start + _MILLISECOND_DIGITS] + text[end:]
 
 
 def ConvertsToBoolean(value) -> bool | None:
@@ -368,8 +382,10 @@ def ToDateTime(value) -> str | None:
     if not isinstance(value, str):
         return None
     text = value
-    if not _is_valid_cql_datetime(text):
+    match = _DATETIME_RE.fullmatch(text)
+    if match is None or not _is_valid_cql_datetime(text):
         return None
+    text = _truncated_to_millisecond(text, match)
     return text[:-1] + "+00:00" if text.endswith("Z") else text
 
 
@@ -381,8 +397,10 @@ def ToTime(value) -> str | None:
     if not isinstance(value, str):
         return None
     text = value
-    if not _is_valid_cql_time(text):
+    match = _TIME_RE.fullmatch(text)
+    if match is None or not _is_valid_cql_time(text):
         return None
+    text = _truncated_to_millisecond(text, match)
     # CQL Time values are transported as T-prefixed strings (same convention
     # as Time literals and TimeOfDay()); the prefix is what component
     # extraction and time comparisons downstream read.
