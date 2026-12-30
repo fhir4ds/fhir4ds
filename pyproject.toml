@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fhir4ds-v2"
-version = "0.0.30"
+version = "0.0.31"
 description = "FHIR for Data Science — unified package for FHIRPath, CQL, and SQL-on-FHIR analytics"
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}
@@ -37,14 +37,15 @@ dependencies = [
     # tuning; see docs/getting-started/benchmarking.md. Guarded by
     # fhir4ds/tests/test_duckdb2_dual_support.py and
     # fhir4ds/tests/test_packaging.py.
-    "duckdb>=1.5.5,<2; python_version < '3.11'",
+    "duckdb>=1.5.6,<2; python_version < '3.11'",
     # DuckDB enforces an EXACT version match when loading extension
-    # binaries, so the 2.0 line is capped at the newest bundled slot:
-    # .duckdb2_extension is built against v2.0.0 and
-    # .duckdb201_extension against v2.0.1. A later 2.0.x rejects both and
-    # silently falls back to the (much slower) Python UDFs — lift the cap
-    # only together with a new slot in fhir4ds/extension_bundles.json.
-    "duckdb>=2.0.0,<2.0.2; python_version >= '3.11'",
+    # binaries. fhir4ds ships the LATEST PATCH of each supported minor
+    # series only (FHIR4-151): 1.5.6 (.duckdb156_extension) and 2.0.1
+    # (.duckdb201_extension), per fhir4ds/native_slots.py. A DuckDB release
+    # with no bundled engine is an explicit runtime error, overridable with
+    # FHIR4DS_ALLOW_PYTHON_FALLBACK=1 (much slower). Move these bounds only
+    # together with a slot in fhir4ds/extension_bundles.json.
+    "duckdb>=2.0.1,<2.0.2; python_version >= '3.11'",
     # duckdb 2.x Python client requires pytz for TIMESTAMPTZ rendering;
     # 2.x wheels are cp311+ so the marker scopes it to exactly those.
     "pytz; python_version >= '3.11'",
@@ -71,16 +72,23 @@ dependencies = [
 # pytz rides in BASE (marker-scoped py>=3.11) so 2.x adopters get it
 # regardless of extra choice.
 duckdb1 = [
-    "duckdb>=1.5.5,<2",
+    "duckdb>=1.5.6,<2",
 ]
 duckdb2 = [
     # DuckDB enforces an EXACT version match when loading extension
-    # binaries, so the 2.0 line is capped at the newest bundled slot:
-    # .duckdb2_extension is built against v2.0.0 and
-    # .duckdb201_extension against v2.0.1. A later 2.0.x rejects both and
-    # silently falls back to the (much slower) Python UDFs — lift the cap
-    # only together with a new slot in fhir4ds/extension_bundles.json.
-    "duckdb>=2.0.0,<2.0.2; python_version >= '3.11'",
+    # binaries. fhir4ds ships the LATEST PATCH of each supported minor
+    # series only (FHIR4-151): 1.5.6 (.duckdb156_extension) and 2.0.1
+    # (.duckdb201_extension), per fhir4ds/native_slots.py. A DuckDB release
+    # with no bundled engine is an explicit runtime error, overridable with
+    # FHIR4DS_ALLOW_PYTHON_FALLBACK=1 (much slower). Move these bounds only
+    # together with a slot in fhir4ds/extension_bundles.json.
+    "duckdb>=2.0.1,<2.0.2; python_version >= '3.11'",
+]
+# dbt pilot (AMUX-313): opt-in. dbt-duckdb requires duckdb>=1.0.0, which is
+# satisfied by both bundled slots on their Python lines; dbt-duckdb's own "md"
+# extra pins duckdb 1.5.5 and must NOT be combined with fhir4ds (FHIR4-151).
+dbt = [
+    "dbt-duckdb>=1.9,<2",
 ]
 # FHIR R4 / SQL-on-FHIR HTTP surface (``fhir4ds serve``).
 # The engine already depends on duckdb + pyarrow, so parquet output needs
@@ -110,32 +118,46 @@ mongo = [
 # adapter. medterm4ds is published on PyPI so it is declared normally —
 # pip install 'fhir4ds-v2[terminology]' pulls both.
 #
-# Bounded to <0.0.18: medterm4ds 0.0.17.
-# RELEASE SEQUENCING: 0.0.17 replaces 0.0.16, which was withdrawn after an
-# issue was found in it. Do NOT publish fhir4ds with this bound until
-# medterm4ds 0.0.17 is on PyPI; until then `pip install fhir4ds-v2[terminology]`
-# cannot resolve. Verified against the 0.0.17 draft wheel on 2026-12-14
-# (209/209 terminology, resolver and in-process adapter tests); re-verify
-# against the published wheel, and extend the runtime checks below to it,
-# before publishing. Those runtime checks were last run on 0.0.16: the five
-# symbols the adapter binds (LocalDuckDBEngine at both import paths,
-# Terminology.expand_url, apps.fhir_api.expand_url_pattern,
-# expand_intensional_value_set, services.discovery.search_names), the
-# retired-code policy, lexical $search, AutoCoder engine_version provenance,
-# and 8-thread in-process concurrency under the engine lock.
-# NOTE: medterm4ds 0.0.17 still requires duckdb<2.0.1, so on Python >= 3.11
-# installing [terminology] or [ner] resolves duckdb to 2.0.0, not 2.0.1. That
-# is a supported slot (the .duckdb2_extension bundle loads); it only means
-# the 2.0.1 slot is unused alongside the terminology extras until medterm4ds
-# lifts its cap.
-# Both extras are pinned to the same bound so they stay mutually satisfiable;
-# they had drifted apart (terminology <0.0.11, ner <0.0.10) and could not be
-# installed together. Prior bounds, for the record: <0.0.17 (0.0.16 —
-# superseded by 0.0.17), <0.0.16 (0.0.15 — the MEDTERM4DS_NATIVE_THREADS pin,
-# transformers 5.x, blank env vars read as unset), <0.0.15 (0.0.14 — the
-# PR-#24 inference lock and docs/threading-and-embedding.md, one thread per
-# DuckDB connection), <0.0.14 (0.0.13, resolved against PyPI 2026-11-15), and
-# 0.0.9-0.0.12 before that.
+# Bounded to <0.0.19: medterm4ds 0.0.18.
+# VERIFICATION STATE: verified against the LOCAL wheel on 2026-12-27 and
+# RE-VERIFIED against the PUBLISHED wheel on 2026-12-28, installed from PyPI
+# only (`pip install medterm4ds==0.0.18`): the same file, 687903 bytes, sha256
+# f6985072c7bbb572f3aa1079c29eb43384eae245fb549faf86794dba9e89aba1 (uploaded
+# 2026-12-28T02:12:06Z), the same Requires-Dist, and the same test counts on
+# both stacks.
+# What that wheel's metadata declares (its Requires-Dist): duckdb<2.0.2,>=0.9.0,
+# so fhir4ds's two bundled slots (1.5.6 and 2.0.1) are both inside its range,
+# and `[terminology]` resolves on Python 3.11 as well as 3.10 (installed and
+# `pip check` clean on both).
+# `[ner]` on Python 3.11 carries a pyarrow<26 constraint (see the extra) because
+# this wheel's extraction extra holds NumPy below 2; `[terminology]` needs no such
+# constraint. With it, one `pip install -e ".[terminology,ner,measures]"` imports
+# fhir4ds on Python 3.11 / DuckDB 2.0.1 with `pip check` clean (measured
+# 2026-12-27) - one command, see SCOPE in the extra.
+# Runtime checks on this wheel (2026-12-27, FHIR4 tests on both stacks):
+# fhir4ds/enrichment/tests/test_enrichment_contract.py 33 passed, 0 skipped
+# (line 273 executed for the first time and passed); terminology, resolver and
+# in-process adapter lists 511 passed, 0 failed, 6 skipped (live-key and
+# unloaded-index skips only) on both stacks (re-measured 2026-12-28). Until
+# that date this comment recorded one failure in
+# fhir4ds/enrichment/tests/test_enrichment_engine.py: the consumer listened for
+# an engine finding, `declared_version_differs`, that this wheel does not
+# define on purpose (removed in medterm4ds 57ebd2c). It was resolved on
+# 2026-12-28 by removing the finding from fhir4ds, not by re-adding the comparison.
+# NOT re-run as separate checks on 0.0.18: the five adapter symbols, the retired-code
+# policy, lexical $search, AutoCoder engine_version provenance and the 8-thread
+# in-process concurrency run last recorded on 0.0.16. They are covered only as far
+# as the terminology, resolver and in-process adapter test lists exercise them
+# (511 passed, 0 failed on both stacks, re-measured 2026-12-28).
+# Earlier bounds, for the record: <0.0.18 (0.0.17 - required duckdb<2.0.1, so
+# both extras were 3.10-only), <0.0.17 (0.0.16 - superseded by 0.0.17), <0.0.16
+# (0.0.15 - the MEDTERM4DS_NATIVE_THREADS pin, transformers 5.x, blank env vars
+# read as unset), <0.0.15 (0.0.14 - the PR-#24 inference lock and
+# docs/threading-and-embedding.md, one thread per DuckDB connection), <0.0.14
+# (0.0.13, resolved against PyPI 2026-11-15), and 0.0.9-0.0.12 before that.
+# Both extras carry the same bound so they stay mutually satisfiable; they had
+# drifted apart once (terminology <0.0.11, ner <0.0.10) and could not be
+# installed together.
 # medterm4ds minors have shipped silent behavior changes before (0.0.2 flipped
 # expansion to active-only by default and moved $search to system/searchMode
 # params; 0.0.9 changed hybrid ranking and match_grade semantics), so re-verify
@@ -143,7 +165,7 @@ mongo = [
 # fhir4ds-private/docs/prompts/.ai_loop/.
 terminology = [
     "httpx>=0.24",
-    "medterm4ds>=0.0.17,<0.0.18",
+    "medterm4ds>=0.0.18,<0.0.19",
 ]
 # Phase 4 — Clinical Notes NER. Pulls the medspaCy + HuggingFace NER +
 # SapBERT cascade transitively via medterm4ds[extraction]. fhir4ds
@@ -151,7 +173,28 @@ terminology = [
 # those heavy deps are owned by medterm4ds so the core ``import fhir4ds``
 # path remains zero-dep.
 ner = [
-    "medterm4ds[extraction]>=0.0.17,<0.0.18",
+    "medterm4ds[extraction]>=0.0.18,<0.0.19",
+    # Measured 2026-12-27 (FHIR4 task on PR #162), Python 3.11, medterm4ds 0.0.18 from
+    # its local wheel: the extraction extra holds numpy at 1.26.4, and pyarrow 26.0.0
+    # and 26.0.1 both fail to import with it ("pyarrow requires NumPy 2.0 or newer,
+    # found 1.26.4"); pyarrow 25.0.1 imports and passes the pyarrow-dependent fhir4ds
+    # tests (bulk_insert, loader, bundle slots). So 26.0.0 is the first pyarrow release
+    # that needs NumPy 2 on 3.11. pyarrow declares no NumPy requirement, so without this
+    # line `pip install fhir4ds-v2[ner]` resolves cleanly on 3.11 and `import fhir4ds`
+    # then fails. Python 3.10 is unaffected (its newest pyarrow is 25.0.1).
+    # This is a compatibility pin of OUR extra. It lifts on ONE condition: the
+    # spaCy/thinc line that resolves on Python 3.11 allows NumPy 2 (today spaCy 3.7 ->
+    # thinc 8.2, whose metadata is numpy<2; on 3.12 the line already resolves to a thinc
+    # that allows NumPy 2). medterm4ds dropping its own numpy<2 bound alone does NOT
+    # lift it: without that bound NumPy still stays below 2 on 3.11 and pyarrow 26 still
+    # fails to import. Re-measure before raising it.
+    # SCOPE: the constraint is seen only by a resolver that looks at this extra. Install
+    # every wanted extra in ONE `pip install` command: a later `pip install
+    # "fhir4ds-v2[measures]"` (or any `pip install pandas`) resolves pandas 3.1, whose
+    # metadata is numpy>=2.0.2, and upgrades NumPy past medterm4ds's and thinc's bound;
+    # pip check then reports thinc's broken requirement and `import spacy` fails
+    # (measured 2026-12-27). In one command the resolver backs off to pandas 3.0.6.
+    "pyarrow<26; python_version < '3.12'",
 ]
 # Agentic interfaces: MCP stdio server (fhir4ds-mcp). Optional per the
 # operations-layer FDD — core install stays dependency-lean.
@@ -169,6 +212,13 @@ dev = [
     "mypy>=1.0.0",
     "ruff>=0.1.0",
     "httpx>=0.24",
+    # conformance/scripts/run_viewdef.py validates the official ViewDefinition
+    # report with it; the scheduled Spec Conformance workflow installs
+    # .[dev,measures], so the import is honest only if it rides in dev
+    # (FHIR4-196: the workflow was red on main since 2026-11-30 over exactly
+    # this import).  fhir4ds/tests/test_packaging.py pins the coverage of
+    # every module-level third-party import the conformance scripts make.
+    "jsonschema>=4.0",
 ]
 
 [project.urls]

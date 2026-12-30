@@ -14,7 +14,9 @@ from fhir4ds.devserver.discovery import scan_workspace
 from fhir4ds.devserver.kernel import KernelManager
 from fhir4ds.devserver.watcher import EventBus, Watcher
 
-PORT = 18802
+PORT = 0
+BOUND_PORT: int = 0
+# Free port (FHIR4-196): the fixture records the bound port in BOUND_PORT.
 
 STATIC_ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent / "static"
 
@@ -28,13 +30,15 @@ def server(tmp_path_factory):
     w = Watcher(cfg, EventBus())
     srv = create_server(mgr, w, port=PORT)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.2)
     yield srv
     srv.shutdown()
 
 
 def fetch(path):
-    return urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=10)
+    return urllib.request.urlopen(f"http://127.0.0.1:{BOUND_PORT}{path}", timeout=10)
 
 
 @pytest.mark.skipif(

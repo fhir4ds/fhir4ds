@@ -456,7 +456,7 @@ class DefinitionMeta:
     patient_key_col: str = "patient_id"
     tracked_refs: Dict[Tuple[str, str], Any] = field(default_factory=dict)
     uses_demographics: bool = False
-    projects_value: bool = False  # True when CTE projects a value/resource column even for Boolean cql_type (preserves CQL NULL)
+    projects_value: bool = False  # Value-shaped Boolean lowering (selectors/navigation); predicate wrappers also project value.
     is_tuple: bool = False  # True when CTE returns a tuple (to_json(struct_pack(...)))
     sql_result_type: Optional[str] = None  # Result type hint from translated SQL (e.g., "Quantity")
     quantity_fields: Optional[set] = None  # Tuple field names known to carry Quantity values
@@ -508,23 +508,23 @@ class DefinitionMeta:
         return self.shape == RowShape.PATIENT_SCALAR
 
     @property
-    def is_row_presence_boolean(self) -> bool:
-        """True iff this definition's CTE uses row-presence encoding (no value column).
-
-        Row-presence Boolean CTEs emit
-        ``SELECT _pt.patient_id FROM _patients AS _pt WHERE <expr>``, dropping
-        rows when the expression is FALSE or NULL. Value-bearing Boolean CTEs
-        (``projects_value=True``, e.g. single-element selectors such as
-        ``singleton from (...)`` / ``First(...)`` / ``X[0]``) emit
-        ``(patient_id, value)`` for every patient so CQL three-valued NULL
-        survives across value reads, comparisons, and predicates (FHIR4-104).
-        """
+    def is_scalar_boolean(self) -> bool:
+        """Whether this define produces one nullable Boolean value per patient."""
         return (
             self.shape == RowShape.PATIENT_SCALAR
             and not self.has_resource
             and self.cql_type == "Boolean"
-            and not self.projects_value
         )
+
+    @property
+    def is_predicate_boolean(self) -> bool:
+        """Whether this Boolean uses predicate wrapping and full audit evidence."""
+        return self.is_scalar_boolean and not self.projects_value
+
+    @property
+    def is_row_presence_boolean(self) -> bool:
+        """Scalar Boolean definitions always carry their nullable value."""
+        return False
 
     @property
     def is_multi_row(self) -> bool:
@@ -654,6 +654,11 @@ class SQLTranslationContext:
     # authored precision). Set from the translator's `cql_version` option;
     # included libraries inherit the including library's value.
     cql_version: str = DEFAULT_CQL_VERSION
+    # The CQL evaluation request (FHIR4-167): an ``EvaluationRequest`` from
+    # ``fhir4ds.evaluation`` whose timestamp Now/Today/TimeOfDay
+    # denote and whose offset offset-less DateTimes assume. Explicit; default
+    # UTC. Typed loosely because context.py must not import the DuckDB layer.
+    evaluation_request: Optional[object] = None
 
     # Execution context type
     _context_type: str = "Unfiltered"
@@ -735,6 +740,11 @@ class SQLTranslationContext:
 
     # Strict mode - treat warnings as errors
     strict_mode: bool = False
+
+    # lower-cased names in the connection's `duckdb_functions()` once read (the
+    # unknown-function check); None until then, reset by `clear()` so a UDF
+    # registered since the previous translation is seen.
+    sql_function_names: Optional[Set[str]] = None
 
     # Included definition tracking
     _included_definition_names: Set[str] = field(default_factory=set)
@@ -1251,6 +1261,17 @@ class SQLTranslationContext:
         function body the inliner expanded: the inliner marks the library only while it
         EXPANDS the body, and the caller translates the result afterwards. `None` leaves
         the current library in place.
+
+        WP-62 NOTE: a barrier scope here (hiding caller aliases from the expanded
+        body) is the spec-exact lexical fix for UNQUOTED declarations captured by
+        caller aliases, but it regressed FHIR4-56/FHIR4-60 (method-form receivers
+        and substituted args ARE caller aliases resolved during body
+        translation) and 12 DQM measures. The unquoted capture is therefore
+        pinned xfail in test_wp62_named_code_alias_collision.py; the durable fix
+        needs the inliner to distinguish body-authored identifiers from
+        substituted receiver/arg references before any scope fence. The QUOTED
+        spelling (how real content references codes — CMS146's own ``"C"``) is
+        fixed without the barrier.
         """
         previous = getattr(self, "_current_inlining_library", None)
         if library is not None:
@@ -1347,6 +1368,9 @@ class SQLTranslationContext:
         self._context_type = "Unfiltered"
         self._definition_names.clear()
         self._included_definition_names.clear()
+        # The connection's function-name snapshot (unknown-function check) is
+        # per translation: a UDF registered since the last one must be seen.
+        self.sql_function_names = None
         self._alias_scopes.clear()
         self._alias_resource_types.clear()
         self._used_cte_names.clear()

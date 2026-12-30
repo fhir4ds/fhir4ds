@@ -36,7 +36,7 @@ RUN apt-get update \
 # the much slower Python UDFs.
 ARG DUCKDB_VERSION=2.0.1
 RUN python -m pip install --no-cache-dir \
-        "fhir4ds-v2[serve,hf]==0.0.30" \
+        "fhir4ds-v2[serve,hf]==0.0.31" \
         "duckdb==${DUCKDB_VERSION}"
 # Hugging Face runs the container as UID 1000; create it before any COPY so
 # the application files are owned by the runtime user.

@@ -148,8 +148,8 @@ def test_duckdb2_default_on_modern_python():
     cp311+ only). Contract:
 
       * base pins are python-version scoped:
-        - ``duckdb>=1.5.5,<2; python_version < '3.11'``
-        - ``duckdb>=2.0.0,<2.1; python_version >= '3.11'``
+        - ``duckdb>=1.5.6,<2; python_version < '3.11'``
+        - ``duckdb>=2.0.1,<2.0.2; python_version >= '3.11'``
       * the [duckdb1] extra remains the explicit escape hatch to 1.5.x
       * the [duckdb2] extra stays (explicit 2.0.x pin; on 3.10 it
         resolves to the 1.5.x line by marker design)
@@ -171,16 +171,82 @@ def test_duckdb2_default_on_modern_python():
 
     old = pins.get("python_version < '3.11'")
     assert old and old[1] == "2", (
-        "Python 3.10 base pin must stay >=1.5.5,<2 (no 2.x wheels exist "
-        f"there); got {old}"
+        "Python 3.10 base pin must stay on the 1.5.x line, <2 (no 2.x wheels "
+        f"exist there); got {old}"
     )
+    # FHIR4-151: only the latest patch of each series has a bundled engine.
+    assert old[0] == "1.5.6", f"3.10 floor must be the bundled 1.5.6; got {old}"
     new = pins.get("python_version >= '3.11'")
     assert new and new[0].split(".")[0] == "2", (
         "Python >= 3.11 base pin must default to the DuckDB 2.0.x line "
         f"per the 2026-11-18 ruling; got {new}"
     )
+    assert new == ("2.0.1", "2.0.2"), f"3.11+ pin must be exactly the bundled 2.0.1; got {new}"
     extra1 = re.search(r"duckdb1\s*=\s*\[[^\]]*duckdb>=([\d.]+)(?:,<(\d+))?", text)
     assert extra1 and extra1.group(2) == "2", (
         "[duckdb1] extra must pin the 1.5.x line as the escape hatch"
     )
 
+
+
+def test_conformance_script_imports_are_declared_dependencies():
+    """Every module-level third-party import the conformance scripts make is
+    covered by the extras the Spec Conformance workflow installs.
+
+    FHIR4-196: the scheduled workflow installs only ``.[dev,measures]``, and
+    ``conformance/scripts/run_viewdef.py`` imports ``jsonschema`` at module
+    level — the job has been red on main since 2026-11-30 over that one
+    import, because jsonschema was declared nowhere (the regular CI workflow
+    installed it ad hoc beside the extras).  The guard walks the scripts' AST
+    so a NEW module-level third-party import cannot land undeclared the same
+    way.
+    """
+    import ast
+    import re as _re
+    import sys
+
+    stdlib = set(sys.stdlib_module_names)
+    scripts = sorted((REPO_ROOT / "conformance" / "scripts").glob("*.py"))
+    assert scripts, "the conformance scripts must exist where this test reads them"
+    imports: dict[str, set[str]] = {}
+    for script in scripts:
+        tree = ast.parse(script.read_text(encoding="utf-8"))
+        for node in tree.body:  # module level only: an in-branch import is an option, not a need
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module.split(".")[0]]
+            for name in names:
+                if name not in stdlib and name != "__future__":
+                    imports.setdefault(name, set()).add(script.name)
+
+    # the extras the conformance workflow installs: base + dev + measures
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    base_match = _re.search(r"(?ms)^dependencies\s*=\s*\[(.*?)^\]", pyproject)
+    extras_match = _re.search(r"(?ms)^dev\s*=\s*\[(.*?)^\]", pyproject)
+    measures_match = _re.search(r"(?ms)^measures\s*=\s*\[(.*?)^\]", pyproject)
+    assert base_match and extras_match and measures_match, "pyproject layout moved; update this test"
+
+    def distributions(section: str) -> set[str]:
+        names = set()
+        for line in section.splitlines():
+            found = _re.findall(r"^\s*\"?([A-Za-z0-9_.-]+?)\"?\s*(?:[><=!;,\[]|$)", line)
+            names.update(found)
+        return {name.lower().replace("_", "-") for name in names}
+
+    declared = distributions(base_match.group(1)) | distributions(extras_match.group(1)) | distributions(measures_match.group(1))
+    # import name -> distribution name where they differ
+    import_to_distribution = {"dateutil": "python-dateutil", "antlr4": "antlr4-python3-runtime", "pyyaml": "pyyaml"}
+    undeclared = {
+        name: sorted(files)
+        for name, files in imports.items()
+        if import_to_distribution.get(name, name).lower().replace("_", "-") not in declared
+        and name not in {"conformance_log", "fhir4ds"}  # first-party: the repo and the scripts' own module
+    }
+    assert not undeclared, (
+        f"conformance scripts import undeclared third-party packages: {undeclared}; "
+        "declare them in the extra the Spec Conformance workflow installs"
+    )
+    # the regression itself: jsonschema must now be declared in dev
+    assert "jsonschema" in declared

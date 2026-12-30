@@ -1,0 +1,7 @@
+{
+  "derivation": "one coding appended per target only for an equivalence-justified answer; every other outcome is a finding; source codings never modified",
+  "input": "clean",
+  "of_tier": "tutorial",
+  "policy": "policy.json",
+  "run_status": "defined; the run needs medterm4ds (0.0.18+) with a terminology database and is recorded unavailable without them"
+}

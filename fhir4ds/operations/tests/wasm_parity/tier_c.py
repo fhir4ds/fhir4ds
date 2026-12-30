@@ -328,21 +328,42 @@ def compare(columns: list[str], desktop_rows: list[list[str]], wasm_rows: list[l
     return diffs, same_ids
 
 
+#: The hard-budget floor, in seconds (FHIR4-196, measured 2026-12-27/28). The formula
+#: below prices TRANSPORT (~6 s per MB of statements); it cannot see the wasm engine's
+#: EXECUTION cost. CMS1218 (qi-core-2025) is the suite's one execution-bound outlier:
+#: 751 KB of SQL, 119 s locally, 167.1 s on the CI attempt that PASSED and 180.4/180.5 s
+#: on the two that failed against the old 180 s floor — every other measure runs in
+#: <= 18 s. The floor leaves that outlier margin on the slowest CI runner. It comes down
+#: when the budget prices execution rather than transport (e.g. per-statement planning
+#: cost or a measured cost model), which nothing needs today.
+BUDGET_FLOOR_S = 360
+
+
+def budget_s(payload_mb: float) -> int:
+    """The hard budget for one measure job, from the statements' payload size."""
+    return int(max(BUDGET_FLOOR_S, min(900, 60 + payload_mb * 6)))
+
+
 def run_measure(real: Any, dump: dict[str, Any], *, timeout_s: int | None = None) -> Outcome:
     """Load the dump into a fresh real database and run the measure SQL there."""
     from .real_engine import RealEngineError, plain
 
     stmts = statements(dump)
     payload_mb = sum(len(s) for _, s in stmts) / 1e6
-    budget_s = timeout_s or int(max(180, min(900, 60 + payload_mb * 6)))
+    budget = timeout_s or budget_s(payload_mb)
     sql_kb = len(dump["sql"]) // 1024
     measure, suite = dump["measure"], dump["suite"]
     t0 = time.perf_counter()
     try:
-        results = real.job(statements=stmts, hard_timeout_ms=budget_s * 1000).get("results") or []
+        results = real.job(statements=stmts, hard_timeout_ms=budget * 1000).get("results") or []
     except RealEngineError as exc:
         text = str(exc)
-        return Outcome(measure, suite, "TIMEOUT" if "within" in text else "ERROR", text[:300], {},
+        # the runner's own hard timer (real/run.mjs exit 3) and the Python-side
+        # subprocess timeout are both time budget deaths, never boot failures
+        # or engine defects (FHIR4-196: the exit-3 path used to land here as an
+        # ERROR with an empty "boot failed" message)
+        timed_out = "within" in text or "hard budget" in text
+        return Outcome(measure, suite, "TIMEOUT" if timed_out else "ERROR", text[:300], {},
                        sql_kb, round(time.perf_counter() - t0, 1))
     elapsed = round(time.perf_counter() - t0, 1)
     if len(results) != len(stmts):

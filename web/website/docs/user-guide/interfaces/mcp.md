@@ -14,7 +14,7 @@ draft → evaluate → fix loop for CQL authoring.
 
 ## Install
 
-The server is an optional extra; the core install adds no dependencies:
+The server is an optional extra (`mcp`); the core install adds no dependency for it:
 
 ```bash
 pip install fhir4ds-v2[mcp]
@@ -42,17 +42,30 @@ fhir4ds-mcp   # stdio server; the MCP client manages the process
 | `resource_schema_tool` | `resource_schema` | Column/schema info for a resource type |
 | `resource_schema_tree_tool` | `resource_schema_tree` | Recursive schema tree for a resource type |
 
-Every tool returns the shared envelope (`schema: 1`, `ok`, `passed`,
-`diagnostics`) — identical shapes to the [CLI](/docs/user-guide/interfaces/cli/) on the same inputs.
+Each tool returns its own capability's result as JSON, the same shape the
+[CLI](/docs/user-guide/interfaces/cli/) prints on the same input: every result
+carries `schema: 1` and `ok`; parse results add `declarations` and
+`diagnostics`, a translation adds the `sql`, an evaluation adds `rows`,
+`columns` and `diagnostics`. The full argument list of every tool is in the
+[MCP API reference](/docs/api-reference/mcp/).
 
 ## Datasets
 
-`load_dataset_tool` accepts inline `resources` (capped at 5 MB — use
-`ndjson_paths`/`bundle_paths` files for larger data) or file paths, and
-returns a handle. Later calls may reference `{"handle": "..."}` to reuse the
-loaded data. One server process hosts one **active** dataset: loading a new
-dataset explicitly replaces it, and referencing a stale handle is a typed
-`not_found` error.
+`load_dataset_tool` takes one `dataset` object: inline `resources` (capped at
+5 MB — use `ndjson_paths`/`bundle_paths` files for larger data) or file
+paths, plus value sets. It loads the data on the server's one connection and
+returns a `handle` (`ds-1`, `ds-2`, …) with counts. One server process hosts
+one **active** dataset: loading a new dataset replaces it. Later calls pass
+`{"handle": "ds-1"}` to reuse the loaded data; a handle that is not the
+active one is an error naming the active handle.
+
+## Errors
+
+A failure inside a tool reaches the MCP client as a tool error carrying the
+message text (an unknown handle, a `main` library not in `libraries`, a
+payload over the 5 MB inline cap, an invalid test-case file). The structured
+diagnostic `code` behind it is not transmitted to the client. A wrong-typed
+argument is refused by the MCP library's validation before the tool runs.
 
 Libraries sent once in a session are cached, so subsequent calls can be
 shorter — includes also resolve automatically from the bundled standard

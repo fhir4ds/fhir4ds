@@ -55,7 +55,15 @@ define TodayCheck: Today()
 """
     translated = translate_cql(cql)
 
-    assert "CURRENT_TIMESTAMP" in translated["NowCheck"].to_sql()
+    # FHIR4-167: the current-time family is the evaluation REQUEST (explicit,
+    # default UTC) - "The Now operator returns the date and time of the start
+    # timestamp associated with the evaluation request" (CQL 1.5.3 App. B
+    # 8.9; 8.18 Today; 8.17 TimeOfDay). It is rendered from the instant
+    # CURRENT_TIMESTAMP at the request offset; the session TimeZone (which
+    # bare CURRENT_DATE / CURRENT_TIME follow) takes no part.
+    assert "epoch_ms(CURRENT_TIMESTAMP) + 0 * 60000" in translated["NowCheck"].to_sql()
+    assert "+00:00" in translated["NowCheck"].to_sql()
+    assert "CURRENT_TIMESTAMP AS VARCHAR" not in translated["NowCheck"].to_sql()
     assert "cqlSameOrAfterP" in str(translated["OnAfter"])
     assert "cqlSameOrBeforeP" in str(translated["OnBefore"])
     assert "cqlSameAsP" in str(translated["SameAs"])
@@ -65,9 +73,13 @@ define TodayCheck: Today()
     assert "dateComponent" in str(translated["TimeCtor"])
     assert "printf" in str(translated["TimeCtor"])
     assert "T%02d" in str(translated["TimeHourOnly"])
-    assert "CURRENT_TIME" in translated["TimeOfDayCheck"].to_sql()
+    assert "%H:%M:%S" in translated["TimeOfDayCheck"].to_sql()
     assert "'T' ||" in translated["TimeOfDayCheck"].to_sql()
-    assert "CURRENT_DATE" in translated["TodayCheck"].to_sql()
+    import re
+
+    assert not re.search(r"\bCURRENT_(TIME|DATE)\b", translated["TimeOfDayCheck"].to_sql())
+    assert "%Y-%m-%d') AS VARCHAR)" in translated["TodayCheck"].to_sql()
+    assert "CURRENT_DATE" not in translated["TodayCheck"].to_sql()
 
 
 def test_cql_datetime_part2_duckdb_surface_matches_cpp_registration() -> None:
@@ -76,7 +88,6 @@ def test_cql_datetime_part2_duckdb_surface_matches_cpp_registration() -> None:
         "SELECT dateTimeToday() IS NOT NULL",
         "SELECT dateTimeTimeOfDay() IS NOT NULL",
         "SELECT SUBSTR(dateTimeNow(), 11, 1)",
-        "SELECT SUBSTR(dateTimeNow(), 20, 1)",
         "SELECT SUBSTR(dateTimeTimeOfDay(), 1, 1)",
         "SELECT LENGTH(dateTimeTimeOfDay())",
         "SELECT dateTimeSameAs('2024-01-01', '2024-01-02', 'month')",
@@ -111,6 +122,23 @@ def test_cql_datetime_part2_duckdb_surface_matches_cpp_registration() -> None:
     try:
         for expression in expressions:
             assert cpp.execute(expression).fetchone() == py.execute(expression).fetchone()
+        # FHIR4-167: the Python dateTimeNow() renders the evaluation request
+        # (CQL 1.5.3 App. B 8.9 Now; 3.3 Convert: "yyyy-MM-ddThh:mm:ss.fff(Z |
+        # +/- hh:mm)") with its written offset, so position 20 is the '.' of
+        # the millisecond part. The native dateTimeNow() still reads the host
+        # clock and renders a second-precision 'Z' form until stage 2 gives
+        # the extension cql_set_evaluation_offset; a cpp==py assertion on that
+        # character would pin the host-clock behaviour this card removes.
+        import re
+
+        from fhir4ds.evaluation import current_evaluation_request
+
+        assert re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+00:00",
+            py.execute("SELECT dateTimeNow()").fetchone()[0],
+        )
+        assert py.execute("SELECT SUBSTR(dateTimeNow(), 20, 1)").fetchone() == (".",)
+        assert current_evaluation_request().offset_minutes == 0
     finally:
         py.close()
         cpp.close()

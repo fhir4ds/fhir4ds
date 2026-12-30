@@ -11,6 +11,8 @@ from fhir4ds.operations import (
     DatasetSpec,
     LibraryText,
     evaluate_library,
+    explain_patient,
+    run_tests,
     parse_cql,
     resource_schema,
     translate_cql,
@@ -209,6 +211,32 @@ class TestTranslateMetadata:
         )
         assert r.ok
         assert r.column_types == {"Sums": "Decimal", "Pop": "Boolean"}
+
+    def test_evaluate_library_preserves_nullable_boolean_values(self):
+        from fhir4ds.operations import TestCase, TestsInput
+
+        main = LibraryText(name="Nullable", text="""library Nullable
+using FHIR version '4.0.1'
+context Patient
+define Active: Patient.active = true
+""")
+        with create_connection() as conn:
+            result = evaluate_library([main], main, DatasetSpec(resources=PATIENTS), conn)
+            assert result.ok, result.diagnostics
+            assert [row["Active"] for row in result.rows] == [None, None]
+            assert result.column_types["Active"] == "Boolean"
+            explained = explain_patient([main], main, None, "p1", conn)
+            assert explained.ok, explained.diagnostics
+            assert explained.populations["Active"] is False
+            assert next(d for d in explained.definitions if d["column"] == "Active")["result"] is None
+            cases = TestsInput(cases=(
+                TestCase(patient="p1", population="Active", expect=False),
+                TestCase(patient="p1", define="Active", expect=False),
+            ))
+            checked = run_tests([main], main, None, cases, conn)
+            assert checked.ok
+            assert checked.tests["passed"] == 1
+            assert checked.tests["failures"][0]["actual"] is None
 
     def test_audit_mode_population_sql(self):
         main = _main()

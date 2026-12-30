@@ -93,9 +93,10 @@ the Space — a rebuild before the publish fails at the install step.
 From the repository root (see `deploy/hf-space/`):
 
 ```bash
-# 1. Build the wheel with the bundled C++ extensions
-cp fhir4ds/fhirpath/duckdb/extensions/fhirpath.duckdb_extension /tmp/ext/...
-DUCKDB_FHIRPATH_EXT=... DUCKDB_CQL_EXT=... hatch build -t wheel
+# 1. Build the wheel. It carries the committed bundles only (ADR 0018): no
+#    DUCKDB_*_EXT override, no build-tree discovery. A rebuilt binary must be
+#    built with scripts/build_extension_bundles.py, verified and committed first.
+python3 scripts/build_extension_bundles.py --verify && hatch build -t wheel
 
 # 2. Stage payload + wheel OUTSIDE the repo (the local .gitignore that keeps
 #    the wheel out of git also makes `hf upload` skip it — and a .gitignore

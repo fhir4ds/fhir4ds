@@ -11,8 +11,8 @@
   "httpfs"
  ],
  "bundles": {
-  "cql": "5d5e1debf0eb4bb8cd5a2e8f64c2d7cd20e1a8f5235fa4050bd90d5221e5aef9",
-  "fhirpath": "af34f7988dc18dfb27e9f2fa0d7f6fda9be67208872dbfb1b66f75e3d35cb5d3"
+  "cql": "c2342052fe54670ab2c1dd22524d7a9f39b4042aba896d791a3e6aa78ad2c689",
+  "fhirpath": "528cb24aba4b2bb5dd2f1ca1e1f6b89e124be81dcca7f1f2149292e3367fb606"
  },
  "names": [
   "!=",
@@ -392,6 +392,8 @@
   "covar_pop",
   "covar_samp",
   "cql_equivalent_in_valueset",
+  "cql_set_evaluation_offset",
+  "cql_set_evaluation_timestamp",
   "cql_valueset_cache_add",
   "cql_valueset_cache_clear",
   "cql_valueset_cache_size",

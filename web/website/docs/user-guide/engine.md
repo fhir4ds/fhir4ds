@@ -42,7 +42,7 @@ con = fhir4ds.create_connection(
 result = fhir4ds.evaluate_measure("CMS124.cql", conn=con)
 
 # 4. Analyze
-df = result.df()
+df = result  # evaluate_measure returns a pandas.DataFrame
 ```
 
 ---

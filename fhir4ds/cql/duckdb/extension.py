@@ -13,11 +13,14 @@ replaces the Python UDF tiers for maximum performance.
 
 from __future__ import annotations
 
-import logging
 import inspect
+import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from fhir4ds import native_slots
+from fhir4ds.duckdb_version import running_version
 
 try:
     import duckdb
@@ -115,39 +118,14 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
 
 
 def _bundled_extension_filename() -> str | None:
-    """D2 dual-support: pick the bundled binary for the RUNNING DuckDB.
+    """The bundled binary for the RUNNING DuckDB, or None when none matches.
 
-    Extensions are ABI-locked to the DuckDB ``major.minor`` they were
-    built against (a 1.5 binary will not load in 2.0 and vice versa), so
-    the wheel ships one binary per supported line and this selector maps
-    the running version to the right file. Any UNSUPPORTED line (1.4,
-    1.6, 2.1, dev builds of unreleased lines) returns None → the caller
-    falls back to Python UDFs rather than attempting an ABI-mismatched
-    LOAD (FEATURE_DUCKDB2_DUAL_SUPPORT §3.2).
-
-    The 1.5 line is ABI-locked at PATCH level as of 1.5.6 (the v1.5.5
-    binary refuses to load in a 1.5.6 client), so the wheel bundles both:
-    ``.duckdb_extension`` (v1.5.5 ABI) and ``.duckdb156_extension``
-    (v1.5.6 ABI). Unsupported 1.5.x patches (1.5.0-1.5.4, 1.5.7+) keep
-    the legacy v1.5.5 selection and fall back on load failure.
+    DuckDB rejects an extension built for any other release, so the wheel
+    carries one binary per supported DuckDB version and this returns its
+    filename only on an exact match (``fhir4ds.native_slots.SUPPORTED_SLOTS``).
     """
-    import re
-
-    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", duckdb.__version__ or "")
-    if not m:
-        return None
-    key = (int(m.group(1)), int(m.group(2)))
-    patch = int(m.group(3)) if m.group(3) else None
-    if key == (1, 5) and patch == 6:
-        return "cql.duckdb156_extension"
-    # The 2.0 line is patch-locked the same way: a v2.0.0 binary is
-    # refused by a 2.0.1 client.
-    if key == (2, 0) and patch == 1:
-        return "cql.duckdb201_extension"
-    return {
-        (1, 5): "cql.duckdb_extension",
-        (2, 0): "cql.duckdb2_extension",
-    }.get(key)
+    suffix = native_slots.suffix_for(duckdb.__version__ or "")
+    return None if suffix is None else "cql" + suffix
 
 
 def _file_digest(path: "Path") -> str:
@@ -179,7 +157,7 @@ _STAGED_DIGEST_CACHE: dict = {}
 def _staged_load_path(ext_path: "Path") -> "Path":
     """DuckDB 2.x enforces the `.duckdb_extension` suffix at LOAD.
 
-    The wheel bundles the 2.0 binary as `<name>.duckdb2_extension`
+    Version-suffixed bundles (e.g. `<name>.duckdb201_extension`)
     (distinct suffix so a 1.5-only environment can never LOAD the 2.0
     binary by accident, per D2). DuckDB rejects loading files with any
     other suffix, so stage the bundle into a content-addressed cache
@@ -231,36 +209,16 @@ def _try_load_bundled_cpp_extension(con: "duckdb.DuckDBPyConnection") -> bool:
     _duckdb_version = duckdb.__version__
     filename = _bundled_extension_filename()
     if filename is None:
-        msg = (
-            "fhir4ds C++ extension unavailable for DuckDB %s: this build "
-            "bundles binaries for the 1.5.x and 2.0.x lines only, so the "
-            "Python UDF fallback will be used. Install a fhir4ds build "
-            "matching your DuckDB line (extras: fhir4ds-v2[duckdb1] for "
-            "1.5.x, fhir4ds-v2[duckdb2] for 2.0.x on Python >= 3.11) or run "
-            "a supported DuckDB version."
-        ) % _duckdb_version
-        # Strict mode covers BOTH failure shapes: an unsupported DuckDB line
-        # and a missing/mismatched bundle file. Previously only the mismatch
-        # path honoured it, so `FHIR4DS_REQUIRE_CPP=1` silently degraded to
-        # the Python fallback on an unsupported line.
-        if os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
-            raise RuntimeError(msg)
-        # WARNING, not INFO: an unsupported DuckDB line is a Python-UDF
-        # downgrade and must be visible at the default logging level
-        # (v0.0.29 QA-D10-002 — the twin defect fixed in the FHIRPath loader).
-        _logger.warning("duckdb_cql_py: %s", msg)
-        return False
+        return native_slots.resolve_no_matching_slot(_logger, _duckdb_version, "duckdb_cql_py")
 
     ext_path = Path(__file__).parent / "extensions" / filename
     if not ext_path.exists():
         msg = (
-            "fhir4ds C++ extension bundle mismatch: SUPPORTED RANGE "
-            "DuckDB 1.5.x / 2.0.x, DETECTED DuckDB %s — this install does "
+            "fhir4ds C++ extension bundle mismatch: SUPPORTED DUCKDB "
+            f"{native_slots.required_versions_text()}, DETECTED DuckDB %s — this install does "
             "not bundle the %s binary for the detected version. The Python "
             "UDF fallback will be used. To get the native engine, install "
-            "a fhir4ds build matching your DuckDB version (extras: "
-            "fhir4ds-v2[duckdb1] for the 1.5.x line, fhir4ds-v2[duckdb2] "
-            "for the 2.0.x line on Python >= 3.11), or set "
+            "a fhir4ds build matching your DuckDB version, or set "
             "FHIR4DS_REQUIRE_CPP=1 to make this mismatch fatal."
         ) % (_duckdb_version, filename)
         if os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
@@ -269,7 +227,8 @@ def _try_load_bundled_cpp_extension(con: "duckdb.DuckDBPyConnection") -> bool:
         return False
 
     # duckdb 2.x Python client requires pytz for TIMESTAMPTZ rendering.
-    if _duckdb_version.startswith("2."):
+    _running = running_version()
+    if _running is not None and _running.major == 2:
         try:
             import pytz  # noqa: F401
         except ImportError:
@@ -359,24 +318,28 @@ def _register_python_supplements(
         """Proxy that wraps create_function to handle C++ conflicts."""
         def __init__(self, real_con):
             object.__setattr__(self, '_real', real_con)
+            object.__setattr__(self, '_known_names', None)
+
+        def _catalog_names(self) -> set:
+            """Lower-cased names of every function on the connection, read ONCE.
+
+            Registration asks whether each of ~950 names exists. One query over
+            ``duckdb_functions()`` costs about 10 ms, so asking per name cost about
+            10 s per registration. The set is taken at first use and kept current by
+            ``create_function`` and ``remove_function`` below, which are the only ways
+            the catalog changes during a registration.
+            """
+            names = object.__getattribute__(self, "_known_names")
+            if names is None:
+                rows = self._real.execute(
+                    "SELECT lower(function_name) FROM duckdb_functions()"
+                ).fetchall()
+                names = {row[0] for row in rows}
+                object.__setattr__(self, "_known_names", names)
+            return names
 
         def _function_exists(self, name: str) -> bool:
-            try:
-                row = self._real.execute(
-                    """
-                    SELECT 1
-                    FROM duckdb_functions()
-                    WHERE lower(function_name) = lower(?)
-                    LIMIT 1
-                    """,
-                    [name],
-                ).fetchall()
-                # DuckDB 2.0: parameterized results stay open after
-                # fetchone(), blocking create_function (ResourceInUse).
-                # Fully DRAINING the result closes it (1.5-equivalent).
-                return bool(row)
-            except duckdb.Error:
-                return False
+            return name.lower() in self._catalog_names()
 
         def _parameter_count(self, fn, args, kwargs) -> int | None:
             parameters = kwargs.get("parameters")
@@ -433,17 +396,29 @@ def _register_python_supplements(
                 _logger.debug("Skipping Python UDF %s (C++ function already registered)", name)
                 return None
             try:
-                return self._real.create_function(name, *args, **kwargs)
+                result = self._real.create_function(name, *args, **kwargs)
             except (
                 duckdb.CatalogException,
                 duckdb.InvalidInputException,
                 duckdb.NotImplementedException,
             ):
                 _logger.debug("Skipping Python UDF %s (C++ conflict)", name)
+                return None
+            self._catalog_names().add(name.lower())
+            return result
+
+        def remove_function(self, name, *args, **kwargs):
+            result = self._real.remove_function(name, *args, **kwargs)
+            names = object.__getattribute__(self, "_known_names")
+            if names is not None:
+                names.discard(name.lower())
+            return result
         def __getattr__(self, name):
             return getattr(self._real, name)
 
-    reg_con = _SafeConnection(con) if cpp_loaded else con
+    # Always through the safe wrapper: it skips a name that is already
+    # registered (the dateTimeNow family is created before the macros below).
+    reg_con = _SafeConnection(con)
 
     # Regex-backed string macros depend on these helper UDFs. Register them
     # before macro creation for Python fallback connections; native C++ builds
@@ -453,6 +428,21 @@ def _register_python_supplements(
         registerRegexStringUdfs(reg_con)
     except Exception as e:
         _logger.warning("Regex string UDF registration failed: %s", e)
+
+    # The Now/Today/TimeOfDay/ToString SQL macros call the dateTimeNow family,
+    # which reads the evaluation request from the engine (FHIR4-167 stage 2b).
+    # DuckDB resolves a macro body's functions at CREATE MACRO, so on a
+    # Python-only connection that family is registered before the macros (the
+    # C++ extension registers it itself).
+    if not cpp_loaded:
+        from .udf.datetime import dateTimeNow, dateTimeTimeOfDay, dateTimeToday
+
+        for name, function in (
+            ("dateTimeNow", dateTimeNow),
+            ("dateTimeToday", dateTimeToday),
+            ("dateTimeTimeOfDay", dateTimeTimeOfDay),
+        ):
+            reg_con.create_function(name, function, null_handling="special")
 
     # SQL macros always register — they supplement both C++ and Python UDFs.
     from .macros import register_all_macros
@@ -472,14 +462,14 @@ def _register_python_supplements(
     from .udf.conversion import registerConversionCheckUdfs
     from .udf.datetime import registerDatetimeUdfs
     from .udf.interval import registerIntervalUdfs
-    from .udf.valueset import registerValuesetUdfs
-    from .udf.ratio import registerRatioUdfs
-    from .udf.quantity import registerQuantityUdfs
     from .udf.list import registerListUdfs
-    from .udf.variable import registerVariableUdfs
-    from .udf.math import registerMathUdfs
-    from .udf.string import registerStringUdfs
     from .udf.logical import registerLogicalUdfs
+    from .udf.math import registerMathUdfs
+    from .udf.quantity import registerQuantityUdfs
+    from .udf.ratio import registerRatioUdfs
+    from .udf.string import registerStringUdfs
+    from .udf.valueset import registerValuesetUdfs
+    from .udf.variable import registerVariableUdfs
 
     for fn, label in [
         (registerAgeUdfs, "age"), (registerAggregateUdfs, "aggregate"),
@@ -534,13 +524,18 @@ def _register_python_supplements(
         )
 
 
-def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> dict:
+def register(
+    con: "duckdb.DuckDBPyConnection",
+    include_fhirpath: bool = True,
+    *,
+    use_cpp: bool = True,
+) -> dict:
     """
     Register all CQL functions with a DuckDB connection.
 
     Attempts to load a bundled compiled C++ extension for maximum performance.
     Falls back to the three-tier Python UDF implementation when the C++ binary
-    is not present.
+    is not present, or when ``use_cpp`` is False.
 
     After calling this, all CQL functions are available in SQL:
         SELECT Abs(value), AgeInYears(resource) FROM table
@@ -552,6 +547,10 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
     Args:
         con: A DuckDB connection object.
         include_fhirpath: If True (default), also register FHIRPath UDFs.
+        use_cpp: When True (default) load the bundled C++ extensions; when
+            False register the Python UDFs (CQL and FHIRPath) and do not
+            attempt any ``LOAD``. An extension already active on the
+            connection is not unloaded.
 
     Returns:
         The same engine-status mapping :func:`fhir4ds.register` answers, so a
@@ -566,7 +565,7 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
         duckdb.ConnectionException: If the connection is closed (wrapped with
             an actionable message, mirroring ``fhir4ds.register``).
     """
-    result = _register(con, include_fhirpath)
+    result = _register(con, include_fhirpath, use_cpp)
     # Same tail as fhir4ds.core.register_cql, so this path behaves like fhir4ds.register.
     from fhir4ds.core import _apply_engine_2x_planner_tuning
 
@@ -574,7 +573,11 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
     return result
 
 
-def _register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> dict:
+def _register(
+    con: "duckdb.DuckDBPyConnection",
+    include_fhirpath: bool = True,
+    use_cpp: bool = True,
+) -> dict:
     """Registration without the engine tuning (see :func:`register`)."""
     if duckdb is None:
         raise ImportError(
@@ -603,10 +606,11 @@ def _register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -
     if include_fhirpath:
         from fhir4ds.fhirpath.duckdb.extension import register_fhirpath
 
-        fhirpath_cpp = bool(register_fhirpath(con))
+        fhirpath_cpp = bool(register_fhirpath(con, use_cpp=use_cpp))
 
-    # Try the bundled C++ extension first (bundled at wheel-build time when available)
-    cpp_loaded = _try_load_bundled_cpp_extension(con)
+    # Try the bundled C++ extension first (bundled at wheel-build time when
+    # available), unless the caller asked for the Python UDFs.
+    cpp_loaded = use_cpp and _try_load_bundled_cpp_extension(con)
     if cpp_loaded:
         # C++ extension loaded — still register Python-only UDFs that the C++
         # extension doesn't provide (interval algebra, extended datetime, etc.)

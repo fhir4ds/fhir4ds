@@ -181,6 +181,26 @@ def equality(ctx, x, y):
     return a_raw == b_raw
 
 
+def _child_equality(ctx, left, right):
+    """Equality of one child pair inside a complex value.
+
+    §6.1.1: "For complex types, equality requires all child properties to be
+    equal, recursively ... Otherwise, equals returns false." A child pair that
+    is not equal makes the complex value unequal, including one whose leaves
+    are non-convertible primitives (Boolean vs Integer: the leaf comparison
+    alone is empty, the complex comparison is false — native agrees). The
+    indeterminate result of a Quantity pair with incomparable units is still
+    propagated (official testQuantityUnitVsNoUnitEqual // empty).
+    """
+    result = _complex_equality(ctx, left, right)
+    if result is None and not (
+        isinstance(util.parse_value(left), nodes.FP_Quantity)
+        and isinstance(util.parse_value(right), nodes.FP_Quantity)
+    ):
+        return False
+    return result
+
+
 def _complex_equality(ctx, a, b):
     a_quantity = util.parse_value(a)
     b_quantity = util.parse_value(b)
@@ -191,22 +211,18 @@ def _complex_equality(ctx, a, b):
         if a.keys() != b.keys():
             return False
         for key in a:
-            result = _complex_equality(ctx, a[key], b[key])
-            if result is None:
-                return None
-            if result is False:
-                return False
+            result = _child_equality(ctx, a[key], b[key])
+            if result is not True:
+                return result
         return True
 
     if isinstance(a, list) and isinstance(b, list):
         if len(a) != len(b):
             return False
         for left, right in zip(a, b, strict=True):
-            result = _complex_equality(ctx, left, right)
-            if result is None:
-                return None
-            if result is False:
-                return False
+            result = _child_equality(ctx, left, right)
+            if result is not True:
+                return result
         return True
 
     if isinstance(a, (abc.Mapping, list)) or isinstance(b, (abc.Mapping, list)):
@@ -410,6 +426,60 @@ def _is_implicitly_equivalent_pair(a, b):
     return type(a_raw) == type(b_raw)
 
 
+def _perfect_matching(left_items, right_items, pair_equivalent):
+    """True when every item of both (equal-length) collections can be paired.
+
+    FHIRPath §6.1.2: "Each item must be equivalent; Comparison is not order
+    dependent." Equivalence rounds to the least precise operand, so it is not
+    transitive and a greedy first-match pairing can miss an existing pairing
+    (`(1.0 | 1.04) ~ (1.0 | 1.06)`). Kuhn's augmenting-path algorithm finds a
+    perfect matching; the search is iterative so a large collection cannot
+    overflow the recursion limit.  The augmenting paths revisit pairs, so the
+    pair verdicts are computed once into an n x n matrix (n² evaluations,
+    not O(n³)) and the search only reads the matrix.
+    """
+    n = len(left_items)
+    equivalent = [[pair_equivalent(left, right) for right in right_items] for left in left_items]
+    match_of_right = {}
+    match_of_left = {}
+
+    def augment(root):
+        visited = set()
+        parent_left = {}
+        stack = [(root, 0)]
+        while stack:
+            i, next_index = stack[-1]
+            advanced = False
+            while next_index < n:
+                j = next_index
+                next_index += 1
+                if j in visited or not equivalent[i][j]:
+                    continue
+                visited.add(j)
+                parent_left[j] = i
+                stack[-1] = (i, next_index)
+                holder = match_of_right.get(j)
+                if holder is None:
+                    y = j
+                    while True:
+                        x = parent_left[y]
+                        previous = match_of_left.get(x)
+                        match_of_right[y] = x
+                        match_of_left[x] = y
+                        if previous is None:
+                            break
+                        y = previous
+                    return True
+                stack.append((holder, 0))
+                advanced = True
+                break
+            if not advanced:
+                stack.pop()
+        return False
+
+    return all(augment(i) for i in range(n))
+
+
 def equivalence(ctx, x, y):
     if util.is_empty(x) and util.is_empty(y):
         return True
@@ -445,19 +515,9 @@ def equivalence(ctx, x, y):
         if len(x_flat) != len(y_flat):
             return False
 
-        matched = [False] * len(y_flat)
-        for left in x_flat:
-            found = False
-            for idx, right in enumerate(y_flat):
-                if matched[idx]:
-                    continue
-                if equivalence(ctx, [left], [right]) is True:
-                    matched[idx] = True
-                    found = True
-                    break
-            if not found:
-                return False
-        return True
+        return _perfect_matching(
+            x_flat, y_flat, lambda left, right: equivalence(ctx, [left], [right]) is True
+        )
 
     a = util.get_data(x[0])
     b = util.get_data(y[0])

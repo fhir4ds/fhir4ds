@@ -11,12 +11,14 @@ import os
 import warnings
 from typing import Any
 
+from fhir4ds.duckdb_version import running_version
 from fhir4ds.sources.base import (
     SchemaValidationError,
     quote_identifier,
     quote_sql_literal,
     validate_schema,
 )
+from fhir4ds.sources.grammar import R4_ID_PATTERN
 
 _CLOUD_PREFIXES = ("s3://", "az://", "abfs://", "gs://", "gcs://")
 
@@ -327,20 +329,15 @@ class FileSystemSource:
         # First candidate entry per element path: an urn:uuid or Patient-typed
         # reference (relative/absolute, optionally version-specific).
         first_typed = (
-            r'^(urn:uuid:.+|Patient/[^/]+|https?://.*/Patient/[^/]+)'
+            f"^(urn:uuid:.+|Patient/{R4_ID_PATTERN}|https?://.*/Patient/{R4_ID_PATTERN})"
             r'(/_history/[^/]+)?$'
         )
         # ``for`` included: Task's patient compartment reference (same
         # Patient-typed guard; mirrors the loader's path tuple).
         # Lambda syntax is duckdb-version dependent (2.0 deprecates the
-        # bare ``r ->`` arrow form); pick per connection version.
-        try:
-            import duckdb as _duckdb
-
-            _duckdb_major = int(_duckdb.__version__.split(".")[0])
-        except Exception:
-            _duckdb_major = 1
-        _lam = "lambda r:" if _duckdb_major >= 2 else "r ->"
+        # bare ``r ->`` arrow form); pick per running version.
+        _version = running_version()
+        _lam = "lambda r:" if _version is not None and _version.major >= 2 else "r ->"
         for path in ("$.subject", "$.patient", "$.beneficiary", "$.for"):
             ref_expr = (
                 f"CASE WHEN json_type({resource_expr}, '{path}') = 'ARRAY' THEN "
@@ -350,17 +347,16 @@ class FileSystemSource:
                 f"ELSE json_extract_string({resource_expr}, '{path}.reference') END"
             )
             candidates.append(
-                f"NULLIF(regexp_extract({ref_expr}, '^Patient/([^/]+)$', 1), '')"
+                f"NULLIF(regexp_extract({ref_expr}, '^Patient/({R4_ID_PATTERN})$', 1), '')"
             )
             candidates.append(
-                f"NULLIF(regexp_extract({ref_expr}, '^https?://.*/Patient/([^/]+)$', 1), '')"
+                f"NULLIF(regexp_extract({ref_expr}, '^https?://.*/Patient/({R4_ID_PATTERN})$', 1), '')"
             )
             candidates.append(
-                f"NULLIF(regexp_extract({ref_expr}, '^Patient/([^/]+)/_history/[^/]+$', 1), '')"
+                f"NULLIF(regexp_extract({ref_expr}, '^Patient/({R4_ID_PATTERN})/_history/[^/]+$', 1), '')"
             )
             candidates.append(
-                f"NULLIF(regexp_extract({ref_expr}, "
-                f"'^https?://.*/Patient/([^/]+)/_history/[^/]+$', 1), '')"
+                f"NULLIF(regexp_extract({ref_expr}, '^https?://.*/Patient/({R4_ID_PATTERN})/_history/[^/]+$', 1), '')"
             )
             candidates.append(
                 f"NULLIF(regexp_extract({ref_expr}, '^urn:uuid:(.+)$', 1), '')"

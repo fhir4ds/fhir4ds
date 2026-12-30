@@ -39,7 +39,12 @@ def _documented_signatures() -> dict[str, list[str]]:
     fence. Only names/positions are read; types and defaults are left alone.
     """
     text = API_REFERENCE.read_text(encoding="utf-8")
-    sections = re.findall(r"^### `([A-Za-z_][A-Za-z0-9_]*)`\s*\n+`\1\((.*?)\)\s*->", text, re.M | re.S)
+    # No re.S: a signature is ONE line, so a fence that lost its `-> return`
+    # cannot run on into the next section and blame that one's parameters.
+    sections = re.findall(r"^### `([A-Za-z_][A-Za-z0-9_]*)`\s*\n+`\1\((.*?)\)\s*->", text, re.M)
+    headings = set(re.findall(r"^### `([A-Za-z_][A-Za-z0-9_]*)`\s*\n+`\1\(", text, re.M))
+    unparsed = sorted(headings - {name for name, _ in sections})
+    assert not unparsed, f"reference signatures without a `-> return` part: {unparsed}"
     documented: dict[str, list[str]] = {}
     for name, params in sections:
         names = []

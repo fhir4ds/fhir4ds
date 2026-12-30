@@ -72,7 +72,7 @@ result = fhir4ds.evaluate_measure(
     conn=con,
     output_columns={"ip": "Initial Population"},
 )
-print(result.df())
+print(result)  # a pandas.DataFrame
 ```
 
 ## How It Works

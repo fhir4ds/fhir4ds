@@ -953,6 +953,53 @@ def _synthesize_target_from_resource_select(
     # subquery". Aggregate all matching resource ids into one VARCHAR
     # (comma-joined, sorted for determinism); single-row sources are
     # unaffected (one-element list string_agg).
+    if select.order_by or select.limit is not None:
+        # The lookup is an ORDERED/LIMITed row (First/Last over a query): the
+        # aggregate must run over the row(s) that lookup picks, and an ORDER BY
+        # on a non-aggregated column is a binder error next to `list()` (full
+        # audit `First(<filtered query>).value`, QA-D09-001). Pick the rows in
+        # an inner query, aggregate outside.
+        target_select = SQLSelect(
+            columns=[
+                SQLFunctionCall(
+                    name="NULLIF",
+                    args=[
+                        SQLFunctionCall(
+                            name="COALESCE",
+                            args=[
+                                SQLFunctionCall(
+                                    name="array_to_string",
+                                    args=[
+                                        SQLFunctionCall(
+                                            name="list_sort",
+                                            args=[SQLFunctionCall(name="list_distinct", args=[
+                                                SQLFunctionCall(name="list", args=[
+                                                    SQLQualifiedIdentifier(parts=["_audit_tgt", "id"]),
+                                                ]),
+                                            ])],
+                                        ),
+                                        SQLLiteral(value=","),
+                                    ],
+                                ),
+                                SQLCast(expression=SQLNull(), target_type="VARCHAR"),
+                            ],
+                        ),
+                        SQLLiteral(value=""),
+                    ],
+                )
+            ],
+            from_clause=SQLAlias(
+                expr=SQLSubquery(query=SQLSelect(
+                    columns=[SQLAlias(expr=resource_ref, alias="id")],
+                    from_clause=select.from_clause,
+                    where=select.where,
+                    order_by=select.order_by,
+                    limit=select.limit,
+                )),
+                alias="_audit_tgt",
+            ),
+        )
+        return SQLSubquery(query=target_select)
     target_select = SQLSelect(
         columns=[
             SQLFunctionCall(
@@ -5520,7 +5567,11 @@ class OperatorsMixin:
                 return concept
             return None
         if isinstance(node, Identifier):
-            if self.context.is_alias(node.name):
+            # WP-62: the QUOTED spelling names a library-level declaration and
+            # must not be captured by a caller query alias of the same name.
+            from ._utils import identifier_binds_a_query_alias as _binds_alias
+
+            if _binds_alias(self.context, node):
                 return None
             info = self.context.get_code(node.name)
             if info is None:
@@ -5742,7 +5793,10 @@ class OperatorsMixin:
                 "display": ast.display,
             }
         if isinstance(ast, Identifier):
-            if self.context.is_alias(ast.name):
+            # WP-62: quoted spelling names the library declaration (see above).
+            from ._utils import identifier_binds_a_query_alias as _binds_alias
+
+            if _binds_alias(self.context, ast):
                 return None
             info = self.context.get_code(ast.name)
             if info is not None and not info.get("is_concept"):
@@ -5843,7 +5897,10 @@ class OperatorsMixin:
                     entry["display"] = node.display
                 return [entry]
             if isinstance(node, Identifier):
-                if self.context.is_alias(node.name):
+                # WP-62: quoted spelling names the library declaration (see above).
+                from ._utils import identifier_binds_a_query_alias as _binds_alias
+
+                if _binds_alias(self.context, node):
                     return None
                 info = self.context.get_code(node.name)
                 if info is None:
@@ -10278,8 +10335,13 @@ class OperatorsMixin:
                 system_url = self.context.codesystems.get(operand_ast.system, operand_ast.system)
                 return {"code": operand_ast.code, "codesystem": system_url, "display": operand_ast.display}
             if isinstance(operand_ast, Identifier):
-                # Skip query aliases — they shadow code definitions
-                if self.context.is_alias(operand_ast.name):
+                # Skip query aliases — they shadow code definitions. WP-62: the
+                # QUOTED spelling names a library-level declaration (REV-009
+                # doctrine) and must not be captured by a caller alias inside
+                # an expanded function body.
+                from ._utils import identifier_binds_a_query_alias as _binds_alias
+
+                if _binds_alias(self.context, operand_ast):
                     return None
                 info = self.context.get_code(operand_ast.name)
                 if info is not None:

@@ -60,7 +60,7 @@ result = fhir4ds.evaluate_measure(
     }
 )
 
-print(result.df())
+print(result)  # a pandas.DataFrame
 ```
 
 For production DQM batch runs that start from FHIR `Measure` resources and write
@@ -92,3 +92,10 @@ view_definition = {
 sql = fhir4ds.generate_view_sql(view_definition)
 patients_flat = con.execute(sql).df()
 ```
+
+## Where to go next
+
+The [notebooks](/docs/examples/notebooks/) run FHIRPath, CQL, ViewDefinitions, DQM and OMOP mapping in
+your browser. To go further, the [Claims-to-Measure Walkthrough](/docs/examples/reference-workflows/) takes
+one synthetic cohort from tabular claims to a scored quality measure in five notebooks that need the
+installed package and a clone of the repository.

@@ -36,6 +36,7 @@ from pathlib import Path
 from unittest import mock
 
 from fhir4ds.realism import piqi_autocoding as pa
+from fhir4ds.tests.medterm_skip import needs_medterm4ds_engine
 
 
 def _patient(pid: str) -> dict:
@@ -269,10 +270,13 @@ class TestDefaultEndpointIsInProcess(_CorpusCase):
             def search_batch(self, pairs, mode="hybrid"):
                 return [[] for _ in pairs]
 
-        with mock.patch(
-            "fhir4ds.cql.terminology.in_process_adapter"
-            ".InProcessTerminologyEndpoint",
-            _FakeInProcess,
+        # Patch the class on its own module: a dotted string would ask the
+        # package for the attribute ``in_process_adapter``, which only exists
+        # once some earlier test has imported the submodule (order-dependent).
+        from fhir4ds.cql.terminology import in_process_adapter
+
+        with mock.patch.object(
+            in_process_adapter, "InProcessTerminologyEndpoint", _FakeInProcess,
         ):
             endpoint = pa._make_endpoint(None)
         self.assertIsInstance(endpoint, _FakeInProcess)
@@ -285,6 +289,7 @@ class TestDefaultEndpointIsInProcess(_CorpusCase):
         )
         self.assertIsInstance(endpoint, HTTPTerminologyEndpoint)
 
+    @needs_medterm4ds_engine
     def test_default_run_records_in_process_provenance(self):
         # _make_endpoint is what the default path calls; stub it so the
         # test stays medterm4ds-free while exercising the provenance code.

@@ -1,0 +1,63 @@
+{
+  "format_version": 1,
+  "description": "The three enrichment policy variants. All take the clean tier as input. They are DEFINED here; a run needs medterm4ds with its enrichment service and a terminology database, and without them the runner records the stage unavailable with the reason — never a zero. Policies are validated by the public fhir4ds.enrichment.validate_policy (strict: an unknown key is an error).",
+  "terminology": "the public synthetic terminology fixture only; no licensed content",
+  "variants": {
+    "enrichment_off": {
+      "of_tier": "tutorial",
+      "input": "clean",
+      "policy": null,
+      "derivation": "the unchanged input: no coding added, no finding; the baseline every enrichment run is compared with"
+    },
+    "enrichment_on": {
+      "of_tier": "tutorial",
+      "input": "clean",
+      "policy": {
+        "automatic_max_targets": 1,
+        "resolve_mode": "historical",
+        "catalogue": [
+          {
+            "source": "SNOMEDCT_US",
+            "target": "ICD10CM",
+            "mode": "automatic",
+            "automatic_relationships": [
+              "equivalent"
+            ]
+          }
+        ]
+      },
+      "derivation": "one coding appended per target only for an equivalence-justified answer; every other outcome is a finding; source codings never modified"
+    },
+    "enrichment_candidate_only": {
+      "of_tier": "tutorial",
+      "input": "clean",
+      "policy": {
+        "automatic_max_targets": 1,
+        "resolve_mode": "historical",
+        "catalogue": [
+          {
+            "source": "SNOMEDCT_US",
+            "target": "ICD10CM",
+            "mode": "candidates_only",
+            "strategies": [
+              {
+                "kind": "umls_hierarchy",
+                "when": "always",
+                "directions": [
+                  "ancestors"
+                ],
+                "max_depth": 2
+              }
+            ]
+          }
+        ]
+      },
+      "derivation": "nothing is applied (mode candidates_only); every proposal is kept as a finding with its candidates and match grade"
+    }
+  },
+  "vocabulary_systems": {
+    "SNOMEDCT_US": "http://snomed.info/sct",
+    "ICD10CM": "http://hl7.org/fhir/sid/icd-10-cm"
+  },
+  "vocabulary_systems_note": "The FHIR system URI of each system the policies name (a policy is validated strictly and cannot carry it). The output checks match an added coding's target system and its provenance's source system against these."
+}

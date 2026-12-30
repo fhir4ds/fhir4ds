@@ -11,6 +11,407 @@ entry follows the same format: **highlights**, **breaking changes** (always
 listed, even when there are none), topic sections, **conformance** (where
 recorded), **known issues**, and **upgrade** notes.
 
+## Version 0.0.31
+*December 2026*
+
+Version 0.0.31 is the **supported-DuckDB-versions** release, with six new
+tools around the engine and a set of CQL translator fixes. fhir4ds supports the
+latest patch of each DuckDB minor series it builds for and says so loudly when
+it meets any other version. Around the engine it adds claims-to-FHIR
+conversion, coverage-guided clinical test generation, a workload contract with
+workload-aware quality reporting, terminology enrichment, a workload profiler,
+a dbt pilot and five reference tutorials.
+
+### Highlights
+
+- **Two supported DuckDB versions: 1.5.6 and 2.0.1.** The 1.5.5 and 2.0.0 native
+  engines are no longer shipped, so the wheel is smaller. Patches are compatible
+  within a minor series; move with one command: `pip install --upgrade duckdb`.
+- **An unsupported DuckDB version is an explicit error.** It used to fall back
+  silently to the much slower Python engine. `register()` now raises
+  `RuntimeError` naming the supported versions.
+- **An explicit override.** `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` runs on the Python
+  engine anyway, with a warning on every registration that the override is
+  active and the engine is slower.
+- **Quality findings reports.** Measure-independent PIQI quality findings can be
+  reported.
+- **Claims-to-FHIR mapping and ingestion.** `fhir4ds claims preflight`, `convert`
+  and `status` take a tabular claims feed (CSV, Parquet, DuckDB or Postgres
+  tables, or any `TableProvider`) through a JSON or YAML mapping to FHIR R4
+  `ExplanationOfBenefit`, `Patient`, `Coverage`, `Organization` and
+  `Practitioner` resources, targeting the CARIN Blue Button profiles. `convert`
+  always writes NDJSON first and loads with `--load --db`; each delivery keeps
+  its claim versions and a `claims_active_state` table for latest-version review. The CARIN BB profile canonicals and the contract-column to
+  code-system table ship as packaged data (`fhir4ds/claims/resources/cbb_registry.json`)
+  that a mapping can override.
+- **Coverage-guided clinical test generation.** `fhir4ds testgen coverage`
+  reports which decisions of a CQL measure the authored test cases exercise,
+  `generate` proposes small deterministic fixture edits for the unexercised ones,
+  and `replay` re-applies the recorded edits and re-checks the result. The
+  engine's result on a generated fixture is recorded as observed; every
+  candidate is `needs_review` and nothing is written to `tests.json` without a
+  person.
+- **Workload-aware data-quality reporting.** `fhir4ds workload extract` derives a
+  versioned workload contract from a CQL library and its includes, `assess`
+  answers it on a snapshot table, `baseline` and `replay` record and re-check
+  per-patient population flags, and `candidates` proposes values for missing
+  required fields. A quality findings report given `--workload` adds a
+  `workloads` projection to each finding and a `workload_coverage` table.
+- **Terminology enrichment.** `fhir4ds enrich run` validates the codings of FHIR
+  resources through medterm4ds and, only where the mapping relationship allows
+  it, appends a normalized coding with provenance; the source coding is never
+  modified and anything not automatic becomes a reviewable finding. `enrich
+  compare` reports two runs, `enrich measure` scores a run against expectations,
+  and `fhir4ds claims convert --enrich` runs the same step inside a claims
+  conversion. A catalogue entry can name further matching strategies (`search`,
+  `umls_hierarchy`) beyond the identifier path.
+- **Workload profiler.** `fhir4ds profile run` records one evaluation of a CQL
+  library on a dataset (stage timings, operator shares, which CQL definition
+  each CTE belongs to, and what ran on which engine) as a versioned JSON
+  profile; `profile compare` checks two profiles for equal results before
+  comparing cost, and `profile report` renders Markdown and HTML. The profiler
+  executes the statement as the translator wrote it and changes nothing in it.
+- **dbt pilot (opt-in).** `pip install 'fhir4ds-v2[dbt]'` and `fhir4ds dbt init
+  --manifest <composition>/manifest.json --out <dir>` render a composition
+  manifest as a dbt project for DuckDB with the SQL exactly as fhir4ds
+  generates it. It is a feasibility pilot, not a supported adapter.
+- **Faster row writes on DuckDB 2.x.** A bulk insert of three or more rows goes
+  through DuckDB 2.x's native appender instead of one prepared statement per
+  row; smaller writes and DuckDB 1.x are unchanged.
+- **Reference workflows.** `examples/reference-workflows/` in the
+  repository holds six workflows that call only the public CLI and Python API:
+  reference datasets and one repeatable runner, data ingestion and patient
+  identity, quality assessment and terminology, clinical authoring and
+  verification, analytical delivery (direct views against the dbt route) and
+  the tutorials. Nothing in the directory ships in the wheel.
+- **The runner and its data.** `python run_reference_workflows.py --tier
+  tutorial --out <dir>` (from `examples/reference-workflows`) runs ingest,
+  identity, quality, measures, workload and enrichment stages against the
+  manifest in `datasets/manifest.json`. The tutorial tier (3 Synthea v4
+  patients) is committed under `fixtures/`; its variants (corrupted, repaired,
+  deliveries, enrichment policies) are committed as deltas, and the 100- and
+  1,000-patient tiers are generated into `FHIR4DS_REFERENCE_DATA`.
+- **Five tutorials.** `docs/notebooks/reference/` holds `claims-to-fhir`,
+  `clinical-test-generation`, `data-quality-workloads`,
+  `terminology-enrichment` and `reference-aco`; each carries an assertion per
+  section against a value stated independently of the engine. They run on
+  both supported DuckDB lines and are executed in CI on each. They need a
+  clone and the two eCQM submodules; `claims-to-fhir` also reads
+  `examples/reference-workflows/`. The enrichment tutorial's install cell adds
+  the `terminology` extra and its last section runs the real `enrich run`
+  against a synthetic database.
+- **A walkthrough on the website.** The site's "Claims-to-Measure Walkthrough"
+  page takes the five in order, with what each needs installed and what it
+  does not show, and links each notebook.
+
+### Breaking changes
+
+- **DuckDB 1.5.5 and 2.0.0 are no longer supported.** The package requirement is
+  now `duckdb>=1.5.6,<2` on Python 3.10 and `duckdb>=2.0.1,<2.0.2` on Python
+  3.11+. The `[duckdb1]` extra pins `duckdb>=1.5.6,<2`; the `[duckdb2]` extra
+  pins `>=2.0.1,<2.0.2` on Python 3.11+ and adds nothing on 3.10. An
+  install pinned to 1.5.5 or 2.0.0 no longer resolves.
+- **A DuckDB version without a bundled engine raises at `register()`** instead
+  of silently running on Python.
+- **The `terminology` and `ner` extras now install on Python 3.11+, with one
+  rule: install every extra you want in a single `pip install`.** They require
+  `medterm4ds>=0.0.18,<0.0.19`; medterm4ds 0.0.18 allows DuckDB 2.0.1, so
+  `pip install "fhir4ds-v2[terminology]"` resolves on both supported Python
+  lines. On Python below 3.12 the `ner` extra also pins `pyarrow<26`, because
+  medterm4ds's extraction stack needs NumPy 1 while pyarrow 26 needs NumPy 2.
+  A later, separate `pip install` of `[measures]`, `[hapi]`, `[mongo]` or
+  plain pandas can pull a NumPy 2 package and break the NER runtime; one
+  command lets the resolver keep the set consistent.
+- **CQL evaluates in UTC unless told otherwise.** `Now()`, `Today()`,
+  `TimeOfDay()` and a DateTime literal without an offset used to follow the
+  host's `TZ`; the DQM QI-Core gate read 47/47 in UTC and 44/47 in
+  `America/Chicago`. The default evaluation request is now UTC on every host.
+  To evaluate in another zone call `fhir4ds.set_evaluation_request(connection,
+  offset_minutes=...)` before building the translator, or pass
+  `offset_minutes=` (a fixed aware `timestamp=` also works); on the Python
+  engine it must be set per connection for the evaluation.
+- **An enrichment batch whose release verification is `manifest_mismatch` is
+  refused before anything is written.** The state travels with the answer, the
+  run record and the ConceptMap (`terminology-release-verification` extension
+  next to `version`). To apply such a batch where policy requires it, pass
+  `refused_verifications=()` to `apply_enrichment` or `enrich_resources`; the
+  default refuses `manifest_mismatch` and nothing else.
+- **`outcome_agreement` counts distinct gold keys.** In `enrich measure` it is
+  now the share of distinct expectation keys (system, code, version) whose
+  expected outcome was returned by at least one occurrence; the per-occurrence
+  ratio is reported separately as `outcome_agreement_occurrences`.
+- **A missing required field is reported as a candidate, not a finding with a
+  replacement.** In the workload tool an absent required field is OBSERVED per
+  record and requirement, a value derived from the requirement's expected value
+  is a CANDIDATE (`basis: added_value`, labelled proposed), and only a replay
+  that moves the population flags records CONFIRMED; the three are never
+  summed. `fhir4ds workload replay` accepts a new edit op, `add_field`, which
+  adds one absent field, validates the value against its FHIR type and never
+  creates a parent.
+- **Named-code equivalence folds the code system on both sides.** A `~`, `~in`
+  or `!~` comparison on a Code now compares the system case-insensitively with
+  whitespace collapsed, for the record's system and for every declared
+  spelling of the literal (URL, OID, SNOMED module URL). An assessment that
+  read no match for a system URL whose letter case differed, which every
+  `terminology.hl7.org/CodeSystem/...` URL has, now reads a match.
+- **Enrichment no longer emits a `terminology.version-mismatch` finding.**
+  The finding rested on an engine comparison that medterm4ds 0.0.18 removed:
+  it set a declared code-system version against the terminology release id,
+  two different kinds of identifier, so it fired on nearly every coding that
+  declared a version. The declared version is still carried on each answer;
+  a findings file simply no longer contains that rule.
+- **Enrichment appends one coding per target per CodeableConcept.** Two source
+  codings in one concept that resolve to the same target no longer add it
+  twice.
+
+### Fixes you may notice
+
+- Precision-qualified interval inclusion (`includes [precision]`) compares the
+  effective bounds on both sides, so an interval with an open bound includes
+  itself.
+- The Python and native engines agree on precision-qualified containment:
+  timezone offsets are honoured, a Quantity bound includes itself, and Integer
+  and Decimal bounds compare numerically.
+- CQL translator fixes: list-source,
+  alias and overload defects; a navigation or query argument that must stay
+  inside the patient now does; `IndexOf` over an authored retrieve query is
+  correlated to the patient; a fluent overload of a navigation resolves by the
+  receiver's resource type. The in-process `fhirpath(NULL)` receiver family is
+  correlated per patient  and pinned by regression tests.
+- A library-level named code or parameter referenced inside the body of a
+  fluent function is the literal, not the caller's query alias of the same
+  name; the alias used to hide it and the comparison silently used the aliased
+  row.
+- Interval operators (`start of`, `end of`, `before`, `same as`, `meets`,
+  `overlaps`, `included in` and their mirrors) follow the reference engine on
+  the Python and native engines: an open low bound starts at the successor of
+  its value, a comparison reaches only the coarser operand's precision, and
+  the logical operators are three-valued. DateTime bounds that carry
+  a timezone offset compare as instants; a trailing `Z` is an offset.
+- The SQL of a population definition prepares the definition metadata it needs
+  itself; calling it without the preparation step no longer fails.
+- A failure to load an included library raises a `TranslationError` that keeps
+  the loader's exception as its cause, so the traceback names the frame that
+  failed.
+- CMS832 raises `TypeError: unhashable type: 'dict'` on the Python fallback
+  engine no more: a JSON object that merely contains `value` and `unit`, and a
+  Quantity whose `code` is an object, are handled as the native engine handles
+  them.
+- The DQM conformance CLI never prints `BASELINE OK` for a run in which a
+  measure errored; the summary JSON reports `errored` and `errored_ids`
+  separately from `failed`, which no longer counts errors (the old figure is
+  kept for this release as `legacy_failed_errors`).
+- `fhir4ds testgen` resolves an include named by its qualified identifier
+  (`hl7.fhir.uv.cql.FHIRHelpers`) like the unqualified one, and reads no file
+  in an include directory that the library does not name.
+- `fhir4ds workload assess` gives the same answer on a connection where
+  `fhir4ds.register()` registered the CQL macros as on plain DuckDB: its SQL
+  qualifies `trim` and `lower` as `system.trim` and `system.lower`.
+- The profiler reads the DuckDB version text through the shared
+  `fhir4ds.duckdb_version.version_text()` helper, the one reader of that string.
+- A claims conversion keeps the evidence of a re-delivered claim version and
+  the integrity of a multi-table delivery: the loader refuses overlapping
+  versions that omit tables and would discard previously supplied evidence.
+- In the reference notebooks' data helper, a file placed beside a pinned
+  dataset (the reference workflow's `variants/` trees) is no longer an error.
+
+### Release engineering and CI
+
+- The website deploys on every push to `main`, and a check reads the deployed
+  page's version after the build.
+- CI stability: every devserver API test binds a free port, the CQL tests no
+  longer leak the native evaluation request into later tests, and the
+  ViewDefinition runner's `jsonschema` import is declared.
+- The scheduled conformance run initialises the US-Core content submodule, and
+  a stale desktop/browser parity-ledger entry was removed.
+- The external review of the reference workflows (ingestion and authoring) is closed.
+
+### Release-candidate hardening
+
+A thirteen-domain quality sweep of the release candidate was closed before
+publishing. The user-visible results, all pinned by tests in the collected
+set:
+
+**Engine (FHIRPath and CQL, Python and native together)**
+
+- `lowBoundary` and `highBoundary` on a Time render without the `T`
+  (`10:30:59.999`; it was `T10:30:59.999`). An explicit-precision boundary
+  returns a typed Date, DateTime or Time; several input items, a non-Integer
+  precision or a Boolean input give an empty result.
+- A root-less `ofType(X)[...]` is accepted.
+- `~` on several items is order-independent (a perfect matching of the two
+  lists, as CQL defines set equivalence); a Quantity `~` across units compares
+  in exact Decimal; `now()` handles instants before 1970.
+- The CQL evaluation-request setters (`cql_set_evaluation_offset` and
+  friends) are volatile: a `SELECT … WHERE false` that the planner folds away
+  no longer moves the request.
+- The point-in-interval `during` compares written components; see the known
+  issues.
+
+**Loader and sources**
+
+- `FHIRDataLoader.load_resources` replaces versions in one transaction. A
+  caller that has already opened a transaction keeps ownership of it.
+- `Bundle.type` is validated in every ingestion mode (an unknown type raises
+  `ValueError`); a null `entry` member raises instead of being skipped.
+- `load_directory` accepts extensions with or without a dot, reads `.jsonl`
+  as NDJSON and logs unsupported suffixes.
+- The id segment of a patient reference follows the R4 id grammar
+  (`[A-Za-z0-9.-]{1,64}`) in the loader and in `FileSystemSource`.
+
+**Python API**
+
+- `fhir4ds.enrichment.measure` the **function** keeps its name; the module
+  behind it is now `fhir4ds.enrichment.precision` (`measure.py` →
+  `precision.py`, because a submodule of the same name shadowed the export).
+  `from fhir4ds.enrichment.measure import …` no longer works.
+- `fhir4ds.register_udfs(conn, use_cpp_extensions=False)` now really
+  registers the Python UDFs only and loads no bundle (the flag used to be
+  ignored on the CQL/FHIRPath fallback path). An extension already loaded on
+  the connection stays active.
+- `fhir4ds.register_fhirpath(con)` applies the DuckDB 2.x planner tuning
+  (a no-op on 1.5.x).
+- Terminology: a truncated expansion is logged and counted on both transports
+  and still returns its codes; refused search text raises
+  `TerminologyCapabilityError`; a path that is not a terminology database
+  raises `TerminologyDatabaseUnavailable`; a blank `FHIR4DS_TERMINOLOGY_*`
+  variable reads as unset.
+- DQM: a continuous-variable measure is no longer gated on an undeclared
+  initial population; `content_digests.json` and `all_measures_summary.json`
+  record `engine` and `not_run`; `repeat_compare` refuses a not-run measure or
+  two runs on different engines.
+- IPS `$summary`: a period bound beyond the derived one is an error (it was
+  silently narrowed to a day); `IPSSummary.dangling_references` lists, and a
+  WARNING names, references the document does not carry.
+- `fhir4ds.workload` exports `LibraryNotFound`; an invalid contract or
+  expected file raises `ValueError` naming the file.
+- `fhir4ds.dbt.build_dbt_project` raises only `DbtProjectError`; the
+  staging-prefix guard compares with `current_schema()`.
+
+**CLI exit codes**
+
+- One table for every command: `0` success, `1` a failed run, findings or
+  stale state, `2` invalid command-line or config input. `fhir4ds claims`
+  (`preflight`, `convert`, `status`) and `fhir4ds enrich` now exit **2** on
+  invalid input (they exited 1); an I/O failure while writing still exits 1.
+  `fhir4ds workload` exits 2 for a contract or expected file that cannot be
+  read (no traceback), and `fhir4ds testgen` exits 2 when `--data` is missing.
+
+**Serve**
+
+- A conditional update whose body `id` differs from the URL → `400`.
+- `NaN`/`Infinity` in a body → `400`; `_offset` above 2^63−1 → `400`; a
+  non-ASCII version id → `400` or `412`.
+- `DELETE` of an already-deleted resource → `204` (a resource that never
+  existed still answers `404`).
+- `HEAD` on `/{type}/{id}` and on `/health`; `Last-Modified` on resource
+  responses. Rehydration de-duplicates a version within a part.
+
+**Packaging**
+
+- The wheel carries only the committed extension bundles ([ADR
+  0018](https://github.com/fhir4ds/fhir4ds/blob/dev/docs/adr/0018-the-wheel-carries-only-the-committed-extension-bundles.md)).
+  `hatch_build.py` no longer reads a `DUCKDB_*_EXT` override and no longer
+  discovers a build-tree binary.
+- A dev or pre-release build of a supported release (`2.0.1-dev…`,
+  `2.0.1rc1`) gets the explicit no-native-engine error instead of a failed
+  `LOAD` and a warning; only the exact release of a slot matches.
+- A new CI workflow (`.github/workflows/ci-duckdb2.yml`) runs the full
+  testpath sweep on DuckDB 2.0.1. It had not run on GitHub when these notes
+  were written.
+- All four desktop bundles (cql and fhirpath, DuckDB 1.5.6 and 2.0.1) and the
+  wasm bundles are rebuilt from the 0.0.31 sources.
+
+### Conformance
+
+- Official conformance, 3,616 of 3,616, counting each DQM measure as one entry
+  (run 2026-12-29 UTC on the four rebuilt bundles, at `9a453b05117`):
+- ViewDefinition v2: 144 of 144.
+- FHIRPath R4: 1038 of 1038.
+- Official CQL: 2226 of 2226 cells the engine owes.
+- DQM QI-Core 2025: 47 of 47 measures, 11,762 cells.
+- DQM US-Core 2025: 74 of 74 measures, 22,145 cells.
+- OMOP CDM v5.5 mapping: 39 of 39.
+- IPS Patient Summary: 48 of 48.
+- Both DQM suites reproduce the release reference digests
+  (`6c67fb5cc626f2bff8eeafe9569a8b2b` and `e6769ae4292ada8f2e250fb1c0255d4a`).
+- The Python fallback engine (`FHIR4DS_ALLOW_PYTHON_FALLBACK=1`) reproduces
+  the same two DQM digests.
+- The full testpaths sweep (the sharded CI jobs `Sweep shard N of 10`) was green
+  on `bfbf0987d5e`, merged to `dev` as `aa0059afa67` on 2026-12-28. One later
+  commit changes files under `fhir4ds/operations/tests` only.
+- The release-candidate hardening (`46a33076eac` to `fef76171ee7` on the
+  release branch) is covered by its own tests and by the conformance run
+  above; the full sharded sweep had not been rerun on those commits when
+  these notes were written.
+
+### Known issues
+
+- The in-process terminology tests (they need a UMLS-built medterm4ds
+  database) never run on CI; they are skipped there and pass only on a machine
+  that has the database.
+- CQL leaves the order of a query result without `sort by` undefined; results
+  that look reordered between runs are not a changed answer.
+- Nine entries in the desktop/browser parity ledger are registered and do
+  not fail the parity gate (among them a browser-only `coalesce`
+  macro, and CMS1017, whose lists come back in a different order). Each entry states why it is open, who owns it and when it expires;
+  none is recorded as correct (see
+  `fhir4ds/operations/tests/wasm_parity/known_gaps.json`).
+- CMS1218 needs more time than the other Tier C measures on duckdb-wasm; the
+  parity job gives it its own budget and reports a hard timeout as such.
+- The reference notebooks pin `fhir4ds-v2==0.0.31` in their install cells
+  (four with the `measures` extra, the enrichment tutorial with
+  `measures,terminology`); change the pin in the cell to run them against
+  another version.
+- The reference workflows, and the two tutorials that read them, need a
+  repository clone; they are not in the wheel.
+- The dbt route and the direct views are compared only against each other;
+  parity between them is not correctness, and incremental materialization is
+  not supported by the generated project.
+- **Point-in-interval `during` ignores the evaluation-request offset.** A
+  point `during` an interval compares the written components of the point and
+  of the interval bounds; a Z-bound interval against a request offset is not
+  shifted. Pre-existing; a DQM corpus run is required before any fix.
+- **`repeat()` grows without bound on string doubling.** `repeat` on an
+  expression that doubles a string builds the whole list in memory. A
+  long-lived process that evaluates user-supplied FHIRPath can be driven out
+  of memory this way; keep such input behind a bound until this is fixed.
+- **Four measures fall back to population-only audit.** In `--audit-mode
+  full`, CMS2 and CMS871 (both DQM suites), CMS832 and CMS153 (US-Core) are
+  scored population-only because their full-audit SQL does not bind; CMS117,
+  CMS136 and CMS156 audit is skipped for SQL size and expression depth. The
+  scores are unaffected. Three more (CMS0334, CMS144, CMS159) stopped
+  falling back in this release.
+- Integer primitives outside the FHIR 32-bit model, U+0000 in strings and
+  exact-decimal native arithmetic remain open (low).
+
+### Upgrade
+
+- `pip install --upgrade duckdb` if you are on 1.5.5 (stay below 2.0 on
+  Python 3.10) or 2.0.0.
+- If you cannot move DuckDB yet, set `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` and
+  expect slower execution.
+- If a measure's result depends on the day or hour at evaluation time and you
+  relied on the host timezone, set the evaluation request explicitly with
+  `fhir4ds.set_evaluation_request(connection, offset_minutes=...)`; otherwise
+  it now evaluates in UTC.
+- An `enrich measure` report that compared `outcome_agreement` across versions
+  should read `outcome_agreement_occurrences` for the old meaning.
+- To use terminology enrichment or NER, install in one command:
+  `pip install "fhir4ds-v2[terminology]"` (add `ner` if you want it).
+- A script that branches on the exit code of `fhir4ds claims` or `fhir4ds
+  enrich`: invalid input is now `2`, not `1`.
+- Code that imported `fhir4ds.enrichment.measure` as a module: import
+  `fhir4ds.enrichment.precision` instead; `from fhir4ds.enrichment import
+  measure` (the function) is unchanged.
+- A build pipeline that set `DUCKDB_FHIRPATH_EXT` or `DUCKDB_CQL_EXT` for
+  the wheel build: the override is ignored; commit the bundle at its slot
+  path instead.
+
+```bash
+pip install --upgrade fhir4ds-v2==0.0.31
+```
+
 ## Version 0.0.30
 *December 2026*
 
@@ -503,7 +904,7 @@ pip install --upgrade fhir4ds-v2==0.0.27
   veto-constrained single-encounter merging (CR-003), the three-tier
   code-fallback cascade with a deterministic curation queue, duplicate-id
   corpus collapse, and falsy-master cross-patient merge guards. See the new
-  the Resource Dedup module.
+  Resource Dedup module ([guide](/docs/user-guide/matching/resource-dedup/)).
 - **~75 QA fixes across the stack** from the 15-domain × 3-personality
   evolution campaign (1 CRITICAL: an exponential scan in
   `fhirpath_is_valid` that could hang DuckDB on ≥20-operator arithmetic

@@ -1,5 +1,6 @@
 #include "fhirpath/evaluator.hpp"
 #include "duckdb_compat.hpp"
+#include "evaluation_request.hpp"
 #include "shared/ucum_units.hpp"
 #include "utf8proc_wrapper.hpp"
 #include "yyjson.hpp"
@@ -1873,6 +1874,9 @@ static int leastPrecisionDecimalPlaces(const FPValue &val) {
 	return decimalPlacesFromNumberText(s);
 }
 
+static int exactCrossUnitQuantityState(const FPValue &left, const FPValue &right, double left_scale,
+                                      double right_scale, int left_dp, int right_dp);
+
 static int quantityEquivalentState(const FPValue &left, const FPValue &right) {
 	// v0.0.24 it2 (upstream corpus refresh): quantities that can't be
 	// compared are NOT equivalent — official testEquivalent28 (`1 'x' ~ 1
@@ -1920,10 +1924,12 @@ static int quantityEquivalentState(const FPValue &left, const FPValue &right) {
 	double left_months = 0.0, right_months = 0.0;
 	if (yearMonthMonthsFactor(left.quantity_unit, left_months) &&
 	    yearMonthMonthsFactor(right.quantity_unit, right_months)) {
-		double lmv = left.quantity_value * left_months;
-		double rmv = right.quantity_value * right_months;
 		int left_dp = leastPrecisionDecimalPlaces(left);
 		int right_dp = leastPrecisionDecimalPlaces(right);
+		int exact = exactCrossUnitQuantityState(left, right, left_months, right_months, left_dp, right_dp);
+		if (exact >= 0) return exact;
+		double lmv = left.quantity_value * left_months;
+		double rmv = right.quantity_value * right_months;
 		double left_half = 0.5 * std::pow(10.0, -left_dp) * left_months;
 		double right_half = 0.5 * std::pow(10.0, -right_dp) * right_months;
 		return std::abs(lmv - rmv) < std::max(left_half, right_half) ? 1 : 0;
@@ -1945,6 +1951,11 @@ static int quantityEquivalentState(const FPValue &left, const FPValue &right) {
 	std::string left_scale_base, right_scale_base;
 	double left_scale = unanchoredDurationSeconds(1.0, left.quantity_unit, left_scale_base);
 	double right_scale = unanchoredDurationSeconds(1.0, right.quantity_unit, right_scale_base);
+	// QA-D02-002 (v0.0.31): the exact-decimal comparison decides; the
+	// binary64 form below is only reached for operands that carry no
+	// exact decimal text.
+	int exact = exactCrossUnitQuantityState(left, right, left_scale, right_scale, left_dp, right_dp);
+	if (exact >= 0) return exact;
 	double left_half = 0.5 * std::pow(10.0, -left_dp) * std::abs(left_scale);
 	double right_half = 0.5 * std::pow(10.0, -right_dp) * std::abs(right_scale);
 	return std::abs(left_conv - right_conv) < std::max(left_half, right_half) ? 1 : 0;
@@ -3871,8 +3882,15 @@ Evaluator::~Evaluator() {
 }
 
 time_t Evaluator::currentTime() {
+	// The evaluation request instant (FHIR4-167): the fixed timestamp when one
+	// is set, else the live clock - read ONCE per evaluation through the ONE
+	// shared clock reader, so now() = now() within an expression.
 	if (!current_time_cached_) {
-		current_time_ = time(nullptr);
+		// Whole seconds, floored: integer division truncates toward zero, so
+		// an instant before 1970 (1969-12-31T23:59:59.500Z) would otherwise
+		// land one second AFTER the fallback's answer.
+		const int64_t epoch_ms = fhir4ds::evaluation_now_epoch_ms();
+		current_time_ = static_cast<time_t>((epoch_ms >= 0 ? epoch_ms : epoch_ms - 999) / 1000);
 		current_time_cached_ = true;
 	}
 	return current_time_;
@@ -5322,33 +5340,29 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 		}
 		return result;
 	}
-	if (name == "now") {
-		time_t t = currentTime();
-		struct tm tm_buf;
-		gmtime_r(&t, &tm_buf);
+	// FHIRPath §5.9.2 now()/today()/timeOfDay(): the evaluation request
+	// timestamp (FHIR4-167; extensions/common/evaluation_request.hpp) - the
+	// fixed timestamp when one is set, else the live clock - rendered at the
+	// request's offset.  One instant per evaluation (currentTime() caches), so
+	// now() = now() within an expression.  Second precision, as before.
+	if (name == "now" || name == "today" || name == "timeOfDay") {
+		const auto c = fhir4ds::evaluation_now_components(currentTime() * 1000);
 		char buf[64];
-		std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d+00:00",
-		              tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
-		              tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
-		FPValue v; v.type = FPValue::Type::DateTime; v.string_val = buf;
-		return {v};
-	}
-	if (name == "today") {
-		time_t t = currentTime();
-		struct tm tm_buf;
-		gmtime_r(&t, &tm_buf);
-		char buf[32];
-		std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday);
-		FPValue v; v.type = FPValue::Type::Date; v.string_val = buf;
-		return {v};
-	}
-	if (name == "timeOfDay") {
-		time_t t = currentTime();
-		struct tm tm_buf;
-		gmtime_r(&t, &tm_buf);
-		char buf[32];
-		std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.000", tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
-		FPValue v; v.type = FPValue::Type::Time; v.string_val = buf;
+		FPValue v;
+		if (name == "now") {
+			std::snprintf(buf, sizeof(buf), "%04d-%02u-%02uT%02u:%02u:%02u", c.year, c.month, c.day, c.hour, c.minute,
+			              c.second);
+			v.type = FPValue::Type::DateTime;
+			v.string_val = std::string(buf) + fhir4ds::evaluation_offset_suffix();
+		} else if (name == "today") {
+			std::snprintf(buf, sizeof(buf), "%04d-%02u-%02u", c.year, c.month, c.day);
+			v.type = FPValue::Type::Date;
+			v.string_val = buf;
+		} else {
+			std::snprintf(buf, sizeof(buf), "%02u:%02u:%02u.000", c.hour, c.minute, c.second);
+			v.type = FPValue::Type::Time;
+			v.string_val = buf;
+		}
 		return {v};
 	}
 
@@ -7865,6 +7879,98 @@ static std::string fpDecToPlainText(const FpDecimalDigits &d) {
 	return (d.neg ? "-" : "") + text;
 }
 
+// Exact decimal digits of a number text (plain or exponent notation).
+static bool fpDecFromNumberText(const std::string &text, FpDecimalDigits &out) {
+	out.neg = false;
+	out.digits = "0";
+	out.exp = 0;
+	size_t start = 0;
+	if (!text.empty() && (text[0] == '-' || text[0] == '+')) {
+		out.neg = text[0] == '-';
+		start = 1;
+	}
+	size_t end = text.find_first_of("eE");
+	if (end == std::string::npos) end = text.size();
+	std::string digits;
+	int frac = 0;
+	bool seen_dot = false;
+	for (size_t i = start; i < end; ++i) {
+		char ch = text[i];
+		if (ch == '.') {
+			if (seen_dot) return false;
+			seen_dot = true;
+		} else if (std::isdigit(static_cast<unsigned char>(ch))) {
+			digits += ch;
+			if (seen_dot) ++frac;
+		} else {
+			return false;
+		}
+	}
+	if (digits.empty()) return false;
+	int exponent = 0;
+	if (end < text.size()) {
+		size_t i = end + 1;
+		bool negative = false;
+		if (i < text.size() && (text[i] == '-' || text[i] == '+')) {
+			negative = text[i] == '-';
+			++i;
+		}
+		if (i >= text.size()) return false;
+		for (; i < text.size(); ++i) {
+			if (!std::isdigit(static_cast<unsigned char>(text[i]))) return false;
+			exponent = exponent * 10 + (text[i] - '0');
+		}
+		if (negative) exponent = -exponent;
+	}
+	out.digits = stripLeadingIntegerZeros(digits);
+	out.exp = exponent - frac;
+	return true;
+}
+
+// QA-D02-002 (v0.0.31): cross-unit Quantity equivalence in exact Decimal,
+// mirroring the Python fallback (`equality.py::_quantities_equivalent`):
+// both values are scaled to the base unit, and the pair is equivalent when
+// |left - right| is strictly less than the half-width of the least precise
+// operand (§6.1.2, precision of trailing zeroes ignored). The binary64 form
+// let rounding noise decide the exact-boundary pairs (`1 'cm' ~ 15 'mm'`
+// was TRUE natively and FALSE in the fallback), exactly the defect class
+// QA-D02-001 (v0.0.29) fixed for same-unit pairs. Returns -1 when an
+// operand carries no exact decimal text, so the caller keeps its binary64
+// path.
+static int exactCrossUnitQuantityState(const FPValue &left, const FPValue &right, double left_scale,
+                                       double right_scale, int left_dp, int right_dp) {
+	if (left_dp < 0) left_dp = 0;
+	if (right_dp < 0) right_dp = 0;
+	std::string left_text, right_text;
+	FpDecimalDigits l, r, ls, rs;
+	if (!quantityValueTextForComparison(left, left_text) ||
+	    !quantityValueTextForComparison(right, right_text) ||
+	    !fpDecFromNumberText(left_text, l) || !fpDecFromNumberText(right_text, r) ||
+	    !fpDecFromNumberText(shortestRoundTripText(std::abs(left_scale)), ls) ||
+	    !fpDecFromNumberText(shortestRoundTripText(std::abs(right_scale)), rs)) {
+		return -1;
+	}
+	FpDecimalDigits left_value = fpDecMul(l, ls);
+	FpDecimalDigits right_value = fpDecMul(r, rs);
+	FpDecimalDigits five;
+	five.digits = "5";
+	five.exp = -1;
+	FpDecimalDigits left_unit, right_unit;
+	left_unit.digits = "1";
+	left_unit.exp = -left_dp;
+	right_unit.digits = "1";
+	right_unit.exp = -right_dp;
+	FpDecimalDigits left_half = fpDecMul(fpDecMul(five, left_unit), ls);
+	FpDecimalDigits right_half = fpDecMul(fpDecMul(five, right_unit), rs);
+	FpDecimalDigits tolerance = left_half;
+	if (compareDecimalText(fpDecToPlainText(right_half), fpDecToPlainText(left_half)) > 0) {
+		tolerance = right_half;
+	}
+	FpDecimalDigits diff = fpDecAddSub(left_value, right_value, true);
+	diff.neg = false;
+	return compareDecimalText(fpDecToPlainText(diff), fpDecToPlainText(tolerance)) < 0 ? 1 : 0;
+}
+
 // Exact Decimal arithmetic for +, -, *, / over operands that carry exact
 // decimal digits. Returns the canonical plain source text; false defers to
 // the binary64 path (division-by-zero is the caller's responsibility).
@@ -9938,30 +10044,68 @@ FPCollection Evaluator::evalBinaryOp(const ASTNode &node, const FPCollection &in
 				return {FPValue::FromBoolean(op == "!=")};
 			}
 			if (is_equiv) {
-				std::vector<bool> matched(right.size(), false);
+				// §6.1.2: "Each item must be equivalent; Comparison is not
+				// order dependent." Equivalence rounds to the least precise
+				// operand, so it is not transitive and a greedy first-match
+				// pairing can miss an existing order-independent pairing
+				// (QA-D02-002 of v0.0.31: `(1.0 | 1.04) ~ (1.0 | 1.06)`).
+				// Find a perfect matching instead (Kuhn's augmenting paths,
+				// iterative so large collections cannot overflow the stack).
+				const size_t n = left.size();
+				std::vector<size_t> match_of_right(n, n), match_of_left(n, n);
+				std::vector<size_t> parent_left(n, n);
+				std::vector<std::pair<size_t, size_t>> stack; // (left item, next right index)
+				std::vector<bool> visited(n, false);
 				bool all_match = true;
-				for (size_t i = 0; i < left.size(); ++i) {
-					bool found = false;
-					bool saw_empty = false;
-					for (size_t j = 0; j < right.size(); ++j) {
-						if (matched[j]) {
-							continue;
-						}
-						int state = valuesEquivalentState(left[i], right[j]);
-						if (state == 1) {
-							matched[j] = true;
-							found = true;
+				for (size_t root = 0; root < n && all_match; ++root) {
+					std::fill(visited.begin(), visited.end(), false);
+					stack.clear();
+					stack.emplace_back(root, 0);
+					bool augmented = false;
+					while (!stack.empty() && !augmented) {
+						size_t i = stack.back().first;
+						size_t &next = stack.back().second;
+						bool advanced = false;
+						while (next < n) {
+							size_t j = next++;
+							if (visited[j]) continue;
+							if (valuesEquivalentState(left[i], right[j]) != 1) continue;
+							visited[j] = true;
+							parent_left[j] = i;
+							if (match_of_right[j] == n) {
+								for (size_t y = j;;) {
+									size_t x = parent_left[y];
+									size_t previous = match_of_left[x];
+									match_of_right[y] = x;
+									match_of_left[x] = y;
+									if (previous == n) break;
+									y = previous;
+								}
+								augmented = true;
+								advanced = true;
+								break;
+							}
+							stack.emplace_back(match_of_right[j], 0);
+							advanced = true;
 							break;
 						}
-						if (state < 0) {
-							saw_empty = true;
+						if (!advanced) {
+							stack.pop_back();
 						}
 					}
-					if (!found) {
-						if (saw_empty) return {};
-						all_match = false;
-						break;
+					if (!augmented) all_match = false;
+				}
+				if (!all_match) {
+					bool saw_empty = false;
+					for (size_t i = 0; i < n && !saw_empty; ++i) {
+						for (size_t j = 0; j < n; ++j) {
+							if (valuesEquivalentState(left[i], right[j]) < 0) {
+								saw_empty = true;
+								break;
+							}
+						}
 					}
+					if (saw_empty) return {};
 				}
 				return {FPValue::FromBoolean(op == "~" ? all_match : !all_match)};
 			} else {
@@ -12165,7 +12309,8 @@ static std::string formatDateTimeBoundary(const DateTimeParts &p, int digit_prec
                                            const std::string &orig_tz, bool is_time,
                                            bool explicit_precision = true) {
 	std::ostringstream oss;
-	if (is_time) oss << "T";
+	// Time values render without the 'T' on both engines (`@T10:30` -> `10:30`);
+	// the boundary keeps that shape.
 
 	if (!is_time) {
 		oss << std::setfill('0') << std::setw(4) << p.year;
@@ -12302,6 +12447,17 @@ const std::string *Evaluator::authoredNumberText(yyjson_doc *doc, yyjson_val *va
 FPCollection Evaluator::fn_lowBoundary(const FPCollection &input, const FPCollection *precision_arg,
                                        yyjson_doc *doc) {
 	if (input.empty()) return {};
+	if (input.size() > 1) {
+		// FHIRPath 5.2.8: multiple input items is an error; the public UDF
+		// boundary turns it into an empty result (row resilience).
+		return {};
+	}
+	if (precision_arg && !precision_arg->empty()) {
+		// Signature: [precision: Integer].
+		if (precision_arg->size() > 1 || effectiveType((*precision_arg)[0]) != FPValue::Type::Integer) {
+			return {};
+		}
+	}
 	auto &val = input[0];
 	auto t = effectiveType(val);
 
@@ -12415,6 +12571,17 @@ FPCollection Evaluator::fn_lowBoundary(const FPCollection &input, const FPCollec
 FPCollection Evaluator::fn_highBoundary(const FPCollection &input, const FPCollection *precision_arg,
                                         yyjson_doc *doc) {
 	if (input.empty()) return {};
+	if (input.size() > 1) {
+		// FHIRPath 5.2.8: multiple input items is an error; the public UDF
+		// boundary turns it into an empty result (row resilience).
+		return {};
+	}
+	if (precision_arg && !precision_arg->empty()) {
+		// Signature: [precision: Integer].
+		if (precision_arg->size() > 1 || effectiveType((*precision_arg)[0]) != FPValue::Type::Integer) {
+			return {};
+		}
+	}
 	auto &val = input[0];
 	auto t = effectiveType(val);
 

@@ -1,0 +1,2 @@
+claim_id,claim_version,beneficiary_id,claim_type,from_date,through_date,payer_id,plan_id,currency,total_submitted,total_paid,patient_paid,adjustment_indicator,final_action,cancel_flag,admission_date,discharge_date,billing_provider_npi,rendering_provider_npi,facility_provider_npi,created_date,outcome
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,5,1c9e9871-0e53-ad22-c565-427d0a3cacf8,professional,2024-03-13,2024-03-13,df166300-5a78-3502-a46a-832842197811,1c9e9871-0e53-ad22-e08c-bc5fc3e07a21,USD,704.20,704.20,0.00,,,,,,,,,,

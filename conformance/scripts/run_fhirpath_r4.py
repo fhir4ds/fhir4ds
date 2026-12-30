@@ -502,6 +502,12 @@ def compare_single_output(expected_type: str, expected_value: str, actual: Any) 
     if isinstance(actual, list) and len(actual) == 1:
         actual = actual[0]
 
+    # Temporal boundary fixtures carry no ``type`` attribute and hold
+    # ``@``-prefixed text (``@2014-01``, ``@T10:30:00.000``); the typed
+    # Date/Time branches above do not run for them, so compare the text.
+    if expected_value.startswith("@T") or (expected_value.startswith("@") and expected_type not in ("date", "dateTime")):
+        return expected_value.lstrip("@").lstrip("T") == normalize_value(actual).lstrip("T")
+
     # Handle different types
     if expected_type == 'boolean':
         expected_bool = expected_value.lower() == 'true'

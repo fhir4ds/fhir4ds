@@ -292,12 +292,18 @@ context Patient
 define FirstVal: First([Observation] O return O.value as Boolean)
 define ValIsFalse: FirstVal is false
 define ValIsTrue: FirstVal is true
+define ValIsNull: FirstVal is null
 """
-    sql = CQLToSQLTranslator().translate_library_to_population_sql(parse_cql(cql))
+    translator = CQLToSQLTranslator()
+    names = ("FirstVal", "ValIsFalse", "ValIsTrue", "ValIsNull")
+    sql = translator.translate_library_to_population_sql(
+        parse_cql(cql), output_columns={name: name for name in names}
+    )
+    assert all(translator.get_definition_meta(name).is_scalar_boolean for name in names)
     rows = {r[0]: r[1:] for r in con.execute(sql).fetchall()}
-    assert rows["p-false"] == (False, True, False)
-    assert rows["p-true"] == (True, False, True)
-    assert rows["p-str"] == (None, False, False)
+    assert rows["p-false"] == (False, True, False, False)
+    assert rows["p-true"] == (True, False, True, False)
+    assert rows["p-str"] == (False, False, False, True)
 
 
 # ---------------------------------------------------------------------------

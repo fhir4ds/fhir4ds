@@ -601,16 +601,24 @@ define "Initial Population":
     def test_compiled_target_table_traces_forward_resource_query_columns(
         self, conn, tmp_path
     ):
-        """Forward resource-returning query references should use resource columns."""
+        """Forward resource-returning query references should use resource columns.
+
+        The reference is defined after the population that uses it, so its metadata
+        must be known before the population is lowered (AMUX-322). Without it the
+        reference became a scalar ``sub.resource ... LIMIT 1`` subquery that reads
+        only the first encounter, and a patient whose matching encounter is the
+        second one was left out of the population.
+        """
         from fhir4ds.cql import FHIRDataLoader
         loader = FHIRDataLoader(conn)
         loader.load_resource({"resourceType": "Patient", "id": "p1"})
-        loader.load_resource({
-            "resourceType": "Encounter",
-            "id": "e1",
-            "subject": {"reference": "Patient/p1"},
-            "status": "finished",
-        })
+        for encounter_id in ("e1", "e2"):
+            loader.load_resource({
+                "resourceType": "Encounter",
+                "id": encounter_id,
+                "subject": {"reference": "Patient/p1"},
+                "status": "finished",
+            })
 
         measure_json = {
             "resourceType": "Measure",
@@ -628,7 +636,7 @@ define "Initial Population":
 using FHIR version '4.0.1'
 context Patient
 define "Initial Population":
-    "Forward Returned Encounters".id contains 'e1'
+    "Forward Returned Encounters".id contains 'e2'
 define "Forward Returned Encounters":
     from
         [Encounter] Encounter1,
@@ -645,11 +653,66 @@ define "Forward Returned Encounters":
         )
 
         sql = compiled.groups[0].sql
-        assert 'SELECT sub.resource FROM "Forward Returned Encounters"' in sql
+        assert "fhirpath_text(_rr.resource, 'id')" in sql
+        assert 'FROM "Forward Returned Encounters"' in sql
         assert 'SELECT sub.value FROM "Forward Returned Encounters"' not in sql
+        assert 'SELECT sub.resource FROM "Forward Returned Encounters"' not in sql
 
         result = evaluator.execute_compiled_measure(compiled, patient_ids=["p1"])
         assert bool(result.dataframe.loc[0, "initial_population"]) is True
+
+    @pytest.mark.parametrize("audit_mode", ["none", "population", "full"])
+    @pytest.mark.parametrize("expression", ["Patient.active", "Patient.active = true"])
+    def test_nullable_boolean_membership_and_stratifier(self, conn, tmp_path, audit_mode, expression):
+        from fhir4ds.cql import FHIRDataLoader
+
+        loader = FHIRDataLoader(conn)
+        for patient_id, active in [("p1", True), ("p2", False), ("p3", None)]:
+            patient = {"resourceType": "Patient", "id": patient_id}
+            if active is not None:
+                patient["active"] = active
+            loader.load_resource(patient)
+        measure = {
+            "resourceType": "Measure",
+            "id": "nullable-boolean",
+            "library": ["http://example.com/Library/NullableBoolean"],
+            "group": [{
+                "population": [
+                    {"code": {"coding": [{"code": "initial-population"}]},
+                     "criteria": {"expression": "Initial Population"}},
+                    {"code": {"coding": [{"code": "denominator"}]},
+                     "criteria": {"expression": "Initial Population"}},
+                    {"code": {"coding": [{"code": "numerator"}]},
+                     "criteria": {"expression": "Active"},
+                     "extension": [{
+                         "url": "http://hl7.org/fhir/StructureDefinition/cqf-supportingEvidenceDefinition",
+                         "valueExpression": {"name": "active", "language": "text/cql-identifier",
+                                             "expression": "Active"},
+                     }]},
+                ],
+                "stratifier": [{"criteria": {"expression": "Active"}}],
+            }],
+        }
+        cql_path = tmp_path / "nullable_boolean.cql"
+        cql_path.write_text(f"""library NullableBoolean
+using FHIR version '4.0.1'
+context Patient
+define "Initial Population": true
+define "Active": {expression}
+""")
+        evaluator = MeasureEvaluator(conn)
+        result = evaluator.evaluate(
+            measure_bundle=measure, cql_library_path=str(cql_path),
+            audit_mode=audit_mode, include_supporting_evidence=True,
+        )
+        frame = result.dataframe.sort_values("patient_id")
+        assert evaluator._stratifier_values(frame, "numerator").tolist() == [True, False, False]
+        assert evaluator._stratifier_values(frame, "stratifier_1").tolist() == [True, False, None]
+        assert evaluator._stratifier_values(frame, "evidence_active").tolist() == [True, False, None]
+        summary = evaluator.summary_report(result)
+        strata = summary["stratifiers"][0]["strata"]
+        assert {s["value"] for s in strata} == {True, False, None}
+        assert all(s["population"]["initial-population"] == 1 for s in strata)
 
     def test_evaluate_simple_stratified_measure(self, conn, tmp_path):
         """Stratifier expressions should flow through evaluation and reporting."""

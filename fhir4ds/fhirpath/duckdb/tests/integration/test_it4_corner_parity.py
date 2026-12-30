@@ -180,17 +180,17 @@ class TestIt6ExplorerBoundaryAndEquivalenceParity:
     def test_time_boundary_preserves_specified_components_it6(self):
         con = _connection()
         cases = [
-            ("@T10:30:00.highBoundary(9)", "T10:30:00.999"),
-            ("@T10:30:00.lowBoundary(9)", "T10:30:00.000"),
-            ("@T10:30:45.highBoundary(9)", "T10:30:45.999"),
-            ("@T10:30:45.lowBoundary(9)", "T10:30:45.000"),
-            ("@T10:30:45.123.highBoundary(9)", "T10:30:45.123"),
-            ("@T10:30:00.5.highBoundary(9)", "T10:30:00.5"),
+            ("@T10:30:00.highBoundary(9)", "10:30:00.999"),
+            ("@T10:30:00.lowBoundary(9)", "10:30:00.000"),
+            ("@T10:30:45.highBoundary(9)", "10:30:45.999"),
+            ("@T10:30:45.lowBoundary(9)", "10:30:45.000"),
+            ("@T10:30:45.123.highBoundary(9)", "10:30:45.123"),
+            ("@T10:30:00.5.highBoundary(9)", "10:30:00.5"),
             # sub-precision inputs keep the template fill
-            ("@T10:30.highBoundary(9)", "T10:30:59.999"),
-            ("@T10.highBoundary(9)", "T10:59:59.999"),
+            ("@T10:30.highBoundary(9)", "10:30:59.999"),
+            ("@T10.highBoundary(9)", "10:59:59.999"),
             # coarser requested precision truncates
-            ("@T10:30:00.highBoundary(4)", "T10:30"),
+            ("@T10:30:00.highBoundary(4)", "10:30"),
         ]
         for expression, expected in cases:
             row = con.execute(

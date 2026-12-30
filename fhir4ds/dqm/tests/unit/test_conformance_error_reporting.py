@@ -200,6 +200,9 @@ def test_run_dqm_preserves_original_exception_multiline_log_and_restores_process
         is_cpp = True
         conn = _FakeConn()
 
+        def engine_identity(self):
+            return {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
+
         def load_all_test_data(self, _configs):
             return {"total_patients": 1, "total_resources": 1, "load_time_s": 0.01}
 
@@ -268,6 +271,9 @@ def test_run_dqm_preserves_passing_result_when_unscope_fails(
         is_cpp = True
         conn = _FakeConn()
 
+        def engine_identity(self):
+            return {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
+
         def load_all_test_data(self, _configs):
             return {"total_patients": 1, "total_resources": 1, "load_time_s": 0.01}
 
@@ -314,6 +320,9 @@ def test_cli_preserves_original_exception_and_survives_unscope_failure(
         is_cpp = True
         conn = _FakeConn()
 
+        def engine_identity(self):
+            return {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
+
         def load_all_test_data(self, _configs):
             return {"total_patients": 1, "total_resources": 1, "load_time_s": 0.01}
 
@@ -346,12 +355,19 @@ def test_cli_preserves_original_exception_and_survives_unscope_failure(
         ["cli.py", "--suite", "qi-core-2025", "--skip-errors", "--output", str(tmp_path)],
     )
 
-    cli.main()
+    # FHIR4-169: an errored measure is never an OK verdict, with or without --skip-errors.
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
 
+    assert excinfo.value.code == 1
     assert sys.getrecursionlimit() == saved_limit
 
     summary = json.loads((tmp_path / "all_measures_summary.json").read_text())
-    assert summary["failed"] == 2
+    assert summary["failed"] == 0
+    # R169-001: CMS145 is in KNOWN_FAILURES and its error is still an error.
+    assert summary["errored"] == 2
+    assert summary["errored_ids"] == ["CMS145", "CMS165"]
+    assert summary["verdict"] == "NOT OK"
     entry = summary["measures"][0]
     assert entry["id"] == "CMS145"
     assert entry["status"] == "error"
@@ -381,6 +397,9 @@ def test_cli_fail_fast_preserves_system_exit_and_primary_traceback(
     class _FakeDB:
         is_cpp = True
         conn = _FakeConn()
+
+        def engine_identity(self):
+            return {"fhirpath_cpp": True, "cql_cpp": True, "duckdb": "0", "fhir4ds": "0"}
 
         def load_all_test_data(self, _configs):
             return {"total_patients": 1, "total_resources": 1, "load_time_s": 0.01}

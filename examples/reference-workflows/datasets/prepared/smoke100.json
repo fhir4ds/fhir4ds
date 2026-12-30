@@ -1,0 +1,1378 @@
+{
+  "closure": {
+    "by_type": {
+      "Location": {
+        "present": 262,
+        "referenced": 194
+      },
+      "Medication": {
+        "present": 53,
+        "referenced": 0
+      },
+      "Organization": {
+        "present": 261,
+        "referenced": 194
+      },
+      "Practitioner": {
+        "present": 261,
+        "referenced": 194
+      },
+      "PractitionerRole": {
+        "present": 261,
+        "referenced": 0
+      }
+    },
+    "referenced_ids": [
+      "Location/043397eb-162b-33df-91f6-2591d1ad60b1",
+      "Location/044ef112-a176-3686-8385-f2af139c51bd",
+      "Location/051a0bd0-9fad-369b-999d-901820d85dc8",
+      "Location/062aa899-d136-35e0-a353-3114e325b0cf",
+      "Location/06b0ed08-32f9-3944-838c-894e1025d70d",
+      "Location/0779862b-e89b-3fe5-b8b0-0104b73521d7",
+      "Location/08d8f34c-aba8-35ca-9cbd-e1f921b0a198",
+      "Location/09dc51d9-4c9f-3ce1-a203-2752f66d87a8",
+      "Location/0a6d5a96-47be-30f7-b20c-c49f38fde2a1",
+      "Location/0b7d345d-b7ad-3a61-9876-cf24f7502208",
+      "Location/0d81ae5e-88b1-3df1-bbc1-8632c08c6e0e",
+      "Location/0fad7332-cad5-3bd6-b6cd-27fc9b76267f",
+      "Location/10be0cc9-77fb-39b4-a110-e8d9dc2265ee",
+      "Location/12c1fbf8-79b6-3c81-9877-3d31f40e23d6",
+      "Location/133c3947-2a20-3bea-bc7e-0019058a168a",
+      "Location/16d4a255-4586-3f5a-8386-0529a0c987da",
+      "Location/1720b4d8-7447-3f9e-bbc2-1eb391a542c3",
+      "Location/187ffa22-f0d4-3b78-9d80-cf3edbf9fe28",
+      "Location/1997d57a-ae4b-336b-8507-c4bf3ca00360",
+      "Location/1bbb79e2-b09f-3783-9586-5f156f5d4229",
+      "Location/1be621ef-e6e5-3cc1-aa08-29bd4a485f6b",
+      "Location/1d7baa31-4b9e-3941-8ad7-019395ff2914",
+      "Location/1fe64421-e135-335c-b0a0-63ca40974ef3",
+      "Location/2493a7ec-fefd-3619-85c9-18f7632f7a18",
+      "Location/2694739a-893f-362e-88ea-c1547f474d7a",
+      "Location/27407456-b0b2-3504-9991-51a49f82992d",
+      "Location/29551fe0-34ff-3ae2-bb60-e92b77f4e60d",
+      "Location/2ac42b29-8d6a-3319-a57a-c9b68dc54c0d",
+      "Location/2dd2a60f-4d76-3949-b625-4523a4de043b",
+      "Location/2fffaddf-5937-388c-93b2-78f4c5576eed",
+      "Location/30f41284-e55c-3df1-a38f-e850ab726745",
+      "Location/312663e5-cbbf-3500-8500-31c57e9fe788",
+      "Location/316ca076-0fb4-36ed-b731-0ea2834a311f",
+      "Location/31a25eca-a6f8-3119-894e-b2a401c4944b",
+      "Location/32ec3675-bd55-39a5-8798-aa1f41588c3c",
+      "Location/33d41b6a-45f5-315d-8b38-1531dcd7b0a3",
+      "Location/33e0e6fb-1cc8-34b6-a9ad-a2f6d0064076",
+      "Location/340fb698-66ad-37b5-a6d7-12214e8b5287",
+      "Location/36e8d62f-0e41-3c83-8478-6978585ab547",
+      "Location/37062c80-1ebb-3ece-ab5e-af0bc290c441",
+      "Location/3a17518b-e99e-3a41-b432-912fda4fe8c6",
+      "Location/3c483209-a12d-349d-b486-c3854c7a2097",
+      "Location/3ea65cb7-a072-322c-94ca-6a659412c6c1",
+      "Location/3ef85575-19ac-3809-ba7c-d8131d7e0f8a",
+      "Location/3f14fe06-752c-3554-b647-048e97a67352",
+      "Location/3f92fe75-f098-31ff-94e6-884465ffa64a",
+      "Location/4437cf22-8e97-33c6-a5e7-2a954bdd8a08",
+      "Location/44a65c6e-7e42-3664-8b9a-fa175d7aed5e",
+      "Location/459daea7-3538-3a16-8020-8f2a96313ed9",
+      "Location/479da8cb-9507-3edc-869f-606464faed41",
+      "Location/47a2789d-e285-3254-8365-34149cfbc8d1",
+      "Location/48282f29-73ac-39cb-8a6d-28cb95a46c4d",
+      "Location/4a965fe6-ab2b-3740-bb4b-ce27c570e2ed",
+      "Location/4e4c7840-e355-3d3d-b6c7-ab323daaa550",
+      "Location/4f61b996-d531-33b1-a639-5802704c7751",
+      "Location/4f6b9fa9-8caf-340c-bb07-e9693961a416",
+      "Location/500a2041-89dd-3ddc-a740-109aeb3a8142",
+      "Location/508ffe29-2d40-383a-8fd9-6a44b664169f",
+      "Location/50f0f829-0cb0-35cf-9e3f-c2f2e54827c3",
+      "Location/52c7e1d7-3f57-3bde-b11c-2776688a5879",
+      "Location/53a796b0-89c1-3736-bd6f-69d4fb83e88b",
+      "Location/548214e3-2a8e-3881-ae52-56c7540e3527",
+      "Location/57ae39bf-e7fc-3c2d-a9dd-1e9cd23c636f",
+      "Location/5bf36fce-f48a-395f-bd66-65e47efb8703",
+      "Location/5c001c04-11e5-3efb-aa44-b7214d7b87f5",
+      "Location/5d5ac7a4-7c31-3868-a7c1-d16c34243530",
+      "Location/5eadaa12-4c0a-30ab-8698-93e0cac3fd57",
+      "Location/5f45121d-d1a4-3024-8b87-0078a3eb05d6",
+      "Location/5f6e0c02-55e7-3032-bf04-4183a7fbfd66",
+      "Location/5fec911f-5702-3023-940e-c5d1e0665811",
+      "Location/62539e6c-8773-3def-828b-74edb8a310d6",
+      "Location/62d5a6e6-99e2-3539-b155-6ef9775d3173",
+      "Location/62ebb33c-a246-3ca4-b591-7bf22eeb15a5",
+      "Location/6534be1e-c53e-3b0f-b174-feaa0ab4aae0",
+      "Location/66f58aa8-52ee-388b-a9f3-a191147b529f",
+      "Location/67360194-4f7d-3b03-839b-981516b90fe1",
+      "Location/67ecd1a4-5b67-3856-b2ac-c268efd07c50",
+      "Location/69fc5bac-35b9-3671-9b39-e157b58b6207",
+      "Location/6b83ae14-0a1f-34c6-b28b-2e03c7b99f62",
+      "Location/6e3d04a3-9064-33e4-b8b5-63bb468d7629",
+      "Location/6ebd844c-9bbc-3338-b259-e7d57ec5a72a",
+      "Location/6edc1824-658f-3dc6-9889-1a3504485061",
+      "Location/716306d2-bd34-328b-babc-212cad0241ab",
+      "Location/720b6888-9941-34d4-8fcb-91343d69d4f2",
+      "Location/75397554-1bd8-310b-9764-bbff41da2814",
+      "Location/7589c3dd-8f0d-3562-a1f5-4b376e2199fd",
+      "Location/75a53ceb-dc3f-347d-8cfb-f2f5a42837d1",
+      "Location/77d0e56e-29b2-3f76-8bba-6c6636d5922d",
+      "Location/77d6b775-a7f6-35f8-ab2c-edc0b43702c1",
+      "Location/78175de6-182e-3f6d-a7f8-deb7cc543841",
+      "Location/786cbf67-35fa-3af2-a759-4c5454b43168",
+      "Location/7985b913-07b9-3efe-9c88-1d1b80065745",
+      "Location/79cf375e-de7e-3476-ad77-9dc5cb556044",
+      "Location/7d18147e-b68f-31ae-8e09-af2ca67e9666",
+      "Location/7d858f43-251f-3a22-984f-2b149827dd9c",
+      "Location/7faf9c37-5a41-3c88-a5d8-09893028d046",
+      "Location/8069deba-63dc-3db3-9d53-e7ac62187230",
+      "Location/81c75a54-2b95-3fdf-9327-b74df8630869",
+      "Location/83a16025-8bd6-3a60-8bd2-5cd9ac3fe799",
+      "Location/8743885f-4843-3d13-a62c-058da4e02373",
+      "Location/879680f0-7d30-38dc-8476-145aa229a0c4",
+      "Location/8bcc2099-7691-3b46-83a1-f596c1394381",
+      "Location/8e5433d0-d7db-3334-a48f-b8dcc76fe680",
+      "Location/903e1531-4e7b-3e59-9819-f42f3f75236a",
+      "Location/9185a49f-22c1-3487-a9fb-b04f00a15861",
+      "Location/92afbaf4-05e2-3f85-b47d-7549f284d13c",
+      "Location/92b97a14-2913-30e3-99ba-39c987e4a9f6",
+      "Location/94180916-92fb-3443-9789-d5ed8a3aa75b",
+      "Location/947c0d4f-3fa0-345a-a4aa-f193ae424571",
+      "Location/94a36583-c094-3312-b728-d4a42ec39538",
+      "Location/956c981c-5bbc-3bac-b136-d53e114cc33f",
+      "Location/95e51e30-5c2a-3ea0-bc02-fd7eaa8b8cf5",
+      "Location/96dd9bad-11cd-3728-af63-0cc1fdc6c68d",
+      "Location/98ebee45-2de9-3d5e-9845-2877038224a9",
+      "Location/9998d2b2-451b-367a-bb8d-1ffb5a460eea",
+      "Location/99f1db00-66a5-3bc4-80d4-adfd9a14cf70",
+      "Location/9a277a7c-edef-39ed-a619-58dc818c416d",
+      "Location/9abf8887-4da2-3437-b6b1-cfab40b1721a",
+      "Location/9c91b187-42e7-374f-9027-6d15228f2f93",
+      "Location/9dae3a42-1e28-3e66-8671-7d2bfce75445",
+      "Location/9fd2d389-a1bc-3b59-af91-de436ec7a826",
+      "Location/a16ad7f4-3475-376f-aeff-0b47d59d4711",
+      "Location/a3d9fbb2-8e79-3105-8bf0-ccd519a97ca2",
+      "Location/a45ad017-fcd1-3370-a5ce-e6c5143ed315",
+      "Location/a5d999ec-60f6-362d-9b09-01277bb7d098",
+      "Location/a61711be-e3c2-30b5-a3df-db42249f0e27",
+      "Location/a6898a53-4620-3213-b390-bd90c7527acf",
+      "Location/a72a0057-1d67-3c42-8d8d-6413dd7f6446",
+      "Location/a80c96ea-f3d2-3d14-b399-6e0b0f0f5951",
+      "Location/aa8f53ea-293f-3ce5-baed-1a18493bcfcf",
+      "Location/aaddf884-0dd0-3705-b27d-48b84cce33f7",
+      "Location/ab1eb2eb-5fe2-39b8-9c17-4f2131691379",
+      "Location/ab557804-9cef-3574-92f3-faccf764e1c9",
+      "Location/ab8448d8-ad96-3fb9-bce4-8fe9101b18e9",
+      "Location/aeef7e2a-7ec8-3996-b407-b3cbc8ab9949",
+      "Location/afdd231b-767f-3d5c-a8fe-607bcae9c2a4",
+      "Location/b0079390-f0f0-3d14-95f4-17a2b6dad4a9",
+      "Location/b00c1673-74e9-358a-bf7f-b74141081004",
+      "Location/b0c3022d-6f0f-3517-b771-0cb85ae5e271",
+      "Location/b537b979-b57e-3bd9-8f57-c5bc534079d4",
+      "Location/b6242fe8-36d1-34ff-9a4f-aa427ce442a2",
+      "Location/b64fdbb3-9be7-317c-a90d-fa24b912c836",
+      "Location/b65bc923-a069-30df-9b47-adb49db23292",
+      "Location/b6e8ef9a-89c6-3a85-8423-265dc3b05815",
+      "Location/b9f87334-89ba-390b-bc03-4f075d68d873",
+      "Location/bab3feda-7fb1-350e-9bf5-584d3590ec19",
+      "Location/babb5508-b5dd-3973-8aca-e80876d2ab06",
+      "Location/bb1ad573-19b8-9cd8-68fb-0e6f684df992",
+      "Location/bc1a6220-02d5-37e1-9389-1d95a0169472",
+      "Location/bc54c6f1-dcb2-3dd7-a187-803e9cdb6cf4",
+      "Location/bc896c80-7f64-3a49-8c4c-22890b3cc089",
+      "Location/bc8d2db3-ef22-3f0c-9fc5-fcc0916932b7",
+      "Location/bd1f7dfc-41c0-35bd-b355-190e670ec663",
+      "Location/bdc21a49-d2d0-35aa-80bc-2e4ecbae9ea3",
+      "Location/bf1f469d-88e8-327d-899b-4fc3a6a77bcd",
+      "Location/c241412a-23cb-3693-8d98-de606b3333de",
+      "Location/c258d24f-da69-376a-a42f-f30f23688826",
+      "Location/c3bd2052-8aaf-3238-bb48-930f9c136055",
+      "Location/c465daa5-b08e-35c2-bc59-d3ac87c09c8b",
+      "Location/c5abd580-26ee-37c4-a7f7-69c98a4ee69e",
+      "Location/c5de81bc-8f47-357b-af0b-ca4321dcab24",
+      "Location/c64ea29a-9c02-31a6-9721-2c245c1c085d",
+      "Location/c6e812b0-9e2e-3d09-b110-3c364f2ef2ea",
+      "Location/c9417148-bdee-3a02-bd00-01d6b6c823d8",
+      "Location/cbeae7bb-db8a-3df9-9ad0-421758f5f8ce",
+      "Location/cfb48cb5-1b3b-371f-a47b-fc320c3c4b8a",
+      "Location/d0864ec1-05e9-359c-a607-7ff683f738b9",
+      "Location/d261e902-ea03-3f5f-8869-4a647b897d89",
+      "Location/d3733901-c97a-3030-9895-a89f61fe0914",
+      "Location/d3a42bc8-a903-372f-9325-1b2a40255ac0",
+      "Location/d5b40bd5-9111-371c-8bba-7ff7a104b015",
+      "Location/d6015d4c-49d9-3d53-bb05-22dc25fb2b24",
+      "Location/d6dee237-1869-3f35-9bc5-45ed01391c83",
+      "Location/d95327a0-e893-3837-9027-4566261b3638",
+      "Location/d9dd2699-ec1b-3b77-8b83-33d437131ded",
+      "Location/da08bc2c-f4d2-340a-96f4-59edcbac2506",
+      "Location/da498a00-066c-32cf-9db2-4363dcb74561",
+      "Location/df46f926-0868-3560-a561-b961a3aa17a8",
+      "Location/e1422937-ff27-34bf-81fe-7dc3fa012770",
+      "Location/e52adc83-5fe5-3bac-9ce8-13429b1dc98a",
+      "Location/e55be38d-1d5b-3562-95fa-a9e2f551035d",
+      "Location/e69dfeef-3cf2-3f37-8b39-c242635d9daa",
+      "Location/e8ec5d21-a9c6-3c2f-b625-8339be252ee5",
+      "Location/eb61e028-1323-3300-8843-e02dbc8237d5",
+      "Location/ec828444-a329-332a-af8e-df648ced7a7a",
+      "Location/ec93880a-72f8-367e-97ac-67a98b5f4c70",
+      "Location/eee8cc66-80cd-3af3-9d5a-f1a4cbcc274e",
+      "Location/f10e32a6-7557-355e-b1c5-b9fba1c08a30",
+      "Location/f2f85e63-e43d-33fb-8755-0eee7d41e7e9",
+      "Location/f3a27424-c1f9-344d-a732-ded5d43323ed",
+      "Location/f5a28424-6537-3c45-a75b-511d46752693",
+      "Location/f7665a61-f43a-3933-ac1d-bce932b1ec2b",
+      "Location/fde1651a-f8c8-3368-9965-bdafb0249d73",
+      "Location/ff8b4bf7-6d5b-3c61-ae06-d4dce23241ae",
+      "Organization/02c936e2-3aee-38b2-88a4-81f3689b7bb7",
+      "Organization/04b252db-4231-3cb5-963d-6f096fb4b97c",
+      "Organization/0592d4e5-a0fb-3143-83cd-8e5a6b066a96",
+      "Organization/05fcf001-ab24-3d7d-85f7-f64942d82738",
+      "Organization/06376cbe-4880-384b-b459-7ce3eef36ced",
+      "Organization/06cc2462-430f-3322-9c87-7e971125f510",
+      "Organization/06f1d816-dd54-3409-bd94-8dc2745f807c",
+      "Organization/07baae96-3d74-3c69-a845-dad7b792eb52",
+      "Organization/0a689d33-2b0d-3942-8de8-e28812e91c69",
+      "Organization/0d1570ab-371c-3898-9397-95905d8c5166",
+      "Organization/0e3a24c3-b772-3059-b3fd-8a4710068a82",
+      "Organization/0e9d0119-1157-35a0-8bb5-7e0aa3041928",
+      "Organization/0fa1cab9-83c1-3c85-b7bc-53d8b922e2f7",
+      "Organization/0fab3c4e-a028-39a6-b15a-be5a88b6aa2a",
+      "Organization/0fedae9f-701f-3317-9b2f-69aea2202cdc",
+      "Organization/121b0ad1-1beb-3caa-9271-3d3f726bb727",
+      "Organization/125eccb3-d003-34ea-9bd8-360dff059782",
+      "Organization/1311c44a-85cb-3aea-a143-e5d7892ced8b",
+      "Organization/14036728-b721-3e4b-8755-8ee8ab6ed15e",
+      "Organization/15e26ce3-9006-3ce2-9327-493180a15ec1",
+      "Organization/175787c9-37d1-308a-9d33-a6ff513ee320",
+      "Organization/1853aeef-5897-326a-80d6-aa4b0459eb6d",
+      "Organization/18a96051-91f4-3cba-af96-056ea14dfee0",
+      "Organization/18df2721-3f76-3f83-94d5-63597cedd298",
+      "Organization/19a65317-5d32-355e-8f82-88933d48366d",
+      "Organization/1b3fe590-8793-3f08-865d-01fc425a84d4",
+      "Organization/1bed5229-19d7-3168-94a2-f1f2abb00270",
+      "Organization/1c42af32-f17e-32ec-b007-4ff8e2de493e",
+      "Organization/1e3ca321-fbbb-3546-b9ea-c3761a20324a",
+      "Organization/24460683-f514-37ef-98c1-724b2fc9aa2a",
+      "Organization/25431f9a-00e4-36d8-9810-4125328eec50",
+      "Organization/2836d9ac-c6a6-39d1-8f13-fdf0fc8928f4",
+      "Organization/2936ca90-6594-357d-be14-53fe0ab84dd1",
+      "Organization/2b84e56e-08b4-3078-b3ea-4d159208e065",
+      "Organization/2c708a72-2e25-36a1-8209-d2a708874eff",
+      "Organization/2e1eaaf1-ebb0-332c-8921-f48e15b91879",
+      "Organization/2e8b42f8-4300-30a9-a576-d513d1021a0a",
+      "Organization/2f67494e-f17e-3248-ba68-3ca42913cca1",
+      "Organization/2f735290-1603-31b5-b561-7c8e0d413170",
+      "Organization/2fb77691-5353-358a-bc94-90af77dd654b",
+      "Organization/328f813e-4de8-3ec2-a113-43f3ddfb0b2a",
+      "Organization/3465062e-288a-395c-abbe-2813f9c7b8a1",
+      "Organization/3498e7d3-90fd-366b-bc6a-6f41dad6bae6",
+      "Organization/352f2e3b-0708-3eb4-9f7e-e73a685bf379",
+      "Organization/38508743-50d1-3429-8fe2-37e42ddaf20e",
+      "Organization/390a2aa4-70b4-3a64-a12f-9bd777834c8d",
+      "Organization/39c15c0f-5c49-311e-99d2-1fb99d80e06e",
+      "Organization/3b021cb6-4745-3d9d-8436-230055f770bd",
+      "Organization/3cd7d7ea-0053-36bf-b8a6-c5a2bd4f588a",
+      "Organization/3d5fbf38-c781-3e04-8c7e-5a402611b7d4",
+      "Organization/3e97ce4f-3ad7-3cea-883f-e2bb4ca89d83",
+      "Organization/3ff0f58b-7a1f-3334-9449-ff15f68b7d86",
+      "Organization/41e2a44c-477c-3511-96f9-12c476aa3b6a",
+      "Organization/42d4b607-f14d-370a-818e-40965685776c",
+      "Organization/43ee6bb5-8efa-3bfc-8ca8-1579a5267753",
+      "Organization/471f7ca2-38f8-3080-8109-187c73ec0b1f",
+      "Organization/497f39dd-280e-3d58-af5b-c5e3a3a09b10",
+      "Organization/4ba48ef6-19f2-3177-bfaf-096daaebf26a",
+      "Organization/4c1a8ea6-b690-3c28-a02e-ebd82190ee65",
+      "Organization/4cb90b5f-734d-322f-a2f2-776824e1ce35",
+      "Organization/4e0ec952-dd08-359e-87af-b13809b955ac",
+      "Organization/4e56c7ec-99e5-3023-8e4f-95ad18a03f06",
+      "Organization/4eddfa13-f996-3048-9bbc-541b0a29038a",
+      "Organization/4f59f709-8b84-3d27-a04b-c6b7b5544413",
+      "Organization/4f5e8f16-a31b-3071-8556-d7188ede313d",
+      "Organization/4fa643ae-1f58-3c2e-9f33-0ba56345ad10",
+      "Organization/4ffa4412-1493-3beb-b8f0-6614dde953a4",
+      "Organization/51370692-6296-3150-8672-559fc73f964f",
+      "Organization/51d38e67-9350-39b8-bbb3-91cc879ae415",
+      "Organization/5225cc87-6a30-303c-a882-5f001cee7f0e",
+      "Organization/53f086de-2fc7-3d35-92c2-aca4ed944e7f",
+      "Organization/57e4e5fa-d68d-3caa-a5ad-37beb1b51207",
+      "Organization/587f07bd-7d69-3291-9aea-abef74f30045",
+      "Organization/5b0cd0a0-f277-3a66-bee6-d64b5be4a3f5",
+      "Organization/5ba6765a-f335-36b0-9c6a-6bb494c5330d",
+      "Organization/5c9dea98-c535-36fe-8a7b-778b991a7b2c",
+      "Organization/5f7663da-4b19-3629-b8f2-fb07d75421d9",
+      "Organization/63cb4d95-04a9-3a35-b5d9-f89e0377a48d",
+      "Organization/65eda534-1bdc-3192-8d02-1c3764447790",
+      "Organization/689f8809-c101-38db-b3c9-580b4c37f268",
+      "Organization/6aae7a31-90df-3455-ad8d-81f8cf2d21e8",
+      "Organization/6b9c5830-a278-38ff-887f-ccefd74cf8e8",
+      "Organization/6cf8a214-8d57-3267-85e5-7719e15cd63e",
+      "Organization/6e290541-eba3-37fc-a3e2-e58f77e84c7e",
+      "Organization/70a26106-6797-39f8-83e6-6bcf212b99ad",
+      "Organization/71f4c23f-7559-31ff-8f42-a672e80b85a2",
+      "Organization/72f50aa0-d8c9-34dc-ac58-c428323f3bcd",
+      "Organization/7345a4c0-52c6-3da2-8aef-fccb8ad3e8c4",
+      "Organization/744bdf85-6223-367c-b1ab-e8c8e0a5eb28",
+      "Organization/7489f6e0-fee6-3fff-90b6-444868eb907c",
+      "Organization/74ab949d-17ac-3309-83a0-13b4405c66aa",
+      "Organization/75846b1f-d0ec-3255-9bdd-d09eb0a9dd0d",
+      "Organization/79508e39-d0b0-3613-9d54-168f6e1c3a18",
+      "Organization/79d49935-bcc0-36ca-920b-45365c367438",
+      "Organization/7ac466c6-7968-33fd-882c-6d5418f88c8a",
+      "Organization/7b20d1c4-c56b-3647-801c-5e4e13679073",
+      "Organization/7dcab1ad-0e13-3700-9eb0-70767c5e2b55",
+      "Organization/7f32dd7d-5c35-3ddb-839b-8fbbb930d412",
+      "Organization/817a1428-2045-3e89-9fa2-ef7d287d6fa5",
+      "Organization/82248deb-13cc-31b2-8764-0233e159a93a",
+      "Organization/82c72223-f521-3a34-9b9b-4ff366365399",
+      "Organization/83445caa-116b-3a1e-a75e-8104d321c4c3",
+      "Organization/83a08dcf-7ed6-3d2e-afc0-a72c05d2563c",
+      "Organization/880fad59-9c38-3a21-a39f-ccc801502ab3",
+      "Organization/89171335-b9c0-3326-98d6-a837d432b9fd",
+      "Organization/8a2e2731-3240-39d1-b4f0-cad14200937d",
+      "Organization/8d110f42-6f75-3751-b0c5-b45ab08333a1",
+      "Organization/8d5880eb-1dd8-31ea-b7c5-21709f3bb341",
+      "Organization/8e3ca57f-6f74-3d61-9803-ab1424290216",
+      "Organization/922d1031-d968-39c2-b73c-d5a495c39068",
+      "Organization/946ec45f-5c4a-361f-b158-927144864133",
+      "Organization/9485907a-9f9c-3c19-a424-b402ee8f99c2",
+      "Organization/95f6c328-96dd-3fb8-a56e-9aad566094b4",
+      "Organization/9656a864-3b93-356f-9fa6-d7988e249977",
+      "Organization/981338c4-287c-3621-bc45-8b0b9f1b8922",
+      "Organization/9adfae03-673d-365d-9052-f705098fa3e4",
+      "Organization/9ce6072b-d039-3cde-8eaf-950211b8ae88",
+      "Organization/9cfdd210-a2ed-34d6-9381-2f5d999011ca",
+      "Organization/9d0e702d-50a0-3f4c-9126-0951d560fd4b",
+      "Organization/9d2a1656-0f4d-30d1-bc63-eb365a05529c",
+      "Organization/9f2f60a6-87a4-3f45-b753-b63b5b7e9993",
+      "Organization/a06b1a97-d6ce-3ea1-ba4a-2ef85a8114ab",
+      "Organization/a14e698d-a9ba-3eae-9c8b-682ec726433d",
+      "Organization/a2d45ee8-b930-3169-b612-f602961ad212",
+      "Organization/a3327df4-d092-350b-b551-e60c82076c9a",
+      "Organization/a4af40b8-0ddb-34bb-ae4a-95a17e9ad6f3",
+      "Organization/a5577e5c-b886-37a0-8eee-8ff6feb7ea6b",
+      "Organization/a6964d47-8af0-3df2-b99d-d8414eb1cfa3",
+      "Organization/a6fb79e7-4abb-3a68-b62d-e501427fdca4",
+      "Organization/a855314b-4fb5-37fc-8015-5caa96c928b1",
+      "Organization/a8f1424c-00bc-3403-8db5-cd600978f3a4",
+      "Organization/aaa7ebaf-b1a0-38c1-ba89-a16712cf431c",
+      "Organization/aad05540-c9cb-3805-b3c4-f9b9d9b42b2e",
+      "Organization/aade280a-3b90-3e48-9648-91109a964a63",
+      "Organization/ab701a70-a658-340e-8f69-ee196a7d40c6",
+      "Organization/ac0fde88-b0ad-3388-a4a8-b8fc2a4f4af2",
+      "Organization/acffdfa8-1383-3929-8c99-e73969491439",
+      "Organization/ad2dab07-4f85-3950-baaa-7c7cd2aa770c",
+      "Organization/af8566eb-8918-3ec7-ba44-92b6a2cf8097",
+      "Organization/afc661fd-71d9-3fc3-adf2-3fc3b5e8a140",
+      "Organization/b014aec7-7bd8-351f-8808-3e280cbc5be6",
+      "Organization/b3312a2d-37e9-35a8-b50d-6c165c437baa",
+      "Organization/b5e6f1bd-c744-3556-9775-5ff8399eea33",
+      "Organization/b8421363-9807-3b16-a146-95336eea5cfb",
+      "Organization/b9e35b8a-9831-32d8-a6dc-d7a546c126b0",
+      "Organization/ba07b31b-bf14-39b8-be95-4c5ca5062daa",
+      "Organization/bb3d48eb-0c30-34f4-8950-790fc984741b",
+      "Organization/bccd7d67-203c-3d93-b6b0-bff5a146cd1d",
+      "Organization/bf556284-7513-3620-a10e-5393183a9a87",
+      "Organization/c05d73d0-b348-32ce-9fe5-13a720950f37",
+      "Organization/c1a85a41-6758-3edc-95ec-238b8ac72a40",
+      "Organization/c5403c4f-14d5-3171-9227-a9b8327f3149",
+      "Organization/c67ca7ed-4769-3b6c-a0a9-993f1227ff10",
+      "Organization/c7542447-e06e-32cb-b6db-243c23a0dbc2",
+      "Organization/c7b63332-fdc7-3ab3-936b-284b931a9f6a",
+      "Organization/c9aabcbd-d4e0-391f-8980-d0be6934ea82",
+      "Organization/cbebae9e-f95e-3d2c-9712-289ea8d6aeec",
+      "Organization/ce4d0501-49eb-396a-bc56-545fdfc624b0",
+      "Organization/ce53c877-0290-390a-b4b4-2462001a1713",
+      "Organization/ce9c1582-994d-32bf-835c-474a249d2804",
+      "Organization/d0894f6b-78d7-338d-82ad-b63de4d40014",
+      "Organization/d3335d07-2a2c-35d7-9b87-c022393b6793",
+      "Organization/d70d47dc-b40c-3a04-8342-35cbfe716409",
+      "Organization/da2e8443-a0d6-3e87-b651-e2697615f4b5",
+      "Organization/dac75bc1-cbfa-306b-9a0a-88d5edf3638d",
+      "Organization/dae3ee01-f383-366e-9ad6-dc92963064ea",
+      "Organization/db28cc9a-fdfb-35a6-aef7-ab9b933ef244",
+      "Organization/dd280187-8662-3732-af81-595d10572911",
+      "Organization/dd3307db-114c-3f11-be44-a9eef6bb3fc5",
+      "Organization/dd8f40be-2c90-347a-abf6-c07a5ad4148f",
+      "Organization/dd9914b0-9491-3330-a890-d34e95e497ea",
+      "Organization/de29a374-221b-3cb4-8051-a02c1a35e5b7",
+      "Organization/e09d4c49-c2ef-3b0f-9a46-3719d9219306",
+      "Organization/e59fb2d5-508c-38c6-af2e-21d8216dd2b0",
+      "Organization/e5d50afe-8c7d-35f5-96f5-fb8941403b0f",
+      "Organization/e68de1a0-767e-3466-b9a6-43948ee073d3",
+      "Organization/e76b5eb0-0c9d-3593-b5da-3c0e9a97bb96",
+      "Organization/e87cda4c-1ad8-3a9e-b55f-7bfe987610ce",
+      "Organization/e92dad8b-f485-315a-8fc4-1d7adfdc9c00",
+      "Organization/e9a24be5-b0a3-3fd2-a606-dd13498024ea",
+      "Organization/ecd3b321-0a8a-3ce6-81f0-982dd77fce43",
+      "Organization/ee7fab6f-6438-394f-b1f2-3e452f8f055a",
+      "Organization/eea92149-820f-301f-911e-b170e8312842",
+      "Organization/eee00932-ca82-36bc-b7e8-e3fff6dbaeaa",
+      "Organization/f2a6c4f7-f5b2-361a-95c4-3d635b352a46",
+      "Organization/f312977e-8f41-3816-84cc-e5b12ba36955",
+      "Organization/f3a64526-e8aa-36bb-ac9a-4a6b9fd7d0f6",
+      "Organization/f480acd0-7ef1-350d-aae6-d8e7d53ace57",
+      "Organization/f52777bd-7313-3b27-8dd5-cd3f87bd3275",
+      "Organization/f6a306cf-7bd6-35f4-a6b7-2d07d273914c",
+      "Organization/f8918a95-31e8-3ac4-8d12-29ca6080ebda",
+      "Organization/faffaf6a-ee1a-3673-b0b0-421a9c249244",
+      "Organization/fb4a08b8-57ee-382b-b3cb-43d94f1bb4c0",
+      "Organization/fbd4ccdf-2fdb-3652-9bbe-1ccff886bd34",
+      "Practitioner/004f6431-ac86-3dc0-ab1b-2005c7680da4",
+      "Practitioner/05712393-439a-35e3-9c7e-bf932a35f856",
+      "Practitioner/0867d06f-ae96-3b67-bc9f-fd6d7c9ab0a6",
+      "Practitioner/095aa000-86f6-3ae3-a8e6-0c0d80567a66",
+      "Practitioner/09b35c05-e993-3ae5-bcd8-e35e26b98595",
+      "Practitioner/09cfde39-90c6-3721-b424-65064e131c98",
+      "Practitioner/0c80100c-6d3b-3df8-9697-a5ce4dfa8332",
+      "Practitioner/0d635a2b-ddc7-31e4-b124-4781d77b5af8",
+      "Practitioner/12f0d22d-c378-3e95-a994-d5f337c27344",
+      "Practitioner/13d0184b-8189-3e17-8db9-3bd8d1f29f1a",
+      "Practitioner/15060915-723b-3195-9ce6-74e41b042b7b",
+      "Practitioner/157c69a4-27d8-3429-92dd-a91138ad7d52",
+      "Practitioner/1628ddd3-8d3f-395d-8d0f-722f380ae6b6",
+      "Practitioner/17b55edf-1137-38c4-a6ea-d8f40fc14671",
+      "Practitioner/17bc0623-cd71-391e-8d02-8690a8ec2ca9",
+      "Practitioner/17e44237-e657-3101-98ac-faf6f0f9ff1a",
+      "Practitioner/1845decc-8186-3411-9548-aaf3b779c6cc",
+      "Practitioner/196e1632-9898-38d5-9948-3190f82d2b20",
+      "Practitioner/1a8bd83d-20d3-33be-b78d-ddb1a2d6a504",
+      "Practitioner/1c5c566b-bd44-3d5e-b785-3404e1bb1af3",
+      "Practitioner/1d1bd122-60dc-3e72-a033-8ab40115b3dd",
+      "Practitioner/1e08fa66-92d5-3396-9ee2-8f0aaaffcf39",
+      "Practitioner/1e77e206-ac13-36c7-84ed-dcd8e3433472",
+      "Practitioner/1f8733cf-e359-3668-93cb-a44775d95344",
+      "Practitioner/2232fe15-bfd2-38e3-8934-695466994636",
+      "Practitioner/2329cbfd-a850-32fd-82fe-1aa4124f138f",
+      "Practitioner/243aa9f8-d2f2-3932-b275-88890878e965",
+      "Practitioner/24dc96e0-0cd2-3e6f-ad7b-c24f0d348a51",
+      "Practitioner/2666c585-ef5a-3a9b-93ff-afe5e43d8753",
+      "Practitioner/272912db-6229-3c92-91fc-4fbb6c2f0c4b",
+      "Practitioner/274c7c9e-c7c7-38cf-9337-d9d723d22722",
+      "Practitioner/27864d94-e5fc-3626-b4a1-73915e1b5930",
+      "Practitioner/28fe5e5c-2b37-33f0-97f7-4c383fd4a57c",
+      "Practitioner/2a91b45a-a39f-3cf0-ada8-f7794dd1c147",
+      "Practitioner/2b0920ca-3ac4-3fed-a6e5-10db2b6eafc6",
+      "Practitioner/2c4603ee-c238-36d1-a312-39d512ffbe46",
+      "Practitioner/2c9648cf-e12d-3cfe-830d-932aea9074a9",
+      "Practitioner/2f00ee0a-93ab-3c1c-9c36-989abeec15a1",
+      "Practitioner/305efffe-b9f4-3dac-a932-f8e4221c2c64",
+      "Practitioner/31dd91c5-9315-32f7-81f3-753fda7e9678",
+      "Practitioner/339e5fcc-aa4a-3841-ac4f-53188514ef1b",
+      "Practitioner/34518926-a620-3b90-9d0f-e208fa8dde39",
+      "Practitioner/34f4f2df-1b13-3b9f-811b-401167639caf",
+      "Practitioner/36c85c70-ea82-300e-a118-0a83f0ff1782",
+      "Practitioner/3734f0ab-6b7e-3239-815c-2a354f79c0af",
+      "Practitioner/3a132aec-2382-31fe-a585-9ee2013e1867",
+      "Practitioner/3aba2175-15c2-3a5a-922c-f85fd24eb239",
+      "Practitioner/3d8a72ae-687d-3647-b75e-34fd3c516d48",
+      "Practitioner/40484f16-e664-3f60-aa03-891856fa972b",
+      "Practitioner/40971240-f65a-3060-be47-6060a5160565",
+      "Practitioner/422cdc4e-189d-3c92-96b6-03614fe1eaa3",
+      "Practitioner/426f9cc3-61df-3d6c-89a8-cfc372b326f6",
+      "Practitioner/4278091a-3954-3e63-a020-40e0147c9d5b",
+      "Practitioner/42ed290a-4362-34f6-952b-61309dc81c4f",
+      "Practitioner/43ab3de1-fbb3-31a8-9793-c4709f58d5ba",
+      "Practitioner/49a3ecca-2e1f-37e5-98ba-908c8ed82a35",
+      "Practitioner/4c8d6c70-8aba-3161-be19-2f7a4cacf170",
+      "Practitioner/516be68a-12fb-3de8-bc4f-2a1df8581945",
+      "Practitioner/521fabdb-cc59-37b6-9cf0-dde4c98f1849",
+      "Practitioner/52e7a40a-672a-3d64-b20c-cd5ce907b256",
+      "Practitioner/53487631-2f69-3ced-8804-a6f866aa0b9f",
+      "Practitioner/54008e4a-3cc2-377e-9195-edc048ea39bb",
+      "Practitioner/542d01ad-7da4-32d2-9396-946ff5b63530",
+      "Practitioner/55f12166-10a9-3cc5-9261-d7aaefa388d8",
+      "Practitioner/5640709e-6e3f-376c-b38c-0b01f02e85ec",
+      "Practitioner/567b9723-2a83-3ac0-a7e3-e9b71927b445",
+      "Practitioner/5872a467-2ba4-30cf-b75d-bf6e7dd03d2b",
+      "Practitioner/5896553d-39fa-3a9b-89e0-e3f0743bf47b",
+      "Practitioner/5d99a394-6079-3220-b680-dc7b0836087f",
+      "Practitioner/5fb59a66-5595-36b3-92d1-9851d38acf2b",
+      "Practitioner/601b2e22-3a37-3191-ae42-b046f78a4975",
+      "Practitioner/60c1a603-9ee6-3b3b-ac30-f66e24def5e5",
+      "Practitioner/60d7974a-cf7a-3f0e-b985-d86c065b36ed",
+      "Practitioner/62357d11-485c-3de9-84dc-bf0743ba715e",
+      "Practitioner/64a3991e-54dc-34b7-a51e-3af30536a55d",
+      "Practitioner/66e1115e-78e3-3f54-8f25-de90061688f9",
+      "Practitioner/6797220f-d127-339e-a6ee-f690fca92c4a",
+      "Practitioner/68f661e1-7d80-3bf1-ac74-cf9dce9aa375",
+      "Practitioner/69196615-55ef-3e4d-9dd6-8f5a17151987",
+      "Practitioner/6d1ba1ca-1096-3873-a9b3-31bd1a76e763",
+      "Practitioner/6d39b64f-9d48-36df-8208-c8001822af9c",
+      "Practitioner/6e3af10e-eb3b-39b8-a11f-341a03583095",
+      "Practitioner/6e51afec-5b34-3bf6-9aa8-fbaefe66608c",
+      "Practitioner/6fe31d25-1813-3ee8-bbc4-a301817defcd",
+      "Practitioner/7001f904-2557-34b7-a2de-61acc063735e",
+      "Practitioner/75813bf6-fde7-3638-9763-f7922fb20399",
+      "Practitioner/7a484dfe-a6db-3427-b5f9-4272303cda57",
+      "Practitioner/7bc851c0-2d54-3d86-a31d-ebef7ecf1c26",
+      "Practitioner/7e6d10db-8326-3f74-b795-f6d3ca93ea22",
+      "Practitioner/7fb945eb-20d5-3939-b0d6-502c1370ac58",
+      "Practitioner/8336f6c9-444d-394c-b1df-8ad15908d8ac",
+      "Practitioner/83a4b807-fa57-31b7-a4ae-25ff395131ca",
+      "Practitioner/83a627b8-37a1-3bd8-8a64-811cdd5fb481",
+      "Practitioner/8516fe23-18b0-38f7-b72d-283ae9e2a486",
+      "Practitioner/87be4a9c-a18f-333f-9787-54a0a943ef07",
+      "Practitioner/88519676-d5e2-3efe-8528-bdc0081adf31",
+      "Practitioner/8890aec1-c11c-3fbd-b9e7-8fae8886e6bd",
+      "Practitioner/89978a42-90bf-3259-acf3-fdcbabb87c4e",
+      "Practitioner/8b2429a1-9c70-35ed-9a6c-9e7c3d6e042c",
+      "Practitioner/8b81ad1a-321a-385a-b5ae-6272820c7482",
+      "Practitioner/8db6c773-3eed-39d3-b02e-91b1187d432f",
+      "Practitioner/8f333a5a-2b97-3ea8-9080-26c94927b559",
+      "Practitioner/9090b2ae-a6ba-309a-977d-5819dc68b8bc",
+      "Practitioner/912fdc4e-72c9-3feb-bd4f-203e237513f6",
+      "Practitioner/941e2605-3d16-3fc9-8abd-f5f47df11bc9",
+      "Practitioner/942167be-32f9-34f6-b8d2-889c64243634",
+      "Practitioner/94997e81-7897-39a5-99c2-8d50c272319e",
+      "Practitioner/9758b159-7d79-3c88-90b9-5e4006fed737",
+      "Practitioner/99ac7fb9-d105-30c2-9e3f-a6dfd97617a9",
+      "Practitioner/9a3ca590-e78d-35a4-b2d0-d59faaa4a704",
+      "Practitioner/9b3b9591-9b8a-371a-b366-b4e95b91a205",
+      "Practitioner/9c19f74b-b3ed-3ee3-a146-928582d96617",
+      "Practitioner/9e784bdd-9810-38ce-9b31-20af7e229f4e",
+      "Practitioner/9ee6d881-fde4-3d0b-a042-286d6e65c620",
+      "Practitioner/9eef7b17-0259-3cde-b88c-091b4295b76d",
+      "Practitioner/a1676732-3955-35d1-bcdd-309f51749e76",
+      "Practitioner/a1d6d751-1922-3d9a-9ddc-624bb79377ef",
+      "Practitioner/a1f03602-1b3c-3716-acd2-d707b057ba43",
+      "Practitioner/a35ea444-1069-3454-ab59-3d80272bcbf6",
+      "Practitioner/a55d6655-7af7-322b-a556-9c4260fd73c2",
+      "Practitioner/a9cd4c2d-c7c7-312d-8107-5278369e006b",
+      "Practitioner/aba4f007-4d04-3054-ada6-5087b33853b4",
+      "Practitioner/ad23a2fc-fcec-3597-bb69-acffcf357575",
+      "Practitioner/ad5e929f-ae87-3853-9e65-c3203fea5fd2",
+      "Practitioner/af99d771-c463-3a54-a493-d14b781d2c66",
+      "Practitioner/b0e5395a-414b-3e92-8e8f-1c6bf670b4fa",
+      "Practitioner/b17d3a46-a337-3ce6-94bc-b90c40e3ba6a",
+      "Practitioner/b1a25960-d06f-39a5-8279-5e6094893be7",
+      "Practitioner/b3a8d119-94af-391d-8aff-6ac77419c60d",
+      "Practitioner/b4266c39-eac0-3ec1-9f23-fd43408096b2",
+      "Practitioner/b4f7c485-7c35-37d5-b557-4a59f9b4e739",
+      "Practitioner/b5c6b3fe-fd65-3d5b-ac8d-8f3860a33c25",
+      "Practitioner/b79772fa-c761-3c83-b71a-8da628276292",
+      "Practitioner/b8441138-a8e9-36ba-97c8-83f5694a73c6",
+      "Practitioner/bbbc7694-f708-3f10-9872-1b81a29d6fee",
+      "Practitioner/bd20254c-4b7f-3f7d-adc7-deca88c40fbd",
+      "Practitioner/bf04b361-ffef-3f0f-acb2-912983c41a2c",
+      "Practitioner/bf2b0726-f0da-3b9d-8678-efeb0c233515",
+      "Practitioner/bf67080a-3155-3879-81e1-5d7be5549cd1",
+      "Practitioner/c1a2172e-1d3a-3d87-ad42-0214cdaccf40",
+      "Practitioner/c43e7255-d60a-38fd-aeaa-1971b3fae9c5",
+      "Practitioner/c511a92e-4d24-332c-8c7e-df88d848c721",
+      "Practitioner/c53e412d-10ca-3310-bda9-3f5cf3929313",
+      "Practitioner/c5a66b44-49f4-31f8-8058-4cf5323d0df8",
+      "Practitioner/c5e00b89-7cf0-3488-9431-7734588cd17f",
+      "Practitioner/c78024e9-e2bb-3992-ace4-cc6c316019e1",
+      "Practitioner/c7884280-ea8a-3351-887c-55c5317b685d",
+      "Practitioner/c9d8000e-e9a0-3018-8536-e67b8004b3e7",
+      "Practitioner/cc2eec55-f12c-3f63-873b-b1ee3147ec7a",
+      "Practitioner/cfbe1fdb-554c-314b-9612-e07b0740bc22",
+      "Practitioner/cfbffc12-5ca9-30e4-bfad-3129f85dcc9d",
+      "Practitioner/d0351fc0-1278-3bbb-b1e3-599c80d1cfc7",
+      "Practitioner/d06d8ea6-c02c-3cf9-9f29-31dd2e2f59c9",
+      "Practitioner/d1f48672-ce07-3381-b711-fa0209ae160d",
+      "Practitioner/d2749ca1-0a99-365f-9358-70be9f5a629a",
+      "Practitioner/d279f269-9946-3692-86aa-5aa89516cb69",
+      "Practitioner/d2dad89d-3acb-3d80-b641-6f5c2b5715ef",
+      "Practitioner/d31024fa-b463-3f27-90ad-cb76c6a42218",
+      "Practitioner/d32976db-0f9d-36f9-bed5-27f4b005dbc0",
+      "Practitioner/d336dd95-3772-3b41-a02f-3bd0a61df44a",
+      "Practitioner/d5df79aa-e985-3f7e-b0b8-34637ceafa2e",
+      "Practitioner/d7c0d239-9275-3241-8b35-1e35effd37d4",
+      "Practitioner/d7c8fd8a-25fc-315e-8595-c6ffa500d817",
+      "Practitioner/d864d154-ec85-390b-9f0b-bbffa5b16206",
+      "Practitioner/d945bf02-1c08-3c61-802e-aae7cf57cfee",
+      "Practitioner/da0a3f48-493d-3d89-8df4-b15bb61515e0",
+      "Practitioner/da839510-af17-3283-912b-af720f82e172",
+      "Practitioner/dc9c252c-186c-3cef-9d85-dccdf67693b0",
+      "Practitioner/dd6b217e-fdaa-378e-a47b-802125f949a5",
+      "Practitioner/de593b1f-6c0b-3116-9e4d-8334ab3332be",
+      "Practitioner/de92e9e6-05ba-371a-bf9d-6430a501d00f",
+      "Practitioner/df206359-64e3-3957-85b1-9150b17ea95e",
+      "Practitioner/df5e3137-85d7-395d-937a-35ad274f7810",
+      "Practitioner/e651b57a-3981-3898-a0c1-6dc6eb83caa4",
+      "Practitioner/e72a9093-2e34-3e39-9271-121673a3dcb0",
+      "Practitioner/e7cf97cb-c612-312f-ba49-38520ff3e5ca",
+      "Practitioner/ee3355ec-3a54-343e-a682-25a740733e10",
+      "Practitioner/eef4a295-d999-3807-8172-1f8c6cdc0c8a",
+      "Practitioner/ef2a30ab-ba01-3da9-bb6c-a6fb958d7fa6",
+      "Practitioner/f00a5683-a190-3504-b73e-47b30975b80a",
+      "Practitioner/f0162e44-486e-3956-9ce0-c75f5d2aa8e9",
+      "Practitioner/f08ea18e-0585-322d-8a4f-e992d720b4a7",
+      "Practitioner/f1cd9edd-c58b-3c4b-ac8e-de98cc96deaa",
+      "Practitioner/f3b6eaa8-1060-3f1c-b322-0da9eaa92547",
+      "Practitioner/f42cc671-f22b-3255-bbfa-c2db0174cef2",
+      "Practitioner/f4cf9c85-1261-396a-b37b-fbf2949f048f",
+      "Practitioner/f6922451-6652-3e1c-87c9-17b1649b8786",
+      "Practitioner/f6b85f04-76ee-3cb7-a10d-b7f942855801",
+      "Practitioner/f6dd3d87-23cf-3232-932a-f4e5772ced61",
+      "Practitioner/f7cad531-67dd-3169-9735-3830e9b3ce54",
+      "Practitioner/f9e23600-9349-3440-860f-0ddd0350040c",
+      "Practitioner/fd1299e6-87e4-3332-8a6c-1e649d180a5f",
+      "Practitioner/fd19bfff-01b5-36bc-8970-d1561a21294b",
+      "Practitioner/fd241af7-1d6e-39b8-8511-8a186980259f"
+    ],
+    "rule": "Location/Organization/Practitioner/PractitionerRole/Medication that an in-scope resource names by id, urn:uuid or Type?identifier=system|value (Synthea's form), transitively through managingOrganization, partOf, practitioner, location, organization"
+  },
+  "crosswalk": {
+    "claims_patients_unmatched": [],
+    "clinical_patients_without_claims": [],
+    "clinical_patients_without_csv": [],
+    "csv_patients_without_clinical": [],
+    "linked": [
+      {
+        "claims_patient_id": "pat-03605edb6bd9a938",
+        "clinical_patient_id": "0042937b-664e-0f55-5a3c-0baaa2dc82ce",
+        "csv_patient_id": "0042937b-664e-0f55-5a3c-0baaa2dc82ce",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-af016bcc789a28c0",
+        "clinical_patient_id": "02bbdbea-66da-461e-7a43-16d5f37e6fdc",
+        "csv_patient_id": "02bbdbea-66da-461e-7a43-16d5f37e6fdc",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-87b88b42974aba63",
+        "clinical_patient_id": "06a35fc4-219c-229c-316b-a1ede018db34",
+        "csv_patient_id": "06a35fc4-219c-229c-316b-a1ede018db34",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-fe1aec888d1ae73f",
+        "clinical_patient_id": "082d0a33-98ce-135b-2401-e1049260d19f",
+        "csv_patient_id": "082d0a33-98ce-135b-2401-e1049260d19f",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-3562756417aab794",
+        "clinical_patient_id": "095b7430-8a22-f9cf-c4a8-144a24a69a7a",
+        "csv_patient_id": "095b7430-8a22-f9cf-c4a8-144a24a69a7a",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-258fb98620c69156",
+        "clinical_patient_id": "0b83efbe-2f25-a215-c7ac-05f9c85d934a",
+        "csv_patient_id": "0b83efbe-2f25-a215-c7ac-05f9c85d934a",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-26dcaac0fbb2c0bc",
+        "clinical_patient_id": "18459cd3-7741-9dc7-c453-61614a5b35c1",
+        "csv_patient_id": "18459cd3-7741-9dc7-c453-61614a5b35c1",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-fd680ef0843b7d01",
+        "clinical_patient_id": "19e78abb-bcad-f03f-e10a-94c26a2c0c6a",
+        "csv_patient_id": "19e78abb-bcad-f03f-e10a-94c26a2c0c6a",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-bb9dbc1c0cf1bf18",
+        "clinical_patient_id": "1bbfd497-e100-53f2-657a-e64b50249c8a",
+        "csv_patient_id": "1bbfd497-e100-53f2-657a-e64b50249c8a",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-1b8b9e73e5a40c3a",
+        "clinical_patient_id": "1c771fc5-c765-c99a-cd80-851fef586a25",
+        "csv_patient_id": "1c771fc5-c765-c99a-cd80-851fef586a25",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-87039b405c2d557a",
+        "clinical_patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+        "csv_patient_id": "1c9e9871-0e53-ad22-c565-427d0a3cacf8",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-0b3a061f50f298ce",
+        "clinical_patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "csv_patient_id": "2153b6b7-d56d-5525-e894-8b6ba1b41720",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-9255d1641fcd0440",
+        "clinical_patient_id": "222a9150-c02c-5a2d-5622-ea89a96e33ba",
+        "csv_patient_id": "222a9150-c02c-5a2d-5622-ea89a96e33ba",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-323650566238cc09",
+        "clinical_patient_id": "25179140-4974-d7f4-9c8d-55ceccad87c8",
+        "csv_patient_id": "25179140-4974-d7f4-9c8d-55ceccad87c8",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-d2d7c79b9bae254e",
+        "clinical_patient_id": "297869ef-5ec5-57fd-989e-f19f0e8a49a2",
+        "csv_patient_id": "297869ef-5ec5-57fd-989e-f19f0e8a49a2",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-bfbfba754f75635d",
+        "clinical_patient_id": "2d119a07-3daf-00af-94ec-7866c9911fcf",
+        "csv_patient_id": "2d119a07-3daf-00af-94ec-7866c9911fcf",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-b4149beae6adf2f4",
+        "clinical_patient_id": "2fb8bbbc-532b-22e5-a9c2-24074816ba8d",
+        "csv_patient_id": "2fb8bbbc-532b-22e5-a9c2-24074816ba8d",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-1e9d680039279d3d",
+        "clinical_patient_id": "301b554f-c004-cd12-b598-45f3d5cd6372",
+        "csv_patient_id": "301b554f-c004-cd12-b598-45f3d5cd6372",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-4f4b8643c242e97d",
+        "clinical_patient_id": "36299d13-f3b3-b8c0-d42c-902e4aea43e8",
+        "csv_patient_id": "36299d13-f3b3-b8c0-d42c-902e4aea43e8",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-796d868d7d3fd35b",
+        "clinical_patient_id": "3a1ae798-b23a-7243-7adc-b1dc9bc2316a",
+        "csv_patient_id": "3a1ae798-b23a-7243-7adc-b1dc9bc2316a",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-addfc8776c2cc19d",
+        "clinical_patient_id": "3b19d30a-325f-4253-92e8-1c2f622f4b47",
+        "csv_patient_id": "3b19d30a-325f-4253-92e8-1c2f622f4b47",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-f49ab2122cb0e14e",
+        "clinical_patient_id": "3f502831-752e-74ae-5882-8b36eef14407",
+        "csv_patient_id": "3f502831-752e-74ae-5882-8b36eef14407",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-9d5e49814e5f5970",
+        "clinical_patient_id": "44774278-72b5-9dbb-74f0-203f4df82271",
+        "csv_patient_id": "44774278-72b5-9dbb-74f0-203f4df82271",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-7d4ed3be7c413279",
+        "clinical_patient_id": "488e57b5-fbf2-3c00-da35-1e7959a3561b",
+        "csv_patient_id": "488e57b5-fbf2-3c00-da35-1e7959a3561b",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-84f78bd5ee4e667a",
+        "clinical_patient_id": "4a0d7fc0-e109-d6bc-8fde-bd04d2a76222",
+        "csv_patient_id": "4a0d7fc0-e109-d6bc-8fde-bd04d2a76222",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-1cbe6780d795a476",
+        "clinical_patient_id": "4a3aa583-aca1-b770-11cc-cd31edbe52ee",
+        "csv_patient_id": "4a3aa583-aca1-b770-11cc-cd31edbe52ee",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-d0d5d7b85b7ffe37",
+        "clinical_patient_id": "5115d840-ec46-f68a-bdfb-878397e2a4b3",
+        "csv_patient_id": "5115d840-ec46-f68a-bdfb-878397e2a4b3",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-56ec344b036e315f",
+        "clinical_patient_id": "59c57404-6eb9-68a6-ae0f-1cb2890f72b0",
+        "csv_patient_id": "59c57404-6eb9-68a6-ae0f-1cb2890f72b0",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-fc93c93f9d81e2f2",
+        "clinical_patient_id": "5c62445c-c442-87a0-a90c-96d4e9019192",
+        "csv_patient_id": "5c62445c-c442-87a0-a90c-96d4e9019192",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-ab9de1492d506635",
+        "clinical_patient_id": "5e7b1be0-9516-5741-09f5-bfd731d72672",
+        "csv_patient_id": "5e7b1be0-9516-5741-09f5-bfd731d72672",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-7bb990859fd67ca9",
+        "clinical_patient_id": "620d7f39-4acc-358d-a4a7-90b6f9c9e951",
+        "csv_patient_id": "620d7f39-4acc-358d-a4a7-90b6f9c9e951",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-cfabea03a4e6b5c7",
+        "clinical_patient_id": "64aa09a9-8c6b-cfa1-d76a-a4c5b4deec57",
+        "csv_patient_id": "64aa09a9-8c6b-cfa1-d76a-a4c5b4deec57",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-8181b669de06cf05",
+        "clinical_patient_id": "64fb0453-b659-31fc-2b11-c54512b8338e",
+        "csv_patient_id": "64fb0453-b659-31fc-2b11-c54512b8338e",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-c5ba3318f07553bf",
+        "clinical_patient_id": "66873cfd-7319-aa13-37ab-bd1e2eec6f8c",
+        "csv_patient_id": "66873cfd-7319-aa13-37ab-bd1e2eec6f8c",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-a28895ea6f9775c7",
+        "clinical_patient_id": "6e4ed80d-38d3-3c54-b165-b2e54b07b1e1",
+        "csv_patient_id": "6e4ed80d-38d3-3c54-b165-b2e54b07b1e1",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-9424d8f96f0a8261",
+        "clinical_patient_id": "6fa7c55d-726e-bf6e-4ac5-5c3a6fc297d0",
+        "csv_patient_id": "6fa7c55d-726e-bf6e-4ac5-5c3a6fc297d0",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-1b54df73227e144a",
+        "clinical_patient_id": "71038de0-1baf-eeef-b9e1-58385fcf0f11",
+        "csv_patient_id": "71038de0-1baf-eeef-b9e1-58385fcf0f11",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-74465b73b9db3766",
+        "clinical_patient_id": "746e2de9-8d31-05e0-9662-d3f4f46c7f15",
+        "csv_patient_id": "746e2de9-8d31-05e0-9662-d3f4f46c7f15",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-b124a967ec83e6d2",
+        "clinical_patient_id": "75dd81a9-e53c-88ef-df23-620f4e5cf301",
+        "csv_patient_id": "75dd81a9-e53c-88ef-df23-620f4e5cf301",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-a44a166fdd92ca30",
+        "clinical_patient_id": "760c726e-0a72-3d19-8f55-72cba9a5aff9",
+        "csv_patient_id": "760c726e-0a72-3d19-8f55-72cba9a5aff9",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-c56f4b2871534e85",
+        "clinical_patient_id": "78745ba2-6369-d64e-7fd6-b38e01e53725",
+        "csv_patient_id": "78745ba2-6369-d64e-7fd6-b38e01e53725",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-5711372f59ff2979",
+        "clinical_patient_id": "78875ad4-9a06-e925-8b5f-723add46feda",
+        "csv_patient_id": "78875ad4-9a06-e925-8b5f-723add46feda",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-704e6b3166b6f264",
+        "clinical_patient_id": "804f6a9a-1cdb-fb92-3ae6-5ab9c432d696",
+        "csv_patient_id": "804f6a9a-1cdb-fb92-3ae6-5ab9c432d696",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-9efa66ca958e6da0",
+        "clinical_patient_id": "813aa877-f66d-0702-4f36-ad354ff06a31",
+        "csv_patient_id": "813aa877-f66d-0702-4f36-ad354ff06a31",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-0361afba67578087",
+        "clinical_patient_id": "83313529-9bed-c2d8-65a1-15cf5ded4c85",
+        "csv_patient_id": "83313529-9bed-c2d8-65a1-15cf5ded4c85",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-0347c25e3add25d8",
+        "clinical_patient_id": "88d291c2-dccd-4679-78b8-664ac031a8c2",
+        "csv_patient_id": "88d291c2-dccd-4679-78b8-664ac031a8c2",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-b1fbe13b49400d19",
+        "clinical_patient_id": "8c2fb49a-ab31-be9b-12d2-d50f66e23758",
+        "csv_patient_id": "8c2fb49a-ab31-be9b-12d2-d50f66e23758",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-3ddb504aee0c5e35",
+        "clinical_patient_id": "8d31eebd-9595-0d98-03ba-9c0527fe4188",
+        "csv_patient_id": "8d31eebd-9595-0d98-03ba-9c0527fe4188",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-3287725b9507c7e3",
+        "clinical_patient_id": "8d3e285f-a784-1654-74af-268d88030e9f",
+        "csv_patient_id": "8d3e285f-a784-1654-74af-268d88030e9f",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-c3d0a1875fcc4dd4",
+        "clinical_patient_id": "8e3d556b-1a9c-faed-0db3-80358b607680",
+        "csv_patient_id": "8e3d556b-1a9c-faed-0db3-80358b607680",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-aa634666eede546d",
+        "clinical_patient_id": "932b67e5-3f09-46ba-0c25-cc1e15d3908d",
+        "csv_patient_id": "932b67e5-3f09-46ba-0c25-cc1e15d3908d",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-86d44407eb0dcc9d",
+        "clinical_patient_id": "942d6821-053c-7855-e7c8-2bd650d5f99e",
+        "csv_patient_id": "942d6821-053c-7855-e7c8-2bd650d5f99e",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-dc0132f5d0206fde",
+        "clinical_patient_id": "94668097-ff3c-a907-e797-a6b7e1c9d278",
+        "csv_patient_id": "94668097-ff3c-a907-e797-a6b7e1c9d278",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-50c0d1f8a68432c9",
+        "clinical_patient_id": "9995b458-d7e0-aeec-bb91-99d26420545d",
+        "csv_patient_id": "9995b458-d7e0-aeec-bb91-99d26420545d",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-056e04871c3fadb2",
+        "clinical_patient_id": "9c376b6e-72d1-b92f-b532-426f78d8a577",
+        "csv_patient_id": "9c376b6e-72d1-b92f-b532-426f78d8a577",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-f9fed6fece86db7a",
+        "clinical_patient_id": "9cd29935-4520-5a95-9921-4453e2f34bdc",
+        "csv_patient_id": "9cd29935-4520-5a95-9921-4453e2f34bdc",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-76b8c9f98626f2da",
+        "clinical_patient_id": "9cf93c9c-c028-3e50-18bb-82655ba70299",
+        "csv_patient_id": "9cf93c9c-c028-3e50-18bb-82655ba70299",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-712c299e336d35d4",
+        "clinical_patient_id": "a0782239-9a5f-2f82-9bcb-3f9b1a4f38a6",
+        "csv_patient_id": "a0782239-9a5f-2f82-9bcb-3f9b1a4f38a6",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-3ab8cf6657f8b13d",
+        "clinical_patient_id": "a206ec57-8922-1682-a79b-9fc89a877889",
+        "csv_patient_id": "a206ec57-8922-1682-a79b-9fc89a877889",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-979e2adafdcfc07f",
+        "clinical_patient_id": "a3497a8e-6bf3-a975-46aa-70c3cf7d3264",
+        "csv_patient_id": "a3497a8e-6bf3-a975-46aa-70c3cf7d3264",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-d348389b548e3561",
+        "clinical_patient_id": "a3e05407-ed4d-fec5-e0c4-a340aa307481",
+        "csv_patient_id": "a3e05407-ed4d-fec5-e0c4-a340aa307481",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-1b035e74d0af9639",
+        "clinical_patient_id": "a6680825-fa1c-b263-77cc-c5d0be77533e",
+        "csv_patient_id": "a6680825-fa1c-b263-77cc-c5d0be77533e",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-32ff7ecacfdf0df3",
+        "clinical_patient_id": "a689dab4-b28a-74f0-1cc2-f43dac070afc",
+        "csv_patient_id": "a689dab4-b28a-74f0-1cc2-f43dac070afc",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-881665e86625195f",
+        "clinical_patient_id": "a76462a3-dd1e-bd4a-7ff4-0bf1d583addd",
+        "csv_patient_id": "a76462a3-dd1e-bd4a-7ff4-0bf1d583addd",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-ac148065a4b8be2a",
+        "clinical_patient_id": "a84a256a-8c8a-d504-0157-af1c68a7902f",
+        "csv_patient_id": "a84a256a-8c8a-d504-0157-af1c68a7902f",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-9d8438783829f0b1",
+        "clinical_patient_id": "a914cad5-461b-a38d-eb8a-f81724e602fd",
+        "csv_patient_id": "a914cad5-461b-a38d-eb8a-f81724e602fd",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-d9e3a35ae6a54b60",
+        "clinical_patient_id": "a990188c-cbec-cce8-fe9c-417b6f7f168f",
+        "csv_patient_id": "a990188c-cbec-cce8-fe9c-417b6f7f168f",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-a1e2cdc37ab7e706",
+        "clinical_patient_id": "ab659ebe-7813-f6e6-797e-9f55a987c48d",
+        "csv_patient_id": "ab659ebe-7813-f6e6-797e-9f55a987c48d",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-c47928926204b3ed",
+        "clinical_patient_id": "ac81caa4-239a-26a5-8db3-9e39a9c77600",
+        "csv_patient_id": "ac81caa4-239a-26a5-8db3-9e39a9c77600",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-ee0ea35eea4d6d3b",
+        "clinical_patient_id": "ad584aad-9144-784e-15c7-b064f78e094d",
+        "csv_patient_id": "ad584aad-9144-784e-15c7-b064f78e094d",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-8dff80f6b54c90ff",
+        "clinical_patient_id": "affca490-07af-28dd-f8fa-88d19550ee4c",
+        "csv_patient_id": "affca490-07af-28dd-f8fa-88d19550ee4c",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-7d8b6391fe0c0a2f",
+        "clinical_patient_id": "b0ab9d30-ee84-1567-c9e0-88f3c38a6da1",
+        "csv_patient_id": "b0ab9d30-ee84-1567-c9e0-88f3c38a6da1",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-c11aaf6133af046d",
+        "clinical_patient_id": "b0fefd8b-70cb-9c41-8eb1-742ac4cb4c54",
+        "csv_patient_id": "b0fefd8b-70cb-9c41-8eb1-742ac4cb4c54",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-de41edf0e07374b8",
+        "clinical_patient_id": "b3a4e15c-c39e-03fb-0ef6-977a7f8e903a",
+        "csv_patient_id": "b3a4e15c-c39e-03fb-0ef6-977a7f8e903a",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-346bfb4834c3880c",
+        "clinical_patient_id": "b61b412d-f4e5-23fb-b303-76d2526b8f1b",
+        "csv_patient_id": "b61b412d-f4e5-23fb-b303-76d2526b8f1b",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-7f9df37d03af2d2b",
+        "clinical_patient_id": "b8cc52f3-da4a-9966-805c-23638797e762",
+        "csv_patient_id": "b8cc52f3-da4a-9966-805c-23638797e762",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-de5190c0cbee432b",
+        "clinical_patient_id": "bd4d7726-122b-6572-0972-19e217434d64",
+        "csv_patient_id": "bd4d7726-122b-6572-0972-19e217434d64",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-ebe1db08f0a02c46",
+        "clinical_patient_id": "bddc508f-4dcb-1789-86ef-ee2b6f7cf2f1",
+        "csv_patient_id": "bddc508f-4dcb-1789-86ef-ee2b6f7cf2f1",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-aebc0f21d9b811bd",
+        "clinical_patient_id": "c0093b55-8848-b3fe-20aa-9a59dcd48506",
+        "csv_patient_id": "c0093b55-8848-b3fe-20aa-9a59dcd48506",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-385c6f55f50359d3",
+        "clinical_patient_id": "c32d7b55-3b4a-9be9-0308-ed2e3233199c",
+        "csv_patient_id": "c32d7b55-3b4a-9be9-0308-ed2e3233199c",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-bc5f5f6f45ac060f",
+        "clinical_patient_id": "c34b4e65-7bae-0e7e-c00e-26506b907468",
+        "csv_patient_id": "c34b4e65-7bae-0e7e-c00e-26506b907468",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-4dbbabf9de56d708",
+        "clinical_patient_id": "c4b281ab-bdda-14f2-c984-e11f70c90750",
+        "csv_patient_id": "c4b281ab-bdda-14f2-c984-e11f70c90750",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-40d0b83c4a7777c1",
+        "clinical_patient_id": "c61978ad-6c6d-942e-831d-8d7487468828",
+        "csv_patient_id": "c61978ad-6c6d-942e-831d-8d7487468828",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-b21ddf6a7b1d4b49",
+        "clinical_patient_id": "cba64d7e-c76c-cd4f-d94c-dc4be6486de6",
+        "csv_patient_id": "cba64d7e-c76c-cd4f-d94c-dc4be6486de6",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-97c81554e1089f1d",
+        "clinical_patient_id": "ccc5fe3a-1c1f-db17-468a-b6f188699f14",
+        "csv_patient_id": "ccc5fe3a-1c1f-db17-468a-b6f188699f14",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-e4645338d4afc2cb",
+        "clinical_patient_id": "d1a5f020-72fd-04de-7028-01e09568c0a8",
+        "csv_patient_id": "d1a5f020-72fd-04de-7028-01e09568c0a8",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-dba34e2585136054",
+        "clinical_patient_id": "d43b1b4e-7674-0d34-aad9-4cb6f77201d8",
+        "csv_patient_id": "d43b1b4e-7674-0d34-aad9-4cb6f77201d8",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-db274460ebcae529",
+        "clinical_patient_id": "d74b55da-7ff5-e3b9-1779-e922ef715ac9",
+        "csv_patient_id": "d74b55da-7ff5-e3b9-1779-e922ef715ac9",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-4aafce61427c3164",
+        "clinical_patient_id": "d971d0f7-4050-7824-7607-cf768597c490",
+        "csv_patient_id": "d971d0f7-4050-7824-7607-cf768597c490",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-0043e9d7e8c4edb4",
+        "clinical_patient_id": "dc7f80c8-98a2-9119-6f9a-24c2ef354155",
+        "csv_patient_id": "dc7f80c8-98a2-9119-6f9a-24c2ef354155",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-305aa9f05d7ea581",
+        "clinical_patient_id": "dc82172e-23f2-c8dc-c9e1-3e4bb7907151",
+        "csv_patient_id": "dc82172e-23f2-c8dc-c9e1-3e4bb7907151",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-0bb4e84b0f565259",
+        "clinical_patient_id": "deb4ba1a-77c3-f994-daa3-de4a4c5eac5a",
+        "csv_patient_id": "deb4ba1a-77c3-f994-daa3-de4a4c5eac5a",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-0f1c219e7d9eb49b",
+        "clinical_patient_id": "e14ec6b9-9bcc-134e-a142-cca3f82cd406",
+        "csv_patient_id": "e14ec6b9-9bcc-134e-a142-cca3f82cd406",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-af28cc2782480a79",
+        "clinical_patient_id": "e4257359-b159-9ef5-e9a8-dcb87af7feda",
+        "csv_patient_id": "e4257359-b159-9ef5-e9a8-dcb87af7feda",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-1a6140054c44d526",
+        "clinical_patient_id": "e9657621-716c-d513-52c0-b6e65e841ed3",
+        "csv_patient_id": "e9657621-716c-d513-52c0-b6e65e841ed3",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-99e401e6652997b7",
+        "clinical_patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "csv_patient_id": "e979ca69-2e85-004f-158d-668967396093",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-328de9ef8b340bf9",
+        "clinical_patient_id": "eabdb443-693e-d035-0819-ab05b332a886",
+        "csv_patient_id": "eabdb443-693e-d035-0819-ab05b332a886",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-777901813d4a126b",
+        "clinical_patient_id": "eb010790-54eb-a1c4-9b1b-0b40bdd58478",
+        "csv_patient_id": "eb010790-54eb-a1c4-9b1b-0b40bdd58478",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-a73731b1e2b8ea8e",
+        "clinical_patient_id": "ed5ee91d-a593-2405-18f6-f979ecb0420b",
+        "csv_patient_id": "ed5ee91d-a593-2405-18f6-f979ecb0420b",
+        "in_csv_patients": true
+      },
+      {
+        "claims_patient_id": "pat-bb5b70f4ea0fdd6e",
+        "clinical_patient_id": "eeb6504d-9fe9-5103-0961-b0c6e5e0d114",
+        "csv_patient_id": "eeb6504d-9fe9-5103-0961-b0c6e5e0d114",
+        "in_csv_patients": true
+      }
+    ],
+    "rule": "claims Patient.identifier == clinical Patient.id == csv patients.Id"
+  },
+  "crosswalk_digest": "ba6da9751b03662e3b70ec8f5c74b687ed28403b1f3f1295adc655c9e1cda764",
+  "csv": {
+    "files": 8,
+    "per_file": {
+      "claims": {
+        "rows": 2656,
+        "sha256": "c376eba89b38e08cc1585c6ed976545eb95d88574e0d19c1327b70bd1b14e869"
+      },
+      "claims_transactions": {
+        "rows": 19025,
+        "sha256": "c751c5812562e5f36c4d817872e5e56554c3f5c50d27bbd3b51e4058298ff6e3"
+      },
+      "encounters": {
+        "rows": 1831,
+        "sha256": "7da0cb7a22df4db995a22f74792c0f46a941de37c5d706a9eb7ec567bcecdbd5"
+      },
+      "immunizations": {
+        "rows": 472,
+        "sha256": "4b0b940d52176535ff470dce3239f80a125464b9432c23597a49ed055be955a4"
+      },
+      "medications": {
+        "rows": 825,
+        "sha256": "d85939b17c0099315682b451eccb5a44228b2e6c476e5a7fa0c4332b82e7135d"
+      },
+      "patients": {
+        "rows": 100,
+        "sha256": "35cbbce107e83ec737e33222512e51d42352d521004013e6a53300f992a14ff6"
+      },
+      "payer_transitions": {
+        "rows": 3432,
+        "sha256": "bbd202e34f5e829dc73f914599c60f7ff49362625b27ad0a95ed9537d71d61d8"
+      },
+      "payers": {
+        "rows": 10,
+        "sha256": "5cde2ea79227ee2dde165cfbfeabe4f9109ee31119f9cfb97a5698ebb191ecaa"
+      }
+    },
+    "rows": 28351,
+    "sha256": "134301b0c2cc9b88aa8cdb46bca5df02431cc114d9accd0f753f8d8b64fabd52"
+  },
+  "deliveries": {
+    "definitions": [
+      "delivery_1",
+      "delivery_2",
+      "delivery_eligibility",
+      "delivery_missing_table",
+      "delivery_out_of_order",
+      "delivery_retry"
+    ],
+    "delivery_out_of_order": {
+      "claim_id": "0042937b-664e-0f55-17c4-f0c4205cecac",
+      "files": [
+        "delivery-2/diagnosis.csv",
+        "delivery-2/medical_header.csv",
+        "delivery-2/medical_line.csv",
+        "delivery-3/diagnosis.csv",
+        "delivery-3/medical_header.csv",
+        "delivery-3/medical_line.csv"
+      ]
+    }
+  },
+  "demographics": {
+    "compared": 100,
+    "disagreements": [],
+    "rule": "patients.BIRTHDATE == Patient.birthDate and GENDER(F/M) == Patient.gender(female/male)"
+  },
+  "enrichment": {
+    "variants": [
+      "enrichment_candidate_only",
+      "enrichment_off",
+      "enrichment_on"
+    ]
+  },
+  "fhir": {
+    "content": "8d03a1aae7b59fd5fe7f5a16c5e3e801f310d55ce03a8210eae1ccf3bdcb6caf",
+    "files": 102,
+    "normalized": "8d03a1aae7b59fd5fe7f5a16c5e3e801f310d55ce03a8210eae1ccf3bdcb6caf",
+    "resources": 29508
+  },
+  "fhir_bytes": "69f66967819ab2bff3c8c1716f8787d29abf0850386f0bcc51e0d94c476e60bd",
+  "format_version": 1,
+  "gold_digest": "9c4b453fa2b4a48468430543339d726776f4765946f8fcc389458c22240e6e11",
+  "patient_ids_digest": "e36c1fbbd3a30a53875f15a3b05c7a88a18ee795f17135cccdb05b0937898bdb",
+  "patients": 100,
+  "scope_rule": "first 100 of the sorted patient ids",
+  "tier": "smoke100",
+  "value_set_status": {
+    "directories": [
+      "tests/data/ecqm-content-qicore-2025/input/vocabulary/valueset/external",
+      "tests/data/dqm-content-cms-2025/input/vocabulary/valueset/external"
+    ],
+    "known": 35,
+    "unknown": []
+  },
+  "value_sets": {
+    "2.16.840.1.113762.1.4.1047.502": 25,
+    "2.16.840.1.113883.3.464.1003.101.12.1001": 14,
+    "2.16.840.1.113883.3.464.1003.101.12.1016": 19,
+    "2.16.840.1.113883.3.464.1003.101.12.1022": 4,
+    "2.16.840.1.113883.3.464.1003.101.12.1023": 3,
+    "2.16.840.1.113883.3.464.1003.101.12.1024": 4,
+    "2.16.840.1.113883.3.464.1003.101.12.1025": 3,
+    "2.16.840.1.113883.3.464.1003.101.12.1046": 209,
+    "2.16.840.1.113883.3.464.1003.101.12.1080": 11,
+    "2.16.840.1.113883.3.464.1003.101.12.1089": 16,
+    "2.16.840.1.113883.3.464.1003.108.12.1001": 133,
+    "2.16.840.1.113883.3.464.1003.108.12.1017": 10,
+    "2.16.840.1.113883.3.464.1003.108.12.1018": 92,
+    "2.16.840.1.113883.3.464.1003.108.12.1020": 60,
+    "2.16.840.1.113883.3.464.1003.108.12.1038": 6,
+    "2.16.840.1.113883.3.464.1003.108.12.1039": 2,
+    "2.16.840.1.113883.3.464.1003.110.12.1059": 18,
+    "2.16.840.1.113883.3.464.1003.111.12.1016": 11,
+    "2.16.840.1.113883.3.464.1003.121.12.1006": 251,
+    "2.16.840.1.113883.3.464.1003.198.12.1010": 19,
+    "2.16.840.1.113883.3.464.1003.198.12.1011": 16,
+    "2.16.840.1.113883.3.464.1003.198.12.1014": 80,
+    "2.16.840.1.113883.3.464.1003.198.12.1019": 30,
+    "2.16.840.1.113883.3.526.3.1023": 2,
+    "2.16.840.1.113883.3.526.3.1240": 8,
+    "2.16.840.1.113883.3.526.3.1285": 8,
+    "2.16.840.1.113883.3.526.3.1492": 6,
+    "2.16.840.1.113883.3.526.3.1561": 61,
+    "2.16.840.1.113883.3.526.3.1562": 8,
+    "2.16.840.1.113883.3.526.3.1563": 4,
+    "2.16.840.1.113883.3.600.1.1525": 94,
+    "2.16.840.1.113883.3.600.1.1527": 45,
+    "2.16.840.1.113883.3.600.1.1528": 60,
+    "2.16.840.1.113883.3.600.1.1623": 1000,
+    "2.16.840.1.113883.3.600.1.1751": 109
+  },
+  "variants": {
+    "clean": {
+      "digest": "8d03a1aae7b59fd5fe7f5a16c5e3e801f310d55ce03a8210eae1ccf3bdcb6caf",
+      "resources": 29508
+    },
+    "corrupted": {
+      "defects": [
+        "observation_status_missing",
+        "encounter_period_invalid",
+        "quantity_unit_absent",
+        "quantity_usable_unit_absent",
+        "duplicate_event",
+        "duplicate_event_distinct_id",
+        "referral_unresolved",
+        "coding_missing",
+        "system_mismatch",
+        "version_mismatch",
+        "resource_type_missing"
+      ],
+      "digest": "df10763fed4a70dfe10fd8c030f698db483d804259f5f44dd3f367ce3228f120",
+      "resources": 29339
+    },
+    "repaired": {
+      "digest": "8d03a1aae7b59fd5fe7f5a16c5e3e801f310d55ce03a8210eae1ccf3bdcb6caf",
+      "resources": 29508
+    }
+  }
+}

@@ -22,7 +22,9 @@ Optional<int64_t> cql_precision(const std::string &value);
 Optional<double> cql_timezone_offset(const std::string &value);
 
 // CQL #datetime-2: the assumed timezone offset (in minutes) of the
-// evaluation request timestamp (Now() — system-local UTC offset).
+// evaluation request timestamp.  The process-wide state of
+// extensions/common/evaluation_request.hpp (FHIR4-167): default UTC, set by
+// `cql_set_evaluation_offset`, never the host's local offset.
 int evaluation_request_offset_minutes();
 
 // CQL §22.25: Predecessor — value one step less than input

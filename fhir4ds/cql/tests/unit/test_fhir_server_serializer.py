@@ -329,3 +329,11 @@ def test_metadata_first_rollback_flag_restores_legacy_reconcile():
     from fhir4ds.cql.fhir_server.types import CQLServerConfig
 
     assert CQLServerConfig().metadata_first_serialization is True
+
+
+@pytest.mark.parametrize("transport", ["[true,false,null]", "[true, false, NULL]", '["true","false",null]'])
+def test_boolean_list_text_transport_preserves_null_and_boolean_types(transport, caplog):
+    assert serialize_value("return", transport, CQLTypeRef.parse("List<Boolean>")) == serialize_value(
+        "return", [True, False, None], CQLTypeRef.parse("List<Boolean>")
+    )
+    assert "rescued by runtime type" not in caplog.text

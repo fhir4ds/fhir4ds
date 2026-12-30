@@ -134,7 +134,7 @@ def _successor(value: Any) -> Any:
     - DateTime: +1 ms
     """
     if isinstance(value, int):
-        # Appendix C Successor: the successor of the maximum Long value
+        # §6.18 Successor: the successor of the maximum Long value
         # is null (mirrors the native successor_bound int64 guard).
         if value >= 9223372036854775807:
             return None
@@ -165,7 +165,7 @@ def _predecessor(value: Any) -> Any:
     - DateTime: -1 ms
     """
     if isinstance(value, int):
-        # Appendix C Predecessor: the predecessor of the minimum Long value
+        # §6.14 Predecessor: the predecessor of the minimum Long value
         # is null (mirrors the native predecessor_bound int64 guard).
         if value <= -9223372036854775808:
             return None
@@ -380,10 +380,92 @@ def _format_adjusted_bound_for_raw(value: Any, raw_value: Any = None) -> Any:
     if isinstance(value, datetime):
         if _is_day_precision_datetime_string(raw_value):
             return _format_day_precision_datetime(value)
+        authored = _authored_datetime_format(raw_value)
+        if authored is not None:
+            if authored.endswith(".%f"):
+                return value.strftime("%Y-%m-%dT%H:%M:%S") + ".%03d" % (value.microsecond // 1000)
+            if authored.endswith("Z"):
+                return value.strftime(authored[:-1]) + "+00:00"
+            return value.strftime(authored)
         return value.isoformat()
     if isinstance(value, date):
-        return value.isoformat()
+        return _format_date_bound_at_authored_precision(value, raw_value)
     return value
+
+
+_AUTHORED_DATETIME_RE = re.compile(
+    r"^(\d{4})(-\d{2})?(-\d{2})?(T\d{2})?(:\d{2})?(:\d{2})?(\.\d+)?([+-]\d{2}:\d{2}|Z)?$"
+)
+
+
+def _authored_datetime_format(raw_value: Any) -> str | None:
+    """A strftime format with exactly the components the authored bound has
+    (AMUX-287), or None for a full millisecond-precision spelling.
+
+    The successor of ``@2024-01-01T00`` is ``@2024-01-01T01``, an
+    hour-precision value; rendering ``2024-01-01T01:00:00`` would make
+    later comparisons certain where the spec makes them null.
+    """
+    if not isinstance(raw_value, str):
+        return None
+    if _is_day_precision_datetime_string(raw_value):
+        return None
+    m = _AUTHORED_DATETIME_RE.match(raw_value.strip())
+    if not m:
+        return None
+    offset = m.group(8) or ""
+    if m.group(7):
+        # Three or more fraction digits are millisecond precision.  Six occur
+        # for an OPEN millisecond bound written with an offset: the computed
+        # predecessor is rendered with %f.  Refusing that spelling stepped the
+        # bound's successor at SECOND precision (AMUX-297).
+        if len(m.group(7)) >= 4:
+            return "%Y-%m-%dT%H:%M:%S.%f" + offset.replace("%", "%%")
+        return None
+    fmt = "%Y"
+    if m.group(2):
+        fmt += "-%m"
+    if m.group(3):
+        fmt += "-%d"
+    if m.group(4):
+        fmt += "T%H"
+    if m.group(5):
+        fmt += ":%M"
+    if m.group(6):
+        fmt += ":%S"
+    if offset:
+        # Keep the authored offset spelling; an offset never contains "%".
+        fmt += offset.replace("%", "%%")
+    return fmt
+
+
+def _authored_bound_text(interval: str | None, key: str, fallback: Any) -> Any:
+    """The bound as the caller wrote it, for rendering Start/End (AMUX-287).
+
+    ``low_raw``/``high_raw`` hold the ADJUSTED bound of an open interval, and
+    that copy is normalized before the offset is re-attached, so an authored
+    ``Z`` would be lost. Fall back to the stored copy for non-JSON input.
+    """
+    try:
+        raw = orjson.loads(interval or "null")
+    except JSONDecodeError:
+        return fallback
+    if not isinstance(raw, dict):
+        return fallback
+    value = raw.get(key) or raw.get("start" if key == "low" else "end")
+    return value if isinstance(value, str) else fallback
+
+
+def _format_date_bound_at_authored_precision(value: date, raw_value: Any = None) -> str:
+    """Render a Date bound at the precision it was written with (AMUX-287).
+
+    The successor of ``@2024-01`` is ``@2024-02``, a month-precision value;
+    writing ``2024-02-01`` instead would make later comparisons certain
+    where the spec makes them null.
+    """
+    if isinstance(raw_value, str) and len(raw_value) in (4, 7) and raw_value[:4].isdigit():
+        return value.strftime("%Y") if len(raw_value) == 4 else value.strftime("%Y-%m")
+    return value.isoformat()
 
 
 def _format_time_bound_for_raw(millis: int, raw_value: Any = None) -> str:
@@ -416,7 +498,7 @@ def _successor_for_bound(value: Any, raw_value: Any = None) -> Any:
             return temporal_step
         return _successor(value)
     except (OverflowError, ValueError):
-        # CQL Appendix C Successor: unrepresentable results (e.g. successor
+        # CQL §6.18 Successor: unrepresentable results (e.g. successor
         # of the maximum DateTime sentinel 9999-12-31T23:59:59.999) are null.
         return None
 
@@ -429,7 +511,7 @@ def _predecessor_for_bound(value: Any, raw_value: Any = None) -> Any:
             return temporal_step
         return _predecessor(value)
     except (OverflowError, ValueError):
-        # CQL Appendix C Predecessor: unrepresentable results are null.
+        # CQL §6.14 Predecessor: unrepresentable results are null.
         return None
 
 
@@ -595,7 +677,7 @@ def _parse_interval(value: str) -> dict | None:
 
     # Normalize open bounds to closed for discrete (point) types.
     # Integer: successor/predecessor is ±1
-    # Date: successor/predecessor is ±1 day
+    # Date/DateTime/Time: successor/predecessor steps at the authored precision
     # DateTime: successor/predecessor is ±1 millisecond
     low_raw = low_val
     high_raw = high_val
@@ -628,9 +710,17 @@ def _parse_interval(value: str) -> dict | None:
                 low_closed = True
                 low_raw = _quantity_json(adjusted) or adjusted
         elif isinstance(low, date) and not isinstance(low, datetime):
-            low = low + timedelta(days=1)
-            low_closed = True
-            low_raw = low.isoformat()
+            # AMUX-287: a Date bound is stepped at its AUTHORED precision
+            # (CQL 1.5 §§6.18 Successor: "adding a time-unit quantity for
+            # the lowest specified precision of the value"), as DateTime
+            # bounds already are.  Stepping a month-precision open bound by a
+            # day made Interval(@2024-01, ...] start on @2024-01-02 instead of
+            # @2024-02, and re-labelled it as day precision.
+            stepped = _successor_for_bound(low, low_val)
+            if stepped is not None:
+                low = stepped
+                low_closed = True
+                low_raw = _format_adjusted_bound_for_raw(low, low_val)
         elif isinstance(low, datetime):
             low = _successor_for_bound(low, low_val)
             low_closed = True
@@ -657,9 +747,12 @@ def _parse_interval(value: str) -> dict | None:
                 high_closed = True
                 high_raw = _quantity_json(adjusted) or adjusted
         elif isinstance(high, date) and not isinstance(high, datetime):
-            high = high - timedelta(days=1)
-            high_closed = True
-            high_raw = high.isoformat()
+            # AMUX-287: see the open-low branch above.
+            stepped = _predecessor_for_bound(high, high_val)
+            if stepped is not None:
+                high = stepped
+                high_closed = True
+                high_raw = _format_adjusted_bound_for_raw(high, high_val)
         elif isinstance(high, datetime):
             high = _predecessor_for_bound(high, high_val)
             high_closed = True
@@ -963,7 +1056,9 @@ def _interval_start(interval: str | None, peer_iv: dict | None = None) -> str | 
         return None
     if isinstance(v, float):
         return _format_decimal(v)
-    formatted = _format_adjusted_bound_for_raw(v, iv.get("low_raw"))
+    formatted = _format_adjusted_bound_for_raw(
+        v, _authored_bound_text(interval, "low", iv.get("low_raw"))
+    )
     return formatted if isinstance(formatted, str) else str(formatted)
 
 
@@ -1033,7 +1128,9 @@ def _interval_end(interval: str | None, peer_iv: dict | None = None) -> str | No
         return None
     if isinstance(v, float):
         return _format_decimal(v)
-    formatted = _format_adjusted_bound_for_raw(v, iv.get("high_raw"))
+    formatted = _format_adjusted_bound_for_raw(
+        v, _authored_bound_text(interval, "high", iv.get("high_raw"))
+    )
     return formatted if isinstance(formatted, str) else str(formatted)
 
 
@@ -1819,6 +1916,296 @@ def _and3(left: bool | None, right: bool | None) -> bool | None:
     return True
 
 
+# ---------------------------------------------------------------------------
+# AMUX-287: no-precision interval relationships over temporal bounds, written
+# the way CQL 1.5 defines them.  Every operator is Start/End plus comparison:
+#   §9.28 Start / §9.5 End  - a closed bound is the bound; an open bound is its
+#                          successor/predecessor at the bound's OWN precision.
+#   §8.3 Before et al.   - components are compared in order down to the
+#                          COARSER operand's precision: a difference there is
+#                          a definite answer; running out of components with
+#                          everything equal so far is null.
+#   §5 logical operators - three-valued and/or (null and false is false).
+# This mirrors the HL7 reference engine (cqframework/cql-engine
+# Interval, InEvaluator, IncludedInEvaluator, MeetsEvaluator, OverlapsEvaluator).
+# It handles finite Date/DateTime/Time bounds only; numeric, Quantity, null-
+# bound and unparseable operands keep their existing paths below.
+# ---------------------------------------------------------------------------
+_NOT_TEMPORAL = object()
+
+
+def _temporal_bound_text(iv: dict, which: str) -> str | None:
+    """The effective bound as text at its authored precision, or None if it is
+    not a finite temporal bound."""
+    value = iv.get(which)
+    raw = iv.get(f"{which}_raw")
+    if value is None:
+        return None
+    if isinstance(raw, str) and _is_time_like_string(raw):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return _format_time_bound_for_raw(value, raw)
+        return value if isinstance(value, str) else None
+    if isinstance(raw, str) and _temporal_precision_from_raw(raw) is not None:
+        return raw if isinstance(value, (date, datetime)) else None
+    return None
+
+
+def _temporal_text_step(text: str, direction: int) -> str | None:
+    """Successor (direction=1) / predecessor (-1) of a temporal bound at its
+    own precision, rendered as text.  None when it leaves the point type."""
+    try:
+        if _is_time_like_string(text):
+            millis = _parse_interval_bound(text)
+            stepped = _add_temporal_precision_step(millis, text, direction)
+            return None if stepped is None else _format_time_bound_for_raw(stepped, text)
+        if _is_day_precision_datetime_string(text):
+            # A CQL day-precision DateTime (``2012-01-05T``), the translator's
+            # spelling for ``DateTime(2012, 1, 5)``: step by one day and keep
+            # the marker.
+            stepped = _add_temporal_precision_step(date.fromisoformat(text[:-1]), text[:-1], direction)
+            return None if stepped is None else _format_day_precision_datetime(stepped)
+        if "T" in text:
+            # ``fromisoformat`` rejects a trailing ``Z`` before Python 3.11;
+            # ``Z`` is UTC.
+            parsed_text = text[:-1] + "+00:00" if text.endswith("Z") else text
+            value: Any = datetime.fromisoformat(parsed_text)
+        else:
+            value = date.fromisoformat(text + "-01" * (2 - text.count("-")))
+        stepped = _add_temporal_precision_step(value, text, direction)
+    except (ValueError, OverflowError, TypeError):
+        # Overflow is the intended case (successor of the point type's
+        # maximum).  The other two mean a bound text this helper does not
+        # know; the relationship stays uncertain rather than failing the row,
+        # which is the UDF layer's standing contract.
+        return None
+    if stepped is None:
+        return None
+    return _format_adjusted_bound_for_raw(stepped, text)
+
+
+def _temporal_bounds(iv1: dict | None, iv2: dict | None) -> tuple | None:
+    """(start1, end1, start2, end2) as temporal text, or None when the
+    reference-structured path does not apply."""
+    if not iv1 or not iv2:
+        return None
+    texts = [_temporal_bound_text(iv, w) for iv in (iv1, iv2) for w in ("low", "high")]
+    if any(t is None for t in texts):
+        return None
+    kinds = {"time" if t.startswith("T") else "datetime" if "T" in t else "date" for t in texts}
+    if len(kinds) != 1:
+        # A Date bound beside a DateTime one is a deliberate non-goal
+        # (AMUX-287, Joel 2026-12-18): the spec does not say whether
+        # ToDateTime raises a Date's precision and no official fixture states
+        # the case, so those operands keep the behaviour they had on dev.
+        return None
+    return tuple(texts)
+
+
+def _in_evaluation_zone(comps: dict, minutes: int) -> dict:
+    """UTC components as wall-clock text in the evaluation zone.
+
+    The reference normalizes with ``atZoneSameInstant(evaluationZone)``: the
+    comparison then reads components in THAT zone, not in UTC.  For hour-or-
+    finer comparisons the two differ only by a constant shift of both operands;
+    for a DAY-precision comparison they can differ (a UTC day boundary is not
+    the evaluation zone's), so the shift is put back.
+    """
+    if not minutes:
+        return comps
+    from datetime import datetime, timedelta
+
+    moment = datetime(
+        comps["year"], comps["month"], comps["day"], comps["hour"], comps["minute"],
+        comps["second"], comps["millisecond"] * 1000,
+    ) + timedelta(minutes=minutes)
+    return {
+        "year": moment.year, "month": moment.month, "day": moment.day,
+        "hour": moment.hour, "minute": moment.minute, "second": moment.second,
+        "millisecond": moment.microsecond // 1000, "tz": "",
+    }
+
+
+class _NotWithOffset:
+    """Marker: the pair has no offset to respect; compare it as before."""
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostics only
+        return "<not with offset>"
+
+
+_NOT_WITH_OFFSET = _NotWithOffset()
+
+
+def _t_compare_with_offsets(a: str, b: str) -> int | None | _NotWithOffset:
+    """Compare two DateTime bound texts as INSTANTS when either carries an offset.
+
+    CQL 1.5 (2019May) Appendix B repeats for every temporal comparison:
+    "comparisons are performed respecting the timezone offset", and for a
+    value without one "the timezone offset of the evaluation request timestamp
+    is assumed" (ToDateTime).  The reference engine decides the normalization
+    by the FINER of the two precisions and only then drops to the coarser one
+    (DateTime.compareToPrecision), so a day-precision bound beside an
+    hour-precision offset-bearing one is normalized too.  Normalizing never
+    moves a value that has no offset (it already means the evaluation offset);
+    it only carries an offset-bearing value into the evaluation zone.
+
+    Returns -1 / 0 / 1, None when the values are equal only up to the coarser
+    precision, or ``_NOT_WITH_OFFSET`` when the pair is not this case (no
+    offset on either side, a Time value, or both coarser than hour) and the
+    caller compares the written components as before.
+
+    ``Z`` is an offset here (UTC), not a spelling of "no offset": the format
+    CQL gives for DateTime strings is ``hh:mm:ss.fff(Z | +/- hh:mm)``.
+    """
+    from .datetime import (
+        _HOUR_PRECISION_INDEX,
+        _PRECISION_INDEX,
+        _PRECISION_ORDER,
+        _evaluation_request_offset_minutes,
+        _infer_precision,
+        _is_time_only_text,
+        _normalize_to_utc,
+        _parse_components,
+    )
+
+    if not (isinstance(a, str) and isinstance(b, str)):
+        return _NOT_WITH_OFFSET
+    a = a.strip().replace(" ", "T")
+    b = b.strip().replace(" ", "T")
+    if _is_time_only_text(a) or _is_time_only_text(b):
+        return _NOT_WITH_OFFSET
+    try:
+        a_comps = _parse_components(a)
+        b_comps = _parse_components(b)
+    except ValueError:
+        return _NOT_WITH_OFFSET
+    if not (a_comps.get("tz") or b_comps.get("tz")):
+        return _NOT_WITH_OFFSET
+    a_rank = _PRECISION_INDEX[_infer_precision(a)]
+    b_rank = _PRECISION_INDEX[_infer_precision(b)]
+    if max(a_rank, b_rank) < _HOUR_PRECISION_INDEX:
+        return _NOT_WITH_OFFSET
+    shared = min(a_rank, b_rank)
+    assumed = _evaluation_request_offset_minutes()
+    a_comps = _in_evaluation_zone(_normalize_to_utc(a_comps, assumed), assumed)
+    b_comps = _in_evaluation_zone(_normalize_to_utc(b_comps, assumed), assumed)
+    for field in _PRECISION_ORDER[: shared + 1]:
+        if a_comps[field] < b_comps[field]:
+            return -1
+        if a_comps[field] > b_comps[field]:
+            return 1
+    return 0 if a_rank == b_rank else None
+
+
+def _t_cmp(a: str | None, b: str | None) -> int | None:
+    with_offsets = _t_compare_with_offsets(a, b)
+    if with_offsets is not _NOT_WITH_OFFSET:
+        return with_offsets
+    return _precision_aware_compare(a, b)
+
+
+def _t_same_as(a, b):
+    r = _t_cmp(a, b)
+    return None if r is None else r == 0
+
+
+def _t_before(a, b):
+    r = _t_cmp(a, b)
+    return None if r is None else r < 0
+
+
+def _t_after(a, b):
+    r = _t_cmp(a, b)
+    return None if r is None else r > 0
+
+
+def _t_same_or_before(a, b):
+    r = _t_cmp(a, b)
+    return None if r is None else r <= 0
+
+
+def _t_same_or_after(a, b):
+    r = _t_cmp(a, b)
+    return None if r is None else r >= 0
+
+
+def _t_in(point, start, end) -> bool | None:
+    if _t_same_as(point, start) is True or _t_same_as(point, end) is True:
+        return True
+    if _t_before(point, start) is True or _t_after(point, end) is True:
+        return False
+    return _and3(_t_same_or_after(point, start), _t_same_or_before(point, end))
+
+
+def _t_included_in(s1, e1, s2, e2) -> bool | None:
+    if _and3(_t_in(s1, s2, e2), _t_in(e1, s2, e2)) is True:
+        return True
+    if _t_before(s1, s2) is True or _t_after(e1, e2) is True:
+        return False
+    return _and3(_t_same_or_after(s1, s2), _t_same_or_before(e1, e2))
+
+
+def _t_meets_operation(left_end, right_start) -> bool | None:
+    successor = _temporal_text_step(left_end, 1)
+    if successor is None:
+        return None
+    return _t_same_as(successor, right_start)
+
+
+def _t_meets_before(s1, e1, s2, e2) -> bool | None:
+    if _t_after(s1, e2) is True:
+        return False
+    if _t_in(e1, s2, e2) is True or _t_in(s1, s2, e2) is True:
+        return False
+    return _t_meets_operation(e1, s2)
+
+
+def _t_meets_after(s1, e1, s2, e2) -> bool | None:
+    if _t_after(s2, e1) is True:
+        return False
+    if _t_in(e1, s2, e2) is True or _t_in(s1, s2, e2) is True or _t_in(e2, s1, e1) is True:
+        return False
+    return _t_meets_operation(e2, s1)
+
+
+def _t_or(left: bool | None, right: bool | None) -> bool | None:
+    if left is True or right is True:
+        return True
+    if left is None or right is None:
+        return None
+    return False
+
+
+_TEMPORAL_REF = {
+    "intervalOverlaps": lambda s1, e1, s2, e2: _and3(_t_same_or_before(s1, e2), _t_same_or_before(s2, e1)),
+    "intervalMeets": lambda s1, e1, s2, e2: (
+        False if _t_in(s1, s2, e2) is True or _t_in(e1, s2, e2) is True
+        else _t_or(_t_meets_before(s1, e1, s2, e2), _t_meets_after(s1, e1, s2, e2))
+    ),
+    "intervalMeetsBefore": _t_meets_before,
+    "intervalMeetsAfter": _t_meets_after,
+    "intervalOnOrBefore": lambda s1, e1, s2, e2: _t_same_or_before(e1, s2),
+    "intervalOnOrAfter": lambda s1, e1, s2, e2: _t_same_or_after(s1, e2),
+    "intervalIncludes": lambda s1, e1, s2, e2: _t_included_in(s2, e2, s1, e1),
+    # `overlaps after` compares ENDS here, not starts as the reference engine
+    # does: the measure fixtures settle it (CMS646, 11 CMS145 cells broke under
+    # the start-based reading).  Only the Start/End comparison and the
+    # three-valued `and` come from the reference.
+    "intervalOverlapsBefore": lambda s1, e1, s2, e2: _and3(
+        _t_before(s1, s2),
+        _and3(_t_same_or_before(s1, e2), _t_same_or_before(s2, e1)),
+    ),
+    "intervalOverlapsAfter": lambda s1, e1, s2, e2: _and3(
+        _t_after(e1, e2),
+        _and3(_t_same_or_before(s1, e2), _t_same_or_before(s2, e1)),
+    ),
+}
+
+
+def _temporal_ref(name: str, iv1: dict | None, iv2: dict | None):
+    bounds = _temporal_bounds(iv1, iv2)
+    return _NOT_TEMPORAL if bounds is None else _TEMPORAL_REF[name](*bounds)
+
+
 def intervalOverlaps(interval1: str | None, interval2: str | None) -> bool | None:
     """Check if two intervals overlap.
 
@@ -1828,6 +2215,9 @@ def intervalOverlaps(interval1: str | None, interval2: str | None) -> bool | Non
     """
     iv1 = _parse_interval(interval1)
     iv2 = _parse_interval(interval2)
+    _temporal = _temporal_ref("intervalOverlaps", iv1, iv2)
+    if _temporal is not _NOT_TEMPORAL:
+        return _temporal
     if _open_null_bound_uncertain(iv1) or _open_null_bound_uncertain(iv2):
         return None
 
@@ -1929,6 +2319,9 @@ def intervalOnOrAfter(interval1: str | None, interval2: str | None) -> bool | No
     """
     iv1 = _parse_interval(interval1)
     iv2 = _parse_interval(interval2)
+    _temporal = _temporal_ref("intervalOnOrAfter", iv1, iv2)
+    if _temporal is not _NOT_TEMPORAL:
+        return _temporal
     if not iv1 or not iv2:
         return None
     # start of first >= end of second; closed null bounds sentinelize to
@@ -1960,6 +2353,9 @@ def intervalOnOrBefore(interval1: str | None, interval2: str | None) -> bool | N
     """
     iv1 = _parse_interval(interval1)
     iv2 = _parse_interval(interval2)
+    _temporal = _temporal_ref("intervalOnOrBefore", iv1, iv2)
+    if _temporal is not _NOT_TEMPORAL:
+        return _temporal
     if not iv1 or not iv2:
         return None
     # end of first <= start of second; closed null bounds sentinelize to
@@ -1990,6 +2386,9 @@ def intervalMeets(interval1: str | None, interval2: str | None) -> bool | None:
     """
     iv1 = _parse_interval(interval1)
     iv2 = _parse_interval(interval2)
+    _temporal = _temporal_ref("intervalMeets", iv1, iv2)
+    if _temporal is not _NOT_TEMPORAL:
+        return _temporal
     if _open_null_bound_uncertain(iv1) or _open_null_bound_uncertain(iv2):
         return None
 
@@ -2089,6 +2488,50 @@ def intervalAfterPrecise(interval1: str | None, interval2: str | None, precision
     return intervalBeforePrecise(interval2, interval1, precision)
 
 
+def _contains_point_precise(iv: dict, pt: Any, precision: str) -> bool | None:
+    """Precision-aware containment of one parsed point in one parsed interval.
+
+    Shared by ``intervalContainsPrecise`` (a point argument) and
+    ``intervalIncludesPrecise`` (each bound of the inner interval), so a
+    bound never round-trips through text: a Quantity bound is a parsed
+    object, and its Python ``repr`` is not a point (FHIR4-149).
+
+    Three-valued AND over the two boundary comparisons: a definitely-false
+    side decides FALSE even when the other side is UNKNOWN (FALSE AND
+    UNKNOWN is FALSE); the result is NULL only when no side is false and at
+    least one is unknown.
+    """
+    # FHIR4-42: an OPEN null bound is an UNKNOWN boundary at EVERY precision
+    # (§9.14/§9.15 Start/End return null for it), so it contributes an UNKNOWN
+    # operand; a CLOSED null bound is the point-type extremum and keeps
+    # satisfying its side. ``intervalIncludesPrecise`` /
+    # ``intervalIncludedInPrecise`` share this core, so they agree with plain
+    # ``intervalIncludes`` on an open-null container.
+    low_ok: bool | None = True
+    if iv["low"] is not None:
+        cmp = _compare_bound_at_precision(_interval_bound(iv, "low", "low_raw"), pt, precision)
+        if cmp is None:
+            low_ok = None
+        elif cmp > 0 or (cmp == 0 and not iv["low_closed"]):
+            low_ok = False
+    elif not iv["low_closed"]:
+        low_ok = None
+    high_ok: bool | None = True
+    if iv["high"] is not None:
+        cmp = _compare_bound_at_precision(_interval_bound(iv, "high", "high_raw"), pt, precision)
+        if cmp is None:
+            high_ok = None
+        elif cmp < 0 or (cmp == 0 and not iv["high_closed"]):
+            high_ok = False
+    elif not iv["high_closed"]:
+        high_ok = None
+    if low_ok is False or high_ok is False:
+        return False
+    if low_ok is None or high_ok is None:
+        return None
+    return True
+
+
 def intervalContainsPrecise(interval: str | None, point: str | None, precision: str | None) -> bool | None:
     """Precision-aware CQL interval contains point/interval."""
     if interval is None:
@@ -2101,39 +2544,18 @@ def intervalContainsPrecise(interval: str | None, point: str | None, precision: 
     stripped = point.strip()
     if stripped.startswith("{"):
         try:
-            obj = orjson.loads(stripped)
-            if isinstance(obj, dict) and (
-                "low" in obj or "high" in obj or "lowClosed" in obj
-                or "start" in obj or "end" in obj
-            ):
-                return intervalIncludesPrecise(interval, point, precision)
+           	obj = orjson.loads(stripped)
         except (JSONDecodeError, TypeError):
-            pass
+            obj = None
+        if isinstance(obj, dict) and (
+            "low" in obj or "high" in obj or "lowClosed" in obj
+            or "start" in obj or "end" in obj
+        ):
+            return intervalIncludesPrecise(interval, point, precision)
     pt = point if _is_temporal_string(point) else _parse_point(point)
     if pt is None:
         return False
-    # FHIR4-42: an OPEN null bound is an UNKNOWN boundary at EVERY precision
-    # (§9.14/§9.15 Start/End return null for it), so it contributes an UNKNOWN
-    # operand; a CLOSED null bound is the point-type extremum and keeps
-    # satisfying its side. ``intervalIncludesPrecise`` /
-    # ``intervalIncludedInPrecise`` delegate their bound checks here, so they
-    # inherit this and finally agree with plain ``intervalIncludes`` (which
-    # already answered null for the same open-null container).
-    low_ok: bool | None = True
-    if iv["low"] is not None:
-        cmp = _compare_bound_at_precision(_interval_bound(iv, "low", "low_raw"), pt, str(precision))
-        if cmp is None or cmp > 0 or (cmp == 0 and not iv["low_closed"]):
-            return None if cmp is None else False
-    elif not iv["low_closed"]:
-        low_ok = None
-    high_ok: bool | None = True
-    if iv["high"] is not None:
-        cmp = _compare_bound_at_precision(_interval_bound(iv, "high", "high_raw"), pt, str(precision))
-        if cmp is None or cmp < 0 or (cmp == 0 and not iv["high_closed"]):
-            return None if cmp is None else False
-    elif not iv["high_closed"]:
-        high_ok = None
-    return _and3(low_ok, high_ok)
+    return _contains_point_precise(iv, pt, str(precision))
 
 
 def intervalOverlapsPrecise(interval1: str | None, interval2: str | None, precision: str | None) -> bool | None:
@@ -2216,6 +2638,9 @@ def intervalIncludes(interval1: str | None, interval2: str | None) -> bool | Non
     """
     iv1 = _parse_interval(interval1)
     iv2 = _parse_interval(interval2)
+    _temporal = _temporal_ref("intervalIncludes", iv1, iv2)
+    if _temporal is not _NOT_TEMPORAL:
+        return _temporal
     if _open_null_bound_uncertain(iv1) or _open_null_bound_uncertain(iv2):
         return None
     if not iv1 or not iv2:
@@ -2270,30 +2695,37 @@ def intervalIncludesPrecise(interval1: str | None, interval2: str | None, precis
     iv2 = _parse_interval(interval2)
     if not iv1 or not iv2:
         return False
-    if iv2["low"] is None and iv1["low"] is not None:
-        return False
-    if iv2["high"] is None and iv1["high"] is not None:
-        return False
-    if iv2["low"] is not None:
-        low_contains = intervalContainsPrecise(
-            interval1,
-            str(_interval_bound(iv2, "low", "low_raw")),
-            precision,
+    # An inner bound that is itself the typed-null sentinel is the point-type
+    # extremum (CQL 1.5 9.14/9.15), so the outer bound at that side satisfies it
+    # unless the outer bound is finite (a finite bound cannot include an
+    # extremum) or is an OPEN null, which is an UNKNOWN boundary (FHIR4-42) and
+    # makes that side unknown rather than satisfied. An unknown side is combined
+    # below, so a definitely-false other side still decides FALSE.
+    low_ok: bool | None = True
+    if iv2["low"] is None:
+        if iv1["low"] is not None:
+            low_ok = False
+        elif not iv1["low_closed"]:
+            low_ok = None
+    else:
+        low_ok = _contains_point_precise(
+            iv1, _interval_bound(iv2, "low", "low_raw"), str(precision)
         )
-        if low_contains is None:
-            return None
-        if not low_contains:
-            return False
-    if iv2["high"] is not None:
-        high_contains = intervalContainsPrecise(
-        interval1,
-            str(_interval_bound(iv2, "high", "high_raw")),
-            precision,
+    high_ok: bool | None = True
+    if iv2["high"] is None:
+        if iv1["high"] is not None:
+            high_ok = False
+        elif not iv1["high_closed"]:
+            high_ok = None
+    else:
+        high_ok = _contains_point_precise(
+            iv1, _interval_bound(iv2, "high", "high_raw"), str(precision)
         )
-        if high_contains is None:
-            return None
-        if not high_contains:
-            return False
+    # FALSE AND UNKNOWN is FALSE; NULL only when no side is false
+    if low_ok is False or high_ok is False:
+        return False
+    if low_ok is None or high_ok is None:
+        return None
     return True
 
 
@@ -2523,6 +2955,9 @@ def intervalOverlapsBefore(interval1: str | None, interval2: str | None) -> bool
         return None
     if not iv1 or not iv2:
         return None
+    _temporal = _temporal_ref("intervalOverlapsBefore", iv1, iv2)
+    if _temporal is not _NOT_TEMPORAL:
+        return _temporal
     # Must overlap AND iv1 starts before iv2
     overlaps = intervalOverlaps(interval1, interval2)
     if overlaps is None:
@@ -2553,6 +2988,9 @@ def intervalOverlapsAfter(interval1: str | None, interval2: str | None) -> bool 
         return None
     if not iv1 or not iv2:
         return None
+    _temporal = _temporal_ref("intervalOverlapsAfter", iv1, iv2)
+    if _temporal is not _NOT_TEMPORAL:
+        return _temporal
     # Must overlap AND iv1 ends after iv2
     overlaps = intervalOverlaps(interval1, interval2)
     if overlaps is None:
@@ -2595,6 +3033,9 @@ def intervalMeetsBefore(interval1: str | None, interval2: str | None) -> bool | 
     """
     iv1 = _parse_interval(interval1)
     iv2 = _parse_interval(interval2)
+    _temporal = _temporal_ref("intervalMeetsBefore", iv1, iv2)
+    if _temporal is not _NOT_TEMPORAL:
+        return _temporal
     if _open_null_bound_uncertain(iv1) or _open_null_bound_uncertain(iv2):
         return None
     if not iv1 or not iv2:
@@ -2617,6 +3058,9 @@ def intervalMeetsBefore(interval1: str | None, interval2: str | None) -> bool | 
 
 def intervalMeetsAfter(interval1: str | None, interval2: str | None) -> bool:
     """Check if interval2 ends exactly when interval1 starts (iv2 meets iv1 from before)."""
+    _temporal = _temporal_ref("intervalMeetsAfter", _parse_interval(interval1), _parse_interval(interval2))
+    if _temporal is not _NOT_TEMPORAL:
+        return _temporal
     return intervalMeetsBefore(interval2, interval1)
 
 

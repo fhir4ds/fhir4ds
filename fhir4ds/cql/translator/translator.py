@@ -28,7 +28,7 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple, TYPE_CHECKING
 
 _logger = logging.getLogger(__name__)
 
@@ -37,6 +37,7 @@ _logger = logging.getLogger(__name__)
 _DEFAULT_FINAL_DEFINITION = "Initial Population"
 
 if TYPE_CHECKING:
+    from datetime import datetime
     import duckdb
     from ..translator.query_builder import SQLQueryBuilder
 
@@ -91,6 +92,7 @@ from ..translator.types import (
     SQLJoin,
     SQLSelect,
     SQLSubquery,
+    SQLStructFieldAccess,
     SQLUnion,
     SQLWindowFunction,
     deduplicate_retrieve_ctes,
@@ -305,6 +307,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         terminology_endpoint: Optional[Any] = None,
         strict_profiles: bool = True,
         cql_version: str = DEFAULT_CQL_VERSION,
+        evaluation_timestamp: Optional[datetime] = None,
+        evaluation_offset_minutes: Optional[int] = None,
         _inherited_comparison_precision: Optional[tuple] = None,
     ) -> None:
         """
@@ -353,8 +357,31 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 INCLUDED library's translator by the includer, or None.
                 Consumed in _setup_context together with the library's own
                 directive; never set by external callers.
+            evaluation_timestamp: The CQL evaluation request timestamp
+                (CQL 1.5.3 Appendix B, Now/Today/TimeOfDay: "the evaluation
+                request timestamp"). A timezone-AWARE ``datetime`` renders
+                Now()/Today()/TimeOfDay() as literals of that instant and
+                supplies the request offset; a naive one is rejected (the
+                offset comes from the request timestamp, so it must name
+                one). ``None`` keeps the live clock at offset 0 unless
+                ``evaluation_offset_minutes`` is given. Included libraries
+                inherit the request.
+            evaluation_offset_minutes: The evaluation request offset in
+                MINUTES from UTC (+05:30 is 330), when only the offset is
+                configured. ``None`` = UTC (the fhir4ds evaluation policy).
+                These arguments configure the TRANSLATOR only: before
+                executing the SQL, call
+                ``fhir4ds.set_evaluation_request(connection, ...)``
+                with the same request so the engine's Now/Today/TimeOfDay
+                and offset rule agree.
+
+        Raises:
+            TypeError: ``evaluation_timestamp`` is not a ``datetime``.
+            ValueError: ``evaluation_timestamp`` is naive, or the two
+                arguments contradict each other.
         """
         from .model_config import ModelConfig, DEFAULT_MODEL_CONFIG
+        from fhir4ds.evaluation import current_evaluation_request, evaluation_request_from
         self._model_config = model_config or DEFAULT_MODEL_CONFIG
 
         errors = self._model_config.validate()
@@ -365,6 +392,16 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         self._connection = connection
         self._strict_profiles = strict_profiles
+        # The evaluation request (FHIR4-167): explicit, default UTC, shared by
+        # the translator's Now family and (through the process-wide request)
+        # the Python engine. Nothing reads the host clock for the offset.
+        self._evaluation_request = (
+            current_evaluation_request()
+            if evaluation_timestamp is None and evaluation_offset_minutes is None
+            else evaluation_request_from(
+                evaluation_timestamp, offset_minutes=evaluation_offset_minutes
+            )
+        )
         # CQL specification version policy for version-dependent operator
         # semantics (successor/predecessor Decimal step). Validated eagerly
         # so a typo surfaces at construction, not mid-translation.
@@ -380,6 +417,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # diamond dependencies (e.g. FHIRHelpers included by many libraries)
         # are translated only once instead of once per include path.
         self._library_cache: dict = _library_cache if _library_cache is not None else {}
+        # The library `prepare_population_metadata` last prepared (None = none).
+        self._prepared_library: Library | None = None
         self._library_ast_cache: dict = _library_ast_cache if _library_ast_cache is not None else {}
         self._resolving_stack: Set[tuple] = _resolving_stack if _resolving_stack is not None else set()
         self._included_definitions: Dict[str, SQLExpression] = {}
@@ -602,11 +641,18 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 self._context.expression_definitions[stmt.name] = getattr(stmt, 'expression', stmt)
 
     def prepare_population_metadata(self, library: Library) -> None:
-        """Populate definition metadata without optimizing disposable SQL."""
+        """Populate definition metadata without optimizing disposable SQL.
+
+        Optional before ``translate_library_to_population_sql``: that method calls
+        this itself for a library the translator has not prepared, so every caller
+        gets the same SQL. Call it yourself only to read definition metadata
+        (``context.definition_meta``) before translating.
+        """
         self._prepare_library_translation(library)
         run_optimization_phases(library, self._context, self, metadata_only=True)
         from .type_map import TypeMapBuilder
         TypeMapBuilder(self._context).attach()
+        self._prepared_library = library
 
     def translate_library(self, library: Library) -> Dict[str, SQLExpression]:
         """
@@ -616,6 +662,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         1. Translate definitions with retrieve placeholders
         2. Build retrieve CTEs with precomputed columns
         3. Resolve placeholders in definition ASTs
+
+        A reference to a definition that is defined later in the library is
+        classified from definition metadata; call ``prepare_population_metadata``
+        first to have it for every definition, as ``translate_library_to_population_sql``
+        does for itself.
 
         Args:
             library: The parsed CQL library AST.
@@ -656,7 +707,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if self._context.audit_mode and self._context.audit_expressions and not isinstance(ast, SQLAuditStruct):
                 meta = self._context.definition_meta.get(name)
                 is_scalar = meta is None or meta.is_scalar if meta else True
-                if meta is not None and meta.cql_type == "Boolean" and not meta.is_row_presence_boolean:
+                if meta is not None and meta.cql_type == "Boolean" and not meta.is_predicate_boolean:
                     # FHIR4-104: a value-bearing Boolean define's `value` column is
                     # a plain TRUE/FALSE/NULL, never an audit struct.
                     is_scalar = False
@@ -932,6 +983,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         patient_ids: Optional[List[str]] = None,
         patient_scope: str = "literal",
         resource_output: str = "reference",
+        *,
+        membership_columns: Optional[Collection[str]] = None,
     ) -> str:
         """
         Translate a CQL library to population-first SQL.
@@ -951,6 +1004,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         - Phase 2: Build retrieve CTEs with precomputed columns
         - Phase 3: Resolve placeholders
 
+        The method is self-sufficient: when the library's definitions have no
+        metadata yet it runs ``prepare_population_metadata`` first, so the SQL does
+        not depend on a preparation step by the caller.
+
         Args:
             library: The parsed CQL library AST.
             output_columns: Mapping of output column name to CQL definition name.
@@ -965,7 +1022,17 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                            ``"target_table"`` reads patient IDs from the
                            temporary ``_fhir4ds_target_patients`` table so the
                            generated SQL can be reused across batches.
+            membership_columns: Output aliases that represent population membership.
+                                None treats all Boolean outputs as membership.
+                                Other Boolean outputs preserve CQL null values.
 
+        Note:
+            ``evaluation_timestamp`` / ``evaluation_offset_minutes`` (the
+            translator's request) configure the TRANSLATOR only: before
+            executing the SQL, call
+            ``fhir4ds.set_evaluation_request(connection, ...)``
+            with the same request so the engine's Now/Today/TimeOfDay and
+            offset rule agree.
         Returns:
             Complete SQL query string for population evaluation.
         """
@@ -979,6 +1046,16 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 "patient_ids must be supplied at execution time when "
                 "patient_scope='target_table'"
             )
+
+        # AMUX-322: the population SQL classifies references to definitions from
+        # their metadata (row shape, value column), and the lowering below goes in
+        # library order. A forward reference therefore needs the metadata of EVERY
+        # definition before this method lowers anything; without it
+        # `_classify_definition_ref` falls back to a default shape. The method
+        # prepares the metadata itself for a library it has not prepared, so no
+        # caller depends on `prepare_population_metadata`.
+        if self._prepared_library is not library:
+            self.prepare_population_metadata(library)
 
         # Reset and initialize context from library declarations
         self._context.clear()
@@ -1421,14 +1498,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             cte_ast, has_resource = self._build_definition_cte_with_patient_id(
                 name, expr, definition_ctes
             )
-            # Drain any pre-compute CTEs generated by the two-CTE audit approach
-            for precte in self._pending_precte:
-                precte_lower = precte.name.lower()
-                if precte_lower not in seen_lower:
-                    seen_lower[precte_lower] = precte.name
-                    cte_defs.append(precte)
-            self._pending_precte.clear()
             # Inject let-variable CTEs for this definition right before its CTE.
+            # They come BEFORE the definition's pre-compute CTE: in audit mode the
+            # definition's expression lives in `__pre_<name>`, so a let-CTE emitted
+            # after it is a forward reference (QA-D09-001:
+            # `First(<stored list define>).value` -> `_cse_deflist_* does not exist`).
             # This ensures they come after any earlier definition CTEs they reference.
             if name in self._context._let_variable_ctes:
                 for let_cte_name, let_cte_body in self._context._let_variable_ctes[name].items():
@@ -1453,6 +1527,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                             query=_fixed_body,
                             materialized=True if let_cte_name.startswith("_cse_") else None,
                         ))
+            # Drain any pre-compute CTEs generated by the two-CTE audit approach
+            for precte in self._pending_precte:
+                precte_lower = precte.name.lower()
+                if precte_lower not in seen_lower:
+                    seen_lower[precte_lower] = precte.name
+                    cte_defs.append(precte)
+            self._pending_precte.clear()
             cte_name = self._unique_cte_name(name, seen_lower)
             quoted_name = f'"{cte_name}"'
             cte_defs.append(CTEDefinition(name=quoted_name, query=cte_ast))
@@ -1486,7 +1567,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         # 6. Build final SELECT with LEFT JOINs
         final_select_ast = self._build_population_final_select(
-            column_mapping, output_definition_names, resource_output=resource_output
+            column_mapping, output_definition_names, resource_output=resource_output,
+            membership_columns=membership_columns,
         )
 
         # Assemble the complete SQL using AST - call to_sql() only here at final assembly
@@ -1918,6 +2000,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         column_mapping: Dict[str, str],
         output_definition_names: List[str],
         resource_output: str = "reference",
+        *,
+        membership_columns: Optional[Collection[str]] = None,
     ) -> SQLSelect:
         """
         Build the final SELECT statement for population evaluation.
@@ -1930,6 +2014,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             column_mapping: Mapping of output column name to definition name.
             output_definition_names: List of definition names to include.
             resource_output: "reference" for ResourceType/id strings, "json" for full JSON.
+            membership_columns: Output aliases that interpret null Boolean as false.
 
         Returns:
             SQLSelect AST node for the final SELECT.
@@ -1970,60 +2055,40 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if shape == RowShape.PATIENT_SCALAR:
                 # Scalar defines: use LEFT JOIN
                 join_def_names.add(def_name)
-                if meta is not None and meta.is_row_presence_boolean:
-                    if self._context.audit_mode and self._context.audit_expressions:
-                        # Full audit mode: the CTE carries _audit_result (a struct with
-                        # {result: bool, evidence: [...]}) built by cte_manager.py.
-                        expr = SQLFunctionCall(
-                            name="COALESCE",
-                            args=[
-                                SQLQualifiedIdentifier(parts=[quoted, "_audit_result"]),
-                                SQLAuditStruct(
-                                    result_expr=SQLLiteral(value=False),
-                                    evidence_expr=SQLArray(),
-                                ),
-                            ],
+                if meta is not None and meta.is_scalar_boolean:
+                    is_membership = membership_columns is None or output_col in membership_columns
+                    bool_result: SQLExpression = SQLQualifiedIdentifier(
+                        parts=[quoted, meta.value_column or "value"]
+                    )
+                    full_audit = (
+                        self._context.audit_mode
+                        and self._context.audit_expressions
+                        and meta.is_predicate_boolean
+                    )
+                    if full_audit:
+                        audit_result = SQLQualifiedIdentifier(parts=[quoted, "_audit_result"])
+                        bool_result = SQLStructFieldAccess(expr=audit_result, field_name="result")
+                    if is_membership:
+                        # CQM IG 3.10 interprets null as false for population membership.
+                        bool_result = SQLFunctionCall(name="COALESCE", args=[
+                            bool_result, SQLLiteral(value=False),
+                        ])
+                    if full_audit:
+                        expr = SQLAuditStruct(
+                            result_expr=bool_result,
+                            evidence_expr=SQLFunctionCall(name="COALESCE", args=[
+                                SQLStructFieldAccess(expr=audit_result, field_name="evidence"),
+                                SQLArray(),
+                            ]),
                         )
-                    elif self._context.audit_mode:
-                        # Population-only audit: no expression wrapping, but still
-                        # build a result+evidence struct from row presence + retrieve CTEs.
-                        bool_result = SQLCase(
-                            when_clauses=[(
-                                SQLBinaryOp(
-                                    operator="IS NOT",
-                                    left=SQLQualifiedIdentifier(parts=[quoted, "patient_id"]),
-                                    right=SQLNull(),
-                                ),
-                                SQLLiteral(value=True),
-                            )],
-                            else_clause=SQLLiteral(value=False),
-                        )
-                        # Collect evidence from resource CTEs referenced by this definition
+                    elif self._context.audit_mode and meta.is_predicate_boolean:
                         evidence_parts = self._collect_population_evidence(def_name)
-                        if evidence_parts:
-                            evidence_sql = " || ".join(evidence_parts)
-                            expr = SQLAuditStruct(
-                                result_expr=bool_result,
-                                evidence_expr=SQLRaw(evidence_sql),
-                            )
-                        else:
-                            expr = SQLAuditStruct(
-                                result_expr=bool_result,
-                                evidence_expr=SQLArray(),
-                            )
-                    else:
-                        # Normal mode: emit TRUE/FALSE based on row presence
-                        expr = SQLCase(
-                            when_clauses=[(
-                                SQLBinaryOp(
-                                    operator="IS NOT",
-                                    left=SQLQualifiedIdentifier(parts=[quoted, "patient_id"]),
-                                    right=SQLNull(),
-                                ),
-                                SQLLiteral(value=True),
-                            )],
-                            else_clause=SQLLiteral(value=False),
+                        expr = SQLAuditStruct(
+                            result_expr=bool_result,
+                            evidence_expr=SQLRaw(" || ".join(evidence_parts)) if evidence_parts else SQLArray(),
                         )
+                    else:
+                        expr = bool_result
                 else:
                     # Non-boolean scalar: return .value_column (NULL if no row)
                     col_name = meta.value_column if meta and meta.value_column else "value"
@@ -2092,6 +2157,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     cql_type in _RESOURCE_ROW_PRIMITIVE_TYPES
                     or _inner_type in _RESOURCE_ROW_PRIMITIVE_TYPES
                     or cql_type == "Any"
+                    # A Tuple row (`from "Names" N return Tuple { f: N.family }`) is
+                    # stored as a JSON object in the resource column; projecting it as
+                    # a resource listed `resourceType/id` and answered NULL (AMUX-271 #6).
+                    or _inner_type.startswith("Tuple")
                 )
 
                 if _is_scalar_resource_rows:
@@ -2659,14 +2728,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # alias as a rows source and measured a list (`Length(<alias of X[0]>)` = 1
             # while `Length(<inline>)` = 2). Type it here, from the element's own type.
             _single_element_type = self._single_element_cql_type(definition.expression)
-            # FHIR4-104: which VALUE-shaped expressions may carry `cql_type == "Boolean"`
-            # without falling into the row-presence (predicate) CTE encoding.
-            # Row-presence CTEs have no value column and collapse CQL null to FALSE
-            # — right for a measure predicate, wrong for a define that merely
-            # NAMES or SELECTS one Boolean value (a single-element selector, a
-            # single-valued navigation leaf, or an alias of either). This is the
-            # single choke point: it reads the FINAL (shape, cql_type), so it does
-            # not matter which inference route produced the type.
+            # FHIR4-104: distinguish selectors and navigation from predicates.
+            # Both now carry nullable Boolean values (FHIR4-143), but selectors
+            # need value-specific lowering and predicates carry audit evidence.
             from .expressions._utils import (
                 _navigation_source_is_single_element as _is_single_elem_ast,
             )
@@ -2874,6 +2938,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # Only RESOURCE_ROWS shape produces CTEs with resource columns.
             # PATIENT_SCALAR produces CTEs with only patient_id (and optionally value).
             from ..translator.context import RowShape
+            if shape == RowShape.UNKNOWN and cql_type == "Boolean":
+                shape = RowShape.PATIENT_SCALAR
+                _is_value_shaped_define = True
             if shape == RowShape.UNKNOWN:
                 _logger.debug(
                     "Could not determine row shape for definition '%s' — "
@@ -2901,8 +2968,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     value_column = "resource"
                     has_resource = True
 
-            # FHIR4-104: decide the encoding from the FINAL type. Only a
-            # value-shaped Boolean define projects a nullable `value` column.
+            # Keep the selector/navigation lowering flag based on the final type.
+            # Predicate Boolean defines also project a nullable value.
             _definition_projects_value = bool(_is_value_shaped_define and cql_type == "Boolean")
             if (
                 _definition_projects_value
@@ -2992,7 +3059,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     if r in self._context.definition_meta
                     and r not in _bound_aliases
                 )
-            except Exception:  # noqa: BLE001 — metadata is best-effort
+            except Exception as exc:  # noqa: BLE001 — metadata is best-effort
+                _logger.warning(
+                    "referenced_definitions metadata could not be collected for "
+                    "definition %r (%s: %s); count-attribution evidence for it "
+                    "will be empty",
+                    definition.name, type(exc).__name__, exc,
+                )
                 meta.referenced_definitions = []
             self._context.definition_meta[definition.name] = meta
 
@@ -3116,10 +3189,21 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         func_overload_count: Dict[tuple, int] = {}
         func_display_name: Dict[tuple, str] = {}
+        # WP-61 item 9: a function NODE is one overload, not the (name, arity) pair.
+        # `F(Integer) -> G(Integer) -> F(String)` is legal cross-overload delegation;
+        # keyed by (name, arity) both F overloads were one node and it read as a cycle.
+        # Overloads that share (name, arity) get a distinct node each, in declaration
+        # order; a call is routed to one of them by the call-site overload resolver.
+        func_node_key: Dict[int, tuple] = {}
+        func_group_members: Dict[tuple, list] = {}
         for fn in functions:
-            key = ("func", fn.name.lower(), len(fn.parameters or []))
-            func_overload_count[key] = func_overload_count.get(key, 0) + 1
-            func_display_name.setdefault(key, fn.name)
+            base = ("func", fn.name.lower(), len(fn.parameters or []))
+            func_overload_count[base] = func_overload_count.get(base, 0) + 1
+            func_display_name.setdefault(base, fn.name)
+            func_group_members.setdefault(base, []).append(fn)
+        for base, members in func_group_members.items():
+            for index, fn in enumerate(members):
+                func_node_key[id(fn)] = base if len(members) == 1 else base + (index,)
 
         def _aliases(query: Query) -> set:
             sources = query.source if isinstance(query.source, list) else [query.source]
@@ -3153,12 +3237,41 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 # `[Condition: "Diabetes"]`: the terminology operand names a value set or
                 # code, never a definition, even when a definition has the same name.
                 return
+            def _call_targets(name: str, args: tuple, fluent: bool) -> list:
+                """The function NODES a call may reach (WP-61 item 9).
+
+                One overload, or a family that shares (name, arity): the call-site
+                resolver names the overload when the argument types decide; when
+                they do not, the call may reach any overload of the family — except
+                from inside that same family, which is the legal same-name,
+                same-arity delegation of WP-59 and is not a self-cycle.
+                """
+                base = ("func", name.lower(), len(args) + (1 if fluent else 0))
+                if base not in func_overload_count:
+                    return []
+                members = func_group_members[base]
+                same_family = len(src_node) >= 3 and src_node[:3] == base
+                if len(members) == 1:
+                    # A single overload calling itself IS recursion.
+                    return [func_node_key[id(members[0])]]
+                # `choose_call_overload` answers None for every legitimate miss;
+                # an exception here is a translator defect and must surface, not
+                # read as "no overload decided" (which hid bugs in the resolver).
+                from ..translator.overload_call import choose_call_overload
+
+                resolved = choose_call_overload(self._context, name, list(args), fluent=fluent)
+                if resolved is not None:
+                    body = getattr(resolved.function, "expression", None)
+                    for fn in members:
+                        if fn.expression is body:
+                            return [func_node_key[id(fn)]]
+                if same_family:
+                    return []
+                return [func_node_key[id(fn)] for fn in members]
+
             if isinstance(node, FunctionRef):
                 if "." not in node.name:
-                    target = ("func", node.name.lower(), len(node.arguments or []))
-                    if target in func_overload_count:
-                        if not (target == src_node and func_overload_count[target] > 1):
-                            out.append(target)
+                    out.extend(_call_targets(node.name, tuple(node.arguments or []), False))
                 for arg in (node.arguments or []):
                     _references(arg, src_node, bound, out)
                 return
@@ -3170,10 +3283,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     and node.source.name not in def_by_name
                 )
                 if not is_include_call:
-                    target = ("func", node.method.lower(), 1 + len(node.arguments or []))
-                    if target in func_overload_count:
-                        if not (target == src_node and func_overload_count[target] > 1):
-                            out.append(target)
+                    out.extend(_call_targets(node.method, tuple(node.arguments or []), True))
                 _references(node.source, src_node, bound, out)
                 for arg in (node.arguments or []):
                     _references(arg, src_node, bound, out)
@@ -3205,8 +3315,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 _references(default_expr, node_key, frozenset(), refs)
             graph.setdefault(node_key, []).extend(refs)
         for fn in functions:
-            node_key = ("func", fn.name.lower(), len(fn.parameters or []))
-            display_label.setdefault(node_key, func_display_name[node_key])
+            node_key = func_node_key[id(fn)]
+            display_label.setdefault(node_key, func_display_name[node_key[:3]])
             param_names = frozenset(
                 p.name for p in (fn.parameters or []) if getattr(p, "name", None)
             )
@@ -3218,9 +3328,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             node_key = ("def", name)
             display_label.setdefault(node_key, name)
             graph.setdefault(node_key, [])
-        for key in func_overload_count:
-            display_label.setdefault(key, func_display_name[key])
-            graph.setdefault(key, [])
+        for fn in functions:
+            graph.setdefault(func_node_key[id(fn)], [])
 
         state: Dict[tuple, int] = {}  # 1 = on the current path, 2 = done
         path: list = []
@@ -4479,6 +4588,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # every context this translator creates inherits the policy so
         # included libraries translate with the same semantics.
         self._context.cql_version = getattr(self, "_cql_version", DEFAULT_CQL_VERSION)
+        # The evaluation request is translation-wide: an included library's
+        # Now/Today/TimeOfDay denote the same instant as the includer's.
+        from fhir4ds.evaluation import current_evaluation_request
+
+        self._context.evaluation_request = getattr(
+            self, "_evaluation_request", None
+        ) or current_evaluation_request()
 
         # FHIR4-116: the data models THIS library declares, by local name (`using X`
         # declares X; `using a.b.X called Z` declares Z). A model-qualified retrieve

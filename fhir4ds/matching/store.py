@@ -14,6 +14,7 @@ import re
 
 import duckdb
 
+from fhir4ds.bulk_insert import insert_rows
 from .normalizers import extract_patient_fields
 from ._conn import require_open_connection
 
@@ -99,7 +100,7 @@ def index_entity(
     rows = [(entity_id, name, value, entity_type)
             for name, values in fields.items() for value in values]
     if rows:
-        conn.executemany("INSERT INTO field_values VALUES (?, ?, ?, ?)", rows)
+        insert_rows(conn, "field_values", rows)
     return len(rows)
 
 

@@ -24,6 +24,8 @@ import logging
 
 import pytest
 
+from fhir4ds.tests.medterm_skip import needs_medterm4ds_engine
+
 
 def _http_endpoint():
     from fhir4ds.cql.terminology.http_adapter import HTTPTerminologyEndpoint
@@ -60,6 +62,7 @@ class TestExpandIntensionalTypeGuard:
         assert ep._consecutive_failures == 0
 
     @pytest.mark.parametrize("value", _HOSTILE)
+    @needs_medterm4ds_engine
     def test_in_process_expand_intensional_rejects_non_dict(self, value):
         ep = _in_process_endpoint()
         with pytest.raises(TypeError, match="value_set must be a dict"):
@@ -76,6 +79,7 @@ class TestExpandIntensionalTypeGuard:
         with pytest.raises(TypeError, match="value_set must be a dict"):
             ep.expand_intensional(123)
 
+    @needs_medterm4ds_engine
     def test_guard_fires_before_open_breaker_in_process(self):
         ep = _in_process_endpoint()
         # force the breaker open without touching medterm4ds

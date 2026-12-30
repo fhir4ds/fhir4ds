@@ -1,0 +1,5 @@
+{
+  "expected": "accepted; CSV content digest equal to delivery_1; bytes differ",
+  "of_tier": "tutorial",
+  "rt_b_scenario": "repeat_delivery"
+}

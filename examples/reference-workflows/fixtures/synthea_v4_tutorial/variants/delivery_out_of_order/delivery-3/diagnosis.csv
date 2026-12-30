@@ -1,0 +1,3 @@
+claim_id,claim_version,sequence,code,code_system,diagnosis_type
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,1,162864005,snomed-ct,principal
+1c9e9871-0e53-ad22-07ef-8c3e392ba95c,3,2,160904001,snomed-ct,secondary

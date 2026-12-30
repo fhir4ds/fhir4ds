@@ -109,6 +109,9 @@ def _restore_rows(connection: Any, snapshot: Path) -> tuple[int, int]:
                 WHERE NOT EXISTS (
                     SELECT 1 FROM {BASE_TABLE} AS b WHERE b._seq = p._seq
                 )
+                -- One version id is restored exactly once per part, even when a
+                -- (hand-repaired) part carries its row twice.
+                QUALIFY row_number() OVER (PARTITION BY p._seq) = 1
                 RETURNING _seq
                 """
             ).fetchall()

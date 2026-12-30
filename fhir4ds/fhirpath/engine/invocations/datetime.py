@@ -17,6 +17,15 @@ def _count_decimal_places(value):
     return 0
 
 
+class FP_IntegerPrecisionBoundary(Decimal):
+    """A boundary taken at precision 0 (e.g. ``1.587.lowBoundary(0)``).
+
+    The official fixtures render it without a fraction (``1``), unlike a
+    Decimal that merely happens to be integral (``1.toDecimal()`` -> ``1.0``).
+    The type is the marker the result formatters key on.
+    """
+
+
 def _decimal_low_boundary(value, precision_param):
     """
     Calculate the low boundary of a decimal value.
@@ -180,11 +189,12 @@ def _time_boundary(data, precision, fill):
     )
     tz = match_list[4] if len(match_list) > 4 and match_list[4] else ""
 
-    if precision is not None:
-        # When an explicit precision is given, the result is always a FHIRPath
-        # Time literal (@T...).  FHIRPath time literals ALWAYS carry the 'T'
-        # prefix regardless of the source format.  The FHIRPath parser strips
-        # '@T' before constructing FP_Time, so we cannot rely on asStr here.
+    if precision is not None and precision > 0:
+        precision = min(precision, DATETIME_MAX_PRECISION)
+        # Explicit precision: FHIRPath §5.2.8 returns the same type as the
+        # input, so the result is an FP_Time (year=.. thresholds are the
+        # shared digit-precision scale: hour <=2, minute <=4, second <=6,
+        # then milliseconds).  Time has no timezone.
         result = f"T{hour}"
         if precision > 2:
             result += f":{minute}"
@@ -192,9 +202,8 @@ def _time_boundary(data, precision, fill):
             result += f":{second}"
         if precision > 6:
             result += f".{ms}"
-            if tz:
-                result += tz
-        return ["@" + result]
+        parsed = FP_Time(result)
+        return [] if parsed is None else [parsed]
 
     # No explicit precision: return a raw time string preserving the source
     # format.  FHIR resource time values omit the 'T' prefix (e.g. "12:34"),
@@ -214,13 +223,19 @@ def _date_boundary(data, precision, fill, is_high):
     month = match_list[1] if match_list[1] is not None else fill["date_month"]
     day = match_list[2] if match_list[2] is not None else fill["date_day"]
 
-    if precision is not None:
-        if precision <= 4:
-            return [f"@{year}"]
-        elif precision <= 6:
-            return [f"@{year}-{month}"]
-        else:
-            return [f"@{year}-{month}-{day}"]
+    if precision is not None and precision > 0:
+        # §5.2.8: same type as the input.  A Date cannot carry a time, so a
+        # precision beyond day (8) widens to a DateTime at the requested
+        # precision (the day's midnight boundary), as native does.
+        if precision <= 8:
+            result = year if precision <= 4 else (
+                f"{year}-{month}" if precision <= 6 else f"{year}-{month}-{day}"
+            )
+            parsed = FP_Date(result)
+            return [] if parsed is None else [parsed]
+        # Components the Date does not carry take the boundary fill.
+        widened = FP_DateTime(f"{year}-{month}-{day}T{fill['hour']}:{fill['minute']}")
+        return [] if widened is None else _datetime_boundary(widened, precision, fill, is_high)
 
     dp = data._precision
     if dp == 1:
@@ -248,25 +263,33 @@ def _datetime_boundary(data, precision, fill, is_high):
     ms = fill["ms"]
     tz = match_list[7] if len(match_list) > 7 and match_list[7] else ""
 
-    if precision is not None:
+    if precision is not None and precision > 0:
+        # At most day precision the result has no time part, so it is a Date
+        # (the same shape as native); finer precisions are a DateTime.  The
+        # digit precision scale is year 4 .. millisecond 17.
+        precision = min(precision, DATETIME_MAX_PRECISION)
         h_p = match_list[3] if match_list[3] is not None else "00"
         m_p = match_list[4] if match_list[4] is not None else "00"
         if precision <= 4:
-            return [f"@{year}"]
-        elif precision <= 6:
-            return [f"@{year}-{month}"]
-        elif precision <= 8:
-            return [f"@{year}-{month}-{day}"]
-        elif precision <= 10:
-            return [f"@{year}-{month}-{day}T{h_p}"]
+            parsed = FP_Date(year)
+            return [] if parsed is None else [parsed]
+        if precision <= 6:
+            parsed = FP_Date(f"{year}-{month}")
+            return [] if parsed is None else [parsed]
+        if precision <= 8:
+            parsed = FP_Date(f"{year}-{month}-{day}")
+            return [] if parsed is None else [parsed]
+        if precision <= 10:
+            result = f"{year}-{month}-{day}T{h_p}"
         elif precision <= 12:
-            return [f"@{year}-{month}-{day}T{h_p}:{m_p}"]
+            result = f"{year}-{month}-{day}T{h_p}:{m_p}"
         elif precision <= 14:
-            return [f"@{year}-{month}-{day}T{h_p}:{m_p}:{second}"]
+            result = f"{year}-{month}-{day}T{h_p}:{m_p}:{second}"
         else:
             result = f"{year}-{month}-{day}T{h_p}:{m_p}:{second}.{ms}"
             result += tz if tz else fill["tz_default"]
-            return [f"@{result}"]
+        parsed = FP_DateTime(result)
+        return [] if parsed is None else [parsed]
 
     dp = data._precision
     if dp == 1:
@@ -293,17 +316,55 @@ def _datetime_boundary(data, precision, fill, is_high):
         return [FP_DateTime(result)]
 
 
+# FHIRPath unit precisions on the shared digit scale (year 4 .. millisecond 17).
+DATETIME_MAX_PRECISION = 17
+INVALID_PRECISION = object()
+
+
+def _normalize_precision(precision):
+    """Bring the precision argument to an int or to ``None`` (omitted).
+
+    A single null item (evaluated to an empty collection) is an omitted
+    argument (like ``substring(1, null)``), the same as native.  Anything
+    else that is not one Integer is ``INVALID_PRECISION``.
+    """
+    if isinstance(precision, (list, tuple)):
+        if len(precision) == 0 or (len(precision) == 1 and precision[0] is None):
+            return None
+        if len(precision) == 1:
+            precision = precision[0]
+    if precision is None:
+        return None
+    if isinstance(precision, bool) or not isinstance(precision, int):
+        return INVALID_PRECISION
+    return precision
+
+
 def _boundary(ctx, coll, precision, fill, is_high):
     """Shared entry point for lowBoundary/highBoundary."""
     if not coll or len(coll) == 0:
         return []
 
+    if len(coll) > 1:
+        # §5.2.8: multiple input items is an error; the public UDF boundary
+        # turns it into an empty result (row resilience).
+        return []
+    precision = _normalize_precision(precision)
+    if precision is INVALID_PRECISION:
+        return []  # signature: precision is an Integer
+
     value = coll[0]
     data = get_data(value)
 
+    if isinstance(data, bool):
+        return []  # §5.2.8: Decimal | Date | DateTime | Time only
     if isinstance(data, (Decimal, int)):
         result = fill["decimal_fn"](Decimal(str(data)), precision)
-        return [] if result == [] else [result]
+        if result == []:
+            return []
+        if precision == 0:
+            result = FP_IntegerPrecisionBoundary(result)
+        return [result]
 
     if isinstance(data, FP_Quantity):
         result = fill["decimal_fn"](Decimal(str(data.value)), precision)
@@ -452,17 +513,27 @@ def precision(ctx, coll):
     return []
 
 
+def _evaluation_now():
+    """The FHIRPath §5.9.2 "current" instant: the evaluation request timestamp.
+
+    One process-wide ``EvaluationRequest`` (default UTC, live clock) is shared
+    by the translator, the CQL engine, the Python FHIRPath engine and the native
+    extensions (FHIR4-167), so ``now()``/``today()``/``timeOfDay()`` answer the
+    same thing on every engine and never follow the host's timezone.
+    """
+    from fhir4ds.evaluation import current_evaluation_request
+
+    return current_evaluation_request().now()
+
+
 def now(ctx, data):
     c = ctx["_constants"]
     if not c.now:
-        _now = c.systemtime.now()
-        # SystemTime already returns a UTC-aware datetime; no astimezone() needed.
-        # Render at second precision (no fractional) to match the bundled native
-        # C++ extension's `fn_now` shape (`gmtime_r` + snprintf with no
-        # fractional component). Per FHIRPath §5.9.2 the timestamp is an
-        # implementation decision; the native↔fallback parity contract requires
-        # both backends to produce the same string shape.
-        isoStr = _now.replace(microsecond=0).isoformat()
+        # Second precision (no fractional) to match the bundled native C++
+        # extension's `now` shape; per FHIRPath §5.9.2 the timestamp is an
+        # implementation decision, but the native<->fallback parity contract
+        # requires both backends to produce the same string.
+        isoStr = _evaluation_now().replace(microsecond=0).isoformat()
         c.now = [FP_DateTime(isoStr)]
     return c.now
 
@@ -470,8 +541,7 @@ def now(ctx, data):
 def today(ctx, data):
     c = ctx["_constants"]
     if not c.today:
-        _now = c.systemtime.now()
-        isoStr = _now.date().isoformat()
+        isoStr = _evaluation_now().date().isoformat()
         c.today = [FP_Date(isoStr)]
     return c.today
 
@@ -479,14 +549,10 @@ def today(ctx, data):
 def timeOfDay(ctx, data):
     c = ctx["_constants"]
     if not c.timeOfDay:
-        _now = c.systemtime.now()
         # Render at millisecond precision (3 fractional digits) to match the
         # bundled native C++ extension's `fn_timeOfDay` shape (`.000`-padded).
         # Per FHIRPath §5.5.8 canonical Time format `hh:mm:ss.fff`, 3-digit
         # millisecond precision is the spec-aligned shape; native aligns.
-        # `datetime.time().isoformat()` would render microseconds (6 digits)
-        # when present, breaking native↔fallback parity.
-        t = _now.time().replace(microsecond=0)
-        isoStr = t.strftime("%H:%M:%S.000")
+        isoStr = _evaluation_now().strftime("%H:%M:%S") + ".000"
         c.timeOfDay = [FP_Time(isoStr)]
     return c.timeOfDay

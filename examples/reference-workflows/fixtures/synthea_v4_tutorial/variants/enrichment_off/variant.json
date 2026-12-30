@@ -1,0 +1,7 @@
+{
+  "derivation": "the unchanged input: no coding added, no finding; the baseline every enrichment run is compared with",
+  "input": "clean",
+  "of_tier": "tutorial",
+  "policy": null,
+  "run_status": "defined; the run needs medterm4ds (0.0.18+) with a terminology database and is recorded unavailable without them"
+}

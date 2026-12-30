@@ -376,6 +376,8 @@ def is_value_shaped_boolean_ref(
 def _is_value_shaped_ref(
     context: Any, name: str, _visited: set, require_boolean: bool
 ) -> bool:
+    from ...translator.context import RowShape
+
     if context is None or not name:
         return False
     if name in _visited:
@@ -386,11 +388,13 @@ def _is_value_shaped_ref(
     if meta is not None:
         if meta.has_resource or getattr(meta, "stores_list_value", False):
             return False
-        if meta.is_row_presence_boolean or meta.shape not in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN):
+        if meta.shape not in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN):
             return False
         if str(meta.cql_type) in ("", "Any"):
             return False
-        return bool(meta.projects_value and meta.cql_type == "Boolean") or not require_boolean
+        if require_boolean:
+            return bool(meta.projects_value and meta.cql_type == "Boolean")
+        return meta.cql_type != "Boolean"
 
     cql_asts = getattr(context, "_definition_cql_asts", None) or {}
     cql_ast = cql_asts.get(name)
@@ -403,7 +407,6 @@ def _is_value_shaped_ref(
         return _is_value_shaped_ref(context, target_ref, _visited, require_boolean)
 
     from ...parser.ast_nodes import Property as _CQLProperty
-    from ...translator.context import RowShape
     from ..argument_types import argument_type
     from ..overload import NamedType
     from ..type_map import infer_cql_type_compat
@@ -656,6 +659,10 @@ def _promote_fhirpath_text_list(node):
         and node.name == "fhirpath_text"
         and len(node.args) == 2
     ):
+        # QA-D03-003: a navigation whose static type is a list of Integer/Decimal/
+        # Boolean is parsed back as that type; `["VARCHAR"]` made `T.a contains 2`
+        # compare `'2'` with `2` and answer FALSE.
+        element_type = getattr(node, "json_list_element_type", None)
         return SQLFunctionCall(
             name="from_json",
             args=[
@@ -663,7 +670,7 @@ def _promote_fhirpath_text_list(node):
                     name="fhirpath",
                     args=[_promote_source_trail(node.args[0]), node.args[1]],
                 ),
-                SQLLiteral(value='["VARCHAR"]'),
+                SQLLiteral(value=f'["{element_type}"]' if element_type else '["VARCHAR"]'),
             ],
         )
     return node
@@ -828,10 +835,16 @@ def is_element_list_set_operation(
 
 
 def names_library_definition(context: Any, name: str) -> bool:
-    """True when ``name`` names a definition (or parameter-free statement) of the library.
+    """True when ``name`` names a library-level declaration of the library.
 
-    Used by the REV-009 rule: a QUOTED identifier names a library-level definition, so the
-    answer must not depend on whether a same-named query alias happens to be in scope.
+    Used by the REV-009 rule: a QUOTED identifier names a library-level
+    declaration, so the answer must not depend on whether a same-named query
+    alias happens to be in scope. WP-62 widened this from expression defines
+    to the OTHER library-level named declarations a quoted identifier can name
+    — codes, codesystems, valuesets and parameters — after a caller query
+    alias captured a quoted named code inside an expanded fluent body
+    (``code "X": 'x' from "ST"`` + ``exists([Observation] X where ...)``) and
+    silently compared against the aliased row instead of the code.
     """
     if not name:
         return False
@@ -840,6 +853,16 @@ def names_library_definition(context: Any, name: str) -> bool:
     if name in (getattr(context, "expression_definitions", None) or {}):
         return True
     if name in (getattr(context, "_definition_cql_asts", None) or {}):
+        get_definition = getattr(context, "get_definition", None)
+        if get_definition is None or get_definition(name) is not None:
+            return True
+    if name in (getattr(context, "codes", None) or {}):
+        return True
+    if name in (getattr(context, "codesystems", None) or {}):
+        return True
+    if name in (getattr(context, "valuesets", None) or {}):
+        return True
+    if name in (getattr(context, "parameters", None) or {}):
         return True
     get_definition = getattr(context, "get_definition", None)
     return bool(get_definition is not None and get_definition(name) is not None)
@@ -849,10 +872,13 @@ def identifier_binds_a_query_alias(context: Any, ident: Any) -> bool:
     """True when *ident* is bound by a lexical QUERY ALIAS in scope.
 
     REV-009 (CQL 1.5.3 §Queries / §Lexical): a **double-quoted** identifier names a
-    library-level definition — query aliases are unquoted and shadow only the unquoted
+    library-level declaration — query aliases are unquoted and shadow only the unquoted
     spelling of their own name. So ``define "Obs": [Observation]`` beside an alias
     ``Obs`` leaves ``"Obs"`` pointing at the define, while the unquoted ``Obs`` keeps
     the lexical binding the QA-D08-002 aggregate-accumulator fix relies on.
+    WP-62: the quoted-spelling exemption covers every library-level declaration
+    (see ``names_library_definition``), so a quoted named code/parameter cannot
+    be captured by a caller alias inside an expanded function body either.
     """
     name = getattr(ident, "name", None)
     if not name:
@@ -1740,3 +1766,31 @@ def _coerce_json_list_source(node, element_type=None):
             ),
         ],
     )
+
+
+def simple_retrieve_query(query, require_retrieve: bool = True):
+    """The ``(sources, alias, return_clause)`` of a SIMPLE query, else ``None``.
+
+    Simple: ONE source, at most a `where`, no let / relationship / `with` / aggregate, and
+    no return or a return of the alias itself. With ``require_retrieve`` the source
+    expression must be a Retrieve (the expanded call); without it the source may still be
+    a function parameter (the un-expanded body).
+    """
+    from ...parser.ast_nodes import Identifier, Query, QuerySource, Retrieve
+
+    if not isinstance(query, Query):
+        return None
+    if query.let_clauses or query.relationships or query.with_clauses or query.aggregate:
+        return None
+    sources = query.source if isinstance(query.source, list) else [query.source]
+    if len(sources) != 1 or not isinstance(sources[0], QuerySource):
+        return None
+    if require_retrieve and not isinstance(sources[0].expression, Retrieve):
+        return None
+    alias = sources[0].alias
+    returned = query.return_clause
+    if returned is not None and not (
+        isinstance(returned.expression, Identifier) and returned.expression.name == alias
+    ):
+        return None
+    return sources, alias, returned

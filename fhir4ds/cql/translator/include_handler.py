@@ -49,6 +49,9 @@ class IncludeHandlerMixin:
             candidates.append(short_name)
 
         errors: list[str] = []
+        # Keep the last exception itself, not only its text: the raise below chains it
+        # (`raise ... from`), so the loader's own traceback survives to the caller.
+        last_error: Exception | None = None
         for candidate in candidates:
             cache_key = (candidate,)
             if cache_key in self._library_ast_cache:
@@ -57,18 +60,21 @@ class IncludeHandlerMixin:
                 library = loader(candidate)
             except Exception as exc:
                 errors.append(f"{candidate}: {exc}")
+                last_error = exc
                 continue
             if library is not None:
                 self._library_ast_cache[cache_key] = library
                 return library
 
         if errors:
+            # FHIR4-185: the text alone could not name the frame that failed; chain the cause.
+            assert last_error is not None  # a non-empty `errors` always follows a caught exception
             raise TranslationError(
                 message=(
                     f"Failed to load included library '{path}'"
                     f" (alias '{alias}'). Loader errors: {'; '.join(errors)}"
                 ),
-            )
+            ) from last_error
 
         raise TranslationError(
             message=f"Included library '{path}' (alias '{alias}') could not be loaded",
@@ -152,7 +158,7 @@ class IncludeHandlerMixin:
 
             # Use metadata-based wrapping (each section handles unwrapping itself)
             wrapped_ast = self._wrap_definition_cte(name, expr, meta)
-            if self._context.audit_mode and not meta.is_row_presence_boolean:
+            if self._context.audit_mode and not meta.is_predicate_boolean:
                 # Same demotion pass cte_manager applies to local definitions
                 # (FHIR4-104: a value-bearing Boolean CTE's `value` column must
                 # be a plain value, not an audit struct).
@@ -403,6 +409,9 @@ class IncludeHandlerMixin:
                 _inherited_comparison_precision=child_comparison_directive,
             )
 
+            # The evaluation request is translation-wide (FHIR4-167): an
+            # included library's Now/Today/TimeOfDay denote the includer's.
+            included_translator._evaluation_request = self._evaluation_request
             try:
                 # Set up context from included library declarations
                 included_translator._setup_context(included_library)

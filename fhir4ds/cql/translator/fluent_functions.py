@@ -2024,7 +2024,7 @@ class FluentFunctionTranslator:
         Solution: Detect at SQL generation time whether the input is a known list or
         scalar, and use completely different code paths:
 
-        - For lists: list_filter({resource}, r -> ...)
+        - For lists: list_filter({resource}, lambda r: ...)
         - For scalars: CASE WHEN {predicate} THEN [{resource}] ELSE [] END
 
         Args:
@@ -2102,7 +2102,7 @@ class FluentFunctionTranslator:
         Transforms:
             fhirpath_text({resource}, 'status') = 'finished'
         Into:
-            array_length(list_filter({resource}, r -> fhirpath_text(r, 'status') = 'finished')) > 0
+            array_length(list_filter({resource}, lambda r: fhirpath_text(r, 'status') = 'finished')) > 0
 
         For scalar expressions (CASE, COALESCE), uses the condition directly instead of list_filter.
 

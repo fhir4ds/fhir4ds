@@ -4,13 +4,23 @@ Includes resolve: inline ``libraries[]`` → bundled standards via
 ``importlib.resources`` → adapter extras → typed NOT_FOUND. Explicit
 beats implicit: an inline LibraryText always wins over a bundled
 library of the same name.
+
+An include names its library by an identifier that may be qualified
+(CQL 1.5 Developer's Guide 2 "Libraries": "Library identifiers may be
+qualified to any degree"). ``resolve`` answers for exactly the name it is
+given; callers that walk an include graph try ``library_name_candidates``
+(the identifier as written, then its unqualified form) so that a
+``<Name>.cql`` file answers an include that names ``ns.Name`` — the same
+retry the translator's include loader makes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from importlib import resources as importlib_resources
+from pathlib import Path
 
+from fhir4ds.cql.errors import CQLError
 from fhir4ds.cql.parser import parse_cql
 
 from .envelopes import LibraryText
@@ -51,6 +61,63 @@ def _bundled_index() -> dict[str, str]:
     _BUNDLED_NAMES = names
     _BUNDLED_FILE_INDEX = index
     return _BUNDLED_FILE_INDEX
+
+
+def library_name_candidates(name: str) -> list[str]:
+    """The names an include identifier resolves under: as written, then unqualified.
+
+    One rule, shared: the unqualified form is the translator's own
+    (``IncludeHandlerMixin._short_library_name``), not a second spelling of it.
+    """
+    from fhir4ds.cql.translator.include_handler import IncludeHandlerMixin
+
+    short = IncludeHandlerMixin._short_library_name(name)
+    return [name] if short == name else [name, short]
+
+
+class LibraryParseError(ValueError):
+    """An include source file exists but does not parse. The message names the file."""
+
+
+class DirectoryLibrarySource:
+    """Resolve include identifiers to ``<Name>.cql`` files in the given directories.
+
+    The file convention of ``evaluate_measure(include_paths=...)``: the first
+    directory holding the file wins. Every text it resolved is kept in
+    ``texts`` (keyed by file stem) so a caller can hand the directory's copies
+    on as explicit, inline libraries.
+
+    A file that does not parse raises ``LibraryParseError`` naming it; an
+    identifier with no file in any directory returns None (the caller reports
+    what was looked for).
+    """
+
+    def __init__(self, directories: list[str]) -> None:
+        self.directories = [Path(d) for d in directories]
+        self.texts: dict[str, LibraryText] = {}
+
+    def find(self, name: str) -> Path | None:
+        for directory in self.directories:
+            candidate = directory / f"{name}.cql"
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def __call__(self, name: str) -> object | None:
+        for candidate in library_name_candidates(name):
+            path = self.find(candidate)
+            if path is None:
+                continue
+            text = path.read_text(encoding="utf-8-sig")
+            try:
+                library = parse_cql(text)
+            except CQLError as exc:
+                raise LibraryParseError(
+                    f"included library '{name}' does not parse: {path} ({exc})"
+                ) from exc
+            self.texts.setdefault(path.stem, LibraryText(name=path.stem, text=text))
+            return library
+        return None
 
 
 def bundled_library_names() -> list[str]:
@@ -142,5 +209,8 @@ class LibraryResolver:
         name = f"{path or alias}" + (f" (alias '{alias}')" if path and path != alias else "")
         return not_found(
             f"Could not resolve included library '{name}'.",
-            detail=f"tiers consulted: {'; '.join(tiers)}",
+            detail=(
+                f"tiers consulted: {'; '.join(tiers)}; names looked for: "
+                + ", ".join(library_name_candidates(path or alias))
+            ),
         )

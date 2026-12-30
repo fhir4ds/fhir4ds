@@ -246,18 +246,39 @@ def classify(first: dict[str, Any] | None, second: dict[str, Any] | None) -> str
 
 
 def compare_records(
-    first: dict[str, dict[str, Any]], second: dict[str, dict[str, Any]]
+    first: dict[str, dict[str, Any]],
+    second: dict[str, dict[str, Any]],
+    *,
+    errored_first: set[str] | None = None,
+    errored_second: set[str] | None = None,
+    errors_are_same: bool = False,
 ) -> dict[str, Any]:
     """Compare two ``{measure_id: measure_content}`` records, measure by measure.
 
     The result names every measure that is not ``same`` and, for each, the columns that
     moved; ``moved`` counts them so a caller can fail on any movement.
+
+    A measure in ``errored_first`` / ``errored_second`` raised in that run, so it has no
+    digest: one side errored is ``missing`` (the runs do not agree on an answer). Both sides
+    errored is ``missing`` too, unless ``errors_are_same`` says the caller asked to compare
+    errors; then it is ``same``. An error is never silently "no movement".
     """
+    errored_first, errored_second = errored_first or set(), errored_second or set()
     measures: dict[str, dict[str, Any]] = {}
-    for measure_id in sorted(set(first) | set(second)):
-        before, after = first.get(measure_id), second.get(measure_id)
-        kind = classify(before, after)
+    for measure_id in sorted(set(first) | set(second) | errored_first | errored_second):
+        before = None if measure_id in errored_first else first.get(measure_id)
+        after = None if measure_id in errored_second else second.get(measure_id)
+        errored_in = [
+            name for name, side in (("run 1", errored_first), ("run 2", errored_second))
+            if measure_id in side
+        ]
+        if errored_in:
+            kind = "same" if (len(errored_in) == 2 and errors_are_same) else "missing"
+        else:
+            kind = classify(before, after)
         entry: dict[str, Any] = {"class": kind}
+        if errored_in:
+            entry["errored_in"] = errored_in
         if kind != "same" and before is not None and after is not None:
             columns = sorted(set(before["by_column"]) | set(after["by_column"]))
             entry["moved_columns"] = [
@@ -293,14 +314,32 @@ def text_rows(results: list[dict]) -> dict[str, Any]:
     return {"columns": columns, "rows": [[cell(row, name) for name in columns] for row in results]}
 
 
-def write_digest_file(path: Path, measures: dict[str, dict[str, Any]], suite: str | None = None) -> None:
-    """Write ``content_digests.json``: the suite digest and one record per measure."""
-    payload = {
+def write_digest_file(
+    path: Path,
+    measures: dict[str, dict[str, Any]],
+    suite: str | None = None,
+    errored: dict[str, dict[str, Any]] | None = None,
+    engine: dict[str, Any] | None = None,
+    not_run_ids: list[str] | None = None,
+) -> None:
+    """Write ``content_digests.json``: the suite digest and one record per measure.
+
+    ``errored`` (FHIR4-169) names the measures that raised: ``{measure_id: {"error", ...}}``.
+    Without it an errored run reads exactly like a run that was never asked for the measure.
+    ``not_run_ids`` (QA-D09-004) names the measures a stopped run never reached, for the
+    same reason. ``engine`` (QA-D09-003) is the engine identity the answers came from, so
+    a digest made on the Python fallback is tellable from a native one.
+    """
+    payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "suite": suite,
         "digest": suite_content(measures),
         "measures": measures,
+        "engine": engine,
+        "not_run": list(not_run_ids or []),
     }
+    if errored:
+        payload["errored"] = errored
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
@@ -329,6 +368,9 @@ def load_record(path: Path) -> dict[str, Any]:
             "suite": payload.get("suite"),
             "digest": payload.get("digest"),
             "measures": payload.get("measures"),
+            "errored": payload.get("errored") or {},
+            "not_run": payload.get("not_run") or [],
+            "engine": payload.get("engine"),
         }
 
     summary = payload.get("_summary") or {}
@@ -343,4 +385,8 @@ def load_record(path: Path) -> dict[str, Any]:
         "suite": summary.get("suite"),
         "digest": summary.get("content_digest"),
         "measures": measures,
+        "errored": {},
+        # A gate report predates both records (written before QA-D09-003/004).
+        "not_run": [],
+        "engine": None,
     }

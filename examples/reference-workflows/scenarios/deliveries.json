@@ -1,0 +1,51 @@
+{
+  "format_version": 1,
+  "description": "Delivery variants, materialised as directories of CSV so the other workstreams need no SQL. Each names the RT-B lifecycle scenario it is the input of; RT-A writes the materialisation and re-implements no lifecycle logic.",
+  "deliveries": {
+    "delivery_1": {
+      "of_tier": "tutorial",
+      "rt_b_scenario": "first_delivery",
+      "contents": "the tier's raw CSV, byte for byte",
+      "expected": "accepted; every source row accounted; nothing duplicated"
+    },
+    "delivery_2": {
+      "of_tier": "tutorial",
+      "rt_b_scenario": "repeat_delivery",
+      "contents": "the same rows with the body of every file in reverse order",
+      "expected": "accepted; CSV content digest equal to delivery_1; bytes differ"
+    },
+    "delivery_retry": {
+      "of_tier": "tutorial",
+      "rt_b_scenario": "invalid_required_null",
+      "contents": {
+        "invalid": "delivery_1 with the PROCEDURECODE cell of the first CHARGE row of claims_transactions.csv emptied (the line code the contract requires)",
+        "retry": "delivery_1, byte for byte"
+      },
+      "refusal_reason": "claims.required-field-nulls",
+      "expected": "invalid is refused for the declared reason and leaves the state intact; retry is accepted"
+    },
+    "delivery_out_of_order": {
+      "of_tier": "tutorial",
+      "rt_b_scenario": "out_of_order",
+      "contents": {
+        "delivery-2": "contract tables medical_header, medical_line and diagnosis as CSV: version 5 of the first claim (sorted claim id) that has lines and diagnoses",
+        "delivery-3": "the same tables for version 3 of that claim"
+      },
+      "expected": "version 3 delivered after version 5 does not demote the current state"
+    },
+    "delivery_eligibility": {
+      "of_tier": "tutorial",
+      "rt_b_scenario": null,
+      "contents": "delivery_1 without any payer_transitions row whose STARTDATE is before 2012-01-01",
+      "expected": "encounters before 2012 fall outside every delivered coverage period; reported as a coverage gap, never as an empty eligibility table",
+      "note": "no RT-B lifecycle scenario covers an eligibility overlap yet; recorded as a gap"
+    },
+    "delivery_missing_table": {
+      "of_tier": "tutorial",
+      "rt_b_scenario": null,
+      "contents": "delivery_1 without medications.csv",
+      "expected": "refused, naming the missing file; never read as a table with zero rows",
+      "note": "no RT-B lifecycle scenario covers a missing table yet; recorded as a gap"
+    }
+  }
+}

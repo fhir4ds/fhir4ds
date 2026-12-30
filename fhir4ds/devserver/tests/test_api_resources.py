@@ -35,7 +35,13 @@ VS = {
     },
 }
 
-PORT = 18871
+PORT = 0
+BOUND_PORT: int = 0
+# The server binds PORT 0 (the OS assigns a free port) and the fixture below
+# records the bound port in BOUND_PORT: under ``pytest -n auto`` a fixed port made two
+# workers collide with 'Address already in use' at fixture setup (FHIR4-196).
+# Only the port's uniqueness matters, never its value.
+
 
 
 @pytest.fixture(scope="module")
@@ -57,6 +63,8 @@ def server(tmp_path_factory):
     srv = create_server(mgr, w, port=PORT)
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.2)
     yield srv, tmp_path
     srv.shutdown()
@@ -64,10 +72,10 @@ def server(tmp_path_factory):
 
 def call(path, body=None):
     if body is None:
-        r = urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=30)
+        r = urllib.request.urlopen(f"http://127.0.0.1:{BOUND_PORT}{path}", timeout=30)
     else:
         req = urllib.request.Request(
-            f"http://127.0.0.1:{PORT}{path}",
+            f"http://127.0.0.1:{BOUND_PORT}{path}",
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
         )

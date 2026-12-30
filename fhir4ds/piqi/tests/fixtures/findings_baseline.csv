@@ -1,0 +1,8 @@
+finding_id,rule,feed,export_id,patient_id,resource,field,evidence,owner,action,severity,rule_version,autocoding_evidence,measure_impact
+2b0e3ec26aa9d73263750d4b80e40d6063ac4e3bcc20e621ed8ebb7c0a711ffc,duplicate-event,<feed>,1,p,Linkage/l,item,"Observation/l1, Observation/l2",registry,Review the linked records and the upstream duplicate feed.,review,1,,undetermined
+95cb1fa8324c2c6ea98e341f9cd5d7927536794040f08b3b44a622f5b4a09280,encounter-period-order,<feed>,1,p,Encounter/e1,"$.period.start, $.period.end",2025-01-02 is after 2025-01-01,registry,Verify both period bounds against the source encounter.,review,1,,undetermined
+d9e0e4a178b4ef82c23c93e7df75ed4a8a470876bbb89b2042f2bcc223eb56d4,observation-status,<feed>,1,p,Observation/o1,$.status,Missing or blank,registry,Verify the source result status and the export mapping.,review,1,,undetermined
+9ef8b4a5e44036487a2e21c0d919206c2422f795ddcc29a2173b9dc5bad86213,piqi/Demographics/birthDate/Attr_IsValidDate,<feed>,1,pat1,pat1,birthDate,birthDate is not a valid date,registry,Verify the flagged field against the source export.,review,1,,undetermined
+3014f01334dde0abd6347992ab39d283d12feace610c16a0c2bc1183cc6ff4af,piqi/Demographics/genderIdentity/Attr_IsPopulated,<feed>,1,pat1,pat1,genderIdentity,genderIdentity is not populated,registry,Verify the flagged field against the source export.,review,1,,undetermined
+3774fc2db330dedcb0bba73fc22e3cee65914d95cef25c5087df05f72f19c94f,referral,<feed>,1,p,Task/t2,$.focus.reference,Unresolved reference ServiceRequest/missing,registry,Verify link,review,1,,undetermined
+4f018d48a0f579c6a26077cbee2b892a7191f987228910d9648a7f50fafdc143,unit,<feed>,1,p,Observation/l2,$.valueQuantity.unit,Missing or blank,laboratory,Verify unit,review,1,,undetermined

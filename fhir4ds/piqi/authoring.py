@@ -843,7 +843,7 @@ def _order_populated_ok(col: str) -> str:
 
 def _order_coding_ok(part: str) -> str:
     return (
-        f"len(list_filter(COALESCE(o.order_codings, []), c -> "
+        f"len(list_filter(COALESCE(o.order_codings, []), lambda c: "
         f"COALESCE(json_extract_string(c, '$.{part}'), '') <> '')) > 0"
     )
 
@@ -914,7 +914,7 @@ def sam_concept_has_recognized_system(view_label, data_class, entity,
     from :func:`fhir4ds.piqi.codesystems.recognized_system_strings`)."""
     in_list = ", ".join(_sql_literal(s) for s in recognized)
     ok = (
-        f"len(list_filter(COALESCE(v.{codings_col}, []), c -> "
+        f"len(list_filter(COALESCE(v.{codings_col}, []), lambda c: "
         f"COALESCE(json_extract_string(c, '$.system'), '') "
         f"IN ({in_list}))) > 0"
     )
@@ -934,7 +934,7 @@ def sam_concept_has_recognized_system(view_label, data_class, entity,
 def _coding_agg(codings_col: str, part: str) -> str:
     return (
         f"len(list_filter(COALESCE(v.{codings_col}, []), "
-        f"c -> COALESCE(json_extract_string(c, '$.{part}'), '') <> '')) > 0"
+        f"lambda c: COALESCE(json_extract_string(c, '$.{part}'), '') <> '')) > 0"
     )
 
 
@@ -957,7 +957,7 @@ def sam_concept_part(view_label, data_class, entity, codings_col, mnemonic,
 def sam_concept_is_complete(view_label, data_class, entity, codings_col,
                             prereq_label: str) -> str:
     ok = (
-        f"len(list_filter(COALESCE(v.{codings_col}, []), c -> "
+        f"len(list_filter(COALESCE(v.{codings_col}, []), lambda c: "
         f"COALESCE(json_extract_string(c, '$.code'), '') <> '' "
         f"AND COALESCE(json_extract_string(c, '$.system'), '') <> '' "
         f"AND COALESCE(json_extract_string(c, '$.display'), '') <> '')) > 0"
@@ -1015,7 +1015,7 @@ def sam_element_is_clean_lab(view_label, prereq_label: str | None = None) -> str
     populated and the test concept is complete.
     """
     complete = (
-        "len(list_filter(COALESCE(v.test_codings, []), c -> "
+        "len(list_filter(COALESCE(v.test_codings, []), lambda c: "
         "COALESCE(json_extract_string(c, '$.code'), '') <> '' "
         "AND COALESCE(json_extract_string(c, '$.system'), '') <> '' "
         "AND COALESCE(json_extract_string(c, '$.display'), '') <> '')) > 0"
@@ -1056,7 +1056,7 @@ def sam_unit_is_plausible(view_label, prereq_label: str) -> str:
     let wrong units pass); un-governed test codes stay plausible.
     """
     ok = (
-        "len(list_filter(COALESCE(v.test_codings, []), c ->\n"
+        "len(list_filter(COALESCE(v.test_codings, []), lambda c:\n"
         "     (json_extract_string(c, '$.code') = '2345-7' "
         "AND COALESCE(v.resultUnit_text, '') NOT IN ('mg/dL', 'mg/dl'))\n"
         "  OR (json_extract_string(c, '$.code') = '742-7' "
@@ -1080,7 +1080,7 @@ def sam_unit_is_plausible(view_label, prereq_label: str) -> str:
 def sam_value_is_plausible(view_label, prereq_label: str) -> str:
     ok = (
         "NOT (\n"
-        "  len(list_filter(COALESCE(v.test_codings, []), c -> "
+        "  len(list_filter(COALESCE(v.test_codings, []), lambda c: "
         "json_extract_string(c, '$.code') = '2345-7')) > 0\n"
         "  AND COALESCE(v.resultUnit_text, '') IN ('mg/dL', 'mg/dl')\n"
         "  AND (v.resultValue_number IS NULL OR v.resultValue_number < 0 "
@@ -1109,7 +1109,7 @@ def sam_condition_sex_plausible(view_label, demo_label: str,
     ok = (
         f"NOT EXISTS (SELECT 1 FROM {_q(demo_label)} d "
         f"WHERE d.patient_id = v.patient_id AND d.birthSex_text = 'M' "
-        f"AND len(list_filter(COALESCE(v.condition_codings, []), c -> "
+        f"AND len(list_filter(COALESCE(v.condition_codings, []), lambda c: "
         f"json_extract_string(c, '$.code') = '77386006')) > 0)"
     )
     join = _prereq_join(prereq_label) + "\n" if prereq_label else ""

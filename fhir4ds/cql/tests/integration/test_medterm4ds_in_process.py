@@ -57,6 +57,9 @@ def in_process_endpoint():
     alongside this fixture — the user's connection is independent of
     the engine's internal connection.
     """
+    from fhir4ds.tests.medterm_skip import skip_unless_medterm4ds_engine
+
+    skip_unless_medterm4ds_engine()
     from fhir4ds.cql.terminology.in_process_adapter import InProcessTerminologyEndpoint
 
     return InProcessTerminologyEndpoint()

@@ -47,7 +47,7 @@ result = fhir4ds.evaluate_measure(
 )
 
 # 3. Analyze results as a pandas DataFrame
-df = result.df()
+df = result  # evaluate_measure returns a pandas.DataFrame
 ```
 
 ---

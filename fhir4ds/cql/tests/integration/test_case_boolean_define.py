@@ -1,9 +1,8 @@
 """Regression tests for CASE-WHEN over a boolean define.
 
-Tracks the fix for the issue where ``case when "BoolDefine" then ... end``
-generated ``SELECT sub.value FROM "BoolDefine" ...`` even though boolean-define
-CTEs only expose ``patient_id``. The translator must emit ``EXISTS (SELECT 1
-FROM "BoolDefine" ...)`` in that position instead.
+The original issue was a reference to a column absent from a predicate CTE.
+FHIR4-143 gives each scalar Boolean CTE a nullable value. A CASE WHEN must
+consume that value to preserve the predicate's meaning for every patient.
 """
 
 from __future__ import annotations
@@ -40,29 +39,16 @@ define "RecommendedAction":
 """
 
 
-def test_case_when_boolean_define_emits_exists_not_sub_value():
-    """CASE WHEN over a promoted boolean define must emit EXISTS, not sub.value.
-
-    The boolean-define CTE only has ``patient_id`` (no ``value`` column), so the
-    ``SELECT sub.value FROM "HasHIV" ... LIMIT 1`` pattern raises a Binder error.
-    The translator must use ``EXISTS (SELECT 1 FROM "HasHIV" ...)`` instead.
-    """
+def test_case_when_boolean_define_reads_nullable_value():
+    """CASE WHEN over a promoted predicate reads its patient-correlated value."""
     library = parse_cql(_CQL_TEMPLATE)
     translator = CQLToSQLTranslator()
     sql = translator.translate_library_to_population_sql(library)
 
-    assert 'EXISTS' in sql.upper() and '"HasHIV"' in sql, (
-        "Expected EXISTS subquery referencing \"HasHIV\"; got:\n" + sql
-    )
-    # The buggy pattern references a non-existent column on the boolean CTE.
-    assert 'sub.value FROM "HasHIV"' not in sql, (
-        "Translator still emits `sub.value FROM \"HasHIV\"` "
-        "(boolean CTE has no value column). SQL:\n" + sql
-    )
-    # Spot-check the CASE WHEN clause itself contains the EXISTS form.
-    assert 'CASE WHEN EXISTS' in sql.upper(), (
-        "Expected `CASE WHEN EXISTS (SELECT 1 FROM \"HasHIV\" ...)`; got:\n" + sql
-    )
+    assert translator.get_definition_meta("HasHIV").is_scalar_boolean
+    assert 'CASE WHEN' in sql.upper()
+    assert 'sub.value FROM "HasHIV"' in sql
+    assert 'sub.resource FROM "HasHIV"' not in sql
 
 
 def test_case_when_boolean_define_executes_correctly(tmp_path):

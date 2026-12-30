@@ -1,0 +1,152 @@
+name: CI (DuckDB 2.0.1 sweep)
+
+# REV-C-002 (v0.0.31): every other unit job in ci.yml runs on Python 3.10 / DuckDB
+# 1.5.6, while `pip install fhir4ds-v2` resolves to DuckDB 2.0.1 on Python >= 3.11.
+# The code that exists for 2.x (the appender branch of bulk_insert, the engine 2.x
+# session tuning, the scan form in sources/filesystem.py, fhir4ds/cql/duckdb/tests)
+# therefore had no unit coverage on the engine that ships by default.
+#
+# This workflow is the `sweep-shard` job of ci.yml on the other slot: Python 3.11,
+# no duckdb pin (the package's own bound selects 2.0.1). It passes NO path of its
+# own (S122): each shard collects pyproject.toml's `testpaths` in full and runs the
+# files `scripts/shard_testpaths.py plan` deals it; the summary job proves the
+# union is exactly the collected set (S123). A directory that is red on 2.0.1 is
+# red here, whether or not any curated job lists it.
+#
+# Runs on pull requests and on pushes to main/dev, like ci.yml. Artifact names
+# carry `duckdb2` so they can never merge with the 1.5.6 sweep's.
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths-ignore:
+      - "web/website/**"
+      - "docs/**"
+      - "**/*.md"
+  push:
+    branches: [main, dev]
+    paths-ignore:
+      - "web/website/**"
+      - "docs/**"
+      - "**/*.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-duckdb2-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sweep-shard-duckdb2:
+    name: DuckDB 2.0.1 sweep shard ${{ matrix.shard }} of 10
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SWEEP_SHARDS: "10"
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout test fixtures
+        run: git submodule update --init --recursive tests/data
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # No duckdb pin: the package requires `duckdb>=2.0.1,<2.0.2` on 3.11, which is
+          # the slot under test. The extras match the ci.yml sweep (terminology so the
+          # in-process medterm4ds adapter tests skip instead of erroring; hatchling for
+          # the test that imports the build hook).
+          python -m pip install -e ".[dev,measures,serve,mcp,terminology]" jsonschema hatchling pytest-xdist
+
+      - name: "Report the stack (the job is void if this is not DuckDB 2.0.1)"
+        run: |
+          python --version
+          python -c "import duckdb, fhir4ds; print('duckdb', duckdb.__version__, '| fhir4ds', fhir4ds.__version__, fhir4ds.__file__)"
+          python -c "import duckdb; assert duckdb.__version__ == '2.0.1', duckdb.__version__"
+
+      - name: "Plan this shard (collect everything, keep what the deal gives it)"
+        run: python scripts/shard_testpaths.py plan --count "$SWEEP_SHARDS" --index "${{ matrix.shard }}" --out shard-files.txt --stats "duckdb2-shard-stats-${{ matrix.shard }}.json"
+
+      - name: "Collect the shard (the ids this job will run)"
+        run: set -o pipefail; xargs -r -a shard-files.txt -d '\n' python -m pytest --collect-only -q -o addopts="--tb=short -p no:benchmark" -p no:cacheprovider | grep '::' | sort > "duckdb2-shard-ids-${{ matrix.shard }}.txt"
+
+      - name: "Pytest (this shard's files)"
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
+        run: xargs -r -a shard-files.txt -d '\n' python -m pytest -n auto -q -p no:cacheprovider
+
+      - name: Upload the shard's ids and statistics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweep-duckdb2-shard-${{ matrix.shard }}
+          path: |
+            duckdb2-shard-ids-${{ matrix.shard }}.txt
+            duckdb2-shard-stats-${{ matrix.shard }}.json
+          # both files: the summary counts the reported shards from the stats files
+          if-no-files-found: error
+          retention-days: 14
+
+  # The status to require for the 2.0.1 slot: it collects the tree again itself and
+  # fails unless the union of what the shards ran is exactly that set, once.
+  sweep-duckdb2-summary:
+    name: DuckDB 2.0.1 sweep summary (every test once)
+    if: always()
+    needs: sweep-shard-duckdb2
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Every shard succeeded
+        if: needs.sweep-shard-duckdb2.result != 'success'
+        run: |
+          echo "sweep-shard-duckdb2 result: ${{ needs.sweep-shard-duckdb2.result }}"
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout test fixtures
+        run: git submodule update --init --recursive tests/data
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install package (collection imports it)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,measures,serve,mcp,terminology]" jsonschema hatchling pytest-xdist
+
+      - name: Download what every shard collected
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sweep-duckdb2-shard-*
+          path: shard-ids
+          merge-multiple: true
+
+      - name: "Prove exactly once (collect the whole tree, compare with the union)"
+        run: |
+          python scripts/shard_testpaths.py ids --out whole-ids.txt
+          STATS=$(ls shard-ids/duckdb2-shard-stats-*.json | wc -l)
+          echo "id files: $(ls shard-ids/duckdb2-shard-ids-*.txt | wc -l) of $STATS reported"
+          test "$(ls shard-ids/duckdb2-shard-ids-*.txt | wc -l)" -eq "$STATS"
+          python scripts/shard_testpaths.py check --whole whole-ids.txt --shard shard-ids/duckdb2-shard-ids-*.txt

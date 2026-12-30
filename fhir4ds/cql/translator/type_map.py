@@ -69,11 +69,86 @@ _TO_FUNCTION_TYPES = {
     "toconcept": "Concept",
 }
 
+_BOOLEAN_RESULT_FUNCTIONS = frozenset({
+    "empty", "exists", "istrue", "isfalse", "isnull", "isnotnull",
+    "alltrue", "anytrue", "allfalse", "anyfalse",
+    "startswith", "endswith", "matches", "contains",
+    "canconvertquantity", "convertstoboolean", "convertstodate",
+    "convertstodatetime", "convertstodecimal", "convertstointeger",
+    "convertstolong", "convertstoquantity", "convertstoratio",
+    "convertstostring", "convertstotime",
+})
+
+
+def _declared_boolean_name_function(context: Any, node: Any) -> Any:
+    """Resolve declarations that can override a Boolean-named builtin.
+
+    Match the expression translator's registry and pre-translation dispatch,
+    choosing the same body as the inliner when those strategies defer.
+    """
+    name = str(getattr(node, "name", "") or "")
+    lower = name.lower()
+    if lower not in _BOOLEAN_RESULT_FUNCTIONS:
+        return None
+    arguments = node.arguments or []
+    if lower in {"exists", "startswith", "endswith", "contains"}:
+        return None
+    if lower == "empty" and len(arguments) == 1:
+        return None
+
+    getter = getattr(context, "get_function", None)
+    function = getter(name) if getter is not None else None
+    if function is not None:
+        from .overload_call import choose_call_overload
+
+        resolved = choose_call_overload(context, name, arguments)
+        if resolved is not None:
+            function = resolved.function
+    else:
+        # The inliner also supports unqualified calls to included functions.
+        for library in (getattr(context, "includes", None) or {}).values():
+            function = library.functions.get(name)
+            if function is not None:
+                break
+    if function is None or getattr(function, "expression", None) is None:
+        return None
+
+    # Conditional early strategies can fall through to the declared body.
+    # Reuse their AST predicates only on calls with a competing declaration.
+    if lower == "convertstostring" and len(arguments) == 1:
+        from .expressions import ExpressionTranslator
+        from .expressions._operators import _static_type_supports_string_conversion
+
+        translator = ExpressionTranslator(context)
+        argument = translator._as_scalar_navigation(arguments[0]) or arguments[0]
+        argument = translator._list_cast_source(argument) or argument
+        source_type = translator._static_structural_type_name(argument)
+        if not _static_type_supports_string_conversion(source_type):
+            return None
+    if lower in {"alltrue", "anytrue", "allfalse", "anyfalse"} and arguments:
+        from .expressions import ExpressionTranslator
+        from .expressions._functions import _selects_from_bare_retrieve
+
+        translator = ExpressionTranslator(context)
+        argument = translator._as_scalar_navigation(arguments[0]) or arguments[0]
+        argument = translator._list_cast_source(argument) or argument
+        argument = translator._parameter_list_reference_ast(argument) or argument
+        expanded, _ = translator._expand_user_function_ast(argument)
+        if not _selects_from_bare_retrieve(expanded if expanded is not None else argument):
+            return None
+    return function
+
+
+_BOOLEAN_UNARY_OPERATORS = frozenset({
+    "not", "is null", "is not null", "is true", "is false",
+    "is not true", "is not false", "is empty", "is not empty",
+})
+
 _COMPARISON_OPERATORS = frozenset({
     '=', '!=', '<>', '<', '>', '<=', '>=',
     'and', 'or', 'xor', 'implies',
     'on or before', 'on or after', 'before', 'after',
-    'starts', 'ends', 'during', 'overlaps', 'in',
+    'starts', 'ends', 'during', 'overlaps', 'overlaps before', 'overlaps after', 'in',
     '~', '!~', 'equivalent', 'not equivalent',
     'same or before', 'same or after',
     'includes', 'included in',
@@ -267,11 +342,21 @@ class TypeMapBuilder:
         if isinstance(node, N.UnaryExpression):
             return self._unary_type(node)
 
-        if isinstance(node, N.ConditionalExpression):
-            then_type = self.type_of(node.then_expr)
-            else_type = self.type_of(node.else_expr)
-            if then_type == else_type:
-                return then_type
+        if isinstance(node, (N.ConditionalExpression, N.CaseExpression)):
+            branches = (
+                [node.then_expr, node.else_expr]
+                if isinstance(node, N.ConditionalExpression)
+                else [item.then for item in node.case_items] + [node.else_expr]
+            )
+            branch_types = [self.type_of(branch) for branch in branches]
+            if isinstance(node, N.ConditionalExpression) and branch_types[0] == branch_types[1]:
+                return branch_types[0]
+            non_null_types = [
+                branch_type for branch, branch_type in zip(branches, branch_types)
+                if branch is not None and not (isinstance(branch, N.Literal) and branch.value is None)
+            ]
+            if non_null_types and all(t.bare_name == "Boolean" for t in non_null_types):
+                return _shared_simple("Boolean")
             return ANY_TYPE
 
         # ---- identifiers: symbol table + define chains ---------------
@@ -393,8 +478,7 @@ class TypeMapBuilder:
 
     def _unary_type(self, node: Any) -> CQLTypeRef:
         op = str(getattr(node, "operator", "") or "").lower()
-        if op in ("not", "is null", "is not null", "is true", "is false",
-                  "is not true", "is not false"):
+        if op in _BOOLEAN_UNARY_OPERATORS:
             return _shared_simple("Boolean")
         if op == "singleton from":
             return self._unwrap_list(self.type_of(node.operand))
@@ -465,7 +549,8 @@ class TypeMapBuilder:
 
         if func_name in ("count", "indexof"):
             return _shared_simple("Integer")
-        if func_name == "empty":
+        declared_function = _declared_boolean_name_function(self._context, node)
+        if func_name in _BOOLEAN_RESULT_FUNCTIONS and declared_function is None:
             return _shared_simple("Boolean")
 
         if func_name in _TO_FUNCTION_TYPES:
@@ -554,6 +639,8 @@ class TypeMapBuilder:
             for arg in node.arguments:
                 arg_type = _arg_type(arg)
                 if arg_type.bare_name != "Any":
+                    if len(node.arguments) == 1 and arg_type.bare_name == "List":
+                        return arg_type.element_type
                     return arg_type
             return ANY_TYPE
 
@@ -561,7 +648,7 @@ class TypeMapBuilder:
         # function's parameters bound to their declared types.
         raw_name = str(getattr(node, "name", "") or "")
         if raw_name and raw_name not in self._visiting_functions:
-            func_info = self._context_get_function(raw_name)
+            func_info = declared_function or self._context_get_function(raw_name)
             if func_info is not None and getattr(func_info, "expression", None) is not None:
                 param_scope: Dict[str, Any] = {}
                 for pdef in getattr(func_info, "parameters", []) or []:
@@ -1200,7 +1287,8 @@ def static_source_cql_type(source: Any) -> str:
 # (pre-consolidation). This function feeds ~40 SQL-generation sites via
 # translator.py DefinitionMeta population and MUST preserve the legacy
 # semantics byte-for-byte: Integer DurationBetween, Decimal-only power,
-# no Quantity Sum branch, full dotted as/convert names, the
+# no Quantity Sum branch, dotted as/convert names (System.Boolean is
+# canonicalized by FHIR4-143), the
 # valuesets→codesystems→codes→definition_meta→parameters→forward-ref
 # identifier order, and the Any fallthrough for Property shapes outside
 # the Identifier-source branch. It intentionally DIVERGES from
@@ -1212,7 +1300,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
     from ..parser.ast_nodes import (
         Retrieve, ExistsExpression, FunctionRef, Literal,
         BinaryExpression, Property, UnaryExpression, Identifier,
-        FirstExpression, LastExpression, ConditionalExpression,
+        FirstExpression, LastExpression, ConditionalExpression, CaseExpression,
         DurationBetween, DifferenceBetween, Interval, CodeSelector,
         InstanceExpression, ListExpression, Quantity, DateTimeLiteral,
         TimeLiteral, DistinctExpression, TupleExpression,
@@ -1335,6 +1423,21 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
     # Function calls
     if isinstance(ast_node, FunctionRef):
         func_name = ast_node.name.lower() if hasattr(ast_node, 'name') else ''
+        declared_function = _declared_boolean_name_function(context, ast_node)
+        if func_name in _BOOLEAN_RESULT_FUNCTIONS and declared_function is None:
+            return "Boolean"
+        if func_name == 'coalesce':
+            # Boolean Coalesce is scalar, including the one-list overload.
+            # Infer only when all non-null arguments are known Booleans.
+            arg_types = [
+                infer_cql_type_compat(context, arg)
+                for arg in ast_node.arguments
+                if not (isinstance(arg, Literal) and arg.value is None)
+            ]
+            if arg_types == ["List<Boolean>"] and len(ast_node.arguments) == 1:
+                return "Boolean"
+            if arg_types and all(t == "Boolean" for t in arg_types):
+                return "Boolean"
         if func_name == 'count':
             return "Integer"
         elif func_name == 'indexof':
@@ -1432,7 +1535,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                 "toconcept": "Concept",
             }[func_name]
         else:
-            func_info = context.get_function(ast_node.name)
+            func_info = declared_function or context.get_function(ast_node.name)
             if func_info and func_info.expression is not None:
                 # WP-59: bind the function's formal parameters while inspecting its body
                 # so a parameter named like a library define (`define "A": Id(5);
@@ -1479,7 +1582,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
         if op in ('=', '!=', '<>', '<', '>', '<=', '>=',
                   'and', 'or', 'xor', 'implies',
                   'on or before', 'on or after', 'before', 'after',
-                  'starts', 'ends', 'during', 'overlaps', 'in',
+                  'starts', 'ends', 'during', 'overlaps', 'overlaps before', 'overlaps after', 'in',
                   '~', '!~', 'equivalent', 'not equivalent',
                   'same or before', 'same or after',
                   'includes', 'included in',
@@ -1537,7 +1640,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                         return source_type
                     if bare_type == "Vocabulary" and source_type in {"ValueSet", "CodeSystem"}:
                         return source_type
-                    return type_name
+                    return "Boolean" if type_name == "System.Boolean" else type_name
             elif isinstance(ts, Identifier):
                 bare_type = ts.name.split(".")[-1]
                 source_type = infer_cql_type_compat(context, ast_node.left)
@@ -1545,7 +1648,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                     return source_type
                 if bare_type == "Vocabulary" and source_type in {"ValueSet", "CodeSystem"}:
                     return source_type
-                return ts.name
+                return "Boolean" if ts.name == "System.Boolean" else ts.name
         if op == 'convert':
             from ..parser.ast_nodes import NamedTypeSpecifier
             ts = ast_node.right
@@ -1556,17 +1659,17 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                     bare_type = type_name.split(".")[-1]
                     if bare_type == "Any":
                         return source_type
-                    return type_name
+                    return "Boolean" if type_name == "System.Boolean" else type_name
             elif isinstance(ts, Identifier):
                 bare_type = ts.name.split(".")[-1]
                 if bare_type == "Any":
                     return source_type
-                return ts.name
+                return "Boolean" if ts.name == "System.Boolean" else ts.name
 
     # Unary NOT returns Boolean; "singleton from" extracts element type
     if isinstance(ast_node, UnaryExpression):
         op = getattr(ast_node, 'operator', '').lower()
-        if op in ('not', 'is null', 'is not null', 'is empty', 'is not empty'):
+        if op in _BOOLEAN_UNARY_OPERATORS:
             return "Boolean"
         if op in ('+', '-', 'predecessor of', 'successor of'):
             return infer_cql_type_compat(context, ast_node.operand)
@@ -1576,12 +1679,22 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                 return operand_type[5:-1]
             return operand_type
 
-    # Conditional propagates branch types (if consistent)
-    if isinstance(ast_node, ConditionalExpression):
-        then_type = infer_cql_type_compat(context, ast_node.then_expr)
-        else_type = infer_cql_type_compat(context, ast_node.else_expr)
-        if then_type == else_type:
-            return then_type
+    # Boolean branches with null literals still have a Boolean result type.
+    if isinstance(ast_node, (ConditionalExpression, CaseExpression)):
+        branches = (
+            [ast_node.then_expr, ast_node.else_expr]
+            if isinstance(ast_node, ConditionalExpression)
+            else [item.then for item in ast_node.case_items] + [ast_node.else_expr]
+        )
+        branch_types = [infer_cql_type_compat(context, branch) for branch in branches]
+        if isinstance(ast_node, ConditionalExpression) and branch_types[0] == branch_types[1]:
+            return branch_types[0]
+        non_null_types = [
+            branch_type for branch, branch_type in zip(branches, branch_types)
+            if branch is not None and not (isinstance(branch, Literal) and branch.value is None)
+        ]
+        if non_null_types and all(t == "Boolean" for t in non_null_types):
+            return "Boolean"
         return "Any"
 
     # Property access — resolve library-qualified definition references
@@ -1636,7 +1749,8 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
             return meta.cql_type
         param_info = context.parameters.get(ast_node.name)
         if param_info and getattr(param_info, "cql_type", None):
-            return str(param_info.cql_type)
+            param_type = str(param_info.cql_type)
+            return "Boolean" if param_type == "System.Boolean" else param_type
         # Forward ref: check CQL AST for type hints.
         # The cql_ast represents the EXPRESSION of the definition, so infer
         # its type directly (it already represents the full definition type,

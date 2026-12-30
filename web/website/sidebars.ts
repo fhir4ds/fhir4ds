@@ -33,6 +33,7 @@ const sidebars: SidebarsConfig = {
           items: [
             'user-guide/sources/filesystem',
             'user-guide/sources/relational',
+            'user-guide/sources/claims-ingestion',
             'user-guide/sources/mongo-fhir-server',
             'user-guide/sources/csv',
             'user-guide/sources/existing',
@@ -81,7 +82,7 @@ const sidebars: SidebarsConfig = {
           label: 'Identity & Matching',
           items: [
             'user-guide/matching/patient-matching',
-            // 'user-guide/matching/resource-dedup',  // hidden pre-launch (draft)
+            'user-guide/matching/resource-dedup',
           ],
         },
         {
@@ -90,6 +91,23 @@ const sidebars: SidebarsConfig = {
           items: [
             'user-guide/quality/dqm',
             'user-guide/quality/piqi',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Authoring & Test Tools',
+          items: [
+            'user-guide/workflows/workload',
+            'user-guide/workflows/testgen',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Data Tools',
+          items: [
+            'user-guide/workflows/profile',
+            'user-guide/workflows/enrichment',
+            'user-guide/workflows/dbt',
           ],
         },
         {
@@ -190,6 +208,46 @@ const sidebars: SidebarsConfig = {
               label: 'piqi',
             },
             {
+              type: 'doc',
+              id: 'api-reference/workload/workload-api',
+              label: 'workload',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/enrichment/enrichment-api',
+              label: 'enrichment',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/profile/profile-api',
+              label: 'profile',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/testgen/testgen-api',
+              label: 'testgen',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/dbt/dbt-api',
+              label: 'dbt',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/claims/claims-api',
+              label: 'claims',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/devserver/devserver-api',
+              label: 'devserver',
+            },
+            {
+              type: 'doc',
+              id: 'api-reference/mcp/mcp-api',
+              label: 'mcp',
+            },
+            {
               type: 'category',
               label: 'sources',
               link: {type: 'doc', id: 'api-reference/sources/sources'},
@@ -211,63 +269,49 @@ const sidebars: SidebarsConfig = {
       label: 'Examples',
       items: [
         {
-          type: 'doc',
-          id: 'examples/dqm-recipes',
-          label: 'DQM Production Recipes',
+          type: 'category',
+          label: 'Interactive Apps',
+          items: [
+            'examples/cql-playground',
+            'examples/cql-cleanroom',
+            'examples/cql-clinic',
+            'examples/viewing-room',
+            'examples/sdc-playground',
+            'examples/smart-demo',
+          ],
         },
         {
-          type: 'doc',
-          id: 'examples/cql-playground',
-          label: 'CQL Playground',
-        },
-        {
-          type: 'doc',
-          id: 'examples/cql-clinic',
-          label: 'CQL Clinic',
-        },
-        {
-          type: 'doc',
-          id: 'examples/cql-cleanroom',
-          label: 'CQL Cleanroom',
-        },
-        {
-          type: 'doc',
-          id: 'examples/cms-measures',
-          label: 'Quality Measures',
-        },
-        {
-          type: 'doc',
-          id: 'examples/viewing-room',
-          label: 'Viewing Room',
-        },
-        {
-          type: 'doc',
-          id: 'examples/fhir-to-omop',
-        },
-        {
-          type: 'doc',
-          id: 'examples/autocoding',
-          label: 'NLP',
-        },
-        {
-          type: 'doc',
-          id: 'examples/sdc-playground',
-          label: 'SDC Forms',
-        },
-        {
-          type: 'doc',
-          id: 'examples/smart-demo',
-          label: 'SMART on FHIR',
-        },
-        {
-          type: 'doc',
-          id: 'examples/bulk-publish',
-          label: 'Bulk Publish',
-        },
-        {
-          type: 'doc',
-          id: 'examples/notebooks',
+          type: 'category',
           label: 'Notebooks',
+          items: [
+            'examples/notebooks',
+            {
+              type: 'doc',
+              id: 'examples/reference-workflows',
+              label: 'Claims-to-Measure Walkthrough',
+            },
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Quality Measures',
+          items: [
+            'examples/cms-measures',
+            'examples/dqm-recipes',
+            'examples/bulk-publish',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Data & Mapping',
+          items: [
+            'examples/fhir-to-omop',
+            {
+              type: 'doc',
+              id: 'examples/autocoding',
+              label: 'NLP',
+            },
+          ],
         },
       ],
     },

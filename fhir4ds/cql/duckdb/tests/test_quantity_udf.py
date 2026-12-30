@@ -503,3 +503,20 @@ def test_quantity_compare_invalid_operator():
     q1 = '{"value": 100, "code": "mg"}'
     q2 = '{"value": 50, "code": "mg"}'
     assert quantityCompare(q1, q2, "invalid") is None
+
+
+def test_quantity_convert_digit_only_source_unit_is_not_a_unit():
+    """A digit-only unit code is not a UCUM symbol, on every pint line.
+
+    pint < 0.25 raised UndefinedUnitError for ``"0"``; pint >= 0.25 parses it as
+    a dimensionless Quantity and would convert the CMS72 fixture quirk
+    {"value":100,"unit":"0"} into any target (0.0 "1"). CQL 1.5 Appendix B
+    ConvertQuantity: an unspecified/unknown unit is a null result.
+    """
+    q = json.dumps({"value": 100, "unit": "0", "code": "0",
+                    "system": "http://unitsofmeasure.org"})
+    assert quantityConvert(q, "1") is None
+    assert quantityConvert(q, "mg") is None
+    # Unity stays a real unit for a dimensionless source.
+    one = json.dumps({"value": 5, "unit": "1", "code": "1"})
+    assert json.loads(quantityConvert(one, "1"))["value"] == 5

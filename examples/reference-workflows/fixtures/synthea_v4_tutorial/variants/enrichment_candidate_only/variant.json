@@ -1,0 +1,7 @@
+{
+  "derivation": "nothing is applied (mode candidates_only); every proposal is kept as a finding with its candidates and match grade",
+  "input": "clean",
+  "of_tier": "tutorial",
+  "policy": "policy.json",
+  "run_status": "defined; the run needs medterm4ds (0.0.18+) with a terminology database and is recorded unavailable without them"
+}

@@ -49,10 +49,18 @@ def store(connection):
     return registry
 
 
-@pytest.fixture(scope="session")
-def publish_dir(tmp_path_factory):
-    """One throwaway publish directory for the whole session."""
-    return tmp_path_factory.mktemp("publish")
+@pytest.fixture()
+def publish_dir(tmp_path):
+    """A throwaway publish directory, one PER TEST.
+
+    Every POST is logged here and each new app instance restores its registry
+    from it at boot (fhir4ds.serve.rehydrate). Sharing the directory across
+    tests while the `store` fixture wipes the registry per test let one test's
+    writes reappear in the next: a Library posted by an earlier test came back
+    in test_library_search_returns_a_searchset_bundle (FHIR4-153)."""
+    directory = tmp_path / "publish"
+    directory.mkdir()
+    return directory
 
 
 @pytest.fixture()

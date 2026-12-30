@@ -110,6 +110,12 @@ class IPSSummary:
 
     patient_id: str
     bundle: dict[str, Any]
+    #: References inside the document that name no carried entry (``Type/id`` or
+    #: ``urn:uuid`` as written): the composer carries what the sections cite and
+    #: up to three hops beyond, so a chain that goes further, or a reference to a
+    #: resource scoped to another patient, is listed here instead of dangling
+    #: silently.
+    dangling_references: tuple[str, ...] = ()
 
     @property
     def composition(self) -> dict[str, Any]:
@@ -500,11 +506,16 @@ def prepare(
         raise IPSSummaryError(
             f"period_start ({raw_start!r}) must not be after period_end ({raw_end!r})"
         )
-    if not explicit_both and norm_start > norm_end:
-        if raw_end is None:
-            norm_end = norm_start
-        else:
-            norm_start = norm_end
+    if norm_start > norm_end:
+        # One bound was given and the other derived; the derived one is still a
+        # real date, and silently narrowing the window to a day emptied every
+        # event-dated section.
+        other = "today" if raw_end is None else f"{DEFAULT_PERIOD_YEARS} years before today"
+        raise IPSSummaryError(
+            f"period_start ({raw_start!r}, derived {period_start!r}) must not be after "
+            f"period_end ({raw_end!r}, derived {period_end!r}): the given bound is beyond "
+            f"the derived one ({other})"
+        )
     con.execute(f"CREATE SCHEMA IF NOT EXISTS {ASSIGNMENT_SCHEMA}")
     bind_params: dict[str, str] = {"period_start": norm_start, "period_end": norm_end}
     if patient_id is not None:
@@ -577,7 +588,64 @@ def compose(
     rows = con.execute(sql, values).fetchall()
     if patient_id is not None and not rows:
         raise IPSSummaryError(f"no resources found for patient {patient_id!r}: nothing to summarise")
-    return [IPSSummary(patient_id=row[0], bundle=json.loads(row[1])) for row in rows]
+    summaries = []
+    for row in rows:
+        bundle = json.loads(row[1])
+        dangling = _dangling_references(bundle)
+        if dangling:
+            logger.warning(
+                "IPS $summary for patient %s carries %d reference(s) to resources the "
+                "document does not contain: %s",
+                row[0],
+                len(dangling),
+                ", ".join(dangling[:10]) + (" ..." if len(dangling) > 10 else ""),
+            )
+        summaries.append(
+            IPSSummary(patient_id=row[0], bundle=bundle, dangling_references=tuple(dangling))
+        )
+    return summaries
+
+
+#: The same reference grammar the composer's ``carried`` CTE matches: a
+#: ``Type/id`` tail (relative or absolute, without a version suffix) or a
+#: lower-cased ``urn:uuid``.
+_REFERENCE_TAIL = re.compile(r"(?:^|/)([A-Z][A-Za-z]+/[A-Za-z0-9.\-]+)$")
+_VERSION_SUFFIX = re.compile(r"/_history/[A-Za-z0-9.\-]+$")
+
+
+def _reference_key(reference: str) -> str | None:
+    if reference.lower().startswith("urn:uuid:"):
+        return reference.lower()
+    tail = _REFERENCE_TAIL.search(_VERSION_SUFFIX.sub("", reference))
+    return tail.group(1) if tail else None
+
+
+def _dangling_references(bundle: dict[str, Any]) -> list[str]:
+    """References in ``bundle`` that name no entry of ``bundle`` (sorted, unique)."""
+    carried: set[str] = set()
+    entries = bundle.get("entry") or []
+    for entry in entries:
+        full_url = entry.get("fullUrl")
+        if isinstance(full_url, str):
+            carried.add(full_url.lower())
+        resource = entry.get("resource") or {}
+        if resource.get("resourceType") and resource.get("id"):
+            carried.add(f"{resource['resourceType']}/{resource['id']}")
+    dangling: list[str] = []
+    stack: list[Any] = [entry.get("resource") for entry in entries]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "reference" and isinstance(value, str):
+                    key_form = _reference_key(value)
+                    if key_form and key_form not in carried and key_form not in dangling:
+                        dangling.append(key_form)
+                else:
+                    stack.append(value)
+        elif isinstance(node, list):
+            stack.extend(node)
+    return sorted(dangling)
 
 
 def now_timestamp() -> str:

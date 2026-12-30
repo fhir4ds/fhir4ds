@@ -112,14 +112,136 @@ def _library_sql(path: Path) -> str:
     raise ValueError(f"{path.name}: Library carries no application/sql content")
 
 
+def sql_without_literals(sql: str) -> str:
+    """``sql`` with string literals and comments blanked (same length, newlines kept).
+
+    A lexical pass only: single-quoted strings (``''`` escapes an inner quote),
+    PostgreSQL dollar-quoted strings (``$$...$$``, ``$tag$...$tag$``), ``--`` line
+    comments and ``/* */`` block comments become spaces; double-quoted
+    identifiers are kept verbatim (``""`` inside one is an escaped quote, not the
+    end of the name). Relation scans run on the result so that a table name
+    inside a string or a comment is never taken for a reference (PR121-R05).
+    """
+    out: list[str] = []
+    i, n = 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        tag = _DOLLAR_TAG.match(sql, i) if ch == "$" else None
+        if sql.startswith("--", i):
+            j = sql.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append("".join("\n" if c == "\n" else " " for c in sql[i:j]))
+            i = j
+        elif ch == "'":
+            j = i + 1
+            while j < n:
+                if sql[j] == "'":
+                    if sql.startswith("''", j):
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            else:
+                j = n
+            out.append(" " * (j - i))
+            i = j
+        elif tag is not None:
+            closing = sql.find(tag.group(0), tag.end())
+            j = n if closing < 0 else closing + len(tag.group(0))
+            out.append("".join("\n" if c == "\n" else " " for c in sql[i:j]))
+            i = j
+        elif ch == '"':
+            j = i + 1
+            while j < n:
+                if sql.startswith('""', j):
+                    j += 2
+                    continue
+                if sql[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            else:
+                j = n
+            out.append(sql[i:j])
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+#: The opening delimiter of a dollar-quoted string: ``$$`` or ``$tag$``.
+_DOLLAR_TAG = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$")
+
+
 def _referenced_views(sql: str, schema: str, known: Sequence[str]) -> set:
-    """Tables this SQL reads from ``<schema>.<name>``, limited to `known`."""
-    refs = re.findall(
-        rf"\b{re.escape(schema)}\s*\.\s*\"?([A-Za-z_][A-Za-z0-9_]*)\"?",
-        sql,
+    """Tables this SQL reads from ``<schema>.<name>``, limited to `known`.
+
+    Unquoted identifiers match case-insensitively (DuckDB folds them); quoted
+    ones must match exactly. Strings and comments are ignored. The result holds
+    the canonical names from `known`.
+    """
+    text = sql_without_literals(sql)
+    by_lower = {name.lower(): name for name in known}
+    refs: set = set()
+    pattern = re.compile(
+        r'(?:(?<!["A-Za-z0-9_])"({s})"|(?<!["A-Za-z0-9_])({s}))\s*\.\s*(?:"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))'.format(
+            s=re.escape(schema)
+        ),
         re.IGNORECASE,
     )
-    return {ref for ref in refs if ref in set(known)}
+    for qs, us, qt, ut in pattern.findall(text):
+        if qs and qs != schema:
+            continue  # a quoted schema is case-sensitive
+        if qt:
+            if qt in set(known):
+                refs.add(qt)
+        else:
+            canonical = by_lower.get(ut.lower())
+            if canonical is not None:
+                refs.add(canonical)
+    return refs
+
+
+def referenced_tables(sql: str, schema: str, known: Sequence[str]) -> set:
+    """Public form of :func:`_referenced_views`: the ``<schema>.<name>`` tables a
+    SQL body reads, limited to ``known``. Renderers that keep SQL verbatim (the dbt
+    project template) declare dependencies from this, the same source the runner
+    orders SQLQuery tables by."""
+    return _referenced_views(sql, schema, known)
+
+
+def reads_relation(sql: str, schema: str, table: str, *, qualified_only: bool = False) -> bool:
+    """Whether ``sql`` reads ``schema.table``: by its qualified name, or — unless
+    ``qualified_only`` — by the bare table name (the default-schema spelling)."""
+    text = sql_without_literals(sql)
+
+    # The unquoted spelling may start the text (offset 0), so "not part of a
+    # longer identifier" is a lookbehind OR the start of the text.
+    def part(name: str) -> str:
+        return (
+            f'(?:"{re.escape(name)}"|(?:^|(?<=[^"A-Za-z0-9_])){re.escape(name)}(?![A-Za-z0-9_]))'
+        )
+
+    qualified = re.search(part(schema) + r"\s*\.\s*" + part(table), text, re.IGNORECASE) is not None
+    if qualified or qualified_only:
+        return qualified
+    bare = re.compile(
+        r'(?:(?<![."A-Za-z0-9_])|^)(?:"' + re.escape(table) + r'"|' + re.escape(table) + r")(?![A-Za-z0-9_])",
+        re.IGNORECASE,
+    )
+    for match in bare.finditer(text):
+        # ``AS resources`` names an alias (a column label), not a relation.
+        if re.search(r"\bAS\s+$", text[: match.start()], re.IGNORECASE):
+            continue
+        return True
+    return False
 
 
 def _order_sql_queries(entries: Dict[str, str], sql_dir: Path, schema: str,

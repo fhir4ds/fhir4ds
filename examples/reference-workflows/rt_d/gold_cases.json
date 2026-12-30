@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "note": "Hand-authored gold cases for AMUX-337. `expected` was written from the CQL text BEFORE the case was run, and a case asserts nothing until `signoff` records an independent reviewer's sign-off. A signed case that disagrees is a PROBLEM naming the bug-fix card in `card`; the expected value is never edited to pass. A case is built at run time from `seed_case` (an official case directory) by applying `edits`; the case Bundle and the MeasureReport are left out, so nothing reads the official expectation.\n\nPatient identity: in this seed the Encounter, both ServiceRequests and the Coverage carry `subject` Patient/8f9f3df4-60f6-4c9a-855f-1e3fa9b30f96 and both Tasks carry `for` with the same reference, while the seed's Patient resource (and its case directory) is 2feec6c6-7250-4391-a4ee-0d5006cc70bc. The runner evaluates the Patient resource's id, 2feec6c6-..., and assigns the case's clinical resources to it (as the conformance harness does when it loads a case); every rewritten reference is listed in the run output under `rewritten_references`. Measured 2026-12-23 (Python 3.10 / DuckDB 1.5.6): all four cases agree with their reviewed expectations.",
+  "measure": "CMS50",
+  "cases": [
+    {
+      "id": "cms50-baseline-first-referral-closed",
+      "title": "Unmodified seed: the first referral is closed by a completed consultant report",
+      "seed_case": "tests/data/ecqm-content-qicore-2025/input/tests/measure/CMS50FHIRCRLReceiptofSpecialistReport/2feec6c6-7250-4391-a4ee-0d5006cc70bc",
+      "edits": [],
+      "expected": {
+        "Initial Population": true,
+        "Denominator": true,
+        "Numerator": true
+      },
+      "rationale": "Initial Population = (Has Encounter during MP or Has Intervention during MP) and First Referral during the first 10 months is not null. The one Encounter is status finished with period 2026-05-27 (during the MP, day precision); ServiceRequest/4ceb083a is status active, intent order, authoredOn 2026-01-09, which is in Interval[2026-01-01, 2026-10-31], and is the earlier of the two referrals, so it is the First Referral. Numerator: Task/caed143c is in the Consultant Report value set, basedOn that first referral, status completed, and its executionPeriod ends 2026-06-09, after the referral's authoredOn and during the MP. Denominator equals Initial Population.",
+      "author": "wasm-parity, 2026-12-23, from the CQL text and the seed's resources (not from the MeasureReport)",
+      "reviewer": "conductor (independent)",
+      "signoff": {
+        "reviewer": "conductor (independent)",
+        "date": "2026-12-23",
+        "verdict": "agreed",
+        "basis": "reviewed against CMS50FHIRCRLReceiptofSpecialistReport.cql v0.4.000 and the seed resources; not run by the reviewer"
+      },
+      "card": null,
+      "evaluated_patient_id": "2feec6c6-7250-4391-a4ee-0d5006cc70bc"
+    },
+    {
+      "id": "cms50-consultant-report-not-completed",
+      "title": "The closing consultant report is not completed",
+      "seed_case": "tests/data/ecqm-content-qicore-2025/input/tests/measure/CMS50FHIRCRLReceiptofSpecialistReport/2feec6c6-7250-4391-a4ee-0d5006cc70bc",
+      "edits": [
+        {
+          "resource": "Task/caed143c-ae91-407b-aaff-544f708d0063",
+          "set": {
+            "status": "failed"
+          }
+        }
+      ],
+      "expected": {
+        "Initial Population": true,
+        "Denominator": true,
+        "Numerator": false
+      },
+      "rationale": "Only the closing Task's status changes. 'Referring Clinician Receives Consultant Report to Close Referral Loop' requires ConsultantReportObtained.status = 'completed'; the other Task (383934a1) is already failed and is basedOn the second referral, so no completed report closes the first referral: Numerator false. Encounter and referral are untouched, so Initial Population and Denominator stay true.",
+      "author": "wasm-parity, 2026-12-23, from the CQL text",
+      "reviewer": "conductor (independent)",
+      "signoff": {
+        "reviewer": "conductor (independent)",
+        "date": "2026-12-23",
+        "verdict": "agreed",
+        "basis": "reviewed against CMS50FHIRCRLReceiptofSpecialistReport.cql v0.4.000 and the seed resources; not run by the reviewer"
+      },
+      "card": null,
+      "evaluated_patient_id": "2feec6c6-7250-4391-a4ee-0d5006cc70bc"
+    },
+    {
+      "id": "cms50-first-referral-moved-after-october",
+      "title": "The first referral is authored after 31 October, so the second becomes the first",
+      "seed_case": "tests/data/ecqm-content-qicore-2025/input/tests/measure/CMS50FHIRCRLReceiptofSpecialistReport/2feec6c6-7250-4391-a4ee-0d5006cc70bc",
+      "edits": [
+        {
+          "resource": "ServiceRequest/4ceb083a-b799-4421-86b3-09122cafff7f",
+          "set": {
+            "authoredOn": "2026-11-15T08:00:00.000+00:00"
+          }
+        }
+      ],
+      "expected": {
+        "Initial Population": true,
+        "Denominator": true,
+        "Numerator": false
+      },
+      "rationale": "4ceb083a is no longer authored during day of Interval[2026-01-01, 2026-10-31], so the First Referral becomes 23dc8270 (2026-06-06). Initial Population stays true: an encounter during the MP and a first referral in the window both hold. The completed Task caed143c is basedOn 4ceb083a, which is not the First Referral, so its ID does not match FirstReferral.ID; the Task basedOn 23dc8270 has status failed. Numerator false.",
+      "author": "wasm-parity, 2026-12-23, from the CQL text",
+      "reviewer": "conductor (independent)",
+      "signoff": {
+        "reviewer": "conductor (independent)",
+        "date": "2026-12-23",
+        "verdict": "agreed",
+        "basis": "reviewed against CMS50FHIRCRLReceiptofSpecialistReport.cql v0.4.000 and the seed resources; not run by the reviewer"
+      },
+      "card": null,
+      "evaluated_patient_id": "2feec6c6-7250-4391-a4ee-0d5006cc70bc"
+    },
+    {
+      "id": "cms50-referrals-are-plans-not-orders",
+      "title": "Both referrals are plans, not orders",
+      "seed_case": "tests/data/ecqm-content-qicore-2025/input/tests/measure/CMS50FHIRCRLReceiptofSpecialistReport/2feec6c6-7250-4391-a4ee-0d5006cc70bc",
+      "edits": [
+        {
+          "resource": "ServiceRequest/4ceb083a-b799-4421-86b3-09122cafff7f",
+          "set": {
+            "intent": "plan"
+          }
+        },
+        {
+          "resource": "ServiceRequest/23dc8270-d2c5-46ef-929f-e95855e3a043",
+          "set": {
+            "intent": "plan"
+          }
+        }
+      ],
+      "expected": {
+        "Initial Population": false,
+        "Denominator": false,
+        "Numerator": false
+      },
+      "rationale": "'First Referral during First 10 Months of Measurement Period' keeps only intent = 'order'; with both referrals plans it is null, so Initial Population is false whatever the encounter says. Denominator equals Initial Population. The Numerator's 'with First Referral' has nothing to pair with, so it is false.",
+      "author": "wasm-parity, 2026-12-23, from the CQL text",
+      "reviewer": "conductor (independent)",
+      "signoff": {
+        "reviewer": "conductor (independent)",
+        "date": "2026-12-23",
+        "verdict": "agreed",
+        "basis": "reviewed against CMS50FHIRCRLReceiptofSpecialistReport.cql v0.4.000 and the seed resources; not run by the reviewer"
+      },
+      "card": null,
+      "evaluated_patient_id": "2feec6c6-7250-4391-a4ee-0d5006cc70bc"
+    }
+  ]
+}

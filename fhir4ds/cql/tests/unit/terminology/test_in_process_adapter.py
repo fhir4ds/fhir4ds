@@ -6,6 +6,7 @@ without a live medterm4ds install in the test environment.
 
 from __future__ import annotations
 
+import logging
 import sys
 import types
 from unittest.mock import MagicMock, patch
@@ -13,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from fhir4ds.cql.terminology import CodeRef, SearchResult
+from fhir4ds.tests.medterm_skip import needs_medterm4ds_engine
 
 
 def _install_medterm4ds_stub(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
@@ -135,8 +137,8 @@ def test_search_text_returns_results(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_result.match_grade = "probable"
     fake_result.index_version = "2024-01"
 
-    from medterm4ds.services import search_names as _  # noqa: F401 — warm the import
     import medterm4ds.services.discovery as discovery_mod
+    from medterm4ds.services import search_names as _  # noqa: F401 — warm the import
 
     discovery_mod.search_names = MagicMock(return_value=[fake_result])
 
@@ -525,6 +527,7 @@ def test_in_process_is_healthy_returns_false_without_engine_surface(
         (([{"system": "http://snomed.info/sct", "code": "c"}], True), ["c"]),
     ],
 )
+@needs_medterm4ds_engine
 def test_expand_intensional_accepts_both_medterm4ds_return_shapes(
     monkeypatch: pytest.MonkeyPatch, return_value, expected_codes
 ) -> None:
@@ -562,6 +565,7 @@ def test_expand_intensional_accepts_both_medterm4ds_return_shapes(
     assert adapter._consecutive_failures == 0
 
 
+@needs_medterm4ds_engine
 def test_expand_intensional_positional_count_and_include_retired(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -608,6 +612,7 @@ def test_expand_value_error_escapes_as_capability_error(
     _install_medterm4ds_stub(monkeypatch)
 
     import medterm4ds.apps.fhir_api as fhir_api_mod
+
     from fhir4ds.cql.terminology.errors import TerminologyCapabilityError
 
     fhir_api_mod.expand_url_pattern = MagicMock(
@@ -641,6 +646,7 @@ def test_expand_intensional_value_error_escapes_as_capability_error(
     _install_medterm4ds_stub(monkeypatch)
 
     import medterm4ds.apps.fhir_api as fhir_api_mod
+
     from fhir4ds.cql.terminology.errors import TerminologyCapabilityError
 
     fhir_api_mod.expand_intensional_value_set = MagicMock(
@@ -1124,3 +1130,56 @@ def test_amux115_in_process_stored_url_refusal_names_the_registry():
 
     err = _build_expand_capability_error("http://cts.nlm.nih.gov/fhir/ValueSet/1.2.3", ValueError("x"))
     assert "has no registry of stored ValueSets" in str(err)
+
+
+# --- ARCH-004 (v0.0.31): a dropped item is counted and logged, never silent ---
+
+
+def test_dropped_items_are_counted_and_logged(caplog: pytest.LogCaptureFixture) -> None:
+    from fhir4ds.cql.terminology.in_process_adapter import InProcessTerminologyEndpoint
+
+    items = [
+        ("http://snomed.info/sct", "73211009", "Diabetes"),
+        ("http://snomed.info/sct", 73211009, "integer-typed code"),
+        ("http://snomed.info/sct", "   ", "blank code"),
+        (None, "x", None),
+    ]
+    with caplog.at_level(logging.WARNING, logger="fhir4ds.cql.terminology.in_process_adapter"):
+        refs = InProcessTerminologyEndpoint._to_coderefs(items)
+    assert [ref.code for ref in refs] == ["73211009"]
+    dropped = [record for record in caplog.records if "dropped 3 of 4" in record.getMessage()]
+    assert len(dropped) == 1 and dropped[0].levelno == logging.WARNING
+    message = dropped[0].getMessage()
+    assert "system=str, code=int" in message and "system=NoneType, code=str" in message
+    assert "Diabetes" not in message  # the kept item is not reported
+
+
+def test_a_fully_valid_result_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    from fhir4ds.cql.terminology.in_process_adapter import InProcessTerminologyEndpoint
+
+    with caplog.at_level(logging.WARNING, logger="fhir4ds.cql.terminology.in_process_adapter"):
+        refs = InProcessTerminologyEndpoint._to_coderefs([("http://snomed.info/sct", "a", None)])
+    assert [ref.code for ref in refs] == ["a"]
+    assert "dropped" not in caplog.text
+
+
+def test_search_text_reports_an_integer_typed_code(monkeypatch, caplog) -> None:
+    _install_medterm4ds_stub(monkeypatch)
+    fake_result = MagicMock()
+    fake_result.code.source = "SNOMEDCT_US"
+    fake_result.code.code = 73211009  # an int-typed code column
+    fake_result.name = "Diabetes"
+    fake_result.score = 1.0
+    fake_result.match_grade = "certain"
+    fake_result.index_version = None
+
+    import medterm4ds.services.discovery as discovery_mod
+
+    discovery_mod.search_names = MagicMock(return_value=[fake_result])
+    from fhir4ds.cql.terminology.in_process_adapter import (
+        InProcessTerminologyEndpoint,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="fhir4ds.cql.terminology.in_process_adapter"):
+        assert InProcessTerminologyEndpoint().search_text("diabetes", "condition") == []
+    assert "dropped 1 of 1" in caplog.text and "code=int" in caplog.text

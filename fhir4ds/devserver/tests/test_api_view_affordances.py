@@ -2,9 +2,9 @@
 import json
 import threading
 import time
+import urllib.request
 
 import pytest
-import urllib.request
 
 from fhir4ds.devserver.api import create_server
 from fhir4ds.devserver.config import load_config
@@ -73,7 +73,9 @@ def server(tmp_path_factory):
     snap = scan_workspace(cfg)
     mgr = KernelManager(snap)
     watcher = Watcher(cfg, EventBus())
-    srv = create_server(mgr, watcher, port=19035)
+    # free port (FHIR4-196): every helper addresses the server by the port it
+    # actually bound (srv.server_address[1])
+    srv = create_server(mgr, watcher, port=0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     time.sleep(0.3)
     yield srv, str(ws)

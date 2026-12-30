@@ -25,16 +25,19 @@ never disagree.
 Usage
 -----
     python3 scripts/build_extension_bundles.py --verify
-        Check the six bundled files: present, and stamped for their own ABI.
+        Check the bundled files: present, and stamped for their own ABI.
+
+    Since FHIR4-151 the shipped slots are 1.5.6 and 2.0.1 only (two extensions,
+    four binaries), per fhir4ds/extension_bundles.json.
         Fast, no build. Safe in CI and before a release.
 
-    python3 scripts/build_extension_bundles.py --build --abi 2.0.0
-        Rebuild every 2.0 slot from its pinned source and the v2.0.0 submodule.
+    python3 scripts/build_extension_bundles.py --build --abi 2.0.1
+        Rebuild every 2.0.1 slot from source and the v2.0.1 submodule.
 
-    python3 scripts/build_extension_bundles.py --build --abi 1.5.5 --extension cql
+    python3 scripts/build_extension_bundles.py --build --abi 1.5.6 --extension cql
         Rebuild one slot.
 
-    python3 scripts/build_extension_bundles.py --build --abi 2.0.0 --dry-run
+    python3 scripts/build_extension_bundles.py --build --abi 2.0.1 --dry-run
         Print the plan (checks, submodule state, command) without building.
 
 State is always restored: pinned extension sources are checked out back to HEAD,
@@ -42,6 +45,11 @@ duckdb submodules return to their recorded commit, and parked build caches are
 moved back — including on failure or Ctrl-C. A source tree with uncommitted
 changes is refused before anything is touched, so the script never discards
 uncommitted work.
+
+A build needs two things a FRESH worktree does not have, and the script refuses
+(without touching anything) until both are there: the extension's duckdb submodule
+(`git submodule update --init extensions/<ext>/duckdb`) and the untracked
+`extensions/<ext>/extension-ci-tools` directory (copy it from a worktree that has it).
 """
 
 from __future__ import annotations
@@ -154,12 +162,59 @@ def verify(slots: list[Slot]) -> int:
 # --------------------------------------------------------------------------- #
 # build
 # --------------------------------------------------------------------------- #
+def preflight(ext: str) -> list[str]:
+    """What a build needs that a FRESH worktree does not have.
+
+    Both items are absent from a new worktree, and both fail badly when missed:
+
+    * ``extensions/<ext>/duckdb`` is an empty directory until the submodule is
+      populated. ``git -C <that empty dir> checkout v<abi>`` then resolves to the
+      ENCLOSING worktree and detaches it onto a DuckDB commit (AMUX-295).
+    * ``extensions/<ext>/extension-ci-tools`` is untracked, so the Makefile's
+      ``include`` finds nothing and make stops with a message that carries no
+      ``error:`` line.
+    """
+    problems = []
+    submodule = REPO_ROOT / "extensions" / ext / "duckdb"
+    toplevel = _git("-C", str(submodule), "rev-parse", "--show-toplevel")
+    if not toplevel or Path(toplevel).resolve() != submodule.resolve():
+        problems.append(
+            f"extensions/{ext}/duckdb is not a populated submodule checkout "
+            f"(git reports its top level as {toplevel or 'nowhere'}). Run:\n"
+            f"      git submodule update --init extensions/{ext}/duckdb"
+        )
+    tools_makefile = REPO_ROOT / "extensions" / ext / "extension-ci-tools" / "makefiles" / "duckdb_extension.Makefile"
+    if not tools_makefile.exists():
+        problems.append(
+            f"{tools_makefile.relative_to(REPO_ROOT)} is missing. The directory is untracked, "
+            f"so a fresh worktree has none; copy extensions/{ext}/extension-ci-tools "
+            f"from a worktree that has it."
+        )
+    return problems
+
+
 def build_one(slot: Slot, dry_run: bool) -> bool:
     ext = slot.extension
     submodule = REPO_ROOT / "extensions" / ext / "duckdb"
     build_dir = REPO_ROOT / "extensions" / ext / "build" / "release"
     parked = REPO_ROOT / "extensions" / ext / "build" / "release-parked"
     artifact = build_dir / "extension" / ext / f"{ext}.duckdb_extension"
+
+    # Before anything below runs git in the submodule. Nothing has been touched.
+    missing = preflight(ext)
+    if missing:
+        print(f"\n=== {slot.filename}: {ext} for DuckDB {slot.abi}")
+        lead = "a real build would be refused" if dry_run else "refusing to build"
+        for problem in missing:
+            print(f"    {lead}: {problem}")
+        if dry_run:
+            # A dry run only reports; the plan below is still worth reading.
+            if any("submodule checkout" in problem for problem in missing):
+                print(f"    duckdb submodule -> {slot.abi}  (not populated)")
+            print("    [dry run] no build performed")
+            return True
+        print("    Nothing was touched.")
+        return False
 
     original_submodule = _git("-C", str(submodule), "rev-parse", "HEAD")
     original_sources_dirty = _git("status", "--porcelain", "--", f"extensions/{ext}/src")
@@ -180,7 +235,8 @@ def build_one(slot: Slot, dry_run: bool) -> bool:
     if original_sources_dirty:
         print(
             f"    refusing to build: extensions/{ext}/src has uncommitted changes "
-            f"({len(original_sources_dirty.splitlines())} file(s)); commit or stash first. "
+            f"({len(original_sources_dirty.splitlines())} file(s)); commit it first, never stash it "
+            f"(the stash stack is shared by every worktree). "
             f"Nothing was touched."
         )
         return False
@@ -217,10 +273,14 @@ def build_one(slot: Slot, dry_run: bool) -> bool:
             check=False,
         )
         if result.returncode != 0:
-            print("    build FAILED; last errors:")
-            for line in (result.stderr or result.stdout or "").splitlines():
-                if "error:" in line:
-                    print("      " + line[:180])
+            # The whole tail, not only `error:` lines: a Makefile that stops
+            # before the compiler runs prints none (AMUX-295).
+            # make's own message goes to stderr and the compiler's to stdout; a
+            # real build has thousands of stdout lines, so keep the tails apart.
+            tail = (result.stderr or "").splitlines()[-40:] + (result.stdout or "").splitlines()[-10:]
+            print("    build FAILED; last lines of the make log (make's message, then the compiler's):")
+            for line in tail:
+                print("      " + line[:180])
             return False
 
         if not artifact.exists():
@@ -257,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--verify", action="store_true", help="check the bundled stamps (default)")
     parser.add_argument("--build", action="store_true", help="rebuild slots")
-    parser.add_argument("--abi", action="append", help="limit to these DuckDB ABIs (e.g. --abi 2.0.0)")
+    parser.add_argument("--abi", action="append", help="limit to these DuckDB ABIs (e.g. --abi 2.0.1)")
     parser.add_argument("--extension", action="append", help="limit to these extensions (cql, fhirpath)")
     parser.add_argument("--dry-run", action="store_true", help="with --build: print the plan only")
     args = parser.parse_args(argv)

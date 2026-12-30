@@ -18,8 +18,8 @@ from fhir4ds.devserver.config import load_config
 from fhir4ds.devserver.discovery import scan_workspace
 from fhir4ds.devserver.expected_store import (
     load_expected_reports,
-    patient_from_report,
     parse_expected_groups,
+    patient_from_report,
 )
 from fhir4ds.devserver.kernel import KernelManager
 from fhir4ds.devserver.madie_import import (
@@ -29,7 +29,9 @@ from fhir4ds.devserver.madie_import import (
 )
 from fhir4ds.devserver.watcher import EventBus, Watcher
 
-PORT = 18885
+PORT = 0
+BOUND_PORT: int = 0
+# Free port (FHIR4-196): the fixture records the bound port in BOUND_PORT.
 
 IS_TEST_CASES_EXT = {
     "url": "http://hl7.org/fhir/us/cqf-measures/StructureDefinition/cqfm-isTestCases",
@@ -310,6 +312,8 @@ def server(tmp_path_factory):
     w = Watcher(cfg, EventBus())
     srv = create_server(mgr, w, port=PORT)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.2)
     yield srv, tmp_path
     srv.shutdown()
@@ -317,7 +321,7 @@ def server(tmp_path_factory):
 
 def call(path, body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{PORT}{path}",
+        f"http://127.0.0.1:{BOUND_PORT}{path}",
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
     )

@@ -1,7 +1,6 @@
 """API tests for the v4.4 dataset pane routes (GET /api/dataset)."""
 
 import json
-import os
 import threading
 import time
 import urllib.request
@@ -15,8 +14,11 @@ from fhir4ds.devserver.discovery import scan_workspace
 from fhir4ds.devserver.kernel import KernelManager
 from fhir4ds.devserver.watcher import EventBus, Watcher
 
-PORT = 19061
-BASE = f"http://127.0.0.1:{PORT}"
+PORT = 0
+BOUND_PORT: int = 0
+# Free port (FHIR4-196): the fixture records the bound port in BOUND_PORT.
+def base():
+    return f"http://127.0.0.1:{BOUND_PORT}"
 
 
 @pytest.fixture(scope="module")
@@ -69,13 +71,15 @@ def server(tmp_path_factory):
     srv = create_server(mgr, watcher, port=PORT)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.3)
     yield srv, ws
     srv.shutdown()
 
 
 def _get(path):
-    with urllib.request.urlopen(BASE + path) as r:
+    with urllib.request.urlopen(base() + path) as r:
         return json.loads(r.read().decode())
 
 

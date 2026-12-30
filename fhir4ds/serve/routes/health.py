@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 router = APIRouter(tags=["service"])
 
@@ -36,6 +36,13 @@ def health(request: Request) -> dict[str, Any]:
         if skipped:
             payload["rehydrate_skipped_parts"] = skipped
     return payload
+
+
+@router.api_route("/health", methods=["HEAD"], summary="Liveness probe (headers only)")
+def head_health() -> Response:
+    """``HEAD`` is ``GET`` without a body (RFC 9110 §9.3.2): probes and load
+    balancers use it for liveness."""
+    return Response(status_code=200, headers={"Content-Type": "application/json"})
 
 
 @router.get("/api-docs", summary="This server's API documentation", response_class=HTMLResponse)

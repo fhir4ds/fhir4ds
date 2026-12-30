@@ -107,6 +107,19 @@ describe("C1-U4b envelope parity vs Python operations (§3.8 fixture)", () => {
     expect(types).toEqual({ IPP: "Boolean", NAME: "Boolean" });
   });
 
+  it("treats a nullable Boolean as false for membership and unknown for a define", () => {
+    const cases: TestCase[] = [
+      { patient: "pt-1", population: "IPP", expect: false },
+      { patient: "pt-1", define: "Initial Population", expect: false },
+    ];
+    const args = { ...verifyArgs(), tests: { schema: 1, cases } };
+    const env = buildVerifyEnvelope([{ patient_id: "pt-1", IPP: null }], ["patient_id", "IPP"], args);
+    expect(env.tests.passed).toBe(1);
+    expect(env.tests.failures).toEqual([{
+      patient: "pt-1", target: "Initial Population", expected: false, actual: null, reason: null,
+    }]);
+  });
+
   it("unknown population column yields a case failure with reason", () => {
     const cases: TestCase[] = [{ patient: "pt-1", population: "NOPE", expect: true }];
     const args = { ...verifyArgs(), tests: { schema: 1, cases } };
@@ -147,6 +160,17 @@ describe("C1-U4b explain_patient struct decode parity", () => {
       threshold: "[Patient]",
       trace: ["Initial Population"],
     });
+  });
+
+  it("preserves a nullable audit result and false membership", () => {
+    const args: ExecArgs = {
+      capability: "explain_patient", sql: "", patient_id: "pt-1",
+      column_types: { Plain: "Boolean", Wrapped: "Boolean" },
+    };
+    const rows = [{ patient_id: "pt-1", Plain: null, Wrapped: { result: null, evidence: [] } }];
+    const env = buildEvidenceEnvelope(rows, ["patient_id", "Plain", "Wrapped"], args);
+    expect(env.populations).toEqual({ Plain: false, Wrapped: false });
+    expect(env.definitions).toEqual([{ column: "Wrapped", result: null, evidence: [] }]);
   });
 
   it("empty rows produce the not_found diagnostic", () => {

@@ -268,15 +268,39 @@ def test_properly_contains_middle(closed_interval):
 
 
 def test_properly_contains_start(closed_interval):
-    """Official conformance treats boundary points as not properly contained."""
+    """A CLOSED boundary point IS properly included (FHIR4-153).
+
+    CQL 1.5 Appendix B, Properly Includes (the point overload): "returns true if
+    the interval contains (i.e. includes) the point, and the interval is not a
+    unit interval containing only the point". Containment owns the bracket
+    rule, so the closed start is inside. The official fixture
+    `TimeProperContainsStart` (cql-tests PR #159) pins
+    `Interval[@T12:00:00.000, @T21:59:59.999] properly includes @T12:00:00.000`
+    as true. This test used to expect False under the superseded AMUX-168
+    bracket rule, which the renamed fixture removed the premise for."""
     result = intervalProperlyContains(closed_interval, "2024-01-01")
-    assert result is False
+    assert result is True
 
 
 def test_properly_contains_end(closed_interval):
-    """Official conformance treats boundary points as not properly contained."""
+    """The closed END is inside too — same rule as the start (FHIR4-153)."""
     result = intervalProperlyContains(closed_interval, "2024-12-31")
-    assert result is False
+    assert result is True
+
+
+def test_properly_contains_official_closed_start_fixture():
+    """The official `TimeProperContainsStart` fixture, verbatim operands."""
+    interval = '{"low": "T12:00:00.000", "high": "T21:59:59.999", "lowClosed": true, "highClosed": true}'
+    assert intervalProperlyContains(interval, "T12:00:00.000") is True
+
+
+def test_properly_contains_differs_from_contains_only_at_the_unit_interval():
+    """For a closed interval, the one thing Properly Includes excludes that
+    Contains admits: an interval holding only the point."""
+    point = '{"low": "2024-06-15", "high": "2024-06-15", "lowClosed": true, "highClosed": true}'
+    assert intervalProperlyContains(point, "2024-06-15") is False
+    assert intervalContains(point, "2024-06-15") is True
+    assert intervalProperlyContains(point, "2024-06-14") is False
 
 
 def test_properly_contains_unit_interval_point():

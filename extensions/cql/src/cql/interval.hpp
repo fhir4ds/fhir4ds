@@ -71,6 +71,17 @@ struct Interval {
 	Optional<bool> meets_after_nullable(const Interval &other) const;
 	bool includes(const Interval &other) const;
 	Optional<bool> includes_nullable(const Interval &other) const;
+	// AMUX-287: reference-structured relationships for finite temporal bounds.
+	// Callers check reference_applies() first; the *_nullable entry points
+	// below route to these on their own.
+	bool reference_applies(const Interval &other) const;
+	Optional<bool> overlaps_nullable(const Interval &other) const;
+	Optional<bool> overlaps_before_nullable(const Interval &other) const;
+	Optional<bool> overlaps_after_nullable(const Interval &other) const;
+	Optional<bool> includes_nullable_reference(const Interval &other) const;
+	Optional<bool> meets_nullable_reference(const Interval &other) const;
+	Optional<bool> meets_before_nullable_reference(const Interval &other) const;
+	Optional<bool> meets_after_nullable_reference(const Interval &other) const;
 	bool properly_includes(const Interval &other) const;
 	bool overlaps_before(const Interval &other) const;
 	bool overlaps_after(const Interval &other) const;
@@ -89,7 +100,16 @@ struct Interval {
 	bool overlaps(const Interval &other, DateTimeValue::Precision prec) const;
 	bool contains_point(const BoundValue &point, DateTimeValue::Precision prec) const;
 	bool contains_interval(const Interval &other, DateTimeValue::Precision prec) const;
+	// FHIR4-147: one-sided precision containment against an effective bound.
+	bool contains_bound_at_prec(const BoundValue &bound, bool lower, const BoundValue &point,
+	                             DateTimeValue::Precision prec) const;
 	bool includes(const Interval &other, DateTimeValue::Precision prec) const;
+	// Precision-qualified containment as a three-valued answer (FHIR4-149):
+	// `false` when a boundary comparison is definitely violated, NullOpt
+	// (UNKNOWN) when no comparison is violated and at least one is uncertain,
+	// `true` otherwise. FALSE AND UNKNOWN is FALSE.
+	Optional<bool> contains_point_precise_nullable(const BoundValue &point, DateTimeValue::Precision prec) const;
+	Optional<bool> includes_precise_nullable(const Interval &other, DateTimeValue::Precision prec) const;
 	bool before(const Interval &other, DateTimeValue::Precision prec) const;
 	bool after(const Interval &other, DateTimeValue::Precision prec) const;
 	bool overlaps_before(const Interval &other, DateTimeValue::Precision prec) const;
@@ -126,6 +146,18 @@ bool operator==(const Interval &a, const Interval &b);
 // when either side carries an explicit offset (CQL #datetime-2 assumed
 // evaluation-request offset, FHIR4-47).
 Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right);
+
+// CQL precision-qualified ordering of two bounds (FHIR4-149). Mirrors the
+// Python authority `udf/datetime.py::_compare_at_specified_precision`: compare
+// the components both operands share; when those differ the result is
+// definite, when they agree and either operand is coarser than `prec` the
+// relationship is UNKNOWN (NullOpt). DateTime pairs compare as instants at
+// hour-or-finer precision when either side carries an explicit offset (an
+// offset-less operand assumes the evaluation-request offset); a mixed
+// Time/DateTime pair is undefined (NullOpt). Non-temporal pairs compare with
+// `BoundValue::compare`.
+Optional<int> compare_bounds_at_precision_nullable(const BoundValue &left, const BoundValue &right,
+                                                    DateTimeValue::Precision prec);
 
 // Compare parsed points, as used for unqualified containment and construction.
 int compare_interval_points(const BoundValue &left, const BoundValue &right);

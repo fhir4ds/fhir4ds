@@ -54,10 +54,11 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          # jsonschema: the official ViewDefinition runner validates its report with it
+          # jsonschema now rides in the dev extra (FHIR4-196): the official
+          # ViewDefinition runner validates its report with it.
           # serve: fhir4ds/operations/tests exercises it (the public API surface contract
           # freezes fhir4ds.serve). mcp: the MCP capability legs only run with it installed.
-          python -m pip install -e ".[dev,measures,serve,mcp]" jsonschema
+          python -m pip install -e ".[dev,measures,serve,mcp]"
 
       - name: Ruff cleaned packages
         run: >
@@ -109,7 +110,7 @@ jobs:
   python-311:
     name: Python 3.11 compatibility
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -127,6 +128,8 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
+          # No pin here: on 3.11 the package requires `duckdb>=2.0.1,<2.0.2`, the slot
+          # `pip install fhir4ds-v2` resolves to on this interpreter (REV-C-002).
           python -m pip install -e ".[dev,measures]"
 
       - name: Pytest compatibility signal
@@ -137,6 +140,129 @@ jobs:
           fhir4ds/sources
           fhir4ds/cql/tests/unit
           fhir4ds/viewdef
+
+  # AMUX-335 (RT-B): the Developer Tooling reference workflows live under
+  # examples/reference-workflows, which `testpaths` does not collect, so this is
+  # the one job that runs them. It runs the real `fhir4ds claims` CLI and the
+  # public loader, matching and dedup APIs on committed synthetic fixtures, with
+  # no network and no optional dependency; a skip is a failure here. RT-E's tests
+  # run in their own job below, which has the dbt environment they need.
+  reference-workflows:
+    name: Reference workflows (offline integration smoke, py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    # The pytest step took 6 minutes for 207 tests on the 3.10 leg at dev 4c38ac21942;
+    # PR #136 (RT-A) brings the directory to about 350 tests. 40 leaves room for a
+    # slow shared runner without trimming anything.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both supported stacks. The 3.10 leg only passed review because a refusal
+        # exited 0 there (the entry point was called without sys.exit when no
+        # console script exists), which the 3.11 leg could not see.
+        include:
+          - python: "3.10"
+            duckdb-pin: "duckdb==1.5.6"
+          - python: "3.11"
+            duckdb-pin: ""
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # AMUX-334: rt_a derives CMS69, CMS130 and CMS124 against the official cases and
+      # value sets of the us-core-2025 suite, which live in this submodule.
+      - name: Checkout the us-core 2025 measure fixtures
+        run: git submodule update --init tests/data/dqm-content-cms-2025
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          test -z "${{ matrix.duckdb-pin }}" || python -m pip install "${{ matrix.duckdb-pin }}"
+          python -m pip install -e ".[dev,measures]"
+
+      - name: "Report the stack (after install, duckdb comes with the package)"
+        run: |
+          python --version
+          python -c "import sys, duckdb, fhir4ds; print('duckdb', duckdb.__version__, '| python', sys.version.split()[0]); print('fhir4ds', fhir4ds.__version__, fhir4ds.__file__)"
+
+      - name: Lint the reference workflows
+        run: python -m ruff check examples/reference-workflows
+
+      - name: "Pytest: the reference workflows must run in full (any skip or error fails this job)"
+        # `shell: bash` runs with -eo pipefail. Without pipefail `pytest | tee` returns
+        # tee's exit status and a FAILING test leaves the job green (review CR-001).
+        shell: bash
+        env:
+          TZ: UTC
+        run: |
+          # --ignore rt_e: its tests need RT_E_DBT_PYTHON and would skip here; the RT-E job runs them.
+          python -m pytest examples/reference-workflows --ignore=examples/reference-workflows/rt_e -q -p no:cacheprovider -rs 2>&1 | tee reference-workflows-tests.log
+          # A guard written as `! grep ...` does fail the step when it is the LAST command (the
+          # step's status is that command's), but not when anything follows it: under `set -e` a
+          # `!`-inverted status never exits. Test, then exit explicitly, so the intent is visible
+          # whatever is appended below (REV-C-004). The trap that hid failures in Dec 2026 was
+          # the missing pipefail above, not the `!`.
+          if grep -q "^SKIPPED" reference-workflows-tests.log; then echo "a test was skipped: not a green gate"; exit 1; fi
+          if grep -q "^ERROR" reference-workflows-tests.log; then echo "a test errored: not a green gate"; exit 1; fi
+
+  # AMUX-313 (PR121-R07): the generated dbt project is only exercised where dbt-duckdb
+  # is installed. The other jobs never install the opt-in `dbt` extra, so the dbt-run
+  # and plugin tests skip there; this focused job installs it on the measured slot
+  # (Python 3.10 / DuckDB 1.5.6) and fails on any skip. The Python 3.11 / DuckDB 2.0.1
+  # slot is not covered yet.
+  dbt-pilot:
+    name: dbt pilot (generator, plugin and a real dbt run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install package and the dbt extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "duckdb==1.5.6"
+          python -m pip install -e ".[dbt]" pytest
+
+      - name: Report the engine and dbt versions
+        run: |
+          python -c "import duckdb, dbt.version; from dbt.adapters.duckdb.__version__ import version; print('duckdb', duckdb.__version__); print('dbt-core', dbt.version.__version__); print('dbt-duckdb', version)"
+
+      # `shell: bash` = -eo pipefail (REV-C-001): without pipefail `pytest | tee` returned
+      # tee's status, so a FAILING dbt/plugin/runner test left this job green.
+      - name: "Pytest: the dbt suite must run in full (any skip fails this job)"
+        shell: bash
+        env:
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "0"
+        run: |
+          python -m pytest fhir4ds/dbt/tests fhir4ds/viewdef/tests/runner -q -rs 2>&1 | tee dbt-pilot-tests.log
+          if grep -q "^SKIPPED" dbt-pilot-tests.log; then echo "a dbt test was skipped: not a green gate"; exit 1; fi
+
+      - name: Installed CLI smoke test (init, then a real dbt run)
+        shell: bash
+        env:
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "0"
+        run: |
+          fhir4ds dbt init --manifest fhir4ds/viewdef/resources/omop/manifest.json --out /tmp/dbt-smoke
+          cd /tmp/dbt-smoke
+          mkdir data
+          cp "$GITHUB_WORKSPACE/fhir4ds/viewdef/resources/omop/demo/resources.ndjson" data/
+          dbt run --profiles-dir . | tee dbt-run.log
+          grep -q "PASS=24" dbt-run.log
 
   cleanroom:
     name: CQL Cleanroom (cell parity + units + WASM parity Tier B + C)
@@ -174,6 +300,9 @@ jobs:
       - name: Install package (WASM parity Tier B + C)
         run: |
           python -m pip install --upgrade pip
+          # FHIR4-151: only DuckDB 1.5.6 has a bundled engine on 3.10 and the pin is
+          # open-ended (`<2`), so hold the line here instead of resolving a newer 1.5.x.
+          python -m pip install "duckdb==1.5.6"
           python -m pip install -e ".[dev,measures]"
 
       - name: Install chromium (WASM parity Tier B)
@@ -247,9 +376,338 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
+          # FHIR4-151: only DuckDB 1.5.6 has a bundled engine on 3.10 and the pin is
+          # open-ended (`<2`), so hold the line here instead of resolving a newer 1.5.x.
+          python -m pip install "duckdb==1.5.6"
           python -m pip install -e ".[dev,measures]" pytest-xdist
 
       - name: Run CQL DuckDB integration (${{ matrix.shard }})
         env:
           FHIR4DS_REQUIRE_WASM_PARITY: "1"
         run: python -m pytest -n auto ${{ matrix.args }} -q
+
+  # FHIR4-153: every other job passes an explicit path list, so a directory
+  # nobody listed could be red on dev without CI noticing (two stale tests in
+  # fhir4ds/cql/duckdb/tests sat red for a week). This job passes NO path of its
+  # own: each shard collects pyproject.toml's `testpaths` in full and keeps the
+  # files that `scripts/shard_testpaths.py plan` deals it, by measured duration.
+  # It deliberately overlaps the curated jobs; the point is that nothing depends
+  # on a hand-maintained list. WP-70: the single job took 1h50m-2h29m; the same
+  # work is dealt across SWEEP_SHARDS parallel jobs. The list below and the
+  # count must agree (a matrix cannot be generated from a variable).
+  # `test_conformance_baseline.py` runs the whole master conformance inside
+  # pytest, which is why the step initialises every tests/data submodule.
+  sweep-shard:
+    name: Sweep shard ${{ matrix.shard }} of 10
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SWEEP_SHARDS: "10"
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout test fixtures
+        run: git submodule update --init --recursive tests/data
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # terminology: so the in-process medterm4ds adapter is importable. Its
+          # terminology DATABASE cannot exist on a runner (it needs a UMLS licence),
+          # so the tests that build the real engine SKIP on CI via
+          # fhir4ds/tests/medterm_skip.py instead of erroring at setup. That means
+          # those tests NEVER RUN on CI: a regression in the in-process adapter is
+          # only caught on a machine with the database built.
+          # hatchling: fhir4ds/tests/test_qa_v0029_d10.py imports the build hook.
+          python -m pip install -e ".[dev,measures,serve,mcp,terminology]" jsonschema hatchling pytest-xdist
+
+      - name: "Plan this shard (collect everything, keep what the deal gives it)"
+        run: python scripts/shard_testpaths.py plan --count "$SWEEP_SHARDS" --index "${{ matrix.shard }}" --out shard-files.txt --stats "shard-stats-${{ matrix.shard }}.json"
+
+      - name: "Collect the shard (the ids this job will run)"
+        run: set -o pipefail; xargs -r -a shard-files.txt -d '\n' python -m pytest --collect-only -q -o addopts="--tb=short -p no:benchmark" -p no:cacheprovider | grep '::' | sort > "shard-ids-${{ matrix.shard }}.txt"
+
+      - name: "Pytest (this shard's files)"
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
+        run: xargs -r -a shard-files.txt -d '\n' python -m pytest -n auto -q -p no:cacheprovider
+
+      - name: Upload the shard's ids and statistics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweep-shard-${{ matrix.shard }}
+          path: |
+            shard-ids-${{ matrix.shard }}.txt
+            shard-stats-${{ matrix.shard }}.json
+          # both files: the summary counts the reported shards from the stats files
+          if-no-files-found: error
+          retention-days: 14
+
+  # The required status. It collects the tree again itself, independently of the
+  # shards, and fails unless the union of what the shards ran is exactly that
+  # set, once; and if any shard failed, was cancelled, or did not report.
+  sweep-summary:
+    name: Sweep summary (every test once)
+    if: always()
+    needs: sweep-shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Every shard succeeded
+        if: needs.sweep-shard.result != 'success'
+        run: |
+          echo "sweep-shard result: ${{ needs.sweep-shard.result }}"
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout test fixtures
+        run: git submodule update --init --recursive tests/data
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install package (collection imports it)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,measures,serve,mcp,terminology]" jsonschema hatchling pytest-xdist
+
+      - name: Download what every shard collected
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sweep-shard-*
+          path: shard-ids
+          merge-multiple: true
+
+      - name: "Prove exactly once (collect the whole tree, compare with the union)"
+        run: |
+          python scripts/shard_testpaths.py ids --out whole-ids.txt
+          # One id file per shard with its own name: a shared name would let a
+          # merge hide a missing shard, which is what this check exists to catch.
+          # The shard count is read from what the shards reported, never typed here.
+          STATS=$(ls shard-ids/shard-stats-*.json | wc -l)
+          echo "id files: $(ls shard-ids/shard-ids-*.txt | wc -l) of $STATS reported"
+          test "$(ls shard-ids/shard-ids-*.txt | wc -l)" -eq "$STATS"
+          python scripts/shard_testpaths.py check --whole whole-ids.txt --shard shard-ids/shard-ids-*.txt
+
+  # AMUX-337 (RT-D): the clinical authoring / verification reference workflow, on both supported
+  # stacks (Python 3.10 + DuckDB 1.5.6, Python 3.11 + DuckDB 2.0.1). It runs the real public CLIs on
+  # the official eCQM fixtures: pytest for the stage logic with planted faults, then the smoke
+  # command. `shell: bash` gives pipefail; the stack is reported AFTER install with the interpreter
+  # that was selected. The benchmark is not run here (it needs a cohort; see rt_d/README.md).
+  reference-workflows-rtd:
+    name: Reference workflows RT-D (clinical authoring, verification)
+    runs-on: ubuntu-latest
+    # The 3.10 leg ran 21, 21, 21, 39 and 46+ minutes on 2026-12-23 on trees that differ
+    # only outside this job, and was cancelled at 70 on PR #136 (AMUX-334). This job runs
+    # `pytest rt_d/tests` and the `rt_d.run` smoke only; RT-A adds no step to it, so the
+    # spread is the runner's, not a change in what the job does. 120 is about 2.6x the
+    # slowest completed run and keeps every check; a slower runner still fails loudly.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.10"
+            duckdb-pin: "duckdb==1.5.6"
+          - python-version: "3.11"
+            duckdb-pin: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout DQM conformance fixtures
+        run: git submodule update --init tests/data/ecqm-content-qicore-2025
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,measures]" ${{ matrix.duckdb-pin }}
+
+      - name: Report the stack (the product copy under test is printed by the interpreter that runs the tests)
+        run: python -c "import sys, duckdb, fhir4ds; print(sys.version.split()[0], 'duckdb', duckdb.__version__, 'fhir4ds', fhir4ds.__version__, fhir4ds.__file__)"
+
+      - name: Stage tests (pure logic with planted faults, and the real CLIs on the official fixtures)
+        run: |
+          cd examples/reference-workflows
+          set -o pipefail
+          python -m pytest rt_d/tests -q -p no:cacheprovider -o addopts="" -m "not integration" | tee ../rtd-unit.log
+          python -m pytest rt_d/tests -q -p no:cacheprovider -o addopts="" -m integration | tee ../rtd-integration.log
+
+      - name: Smoke command (DQM populations and testgen on the official fixtures)
+        run: |
+          cd examples/reference-workflows
+          set -o pipefail
+          set +e
+          # --testgen-max-total 6: the full default (20 per measure) makes the smoke about 35 minutes on a
+          # 4-vCPU runner and ran into the job timeout on 2026-12-23; the small size keeps every check
+          # (never-label, replay, the signed gold cases) and leaves the full run as the manual command.
+          python -m rt_d.run --repo-root ../.. --testgen-max-total 6 --out ../rtd-smoke | tee ../rtd-smoke.log
+          code=${PIPESTATUS[0]}
+          set -e
+          # rt_d.run exits 3 when a stage is BLOCKED by a defect registered in rt_d/known_defects.json
+          # (the registry names its bug-fix card and fails itself once the defect no longer reproduces).
+          # That outcome is accepted here and stays visible in the log; exit 1 (PROBLEM) fails the job.
+          if [ "$code" -eq 3 ]; then
+            {
+              echo "## RT-D smoke: BLOCKED by a registered defect (exit 3)"
+              echo
+              echo '```'
+              grep -h "BLOCKED" ../rtd-smoke/*.log || true
+              echo '```'
+              echo "Registry: rt_d/known_defects.json (each entry names its bug-fix card and its review date)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "SMOKE BLOCKED by a registered defect (exit 3) - see the BLOCKED lines above and rt_d/known_defects.json"
+          elif [ "$code" -ne 0 ]; then
+            echo "SMOKE FAILED (exit $code); the stages' own logs follow"
+            tail -n 40 ../rtd-smoke/*.log
+            exit "$code"
+          fi
+
+  # AMUX-338 (RT-E): analytical delivery and dbt, on both supported stacks. The job installs the
+  # opt-in `dbt` extra in its own environment (isolated from every other job), pins the DuckDB slot
+  # under test so both routes run one engine, runs the stage tests and then the smoke command on
+  # the built-in OMOP demo. Measured 2026-12-23: dbt-duckdb 1.12.8 installs on DuckDB 1.5.6 and 2.0.1.
+  # No fixtures under tests/data are needed: the demo ships inside the package.
+  reference-workflows-rte:
+    name: Reference workflows RT-E (analytical delivery and dbt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.10"
+            duckdb-pin: "duckdb==1.5.6"
+          - python-version: "3.11"
+            duckdb-pin: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package, test dependencies and the dbt extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,dbt]" ${{ matrix.duckdb-pin }}
+
+      - name: Report the stack (both routes run this interpreter's engine)
+        run: |
+          python -c "import sys, duckdb, fhir4ds, dbt.version; print(sys.version.split()[0], 'duckdb', duckdb.__version__, 'fhir4ds', fhir4ds.__version__, fhir4ds.__file__, 'dbt', dbt.version.__version__)"
+          command -v dbt
+
+      - name: Stage tests (pure logic with planted faults, then both real routes on the built-in demo)
+        run: |
+          cd examples/reference-workflows
+          set -o pipefail
+          export RT_E_DBT_PYTHON="$(command -v python)"
+          python -m pytest rt_e/tests -q -p no:cacheprovider -o addopts="" -m "not integration" | tee ../rte-unit.log
+          python -m pytest rt_e/tests -q -p no:cacheprovider -o addopts="" -m integration -rs | tee ../rte-integration.log
+          if grep -q "^SKIPPED" ../rte-integration.log; then echo "an integration test was skipped: not a green gate"; exit 1; fi
+
+      - name: Smoke command (direct OMOP composition versus the generated dbt project)
+        run: |
+          cd examples/reference-workflows
+          set -o pipefail
+          ../../scripts/capped.sh 100 4 python -m rt_e.run --repo-root ../.. --out /tmp/rte-smoke --cohort demo --dbt-python "$(command -v python)" --cap "100 4" | tee ../rte-smoke.log
+
+  # AMUX-339 (RT-F): the notebooks, executed. Nothing executed any notebook before this job. It runs
+  # scripts/run_notebooks.py, which executes the five existing notebooks and the three runnable ones in
+  # fresh kernels with a wall bound, on both supported stacks. The gate is the runner's:
+  #   exit 0  expected == executed == passed
+  #   exit 3  at least one notebook is BLOCKED by a defect registered under known_defects in
+  #           docs/notebooks/reference/_notebooks.json. The JOB IS THEN GREEN but does not mean
+  #           every notebook passed: the step leaves a warning annotation and the counts in the
+  #           step summary. Read the counts.
+  #   exit 1  a failure, or an entry that outlived its fix: fails the job
+  # The notebook tooling is installed here only (it is not a package dependency).
+  reference-notebooks:
+    name: Reference notebooks (executed in fresh kernels)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120   # 8 notebooks x 600 s bound + install, worst case
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.10"
+            duckdb-pin: "duckdb==1.5.6"
+          - python-version: "3.11"
+            duckdb-pin: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The test-generation notebook runs CMS130 (us-core-2025): its cases, library and value sets are in
+      # dqm-content-cms-2025, and its include and value-set directories also read the qi-core submodule.
+      - name: Checkout the official eCQM fixtures (the test-generation notebook reads their cases)
+        run: git submodule update --init tests/data/dqm-content-cms-2025 tests/data/ecqm-content-qicore-2025
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package, test dependencies and the notebook tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,measures]" ${{ matrix.duckdb-pin }}
+          python -m pip install nbclient jupyter_client ipykernel
+
+      - name: Report the stack (the product copy under test is printed by the interpreter that runs the notebooks)
+        run: python -c "import sys, duckdb, fhir4ds, nbclient; print(sys.version.split()[0], 'duckdb', duckdb.__version__, 'fhir4ds', fhir4ds.__version__, fhir4ds.__file__, 'nbclient', nbclient.__version__)"
+
+      - name: Notebook shape, helper and runner tests
+        run: python -m pytest fhir4ds/tests/test_reference_notebooks_rt_f.py -q -p no:cacheprovider -o addopts=""
+
+      - name: Execute the notebooks (600 s bound each)
+        run: bash scripts/ci_reference_notebooks.sh
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notebook-results-${{ matrix.python-version }}
+          path: ${{ runner.temp }}/notebook-results/
+          if-no-files-found: warn

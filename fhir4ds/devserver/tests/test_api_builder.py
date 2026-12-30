@@ -9,11 +9,9 @@ failures with ok=False + diagnostics.
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 import urllib.request
-from pathlib import Path
 
 import pytest
 
@@ -23,8 +21,11 @@ from fhir4ds.devserver.discovery import scan_workspace
 from fhir4ds.devserver.kernel import KernelManager
 from fhir4ds.devserver.watcher import EventBus, Watcher
 
-PORT = 19005
-BASE = f"http://127.0.0.1:{PORT}"
+PORT = 0
+BOUND_PORT: int = 0
+# Free port (FHIR4-196): the fixture records the bound port in BOUND_PORT.
+def base():
+    return f"http://127.0.0.1:{BOUND_PORT}"
 
 CQL = """library Demographics version '1.0.0'
 using FHIR version '4.0.1'
@@ -80,6 +81,8 @@ def server(tmp_path_factory):
     srv = create_server(mgr, watcher, port=PORT)
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
+    global BOUND_PORT
+    BOUND_PORT = srv.server_address[1]
     time.sleep(0.3)
     yield srv, ws
     srv.shutdown()
@@ -87,14 +90,14 @@ def server(tmp_path_factory):
 
 
 def _get(path: str) -> dict:
-    with urllib.request.urlopen(f"{BASE}{path}") as resp:
+    with urllib.request.urlopen(f"{base()}{path}") as resp:
         return json.loads(resp.read().decode())
 
 
 def _post(path: str, body: dict) -> dict:
     data = json.dumps(body).encode()
     req = urllib.request.Request(
-        f"{BASE}{path}", data=data, headers={"Content-Type": "application/json"}
+        f"{base()}{path}", data=data, headers={"Content-Type": "application/json"}
     )
     with urllib.request.urlopen(req) as resp:
         return json.loads(resp.read().decode())
@@ -222,7 +225,7 @@ class TestDatasetStatsShape:
     """
 
     def test_dataset_stats_by_type_is_array(self, server):
-        with urllib.request.urlopen(f"{BASE}/api/dataset-stats") as r:
+        with urllib.request.urlopen(f"{base()}/api/dataset-stats") as r:
             d = json.loads(r.read().decode())
         assert d["ok"] is True
         assert d["total"] == 2

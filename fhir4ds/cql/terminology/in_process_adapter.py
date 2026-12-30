@@ -44,6 +44,8 @@ import threading
 import time
 from typing import Any, Optional
 
+import duckdb
+
 from ..duckdb.udf.system_resolver import SystemResolver
 from .endpoint import expansion_shape_error
 from .errors import TerminologyCapabilityError
@@ -156,6 +158,20 @@ def _build_expand_capability_error(valueset_url: str, e: Exception) -> Terminolo
     )
 
 
+#: The count sent with every intensional expansion (both transports).
+_EXPANSION_COUNT = 1000
+
+
+class TerminologyDatabaseUnavailable(RuntimeError):
+    """The in-process engine could not be built because medterm4ds has no usable
+    terminology database (none built, or the configured path is missing).
+
+    A ``RuntimeError``, so existing callers that catch that are unaffected. It is
+    its own type so callers can tell this configuration condition apart from any
+    other engine failure: a test suite should SKIP on it, never on other errors.
+    """
+
+
 class InProcessTerminologyEndpoint:
     """Terminology adapter that calls ``medterm4ds`` in-process.
 
@@ -207,6 +223,9 @@ class InProcessTerminologyEndpoint:
         # medterm4ds import — importing the medterm4ds package (even just
         # a submodule) pulls services.search, which reads
         # MEDTERM4DS_LAYOUT at import time.
+        # A blank path is no path (the medterm4ds convention): passing it on
+        # opened the process working directory as a database.
+        medterm4ds_db_path = medterm4ds_db_path or None
         if medterm4ds_db_path is None and search_index_dir is None:
             _layout = prefer_terminology_layout()
             _logger.debug("medterm4ds artifact layout: %s", _layout)
@@ -236,6 +255,11 @@ class InProcessTerminologyEndpoint:
         # errors looks identical to a clean one from the outside, which is how
         # a benchmark reported 0% coverage as a successful run.
         self._swallowed_failures: int = 0
+        # An expansion the engine could not finish (depth cap, count limit)
+        # still answers its partial code list; it is counted and logged so a
+        # subset never reads as the whole ValueSet (same contract as HTTP).
+        self._truncated_expansions: int = 0
+        self.last_expansion_truncated: str | None = None
         self._first_swallowed_error: str = ""
         # FHIR4-25: the engine below owns ONE DuckDB connection, which is
         # not thread-safe (medterm4ds threading guide). Every engine call
@@ -291,13 +315,24 @@ class InProcessTerminologyEndpoint:
             # the D12 note above): search serves directly off the lookup
             # database, matching medterm4ds's own server defaults.
             self._engine = self._terminology.engine
+        except duckdb.Error as e:
+            # The path names no DuckDB database (missing, a directory, another
+            # file format): the same configuration condition as a missing
+            # database, not an engine failure. DuckDB's own exception classes
+            # are not RuntimeErrors, so this wrap keeps the class contract.
+            raise TerminologyDatabaseUnavailable(
+                f"medterm4ds terminology database unavailable: "
+                f"{medterm4ds_db_path!r}: {str(e).splitlines()[0]}. "
+                "Check FHIR4DS_TERMINOLOGY_DB (must point to a DuckDB "
+                "file built by medterm4ds)."
+            ) from e
         except RuntimeError as e:
             # medterm4ds 0.0.2 raises RuntimeError when db_path is set
             # but missing. This is a configuration error the user must
             # fix — surface a hint instead of the raw message.
             # factory.py intentionally leaves adapter errors uncaught,
             # so this re-raise IS the user-facing error.
-            raise RuntimeError(
+            raise TerminologyDatabaseUnavailable(
                 f"medterm4ds terminology database unavailable: {e}. "
                 "Check FHIR4DS_TERMINOLOGY_DB (must point to a DuckDB "
                 "file built by medterm4ds). Remediation: build one via "
@@ -409,6 +444,21 @@ class InProcessTerminologyEndpoint:
             "first_endpoint_error": self._first_swallowed_error or None,
         }
 
+    @property
+    def truncated_expansion_count(self) -> int:
+        """Expansions answered incomplete (a strict subset of the ValueSet)."""
+        return int(self._truncated_expansions)
+
+    def _note_truncated(self, url: object, reason: str) -> None:
+        self.last_expansion_truncated = reason
+        self._truncated_expansions += 1
+        _logger.warning(
+            "in-process terminology expansion for %s is INCOMPLETE (%s): membership "
+            "against it matches a subset of the ValueSet",
+            url,
+            reason,
+        )
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -448,14 +498,49 @@ class InProcessTerminologyEndpoint:
 
     @classmethod
     def _to_coderef(cls, system: Any, code: Any, display: Any) -> Optional[CodeRef]:
+        # The same tolerance as the HTTP adapter: a non-string system, a
+        # non-string or blank code is a malformed item and is skipped, never
+        # coerced into a CodeRef that would join nothing.
+        if not isinstance(system, str) or not isinstance(code, str) or not code.strip():
+            return None
         normalized_system = cls._normalize_system(system)
-        if normalized_system is None or code is None:
+        if normalized_system is None:
             return None
         return CodeRef(
             system=normalized_system,
-            code=str(code),
-            display=str(display) if display is not None else None,
+            code=code,
+            display=display if isinstance(display, str) and display else None,
         )
+
+    @classmethod
+    def _to_coderefs(cls, items: Any) -> list[CodeRef]:
+        """Convert every ``(system, code, display)`` of a result, dropping malformed ones.
+
+        A dropped item can join no valueset_codes row, so membership would read
+        "no match" for it. Nothing disappears quietly: the drop is counted and
+        logged at WARNING with the types that caused it (the HTTP adapter's
+        report of the same condition).
+        """
+        refs: list[CodeRef] = []
+        seen = dropped = 0
+        dropped_types: set[str] = set()
+        for system, code, display in items:
+            seen += 1
+            ref = cls._to_coderef(system, code, display)
+            if ref is None:
+                dropped += 1
+                dropped_types.add(f"system={type(system).__name__}, code={type(code).__name__}")
+            else:
+                refs.append(ref)
+        if dropped:
+            _logger.warning(
+                "terminology result: dropped %d of %d items with a non-string system, "
+                "a non-string or blank code or an unmappable system (%s)",
+                dropped,
+                seen,
+                ", ".join(sorted(dropped_types)),
+            )
+        return refs
 
     # ------------------------------------------------------------------
     # Protocol surface
@@ -554,22 +639,12 @@ class InProcessTerminologyEndpoint:
             try:
                 from ..valueset_codes import iter_expansion_codes
 
-                refs = []
-                for raw_system, code, display in iter_expansion_codes(contains):
-                    # QA-D12-004 (v0.0.30): walk nested expansion.contains.contains
-                    # via iter_expansion_codes and drop blank/non-string codes and
-                    # non-string systems — parity with HTTPTerminologyEndpoint.
-                    if (
-                        not isinstance(raw_system, str)
-                        or not isinstance(code, str)
-                        or not code
-                    ):
-                        continue
-                    # FHIR-payload ``system`` values are canonical URLs;
-                    # _normalize_system passes them through unchanged.
-                    ref = self._to_coderef(raw_system, code, display)
-                    if ref is not None:
-                        refs.append(ref)
+                # QA-D12-004 (v0.0.30): walk nested expansion.contains.contains
+                # via iter_expansion_codes and drop blank/non-string codes and
+                # non-string systems — parity with HTTPTerminologyEndpoint.
+                # FHIR-payload ``system`` values are canonical URLs;
+                # _normalize_system passes them through unchanged.
+                refs = self._to_coderefs(iter_expansion_codes(contains))
             except Exception as e:  # pragma: no cover - medterm4ds drift guard
                 _logger.warning(
                     "in_process expand conversion failed for %s: %s",
@@ -610,19 +685,16 @@ class InProcessTerminologyEndpoint:
                     f"expand_url result shape ({type(mt_refs).__name__}); degraded to []"
                 )
                 return []
-            refs: list[CodeRef] = []
-            for mt_ref in mt_refs or []:
-                # medterm4ds CodeRef has (source, code). ``source`` is a
-                # UMLS mnemonic (SNOMEDCT_US); _to_coderef runs it
-                # through _normalize_system to expand to the FHIR
-                # canonical URL (http://snomed.info/sct).
-                ref = self._to_coderef(
-                    getattr(mt_ref, "source", None),
-                    getattr(mt_ref, "code", None),
-                    getattr(mt_ref, "display", None),
+            # medterm4ds CodeRef has (source, code). ``source`` is a
+            # UMLS mnemonic (SNOMEDCT_US); _to_coderef runs it
+            # through _normalize_system to expand to the FHIR
+            # canonical URL (http://snomed.info/sct).
+            refs = self._to_coderefs(
+                (
+                    (getattr(r, "source", None), getattr(r, "code", None), getattr(r, "display", None))
+                    for r in mt_refs or []
                 )
-                if ref is not None:
-                    refs.append(ref)
+            )
             self._on_call_success()
             return refs
 
@@ -661,6 +733,7 @@ class InProcessTerminologyEndpoint:
             return self._expand_intensional_locked(value_set)
 
     def _expand_intensional_locked(self, value_set: dict) -> list[CodeRef]:
+        self.last_expansion_truncated = None
         now = time.monotonic()
         if self._is_breaker_open(now):
             _logger.warning(
@@ -682,7 +755,7 @@ class InProcessTerminologyEndpoint:
         if expand_intensional_value_set is not None:
             try:
                 result = expand_intensional_value_set(
-                    self._engine, value_set, 1000, include_retired=True
+                    self._engine, value_set, _EXPANSION_COUNT, include_retired=True
                 )
                 # medterm4ds 0.0.10 returns the code list directly. Later
                 # builds return ``(codes, depth_cap_hit)``. Accept BOTH: a
@@ -708,6 +781,21 @@ class InProcessTerminologyEndpoint:
                     expanded, _depth_cap_hit = result
                 else:
                     expanded, _depth_cap_hit = result, False
+                # medterm4ds returns the list untruncated (the count + the BFS
+                # probe rows); the FHIR handler slices it and marks the answer
+                # valueset-toocostly. Do the same here, so both transports
+                # return the same codes and both say when the answer is partial.
+                if _depth_cap_hit:
+                    self._note_truncated(
+                        value_set.get("url", "<intensional>"),
+                        "too costly: depth-limited by FHIR_VS_MAX_DEPTH",
+                    )
+                if isinstance(expanded, (list, tuple)) and len(expanded) > _EXPANSION_COUNT:
+                    self._note_truncated(
+                        value_set.get("url", "<intensional>"),
+                        f"count-limited: {_EXPANSION_COUNT} of {len(expanded)} codes returned",
+                    )
+                    expanded = list(expanded[:_EXPANSION_COUNT])
                 # QA-D12-003 (v0.0.29): a code list is a list (or None for a
                 # legitimately empty answer). A dict/str/number here is drift —
                 # iterating a string yields characters that are all skipped, so
@@ -745,18 +833,14 @@ class InProcessTerminologyEndpoint:
                 self._on_call_failure(e)
                 return []
             try:
-                refs = []
-                for item in expanded or []:
-                    # QA-D12E-002: hostile result shapes (non-dict items)
-                    # are skipped — never a raw AttributeError past the
-                    # adapter boundary.
-                    if not isinstance(item, dict):
-                        continue
-                    ref = self._to_coderef(
-                        item.get("system"), item.get("code"), item.get("display")
-                    )
-                    if ref is not None:
-                        refs.append(ref)
+                # QA-D12E-002: hostile result shapes (non-dict items)
+                # are skipped — never a raw AttributeError past the
+                # adapter boundary.
+                refs = self._to_coderefs(
+                    (item.get("system"), item.get("code"), item.get("display"))
+                    for item in expanded or []
+                    if isinstance(item, dict)
+                )
             except Exception as e:  # pragma: no cover - medterm4ds drift guard
                 _logger.warning(
                     "in_process expand_intensional conversion failed for %s: %s",
@@ -805,15 +889,12 @@ class InProcessTerminologyEndpoint:
                     "degraded to []"
                 )
                 return []
-            refs = []
-            for mt_ref in mt_refs or []:
-                ref = self._to_coderef(
-                    getattr(mt_ref, "source", None),
-                    getattr(mt_ref, "code", None),
-                    getattr(mt_ref, "display", None),
+            refs = self._to_coderefs(
+                (
+                    (getattr(r, "source", None), getattr(r, "code", None), getattr(r, "display", None))
+                    for r in mt_refs or []
                 )
-                if ref is not None:
-                    refs.append(ref)
+            )
             self._on_call_success()
             return refs
 
@@ -997,6 +1078,15 @@ class InProcessTerminologyEndpoint:
                     # (medterm4ds QC-400) exactly like the HTTP sidecar.
                     engine=self._engine,
                 )
+            except ValueError as e:
+                # medterm4ds refuses blank, over-long and lone-surrogate text
+                # with a ValueError its FHIR handler maps to 400/422. A refused
+                # request is deterministic: raise (as the HTTP adapter does),
+                # never [] (which reads as "no match") and never a breaker count.
+                raise TerminologyCapabilityError(
+                    f"in-process medterm4ds refused terminology search for "
+                    f"{query!r} (mode={mode!r}): {e}"
+                ) from e
             except ImportError as e:
                 # QA-D12S-002 (v0.0.26 Domain 12 SKEPTIC): the availability
                 # gate above is FILE-based — cached SapBERT artifacts pass
@@ -1081,9 +1171,10 @@ class InProcessTerminologyEndpoint:
                     display = getattr(r, "name", None)
                     score = getattr(r, "score", 0.0)
                     match_grade = getattr(r, "match_grade", "ambiguous")
-                ref = self._to_coderef(system, code, display)
-                if ref is None:
+                found = self._to_coderefs([(system, code, display)])
+                if not found:
                     continue
+                ref = found[0]
                 # QA-D12E-002: hostile score values (non-float strings)
                 # coerce to 0.0 — parity with the HTTP adapter's
                 # _extract_score — instead of raising ValueError past

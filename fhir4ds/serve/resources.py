@@ -19,6 +19,20 @@ from .parameters import decode_json_body
 FHIR_JSON = "application/fhir+json"
 
 
+def require_object_meta(payload: dict) -> None:
+    """FHIR R4 json.html §2.6: a complex element is a JSON object. The server
+    owns meta.versionId/lastUpdated but keeps the client's tags, so a scalar,
+    array or null here is a client error, not a 500 in the writer."""
+    meta = payload.get("meta")
+    if "meta" in payload and not isinstance(meta, dict):
+        raise bad_request(
+            "meta must be a JSON object; got "
+            f"{'null' if meta is None else type(meta).__name__}",
+            expression=["meta"],
+            code="value",
+        )
+
+
 def parse_resource_body(body: Any, *, expected_type: str) -> dict:
     """Decode a request body into a resource dict of the expected type."""
     payload = decode_json_body(body, label="request body")
@@ -39,6 +53,7 @@ def parse_resource_body(body: Any, *, expected_type: str) -> dict:
             f"{resource_type!r}",
             code="structure",
         )
+    require_object_meta(payload)
     return payload
 
 
@@ -146,7 +161,17 @@ def search_controls(query_params: Any) -> tuple[int | None, int]:
     offset = _optional_integer(query_params, "_offset") or 0
     if offset < 0:
         raise bad_request("_offset must be >= 0", expression=["_offset"])
+    if offset > _MAX_OFFSET:
+        # Beyond what a 64-bit integer parameter can hold; DuckDB would fail to
+        # bind it (a 500). No page can start there.
+        raise bad_request(
+            f"_offset must be at most {_MAX_OFFSET}; got {offset}", expression=["_offset"]
+        )
     return count, offset
+
+
+#: The largest ``_offset`` the engine can bind as a 64-bit integer.
+_MAX_OFFSET = 2**63 - 1
 
 
 def _optional_integer(query_params: Any, name: str) -> int | None:

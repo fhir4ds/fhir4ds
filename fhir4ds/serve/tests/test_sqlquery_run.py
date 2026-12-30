@@ -76,6 +76,8 @@ def test_library_search_returns_a_searchset_bundle(client):
     bundle = response.json()
     assert bundle["resourceType"] == "Bundle"
     assert bundle["type"] == "searchset"
+    # Exactly the fixtures: the publish directory is per test (see the
+    # `publish_dir` fixture), so no earlier test's write is restored at boot.
     assert bundle["total"] == len(load_json_directory(LIBRARY_FIXTURES))
     assert len(bundle["entry"]) == bundle["total"]
 

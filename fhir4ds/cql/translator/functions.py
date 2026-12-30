@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, List, Optional
 
+from fhir4ds.evaluation import current_evaluation_request
+from ..translator.evaluation_sql import now_sql, timeofday_sql, today_date_sql
 from ..translator.types import (
     PRECEDENCE,
     SQLArray,
@@ -352,22 +354,24 @@ class FunctionTranslator:
         Translate datetime functions.
 
         SQL patterns:
-        - CURRENT_TIMESTAMP  -- Now()
-        - CURRENT_DATE  -- Today()
-        - 'T' || SUBSTR(CAST(CURRENT_TIME AS VARCHAR), 1, 8)  -- TimeOfDay()
+        - the evaluation request's Now()/Today()/TimeOfDay()  -- see translator/evaluation_sql.py
         - make_timestamp(year, month, day, hour, min, sec)  -- DateTime()
         - make_date(year, month, day)  -- Date()
         - make_time(hour, minute, second)  -- Time()
         - date_diff(unit, start, end)  -- Between functions
         """
+        # The evaluation request (explicit; default UTC) supplies the current
+        # time family - never the session TimeZone or the host clock
+        # (FHIR4-167; translator/evaluation_sql.py).
+        request = current_evaluation_request()
         if name == "now":
-            return SQLRaw(raw_sql="CURRENT_TIMESTAMP")
+            return SQLRaw(raw_sql=now_sql(request))
 
         if name == "today":
-            return SQLFunctionCall(name="CURRENT_DATE", args=[])
+            return SQLRaw(raw_sql=today_date_sql(request))
 
         if name == "timeofday":
-            return SQLRaw(raw_sql="'T' || SUBSTR(CAST(CURRENT_TIME AS VARCHAR), 1, 8)")
+            return SQLRaw(raw_sql=timeofday_sql(request))
 
         if name == "datetime":
             return self._build_timestamp(args)
@@ -872,7 +876,7 @@ class FunctionTranslator:
             args=[
                 SQLLiteral(value=unit),
                 birth_date,
-                SQLFunctionCall(name="CURRENT_DATE", args=[]),
+                SQLRaw(raw_sql=today_date_sql(current_evaluation_request())),
             ],
         )
 

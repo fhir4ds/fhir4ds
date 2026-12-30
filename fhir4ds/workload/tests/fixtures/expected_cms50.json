@@ -1,0 +1,1892 @@
+{
+  "measure": "CMS50",
+  "notes": [
+    "Population labels come from CMS50FHIRCRLReceiptofSpecialistReport.json: initial-population=Initial Population, denominator=Denominator (defined as \"Initial Population\"), numerator=Numerator, supplementalData=SDE Ethnicity/Payer/Race/Sex. No denominator-exclusion/exception or stratifier. CMS50 has no profiled retrieves.",
+    "Two library definitions are NOT reachable from any population: \"Has Encounter from Valuesets during Measurement Period\" ([Encounter: type in \"Behavioral/Neuropsych Assessment\"], [Encounter: type in \"Psych Visit Diagnostic Evaluation\"], plus the six valuesets of the used encounter definition; status='finished'; period during day of MP) and \"Has Encounter from DRCs during Measurement Period\" ([Encounter] filtered by Encounter.type ~ one of the five CPT codes 96136/96138/90839/96112/96156; status='finished'; period during day of MP). Per the task rule (list only what the logic uses) they are omitted from requirements; an extractor that walks every define will additionally report Encounter type in \"Behavioral/Neuropsych Assessment\" and \"Psych Visit Diagnostic Evaluation\" and Encounter.type ~ the five CPT codes.",
+    "Procedure retrieve filters written as bare names that match declared CODES (Health behavior assessment..., 96136, 96138, 90839, 96112) are codes from CPT, not value sets; \"Behavioral/Neuropsych Assessment\" and \"Psych Visit Diagnostic Evaluation\" are value sets. The code filter path on Procedure is 'code'.",
+    "The Referral definition is used by BOTH the Initial Population (is not null) and the Numerator (with-join); its requirements carry both populations and the Numerator dependency path.",
+    "\"TaskGetRequestID\" reads task.basedOn.reference and takes the id tail via QICoreCommon.\"GetId\" (Last(Split(uri,'/'))); the match against the referral's id is a string comparison, not a FHIR resolve() — recorded as kind 'reference' with the path basedOn.reference to ServiceRequest.",
+    "Encounter.period is used with toInterval() in \"Has Encounter during Measurement Period\" (plain period during in the two unused definitions); recorded once.",
+    "CMS50 includes Status 1.13.000 (only isProcedurePerformed is reached) and QICoreCommon 4.0.000 (GetId only). SDE code '248152002'/'248153007' compare against Patient.sex directly.",
+    "The Interval end Date(year from start of \"Measurement Period\", 10, 31) is parameter arithmetic (first 10 months plus Oct 31)."
+  ],
+  "requirements": [
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "resource",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Office Visit",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1001",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Office Visit",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1001",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "type",
+        "kind": "category",
+        "operator": "in",
+        "value": "\"Office Visit\""
+      },
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Office Visit",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1001",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Ophthalmological Services",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.526.3.1285",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Ophthalmological Services",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.526.3.1285",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "type",
+        "kind": "category",
+        "operator": "in",
+        "value": "\"Ophthalmological Services\""
+      },
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Ophthalmological Services",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.526.3.1285",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care Services Established Office Visit, 18 and Up",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1025",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care Services Established Office Visit, 18 and Up",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1025",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "type",
+        "kind": "category",
+        "operator": "in",
+        "value": "\"Preventive Care Services Established Office Visit, 18 and Up\""
+      },
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care Services Established Office Visit, 18 and Up",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1025",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care Services, Initial Office Visit, 0 to 17",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1022",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care Services, Initial Office Visit, 0 to 17",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1022",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "type",
+        "kind": "category",
+        "operator": "in",
+        "value": "\"Preventive Care Services, Initial Office Visit, 0 to 17\""
+      },
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care Services, Initial Office Visit, 0 to 17",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1022",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care Services Initial Office Visit, 18 and Up",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1023",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care Services Initial Office Visit, 18 and Up",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1023",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "type",
+        "kind": "category",
+        "operator": "in",
+        "value": "\"Preventive Care Services Initial Office Visit, 18 and Up\""
+      },
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care Services Initial Office Visit, 18 and Up",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1023",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care, Established Office Visit, 0 to 17",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1024",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care, Established Office Visit, 0 to 17",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1024",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "type",
+        "kind": "category",
+        "operator": "in",
+        "value": "\"Preventive Care, Established Office Visit, 0 to 17\""
+      },
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Preventive Care, Established Office Visit, 0 to 17",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1024",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "status",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "status",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "status",
+        "kind": "status",
+        "operator": "=",
+        "value": "\"finished\""
+      },
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "period",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Encounter during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "period",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "period",
+        "kind": "temporal",
+        "operator": "during day of",
+        "value": "\"Measurement Period\""
+      },
+      "profile": null,
+      "resource_type": "Encounter",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "resource",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Behavioral/Neuropsych Assessment",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.526.3.1023",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "code",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Behavioral/Neuropsych Assessment",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.526.3.1023",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Psych Visit Diagnostic Evaluation",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.526.3.1492",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "code",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Psych Visit Diagnostic Evaluation",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.526.3.1492",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "96156",
+        "kind": "code",
+        "name": "Health behavior assessment, or re-assessment (ie, health-focused clinical interview, behavioral observations, clinical decision making)",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "code",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "96156",
+        "kind": "code",
+        "name": "Health behavior assessment, or re-assessment (ie, health-focused clinical interview, behavioral observations, clinical decision making)",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "96136",
+        "kind": "code",
+        "name": "Psychological or neuropsychological test administration and scoring by physician or other qualified health care professional, two or more tests, any method; first 30 minutes",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "code",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "96136",
+        "kind": "code",
+        "name": "Psychological or neuropsychological test administration and scoring by physician or other qualified health care professional, two or more tests, any method; first 30 minutes",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "96138",
+        "kind": "code",
+        "name": "Psychological or neuropsychological test administration and scoring by technician, two or more tests, any method; first 30 minutes",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "code",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "96138",
+        "kind": "code",
+        "name": "Psychological or neuropsychological test administration and scoring by technician, two or more tests, any method; first 30 minutes",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "90839",
+        "kind": "code",
+        "name": "Psychotherapy for crisis; first 60 minutes",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "code",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "90839",
+        "kind": "code",
+        "name": "Psychotherapy for crisis; first 60 minutes",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "96112",
+        "kind": "code",
+        "name": "Developmental test administration (including assessment of fine and/or gross motor, language, cognitive level, social, memory and/or executive functions by standardized developmental instruments when performed), by physician or other qualified health care professional, with interpretation and report; first hour",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "code",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": {
+        "code": "96112",
+        "kind": "code",
+        "name": "Developmental test administration (including assessment of fine and/or gross motor, language, cognitive level, social, memory and/or executive functions by standardized developmental instruments when performed), by physician or other qualified health care professional, with interpretation and report; first hour",
+        "system": "http://www.ama-assn.org/go/cpt",
+        "url": "http://www.ama-assn.org/go/cpt",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\"",
+            "Status.isProcedurePerformed"
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "status",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\"",
+            "Status.isProcedurePerformed"
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "status",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "status",
+        "kind": "status",
+        "operator": "~",
+        "value": "\"completed\""
+      },
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "performed",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Initial Population",
+            "\"Has Intervention during Measurement Period\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population"
+          ]
+        }
+      ],
+      "element_path": "performed",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "performed",
+        "kind": "temporal",
+        "operator": "during day of",
+        "value": "\"Measurement Period\""
+      },
+      "profile": null,
+      "resource_type": "Procedure",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "resource",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Referral",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1046",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "code",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Referral",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.101.12.1046",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "status",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "status",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "status",
+        "kind": "status",
+        "operator": "in",
+        "value": "{ 'active', 'completed' }"
+      },
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "intent",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "intent",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "intent",
+        "kind": "intent",
+        "operator": "=",
+        "value": "'order'"
+      },
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "authoredOn",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "authoredOn",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "authoredOn",
+        "kind": "temporal",
+        "operator": "during day of",
+        "value": "Interval[start of \"Measurement Period\", Date(year from start of \"Measurement Period\", 10, 31)]"
+      },
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "denominator",
+            "initial-population",
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "id",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "ServiceRequest",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "resource",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Consultant Report",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.121.12.1006",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "code",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Consultant Report",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.113883.3.464.1003.121.12.1006",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "status",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "status",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "status",
+        "kind": "status",
+        "operator": "=",
+        "value": "\"completed\""
+      },
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "executionPeriod",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "executionPeriod",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "executionPeriod",
+        "kind": "temporal",
+        "operator": "ends during day of",
+        "value": "\"Measurement Period\""
+      },
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "executionPeriod",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "executionPeriod",
+        "kind": "temporal",
+        "operator": "ends after",
+        "value": "FirstReferral.AuthorDate (ServiceRequest.authoredOn)"
+      },
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\"",
+            "\"TaskGetRequestID\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "basedOn.reference",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "Numerator",
+            "\"Referring Clinician Receives Consultant Report to Close Referral Loop\"",
+            "\"TaskGetRequestID\"",
+            "QICoreCommon.\"GetId\""
+          ],
+          "populations": [
+            "numerator"
+          ]
+        }
+      ],
+      "element_path": "basedOn.reference",
+      "kind": "reference",
+      "predicate": {
+        "element_path": "basedOn.reference",
+        "kind": "reference",
+        "operator": "in",
+        "value": "ids (tail after last '/') of \"First Referral during First 10 Months of Measurement Period\" (ServiceRequest.id)"
+      },
+      "profile": null,
+      "resource_type": "Task",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Ethnicity",
+            "SDE.\"SDE Ethnicity\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "ethnicity.ombCategory",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Patient",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Ethnicity",
+            "SDE.\"SDE Ethnicity\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "ethnicity.detailed",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Patient",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Ethnicity",
+            "SDE.\"SDE Ethnicity\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "ethnicity.text",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Patient",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Payer",
+            "SDE.\"SDE Payer\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "resource",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Coverage",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Payer",
+            "SDE.\"SDE Payer\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": null,
+      "kind": "terminology",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Coverage",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Payer Type",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.114222.4.11.3591",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Payer",
+            "SDE.\"SDE Payer\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "type",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Coverage",
+      "terminology": {
+        "code": null,
+        "kind": "valueset",
+        "name": "Payer Type",
+        "system": null,
+        "url": "http://cts.nlm.nih.gov/fhir/ValueSet/2.16.840.1.114222.4.11.3591",
+        "version": null
+      }
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Payer",
+            "SDE.\"SDE Payer\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "period",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Coverage",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Race",
+            "SDE.\"SDE Race\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "race.ombCategory",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Patient",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Race",
+            "SDE.\"SDE Race\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "race.detailed",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Patient",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Race",
+            "SDE.\"SDE Race\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "race.text",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Patient",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Sex",
+            "SDE.\"SDE Sex\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "sex",
+      "kind": "element",
+      "predicate": null,
+      "profile": null,
+      "resource_type": "Patient",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Sex",
+            "SDE.\"SDE Sex\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "sex",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "sex",
+        "kind": "comparison",
+        "operator": "=",
+        "value": "'248153007'"
+      },
+      "profile": null,
+      "resource_type": "Patient",
+      "terminology": null
+    },
+    {
+      "dependency": [
+        {
+          "definitions": [
+            "SDE Sex",
+            "SDE.\"SDE Sex\""
+          ],
+          "populations": [
+            "sde"
+          ]
+        }
+      ],
+      "element_path": "sex",
+      "kind": "predicate",
+      "predicate": {
+        "element_path": "sex",
+        "kind": "comparison",
+        "operator": "=",
+        "value": "'248152002'"
+      },
+      "profile": null,
+      "resource_type": "Patient",
+      "terminology": null
+    }
+  ],
+  "review": "agent",
+  "sources_read": [
+    "fhir4ds/cql/resources/profiles/qicore-profiles.json",
+    "fhir4ds/cql/resources/profiles/uscore-usqualitycore-profiles.json",
+    "tests/data/ecqm-content-qicore-2025/input/cql/CMS50FHIRCRLReceiptofSpecialistReport.cql",
+    "tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
+    "tests/data/ecqm-content-qicore-2025/input/cql/QICoreCommon.cql",
+    "tests/data/ecqm-content-qicore-2025/input/cql/Status.cql",
+    "tests/data/ecqm-content-qicore-2025/input/cql/SupplementalDataElements.cql",
+    "tests/data/ecqm-content-qicore-2025/input/resources/measure/CMS50FHIRCRLReceiptofSpecialistReport.json"
+  ],
+  "unsupported": [
+    {
+      "definition": "\"First Referral during First 10 Months of Measurement Period\"",
+      "expression": "First([ServiceRequest: \"Referral\"] ... return { ID: ReferralOrder.id, AuthorDate: ReferralOrder.authoredOn } sort by AuthorDate ascending)",
+      "why": "Query with a tuple return (ID, AuthorDate), First() and sort by authoredOn ascending: only the earliest qualifying referral is used. Recorded as element/predicate requirements on ServiceRequest; the tuple shape, ordering and First() selection are not expressible as one requirement."
+    },
+    {
+      "definition": "\"Referring Clinician Receives Consultant Report to Close Referral Loop\"",
+      "expression": "with \"First Referral ...\" FirstReferral such that FirstReferral.ID in \"TaskGetRequestID\"(ConsultantReportObtained) and ... ends after FirstReferral.AuthorDate",
+      "why": "Join between Task and the derived tuple of the first referral; recorded as a reference requirement (id-tail comparison, no resolve()) plus temporal predicates."
+    }
+  ],
+  "written_by": "independent agent pass, 2026-12-20, from the CQL sources only"
+}

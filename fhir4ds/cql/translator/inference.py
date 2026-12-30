@@ -638,6 +638,22 @@ class InferenceMixin:
             ast_node.method or ""
         ).lower() == "empty"
 
+    def _navigation_lowers_as_retrieve_query(self, source: Any) -> bool:
+        """True when a navigation over ``source`` is lowered as a simple query returning the
+        property (AMUX-275 #2).
+
+        ONE gate: this asks the lowering's own predicate, ``_navigable_retrieve_query``, so
+        the define can never be shaped one way and lowered another. (A separate copy of the
+        conditions here disagreed for a parameterised body and for overloaded calls: the
+        define was row-shaped and read through a ``value`` column that does not exist.)
+        """
+        from .expressions import ExpressionTranslator
+
+        # The predicate answers None for a source it does not lower this way; an
+        # exception is a translator defect and must surface (it used to read as
+        # "not a query" and the define was shaped the other way, silently).
+        return ExpressionTranslator(self._context)._navigable_retrieve_query(source) is not None
+
     def _infer_row_shape(self, ast_node: Any, _visited: set | None = None) -> "RowShape":
         """
         Infer the row shape of an expression from its AST.
@@ -708,6 +724,12 @@ class InferenceMixin:
         # Aggregate functions produce scalar
         if isinstance(ast_node, FunctionRef):
             func_name = ast_node.name.lower() if hasattr(ast_node, 'name') else ''
+            from .type_map import _BOOLEAN_RESULT_FUNCTIONS, _declared_boolean_name_function
+            if (
+                func_name in _BOOLEAN_RESULT_FUNCTIONS
+                and _declared_boolean_name_function(self.context, ast_node) is None
+            ):
+                return RowShape.PATIENT_SCALAR
             if func_name in ('count', 'sum', 'avg', 'min', 'max', 'allaretrue',
                             'anyistrue', 'allarefalse', 'anyisfalse'):
                 return RowShape.PATIENT_SCALAR
@@ -814,6 +836,11 @@ class InferenceMixin:
                             return RowShape.UNKNOWN
                         _visited.add(prefixed)
                         return self._infer_row_shape(ast_def, _visited)
+            # AMUX-275 #2: a navigation over a simple retrieve query (inline, or the
+            # body of a function) is lowered as that query returning the property — a
+            # per-patient list, whatever the call node's own shape.
+            if self._navigation_lowers_as_retrieve_query(ast_node.source):
+                return RowShape.PATIENT_MULTI_VALUE
             source_shape = self._infer_row_shape(ast_node.source, _visited)
             if source_shape == RowShape.RESOURCE_ROWS:
                 return RowShape.PATIENT_MULTI_VALUE
@@ -827,7 +854,7 @@ class InferenceMixin:
             if op in ('=', '!=', '<>', '<', '>', '<=', '>=',
                       'and', 'or', 'xor', 'implies',
                       'on or before', 'on or after', 'before', 'after',
-                      'starts', 'ends', 'during', 'overlaps', 'in',
+                      'starts', 'ends', 'during', 'overlaps', 'overlaps before', 'overlaps after', 'in',
                       '~', '!~', 'equivalent', 'not equivalent',
                       'same or before', 'same or after',
                       'includes', 'included in',
@@ -870,7 +897,8 @@ class InferenceMixin:
         # Unary NOT produces scalar boolean
         if isinstance(ast_node, UnaryExpression):
             op = getattr(ast_node, 'operator', '').lower()
-            if op in ('not', 'is null', 'is not null'):
+            from .type_map import _BOOLEAN_UNARY_OPERATORS
+            if op in _BOOLEAN_UNARY_OPERATORS:
                 return RowShape.PATIENT_SCALAR
 
         # Check if it's an identifier referencing a known definition
