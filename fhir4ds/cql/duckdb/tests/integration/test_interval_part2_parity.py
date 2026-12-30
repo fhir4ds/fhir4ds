@@ -108,10 +108,13 @@ def test_cql_interval_part2_translated_sql_matches_cpp_registration() -> None:
         "MeetsAfter": (True,),
         "DateTimeMeetsAfter": (True,),
         "MeetsNullLow": (None,),
-        # Official fixture TestMeetsAfterNull pins this exact expression as
-        # null: the open/unknown null boundaries (low of the left operand,
-        # high of the right operand) make the comparison indeterminate.
-        "MeetsAfterNullHigh": (None,),
+        # CQL §Meets After ("starts immediately after the second interval
+        # ends", through §Start/§End) over the open-null uncertainties: the
+        # start of Interval(null, 5] is at most 5 and the end of Interval[11,
+        # null) is at least 11, so the first cannot start after the second
+        # ends. cql-tests TestMeetsAfterOpenNullFalse (1.5) supersedes
+        # TestMeetsAfterNull (versionTo 1.4, null).
+        "MeetsAfterNullHigh": (False,),
         "TimeProperContainsUncertain": (False,),
         "TimeProperInUncertain": (False,),
         "TimeProperContainsPrecisionUncertain": (None,),
@@ -1649,11 +1652,16 @@ def test_cql_interval_time_ms_null_combined_precision_cql_153_amux171() -> None:
     is FALSE (the point reads 12:00:00.000, before the closed start), where the
     pre-1.5.3 pin (``versionTo="1.5.2"``) said null.
 
-    The referees that MUST NOT change are pinned here too: DateTime interval
-    bounds keep the second-vs-millisecond uncertainty
-    (CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull), and a point whose
+    The referees that MUST NOT change are pinned here too: a point whose
     milliseconds component is *extracted* from a null-ms Time is data-absent
     (null), so the precision-qualified fixtures stay null.
+
+    The DateTime referee moved with the corpus: the CQL 1.4 reference gives
+    every interval operator (§Included In, §Overlaps, §Meets After ...) the
+    same combined sentence, and cql-tests
+    CqlIntervalOperatorsTest.xml::DateTimeIncludedInNoMillisecondsTrue
+    (version 1.4) pins the expression DateTimeIncludedInNull (versionTo 1.3,
+    null) as TRUE. The null pin was the pre-1.4 rule and is superseded.
     """
     authority = {
         # cql-tests #184: the 1.5.3 pair.
@@ -1705,12 +1713,13 @@ def test_cql_interval_time_ms_null_combined_precision_cql_153_amux171() -> None:
             "intervalFromBounds('T10:00:00.000', 'T11:00:00.000', true, true))",
             (True,),
         ),
-        # REFEREES - unchanged by the Time rule.
-        "DateTimeIncludedInNull referee": (
+        # DateTime second-vs-millisecond: one combined precision (CQL 1.4),
+        # cql-tests DateTimeIncludedInNoMillisecondsTrue.
+        "DateTimeIncludedInNoMillisecondsTrue referee": (
             "SELECT intervalIncludedIn("
             "intervalFromBounds('2017-09-01T00:00:00', '2017-09-01T00:00:00', true, true), "
             "intervalFromBounds('2017-09-01T00:00:00.000', '2017-12-30T23:59:59.999', true, true))",
-            (None,),
+            (True,),
         ),
         "millisecond-extracted Time point stays data-absent": (
             "SELECT intervalProperlyContains("
@@ -1801,9 +1810,11 @@ define ProperIncludedInPrecisionNull: @T12:00:00 properly included in millisecon
 # The fix routes the overlap decision through the same precision- and
 # offset-aware bound ordering the rest of the interval family uses
 # (cql::compare_bounds_nullable) and normalizes TIMESTAMP bound text at
-# construction. The pinned uncertainty (CqlIntervalOperatorsTest.xml
-# DateTimeIncludedInNull, second-vs-millisecond) and the §Time combined-ms
-# rule (AMUX-171) are unchanged.
+# construction. The §Time combined-ms rule (AMUX-171) is unchanged. The
+# second-vs-millisecond DateTime uncertainty this file once pinned from
+# CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull (versionTo 1.3) is
+# superseded: §Overlaps carries the CQL 1.4 "seconds and milliseconds are
+# combined as a single precision" sentence, so those pairs are determined.
 # =====================================================================
 
 #: The shipped bundles predate this C++ change, so the no-Python surface still
@@ -1858,20 +1869,28 @@ def _fh4_47_cases() -> dict[str, tuple[str, tuple]]:
             "intervalFromBounds('2026-01-01T00:00:00.000', '2026-12-31T23:59:59.999', true, true))",
             (True,),
         ),
-        # --- pinned uncertainty must NOT be lost. DateTime second-vs-ms is
-        #     CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull's rule
-        #     (fixtures outrank prose) and applies to overlaps too.
-        "datetime_second_vs_millisecond_stays_null": (
+        # --- DateTime second-vs-ms is one combined precision for overlaps
+        #     too (CQL reference §Overlaps, from 1.4; the Included In cell
+        #     DateTimeIncludedInNoMillisecondsTrue pins the same operands).
+        "datetime_second_vs_millisecond_is_determined_true": (
             "SELECT intervalOverlaps("
             "intervalFromBounds('2017-09-01T00:00:00', '2017-09-01T00:00:00', true, true), "
             "intervalFromBounds('2017-09-01T00:00:00.000', '2017-12-30T23:59:59.999', true, true))",
-            (None,),
+            (True,),
         ),
-        "timestamp_second_vs_millisecond_stays_null": (
+        "timestamp_second_vs_millisecond_is_determined_true": (
             "SELECT intervalOverlaps("
             "intervalFromBounds(" + ts("2017-09-01T00:00:00.000") + ", '2017-09-01T00:00:00', "
             "true, true), "
             "intervalFromBounds('2017-09-01T00:00:00.000', '2017-12-30T23:59:59.999', true, true))",
+            (True,),
+        ),
+        # Only seconds and milliseconds are one precision: any other
+        # mixed-precision DateTime pair stays uncertain.
+        "datetime_minute_vs_second_stays_uncertain": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2017-09-01T00:00', '2017-09-01T00:00', true, true), "
+            "intervalFromBounds('2017-09-01T00:00:00', '2017-12-30T23:59:59', true, true))",
             (None,),
         ),
         # --- the §Time combined-ms rule (AMUX-171) is untouched by both

@@ -1190,9 +1190,10 @@ enum class CqlTriBool { KnownFalse, KnownTrue, Unknown, NotApplicable };
 // Interval[@2026-01-01, @2026-12-31]` is plainly TRUE, but every point of the
 // left interval could be anywhere in Jan 1, so the range test could never prove
 // it (FHIR4-47). The pairwise test collapses to the authored values at their
-// shared precision, and mixed precision keeps the fixture-pinned uncertainty
-// (CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull) because
-// compare_bounds_nullable returns NULL for it. TIME bounds never reach here
+// shared precision; mixed precision keeps its uncertainty except for a
+// second-precision bound beside a millisecond one, which compare_bounds_nullable
+// reads as one combined precision (CQL 1.4,
+// DateTimeIncludedInNoMillisecondsTrue). TIME bounds never reach here
 // (they are not DateTime bounds) and keep the §Time AMUX-171 semantics in
 // Interval::overlaps.
 static CqlTriBool DateTimeOverlapsTriState(const cql::Interval &left, const cql::Interval &right) {
@@ -1453,7 +1454,6 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalMeetsFunc, {
 		result_data[i] = false;
 		continue;
 	}
-		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
 	auto res = iv1->meets_nullable(*iv2);
 	if (!res) {
 		result_mask.SetInvalid(i);
@@ -1489,8 +1489,8 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalIncludedInFunc, {
 		// Operands outside that path keep the prior behaviour, including
 		// Date-beside-DateTime operands, which are a deliberate non-goal
 		// (Joel 2026-12-18): corresponding bounds that are equal in value but
-		// written to different precisions stay NULL
-		// (CqlIntervalOperatorsTest DateTimeIncludedInNull).
+		// written to different precisions stay NULL (the pre-1.4
+		// DateTimeIncludedInNull rule), except seconds beside milliseconds.
 		if (iv1->low && iv2->low && iv1->low->dt_val && iv2->low->dt_val &&
 		    iv1->low->compare(*iv2->low) == 0 && iv1->low->dt_val->precision != iv2->low->dt_val->precision) {
 			result_mask.SetInvalid(i);

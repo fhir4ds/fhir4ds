@@ -1094,19 +1094,22 @@ def _uncertainty_interval_json(low_text: str, high_text: Any, integer_point_type
 
     ``integer_point_type`` keeps an Integer point type as JSON numbers, the
     way every other Integer interval serializes; a Quantity bound unwraps to
-    its object shape.
+    its object shape.  The text is the engine's interval text (the shape
+    ``intervalFromBounds`` emits), so it round-trips as an interval value.
     """
+    import json as _json
+
     def _bound_value(text: Any) -> Any:
         unwrapped = _unwrap_bound_for_json(text)
         if integer_point_type and isinstance(unwrapped, str) and re.fullmatch(r"-?\d+", unwrapped):
             return int(unwrapped)
         return unwrapped
-    return orjson.dumps({
+    return _json.dumps({
         "low": _bound_value(low_text),
         "high": _bound_value(high_text),
         "lowClosed": True,
         "highClosed": True,
-    }).decode("utf-8")
+    })
 
 
 def _open_null_start_uncertainty(iv: dict, peer_iv: dict | None, interval: str) -> str | None:
@@ -2150,16 +2153,25 @@ def _t_compare_with_offsets(a: str, b: str) -> int | None | _NotWithOffset:
     b_rank = _PRECISION_INDEX[_infer_precision(b)]
     if max(a_rank, b_rank) < _HOUR_PRECISION_INDEX:
         return _NOT_WITH_OFFSET
-    shared = min(a_rank, b_rank)
     assumed = _evaluation_request_offset_minutes()
     a_comps = _in_evaluation_zone(_normalize_to_utc(a_comps, assumed), assumed)
     b_comps = _in_evaluation_zone(_normalize_to_utc(b_comps, assumed), assumed)
-    for field in _PRECISION_ORDER[: shared + 1]:
+    second_vs_millisecond = {a_rank, b_rank} == {
+        _PRECISION_INDEX["second"], _PRECISION_INDEX["millisecond"]
+    }
+    if second_vs_millisecond:
+        # One combined decimal precision (CQL 1.4, every interval operator),
+        # exactly as the offset-less `_compare_at_min_precision` and the C++
+        # `compare_bounds_nullable` read it: a null millisecond is 0.
+        compared = _PRECISION_INDEX["millisecond"] + 1
+    else:
+        compared = min(a_rank, b_rank) + 1
+    for field in _PRECISION_ORDER[:compared]:
         if a_comps[field] < b_comps[field]:
             return -1
         if a_comps[field] > b_comps[field]:
             return 1
-    return 0 if a_rank == b_rank else None
+    return 0 if a_rank == b_rank or second_vs_millisecond else None
 
 
 def _t_cmp(a: str | None, b: str | None) -> int | None:

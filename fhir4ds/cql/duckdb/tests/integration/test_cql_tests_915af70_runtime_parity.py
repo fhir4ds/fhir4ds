@@ -163,6 +163,15 @@ def test_start_and_end_of_an_open_null_boundary_are_an_uncertainty(connection, f
     assert _as_json(_one(connection, f"SELECT {function}(?)", [interval])) == expected
 
 
+def test_start_and_end_uncertainty_text_is_the_engine_interval_text(connection):
+    # The uncertainty is an interval VALUE: its text is the engine's interval
+    # text (the spacing `intervalFromBounds` and stdlib json.dumps emit), not
+    # a compact variant, so a consumer that compares text sees one shape on
+    # every engine.
+    for function, interval, expected in START_END_CASES:
+        assert _one(connection, f"SELECT {function}(?)", [interval]) == json.dumps(expected), (function, interval)
+
+
 @pytest.mark.parametrize(("function", "interval"), [
     ("intervalStart", _iv(None, None, low_closed=False, high_closed=False)),
     ("intervalEnd", _iv(None, None, low_closed=False, high_closed=False)),

@@ -45,9 +45,25 @@ def test_start_end_with_partial_dates_and_null_bounds(connection):
         "-9223372036854775808",
         # Open null high: CQL §End returns an uncertainty from the Start of
         # the interval to the point-type maximum (cql-tests 2.0
-        # EndOfOpenNullHighInterval), serialized as a closed interval.
-        '{"low":"2020-02-01","high":"9999-12-31","lowClosed":true,"highClosed":true}',
+        # EndOfOpenNullHighInterval), serialized as a closed interval in the
+        # engine's interval text (the shape `intervalFromBounds` emits).
+        '{"low": "2020-02-01", "high": "9999-12-31", "lowClosed": true, "highClosed": true}',
     )
+    # Text-level parity: the uncertainty is an Interval VALUE, so its text is
+    # exactly what the constructor emits for the same closed interval -- the
+    # same serializer as every other interval emitter, on every engine.
+    constructed = connection.execute(
+        "SELECT intervalFromBounds(?, ?, true, true)", ["2020-02-01", "9999-12-31"]
+    ).fetchone()[0]
+    assert constructed == '{"low": "2020-02-01", "high": "9999-12-31", "lowClosed": true, "highClosed": true}'
+    for function, operand in (("intervalStart", _interval(None, "2019-12-31", low_closed=False)),
+                              ("intervalEnd", _interval("2020-02-01", None, high_closed=False))):
+        (uncertainty,) = connection.execute(f"SELECT {function}(?)", [operand]).fetchone()
+        bounds = json.loads(uncertainty)
+        (as_constructed,) = connection.execute(
+            "SELECT intervalFromBounds(?, ?, true, true)", [bounds["low"], bounds["high"]]
+        ).fetchone()
+        assert uncertainty == as_constructed
     # AMUX-287: the open partial bounds step at their OWN precision.  CQL 1.5
     # §9.28 Start: "If the low boundary of the interval is open, this operator
     # returns the successor of the low value of the interval"; §6.18

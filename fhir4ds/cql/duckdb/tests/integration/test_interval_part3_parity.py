@@ -110,8 +110,12 @@ def test_cql_interval_part3_translated_sql_matches_cpp_registration() -> None:
         "EndClosedNullInteger": ("2147483647",),
         "StartClosedNullDecimal": ("-99999999999999999999.99999999",),
         "EndClosedNullDecimal": ("99999999999999999999.99999999",),
-        "StartOpenNullInteger": (None,),
-        "EndOpenNullInteger": (None,),
+        # CQL §Start / §End (2.0): an OPEN null boundary is an uncertainty
+        # from the point-type extremum to the other boundary, returned as a
+        # closed interval (cql-tests StartOfOpenNullLowInterval /
+        # EndOfOpenNullHighInterval).  Integer bounds are JSON numbers.
+        "StartOpenNullInteger": ('{"low": -2147483648, "high": 5, "lowClosed": true, "highClosed": true}',),
+        "EndOpenNullInteger": ('{"low": 5, "high": 2147483647, "lowClosed": true, "highClosed": true}',),
         "StartClosedNullDate": ("0001-01-01",),
         "EndClosedNullDate": ("9999-12-31",),
         "StartClosedNullTime": ("T00:00:00.000",),
@@ -214,15 +218,19 @@ def test_cql_interval_part3_direct_udf_surface_matches_cpp_registration() -> Non
             [],
             ("99999999999999999999.99999999",),
         ),
+        # CQL §Start / §End (2.0): an OPEN null boundary is an uncertainty
+        # from the point-type extremum to the other boundary, returned as a
+        # closed interval (cql-tests StartOfOpenNullLowInterval /
+        # EndOfOpenNullHighInterval).
         (
             "SELECT intervalStart(intervalFromBounds('__null__', '5', false, true))",
             [],
-            (None,),
+            ('{"low": -2147483648, "high": 5, "lowClosed": true, "highClosed": true}',),
         ),
         (
             "SELECT intervalEnd(intervalFromBounds('5', '__null__', true, false))",
             [],
-            (None,),
+            ('{"low": 5, "high": 2147483647, "lowClosed": true, "highClosed": true}',),
         ),
         (
             "SELECT intervalStart(intervalFromBounds('__null__', '2024-01-01', true, true))",
