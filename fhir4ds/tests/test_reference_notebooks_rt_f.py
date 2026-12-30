@@ -257,7 +257,7 @@ def test_the_registered_defects_name_real_notebooks_and_future_review_dates():
         assert entry["review_by"] >= "2026-12-24" and entry["card"].startswith("FHIR4-")
 
 
-def _stdout(before="1.5.6", after="1.5.6", product=None, pip=True, version="0.0.31"):
+def _stdout(before="1.5.6", after="1.5.6", product=None, pip=True, version=generator.PIN):
     product = product or str(REPO / "fhir4ds/__init__.py")
     return ('FHIR4DS_STACK_BEFORE {"duckdb": "' + before + '", "pip": ' + str(pip).lower() + '}\n'
             'FHIR4DS_PROVENANCE {"duckdb": "' + after + '", "fhir4ds": "' + version + '", "fhir4ds_file": "' + product + '"}\n')
