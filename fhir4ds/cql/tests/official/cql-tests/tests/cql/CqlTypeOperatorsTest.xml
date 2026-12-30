@@ -349,6 +349,27 @@
 			<expression>ToDateTime('2014/01/01T12:05:05.955Z')</expression>
 			<output>null</output>
 		</test>
+		<test name="ToDateTimeHourOnly" version="1.0">
+			<capability code="type-operators" />
+			<expression>ToDateTime('2014-01-01T12')</expression>
+			<output>@2014-01-01T12</output>
+		</test>
+		<test name="ToDateTimeNoTimeAfterT" version="1.0">
+			<capability code="type-operators" />
+			<!-- ToDateTime expects an ISO 8601 datetime string (https://cql.hl7.org/09-b-cqlreference.html#todatetime), where the "T" begins a time of at least an hour (RFC 3339 section 5.6). '2014-01-01T' is valid as the CQL literal @2014-01-01T, but not as an ISO 8601 string, so "the input string is not formatted correctly" and the result is null. -->
+			<expression>ToDateTime('2014-01-01T')</expression>
+			<output>null</output>
+		</test>
+		<test name="ToDateTimeOffsetNoTimeAfterT" version="1.0">
+			<capability code="type-operators" />
+			<expression>ToDateTime('2014-01-01T-05:00')</expression>
+			<output>null</output>
+		</test>
+		<test name="ToDateTimeZNoTimeAfterT" version="1.0">
+			<capability code="type-operators" />
+			<expression>ToDateTime('2014-01-01TZ')</expression>
+			<output>null</output>
+		</test>
 		<test name="ToDateTimeDate" version="1.0">
 			<capability code="type-operators" />
 			<expression>ToDateTime(@2014-01-01)</expression>
