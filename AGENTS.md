@@ -102,8 +102,10 @@ Each rule is the short form; the linked page is authoritative.
   `fhir4ds/operations/tests/wasm_parity/known_gaps.json` with an
   owner and an expiry, or fixed. ([S119](docs/procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md))
 - **After any C++ change** rebuild the wasm bundles too (`scripts/build_wasm_extensions.py --build --extension <name>`),
-  and after a macro body change regenerate the macro bundle
-  (`python -m fhir4ds.operations.tests.wasm_parity.macro_bundle --write`). ([S119](docs/procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md))
+  then re-capture the browser catalog (`python -m fhir4ds.operations.tests.wasm_parity.macro_bundle --capture-browser`;
+  it records each bundle's hash and Step 0 fails `GENERATED_BUNDLE` on a stale one), then regenerate the macro bundle
+  (`python -m fhir4ds.operations.tests.wasm_parity.macro_bundle --write`). Build the 1.5.6 native slot LAST: some tests
+  load the build-tree binary and fail on a 2.0.1 stamp (S098). ([S119](docs/procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md))
 
 ### Releases
 
