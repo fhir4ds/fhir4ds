@@ -2377,7 +2377,9 @@ class FunctionsMixin:
             if self._try_promoted_function_lookup(func_name, func_args[0]) is not None:
                 return (None, None)
 
-        resolved = choose_call_overload(self.context, func_name, func_args)
+        # strict: a provable tie of equal-precedence implicit conversions is the
+        # spec's ambiguous resolution error, not a by-name (last-declared) pick.
+        resolved = choose_call_overload(self.context, func_name, func_args, strict=True)
         expanded = inliner.expand_function(
             func_name,
             None,
@@ -3328,7 +3330,11 @@ class FunctionsMixin:
             # Developer's Guide "Conversion Precedence") — including the
             # Decimal argument that must not reach an Integer overload, Table
             # 9-E defining no Decimal -> Integer conversion at all.
-            resolved = choose_call_overload(self.context, name, func.arguments or [])
+            # 9-E defining no Decimal -> Integer conversion at all.
+            # strict: `A(1)` against A(Long) and A(Decimal) converts equally and
+            # is the ambiguous resolution error of Function Resolution; the
+            # by-name lookup would silently run the last-declared overload.
+            resolved = choose_call_overload(self.context, name, func.arguments or [], strict=True)
             expanded_cql = inliner.expand_function(
                 name,
                 None,

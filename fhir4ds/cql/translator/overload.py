@@ -683,6 +683,24 @@ def warn_once(key: Tuple[str, ...], message: str) -> None:
     logger.warning(message)
 
 
+def ambiguous_call_error(
+    function_label: str,
+    declared: Sequence[Sequence[Optional[CqlType]]],
+    argument_types: Sequence[Optional[CqlType]],
+    tied: Tuple[int, ...],
+) -> TranslationError:
+    """The ambiguous-resolution error for a call whose tied candidates are named in ``tied``."""
+    arguments_text = "(" + ", ".join(format_cql_type(kind) for kind in argument_types) + ")"
+    tied_signatures = ", ".join(
+        f"'{function_label}{_signature(declared[candidate])}'" for candidate in tied
+    )
+    return TranslationError(
+        f"Ambiguous call to function '{function_label}'{arguments_text}: the overloads "
+        f"{tied_signatures} all apply with the same number of required conversions. "
+        "Add an explicit cast or conversion to choose one (CQL 1.5 Developer's Guide, Function Resolution)."
+    )
+
+
 def choose_overload(
     function_label: str,
     declared: Sequence[Sequence[Optional[CqlType]]],
@@ -721,15 +739,12 @@ def choose_overload(
             f"for at least one argument). Declared overloads: {overloads}"
         )
 
+    if _is_provable_ambiguity(declared, argument_types, selection.tied):
+        raise ambiguous_call_error(function_label, declared, argument_types, selection.tied)
+
     tied_signatures = ", ".join(
         f"'{function_label}{_signature(declared[candidate])}'" for candidate in selection.tied
     )
-    if _is_provable_ambiguity(declared, argument_types, selection.tied):
-        raise TranslationError(
-            f"Ambiguous call to function '{function_label}'{arguments_text}: the overloads "
-            f"{tied_signatures} all apply with the same number of required conversions. "
-            "Add an explicit cast or conversion to choose one (CQL 1.5 Developer's Guide, Function Resolution)."
-        )
 
     # Not provable: the tie comes from types this translator cannot determine
     # or distinguish. Keep the declaration-order pick rather than fail a
