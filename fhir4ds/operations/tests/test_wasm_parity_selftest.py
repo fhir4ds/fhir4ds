@@ -202,6 +202,13 @@ _LIBRARY_CELL = """<?xml version="1.0" encoding="UTF-8"?>
                 define output: A(1)
             </library>
         </test>
+        <test name="SemanticTypoOutput" version="1.5">
+            <library invalid="semantic">
+                library SemanticTypoOutput version '1.0.0'
+                define output: 1 + 1
+            </library>
+            <output name="No such define">2</output>
+        </test>
     </group>
 </tests>
 """
@@ -227,6 +234,23 @@ def test_cql_parity_reader_scores_a_library_cell_like_the_gate(wasm_desktop, tmp
 
     sql, pre = cql._translate(run_cql, cells["RejectsAmbiguousCall"], wasm_desktop, wasm_desktop)
     assert sql is None and pre.outcome == evaluators.TRANSLATE_ERROR
+
+
+def test_cql_parity_reader_reads_an_unresolved_output_name_like_the_gate(wasm_desktop, tmp_path):
+    """Lockstep with ``run_cql.run_test`` (REV-003): an ``<output name>`` that names
+    no define is a corpus-harness finding, never the expected-invalid translation
+    error an ``invalid="semantic"`` library asks for."""
+    from fhir4ds.operations.tests.wasm_parity.evaluators import cql
+
+    run_cql = cql.runner()
+    (tmp_path / "SyntheticLib.xml").write_text(_LIBRARY_CELL, encoding="utf-8")
+    cells = {t.name: t for t in run_cql.iter_corpus_tests(tmp_path)}
+
+    sql, pre = cql._translate(run_cql, cells["SemanticTypoOutput"], wasm_desktop, wasm_desktop)
+    assert sql is None
+    assert pre.outcome == evaluators.TRANSLATE_ERROR
+    assert pre.browser == "-" and pre.detail == "corpus harness"
+    assert "No such define" in pre.desktop and pre.desktop.startswith("corpus harness: ")
 
 
 # ------------------------------------------------------------------ Step 0

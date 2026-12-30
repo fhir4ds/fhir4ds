@@ -43,3 +43,19 @@ recorded by their owners; this page covers `conformance/scripts/run_cql.py` and 
   `DurationInDaysAA`, the five `Expand*` Time cells, the four `StartOf/EndOf…Null…` cells and
   `TestMeetsAfterOpenNullFalse`, all in `CqlDateTimeOperatorsTest.xml` /
   `CqlIntervalOperatorsTest.xml`.
+
+## Round 3 (2026-12-30): REV-003, REV-004
+
+- REV-003. `translate_test_sql` raised the unresolved `<output name>` as a bare `KeyError`
+  inside the `try` whose `except Exception` reads any exception as the translation error an
+  `invalid=` cell expects: a `<library invalid="semantic">` with a typo'd output name passed
+  with no engine being asked. It now raises `UnresolvedOutputError(HarnessError)` and
+  `run_test` catches `HarnessError` first, returning `(False, "corpus harness: …", FAILURE_HARNESS)`
+  whatever `invalid=` says. `run_test` returns a 3-tuple `(passed, reason, failure_class)`;
+  `FAILURE_HARNESS` is printed in the gate's attribution block with a warning.
+  The WASM parity reader (`evaluators/cql.py::_translate`) catches the same class
+  (label `corpus harness`).
+- REV-004. `test_the_shipped_corpus_has_no_unexplained_failing_cell` asserted a non-empty
+  failing set and went red on the 2479/2479 report. It now states the per-cell rule
+  (every failing cell carries a `failure_class`, none is `UNEXPLAINED`) and additionally
+  requires at least one scored cell, so an empty or wrong-shaped report cannot pass vacuously.

@@ -433,6 +433,84 @@ def test_a_library_marked_semantic_that_translates_is_a_failure(cql_env):
     assert bad["failure_class"] == run_cql.FAILURE_ASSERTS_STATIC_ERROR
 
 
+_UNRESOLVED_OUTPUT_LIBRARY = """
+                library {name} version '1.0.0'
+
+                define output: 1 + 1
+            </library>
+            <output name="{output}">2</output>
+        </test>
+    </group>
+</tests>
+"""
+
+#: A library that translates; the cell scores the define its ``<output name>``
+#: names. With ``output="No such define"`` the fixture is broken (it names a
+#: define the library does not have); with ``output="output"`` it is a cell.
+_UNRESOLVED_OUTPUT_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<tests xmlns="http://hl7.org/fhirpath/tests" name="SyntheticOutput" version="1.0">
+    <group name="Outputs">
+        <test name="{name}" version="1.0">
+            <library{invalid}>""" + _UNRESOLVED_OUTPUT_LIBRARY
+
+
+def _unresolved_output_corpus(corpus_dir: Path, *, invalid: str, output: str) -> Path:
+    name = "SemanticNamesMissingDefine" if invalid else "NamesMissingDefine"
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    (corpus_dir / "SyntheticOutput.xml").write_text(
+        _UNRESOLVED_OUTPUT_XML.format(name=name, invalid=invalid, output=output),
+        encoding="utf-8",
+    )
+    return corpus_dir
+
+
+def _only_cell(report: Path) -> dict:
+    (body,) = json.loads(report.read_text(encoding="utf-8")).values()
+    return body["tests"][0]["result"]
+
+
+@pytest.mark.parametrize("invalid", ["", ' invalid="semantic"'])
+def test_an_output_name_that_names_no_define_is_a_harness_failure(cql_env, invalid):
+    """REV-003. ``<output name="...">`` must name a define of the library.
+
+    A name with no matching define is a broken FIXTURE, not a translation error:
+    it used to be raised as ``KeyError`` inside the "any error means the expected
+    translation error" path, so an ``invalid="semantic"`` library with a typo'd
+    output name passed vacuously. Both paths must score it a red cell with its
+    own class, whatever ``invalid`` says.
+    """
+    corpus, report, manifest = cql_env
+    _unresolved_output_corpus(corpus, invalid=invalid, output="No such define")
+    _write_manifest(manifest, xml_files=1, tests=1)
+
+    run_cql.main([])
+
+    cell = _only_cell(report)
+    assert cell["passed"] is False, cell
+    assert "No such define" in cell["error"] and "defines: output" in cell["error"]
+    assert cell["failure_class"] == run_cql.FAILURE_HARNESS
+
+
+@pytest.mark.parametrize("invalid", ["", ' invalid="semantic"'])
+def test_the_same_library_with_a_resolved_output_name_scores_normally(cql_env, invalid):
+    """The control for REV-003: only the output name differs."""
+    corpus, report, manifest = cql_env
+    _unresolved_output_corpus(corpus, invalid=invalid, output="output")
+    _write_manifest(manifest, xml_files=1, tests=1)
+
+    run_cql.main([])
+
+    cell = _only_cell(report)
+    if invalid:
+        # invalid="semantic" is an assertion: this library translates, so the cell
+        # fails on THAT (the fixture's claim), never on the output name.
+        assert cell["passed"] is False
+        assert cell["failure_class"] == run_cql.FAILURE_ASSERTS_STATIC_ERROR
+        assert "No such define" not in cell["error"]
+    else:
+        assert cell == {"passed": True, "shape": "library", "output_name": "output"}
+
+
 def test_library_cell_attributes_reach_the_corpus_test(tmp_path):
     """``invalid`` is read from ``<library>`` too, and ``<capability>`` is
     declared metadata recorded on the cell (suite -> group -> test, a later
@@ -625,12 +703,16 @@ def test_the_shipped_corpus_has_no_unexplained_failing_cell():
     This is the guard that keeps the rate honest: a NEW failure (an engine
     regression) would land in ``UNEXPLAINED oracle mismatch`` and fail here
     instead of hiding inside "2036/2043".
+
+    Zero failing cells is the good state and passes; the rule is per cell, so
+    it holds whatever the count is.
     """
     report_path = Path("conformance/reports/cql_report.json")
     if not report_path.exists():  # pragma: no cover - env without a gate run
         pytest.skip("no CQL conformance report on disk")
     report = json.loads(report_path.read_text())
     failures = []
+    scored = 0
     for filename, body in report.items():
         if filename.startswith("__"):  # corpus-integrity sentinel
             continue
@@ -638,7 +720,10 @@ def test_the_shipped_corpus_has_no_unexplained_failing_cell():
             result = test.get("result") or {}
             if result.get("passed") is False:
                 failures.append((filename, test["name"], result))
-    assert failures, "expected the documented pre-existing cells; the gate changed shape"
+            elif result.get("skipped") is None:
+                scored += 1
+    # The report must be a real gate run, or the per-cell rule below is vacuous.
+    assert scored > 0, "the report holds no scored cell; it is not a gate run"
     for filename, name, result in failures:
         assert result.get("failure_class"), f"{filename}::{name} carries no failure_class"
         assert result["failure_class"] != run_cql.FAILURE_ORACLE_MISMATCH, (

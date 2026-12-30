@@ -147,28 +147,28 @@ def _run_stub_test(monkeypatch, sql: str, output: str | None):
 
 
 def test_run_test_fails_when_a_false_expectation_gets_null(monkeypatch):
-    passed, reason = _run_stub_test(monkeypatch, _NULL_SQL, "false")
+    passed, reason, _ = _run_stub_test(monkeypatch, _NULL_SQL, "false")
     assert passed is False
     assert "null result is not false" in reason
 
 
 def test_run_test_fails_when_a_null_expectation_gets_false(monkeypatch):
-    passed, reason = _run_stub_test(monkeypatch, _FALSE_SQL, "null")
+    passed, reason, _ = _run_stub_test(monkeypatch, _FALSE_SQL, "null")
     assert passed is False
     assert "false result is not null" in reason
 
 
 def test_run_test_passes_null_expectation_with_null_result(monkeypatch):
-    passed, reason = _run_stub_test(monkeypatch, _NULL_SQL, "null")
+    passed, reason, _ = _run_stub_test(monkeypatch, _NULL_SQL, "null")
     assert passed is True, reason
 
 
 def test_run_test_uses_the_allowance_for_a_fixture_with_no_output(monkeypatch):
     """The documented structural case: no <output> element, falsy result."""
-    passed, reason = _run_stub_test(monkeypatch, _FALSE_SQL, None)
+    passed, reason, _ = _run_stub_test(monkeypatch, _FALSE_SQL, None)
     assert passed is True, reason
 
 
 def test_run_test_still_rejects_true_when_there_is_no_output(monkeypatch):
-    passed, _reason = _run_stub_test(monkeypatch, "TRUE", None)
+    passed, _reason, _ = _run_stub_test(monkeypatch, "TRUE", None)
     assert passed is False

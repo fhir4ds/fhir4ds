@@ -58,6 +58,18 @@ EXIT_OK = 0
 EXIT_CORPUS_INTEGRITY = 2
 EXIT_LEDGER_STALE = 3
 
+
+class HarnessError(Exception):
+    """The CORPUS cell is not runnable as written: a harness failure.
+
+    Never a translation error and never an expected-invalid match: a cell that
+    raises one of these is red whatever ``invalid=`` says (``run_test``).
+    """
+
+
+class UnresolvedOutputError(HarnessError):
+    """An ``<output name="...">`` names no define of the library under test."""
+
 # Suite key used for corpus-integrity failures. It appears in the report so
 # every downstream reader (run_all.get_summary, conformance_log._collect_stats)
 # counts a real failure instead of reading a previous run's numbers.
@@ -625,6 +637,9 @@ class CorpusTest:
 #: ``test_cql_corpus_gate_integrity`` pins it).
 FAILURE_ASSERTS_STATIC_ERROR = "fixture asserts a static error the engine evaluates"
 FAILURE_PRE_2_0_FIXTURE = "pre-2.0 fixture run against a CQL 2.0 engine"
+#: The corpus cell itself is not runnable as written (``HarnessError``): the
+#: fixture is broken, and no engine owes it anything.
+FAILURE_HARNESS = "HARNESS: corpus cell is not runnable as written"
 FAILURE_ORACLE_MISMATCH = "UNEXPLAINED oracle mismatch"
 
 #: Fixture cells the CORPUS ITSELF will correct, keyed by (corpus file, test name)
@@ -658,7 +673,10 @@ def _upstream_pending_pr(filename: str, test_name: str) -> str | None:
 def classify_failure(corpus_test: "CorpusTest") -> str:
     """Attribute one failing cell to the reason its FIXTURE implies.
 
-    Derived from the corpus XML only - never from the test name:
+    Derived from the corpus XML only - never from the test name. A cell that
+    raised a ``HarnessError`` is classified by ``run_test`` instead
+    (``FAILURE_HARNESS``): a fixture the gate cannot run is never attributed to
+    the engine's handling of ``invalid=``.
 
     * ``invalid="true"`` / ``invalid="semantic"`` on the expression -> the
       fixture demands the translator REJECT the call (a static-typing
@@ -737,7 +755,7 @@ def translate_test_sql(
     if output_name is None:
         return None
     if output_name not in results:
-        raise KeyError(
+        raise UnresolvedOutputError(
             f"<output name={output_name!r}> names no define of the library "
             f"(defines: {', '.join(sorted(results))})"
         )
@@ -1074,11 +1092,16 @@ def iter_corpus_tests(tests_dir: Path | None = None) -> Iterator[CorpusTest]:
         yield from iter_file_tests(filepath)
 
 
-def run_test(conn, test_elem) -> tuple[bool, str]:
-    """Run a single CQL test case."""
+def run_test(conn, test_elem) -> tuple[bool, str, str | None]:
+    """Run a single CQL test case: ``(passed, reason, failure_class)``.
+
+    ``failure_class`` is set only for a ``HarnessError`` (the cell's fixture is
+    not runnable as written), so the caller attributes it to the harness instead
+    of to the fixture's ``invalid=`` or version declaration.
+    """
     expr = test_expression(test_elem)
     if expr is None:
-        return False, "No expression found"
+        return False, "No expression found", None
     cql_text, expect_invalid, _expected = expr
     is_library = test_elem.find("ns:library", NS) is not None
 
@@ -1087,17 +1110,23 @@ def run_test(conn, test_elem) -> tuple[bool, str]:
         sql_expr = translate_test_sql(
             cql_text, conn, library=is_library, output_name=_output_name(test_elem)
         )
+    except HarnessError as e:
+        # A broken FIXTURE, not a translation error: red on every path, and never
+        # the "expected translation error" an invalid= cell asks for. This clause
+        # must precede ``except Exception``, which reads any error as that.
+        return False, f"corpus harness: {e}", FAILURE_HARNESS
     except Exception as e:
         if expect_invalid:
-            return True, ""
-        return False, str(e)
+            return True, "", None
+        return False, str(e), None
     if sql_expr is None:
         # A library with no <output>: the cell asserts only that it translates
         # (or, with invalid=, that it does not). Nothing to execute.
         if expect_invalid:
-            return False, "Expected a translation error, but the library translated"
-        return True, ""
-    return assess_test(test_elem, execute_test_select(conn, sql_expr))
+            return False, "Expected a translation error, but the library translated", None
+        return True, "", None
+    passed, reason = assess_test(test_elem, execute_test_select(conn, sql_expr))
+    return passed, reason, None
 
 
 def _parse_args(argv: list[str] | None):
@@ -1209,7 +1238,7 @@ def main(argv: list[str] | None = None) -> int:
             if corpus_test.superseded:
                 test_obj["result"]["skipped"] = "superseded by 2.0 pin"
             else:
-                passed, reason = run_test(conn, corpus_test.test_elem)
+                passed, reason, harness_class = run_test(conn, corpus_test.test_elem)
                 test_obj["result"]["passed"] = passed
                 pending_pr = _upstream_pending_pr(filename, corpus_test.name)
                 if passed and pending_pr is not None:
@@ -1229,13 +1258,15 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         pending_seen_keys.add((filename, corpus_test.name))
                         # Attributed anyway, so the report still says WHY.
-                        test_obj["result"]["failure_class"] = classify_failure(corpus_test)
+                        test_obj["result"]["failure_class"] = (
+                            harness_class or classify_failure(corpus_test)
+                        )
                         test_obj["result"]["fixture_version"] = corpus_test.fixture_version
                     else:
                         # Attribute the cell to the FIXTURE that asserted it (its
                         # version gate or its invalid= marker), so the pass rate is
                         # never read without its composition.
-                        failure_class = classify_failure(corpus_test)
+                        failure_class = harness_class or classify_failure(corpus_test)
                         test_obj["result"]["failure_class"] = failure_class
                         test_obj["result"]["fixture_version"] = corpus_test.fixture_version
                         if corpus_test.invalid_kind:
@@ -1336,9 +1367,20 @@ def main(argv: list[str] | None = None) -> int:
                 f"  {attributed} failing cell(s), attributed to the fixture that asserts them "
                 "(the engine runs CQL 2.0 semantics):"
             )
-            for label in (FAILURE_ASSERTS_STATIC_ERROR, FAILURE_PRE_2_0_FIXTURE, FAILURE_ORACLE_MISMATCH):
+            for label in (
+                FAILURE_HARNESS,
+                FAILURE_ASSERTS_STATIC_ERROR,
+                FAILURE_PRE_2_0_FIXTURE,
+                FAILURE_ORACLE_MISMATCH,
+            ):
                 if label in failures_by_class:
                     print(f"    {failures_by_class[label]:4d}  {label}")
+            if failures_by_class.get(FAILURE_HARNESS):
+                print(
+                    "  WARNING: a HARNESS cell is a corpus fixture the gate cannot run as "
+                    "written (e.g. an <output name> naming no define): fix the fixture or the "
+                    "reader; no engine owes it a value."
+                )
             unexplained = failures_by_class.get(FAILURE_ORACLE_MISMATCH, 0)
             if unexplained:
                 print(

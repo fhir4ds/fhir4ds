@@ -109,6 +109,13 @@ def _translate(run_cql, test, desktop, browser):
             "browser connection": run_cql.translate_test_sql(cql_expr, browser, **shape),
             "connection=None": run_cql.translate_test_sql(cql_expr, None, **shape),
         }
+    except run_cql.HarnessError as exc:
+        # A corpus fixture the reader cannot run (an <output name> naming no
+        # define): a harness finding, lockstep with run_cql.run_test (FAILURE_HARNESS),
+        # never an expected-invalid translation error.
+        return None, CaseOutcome(
+            case_id, TRANSLATE_ERROR, f"corpus harness: {_short(exc)}", "-", "corpus harness"
+        )
     except Exception as exc:  # noqa: BLE001 - translation errors are the finding
         return None, CaseOutcome(
             case_id, TRANSLATE_ERROR, f"translate: {_short(exc)}", "-", "translation-layer"
