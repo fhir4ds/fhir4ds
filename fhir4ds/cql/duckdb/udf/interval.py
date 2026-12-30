@@ -3796,6 +3796,16 @@ def _parse_collapse_per(per_json: Any) -> Any:
     return (float(value), str(unit))
 
 
+# Whole days in one sub-day unit: a sub-day collapse per on a Date-precision
+# bound is restated in days (24 hours = 1 day).
+_SUB_DAY_PER_IN_DAYS = {
+    "hour": 24, "hours": 24, "h": 24,
+    "minute": 24 * 60, "minutes": 24 * 60, "min": 24 * 60,
+    "second": 24 * 3600, "seconds": 24 * 3600, "s": 24 * 3600,
+    "millisecond": 24 * 3600 * 1000, "milliseconds": 24 * 3600 * 1000, "ms": 24 * 3600 * 1000,
+}
+
+
 def _extend_bound_by_per(iv: dict, per_ext: tuple) -> tuple | str | None:
     """Extend an interval's high bound by the Collapse per quantity.
 
@@ -3829,9 +3839,30 @@ def _extend_bound_by_per(iv: dict, per_ext: tuple) -> tuple | str | None:
                     iv, (7.0 * (per_value if per_value else 1.0), "days")
                 )
             return "PRECISION_MEETS"
-        from .datetime import _format_result_at_input_precision, dateAddQuantity
+        from .datetime import (
+            _format_result_at_input_precision,
+            _is_supported_date_quantity_value,
+            dateAddQuantity,
+        )
         raw = iv.get("high_raw")
         raw_str = str(raw) if raw is not None else str(high)
+        # The window size is stated in the per VALUE: a value past the
+        # supported cap cannot be applied at all, so no extension applies
+        # (the bound is kept apart; the same check as the native extend_high,
+        # before any range arithmetic).
+        if not _is_supported_date_quantity_value(per_value, unit_l):
+            return None
+        # CQL 1.5 §9.1: for Date-valued intervals the per must carry a
+        # temporal unit, and it partitions the Date value-space in units of
+        # size `per`; a sub-day per is that many whole days (48 hours = 2
+        # days), as the Add scalars convert a finer unit to the input
+        # precision. The Date Add scalar rejects sub-day units (§8.1), so
+        # restate the per in days before it runs.
+        if "T" not in raw_str and unit_l in _SUB_DAY_PER_IN_DAYS:
+            per_value = int(int(per_value) / _SUB_DAY_PER_IN_DAYS[unit_l])
+            if per_value == 0:
+                return None
+            per_unit = "days"
         per_json_text = orjson.dumps(
             {"value": per_value, "unit": per_unit}
         ).decode("utf-8")
@@ -3954,6 +3985,13 @@ def _temporal_precision_meets_or_overlaps(
             else:
                 base = datetime.fromisoformat(h_t)
                 succ = (base + timedelta(seconds=1)).isoformat()
+        except OverflowError:
+            # The successor of the type maximum (CQL 1.5 §1.6/§1.7) lies
+            # beyond every representable point, so no later low can fail
+            # `low <= successor`: the window reaches the range maximum and
+            # the intervals merge (native TemporalPrecisionMeetsOrOverlaps is
+            # pure arithmetic and answers the same).
+            return True
         except ValueError:
             return None
     return l_t <= succ[:n]

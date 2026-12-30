@@ -97,3 +97,96 @@ def test_collapse_per_window_stops_at_the_range_maximum(connection, intervals, p
         f"library T\ncontext Patient\ndefine X: collapse {{ {', '.join(intervals)} }} per {per}")["X"].to_sql()
     value = connection.execute(f"SELECT ({sql})").fetchone()[0]
     assert (json.loads(value) if isinstance(value, str) else value) == expected
+
+
+# Per values that must NOT be taken for a range stop, and the per-of-exactly-
+# one-unit decision at the range end. The first three carry a per past the
+# supported-value cap (year 10000, hour 1e8): the quantity cannot be applied at
+# all, so no extension applies and the bounds stay apart (§9.1 gives the window
+# size `per`; a value with no representable size widens nothing). The next four
+# take the `per 1 unit` path (no extension, overlaps-or-meets at the per-unit
+# precision) with the high bound at the type maximum: its successor lies beyond
+# every representable point, so the window reaches the maximum and the intervals
+# merge. Then two in-range controls that stay apart. The last three: a sub-day
+# per on Date-precision bounds is restated in whole days (§9.1: a temporal per
+# partitions the Date value-space in units of size `per`; 48 hours = 2 days), and
+# one below a whole day extends nothing.
+RANGE_CASES = [
+    (
+        [_interval("9999-12-29", "9999-12-29"), _interval("9999-12-31", "9999-12-31")],
+        "20000 years",
+        _expected("9999-12-29", "9999-12-29") + _expected("9999-12-31", "9999-12-31"),
+    ),
+    (
+        [_interval("9999-12-30T00", "9999-12-30T00"), _interval("9999-12-31T12", "9999-12-31T12")],
+        "200000000 hours",
+        _expected("9999-12-30T00", "9999-12-30T00")
+        + _expected("9999-12-31T12", "9999-12-31T12"),
+    ),
+    (
+        [_interval("9999-12-29T00", "9999-12-29T00"), _interval("9999-12-31T12", "9999-12-31T12")],
+        "5000000 days",
+        _expected("9999-12-29T00", "9999-12-29T00")
+        + _expected("9999-12-31T12", "9999-12-31T12"),
+    ),
+    (
+        [_interval("9999-12-31", "9999-12-31"), _interval("9999-12-31", "9999-12-31")],
+        "1 day",
+        _expected("9999-12-31", "9999-12-31"),  # successor of the maximum: merge, no error
+    ),
+    (
+        [_interval("9999-12-31T23", "9999-12-31T23"), _interval("9999-12-31T23", "9999-12-31T23")],
+        "1 hour",
+        _expected("9999-12-31T23", "9999-12-31T23"),
+    ),
+    (
+        [_interval("9999-12-31T23:59", "9999-12-31T23:59"),
+         _interval("9999-12-31T23:59", "9999-12-31T23:59")],
+        "1 minute",
+        _expected("9999-12-31T23:59", "9999-12-31T23:59"),
+    ),
+    (
+        [_interval("9999-12-31T23:59:59", "9999-12-31T23:59:59"),
+         _interval("9999-12-31T23:59:59", "9999-12-31T23:59:59")],
+        "1 second",
+        _expected("9999-12-31T23:59:59", "9999-12-31T23:59:59"),
+    ),
+    (
+        [_interval("9999-12-29", "9999-12-29"), _interval("9999-12-31", "9999-12-31")],
+        "1 day",
+        _expected("9999-12-29", "9999-12-29") + _expected("9999-12-31", "9999-12-31"),
+    ),
+    (
+        [_interval("9999-12-31T21", "9999-12-31T21"), _interval("9999-12-31T23", "9999-12-31T23")],
+        "1 hour",
+        _expected("9999-12-31T21", "9999-12-31T21")
+        + _expected("9999-12-31T23", "9999-12-31T23"),
+    ),
+    (
+        [_interval("9999-12-29", "9999-12-29"), _interval("9999-12-31", "9999-12-31")],
+        "48 hours",
+        _expected("9999-12-29", "9999-12-31"),  # 2 days: 12-29 + 2 days meets 12-31
+    ),
+    (
+        [_interval("9999-12-29", "9999-12-29"), _interval("9999-12-31", "9999-12-31")],
+        "24 hours",
+        _expected("9999-12-29", "9999-12-31"),  # 1 day: meets
+    ),
+    (
+        [_interval("9999-12-29", "9999-12-29"), _interval("9999-12-31", "9999-12-31")],
+        "12 hours",
+        _expected("9999-12-29", "9999-12-29") + _expected("9999-12-31", "9999-12-31"),  # 0 days
+    ),
+]
+
+
+@pytest.mark.parametrize(("intervals", "per", "expected"), RANGE_CASES,
+                         ids=["over-cap-years", "over-cap-hours", "over-cap-days", "one-day-at-maximum",
+                              "one-hour-at-maximum", "one-minute-at-maximum", "one-second-at-maximum",
+                              "one-day-in-range", "one-hour-in-range", "sub-day-per-date",
+                              "whole-day-per-date", "sub-day-per-date-under-a-day"])
+def test_collapse_per_value_decides_the_window(connection, intervals, per, expected):
+    sql = translate_cql(
+        f"library T\ncontext Patient\ndefine X: collapse {{ {', '.join(intervals)} }} per {per}")["X"].to_sql()
+    value = connection.execute(f"SELECT ({sql})").fetchone()[0]
+    assert (json.loads(value) if isinstance(value, str) else value) == expected
