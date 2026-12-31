@@ -1489,6 +1489,79 @@ static bool yearMonthMonthsFactor(const std::string &unit, double &factor);
 static double unanchoredDurationSeconds(double value, const std::string &unit,
                                         std::string &base_unit);
 
+// BEGIN GENERATED UNICODE CASEFOLD
+// Full case folding (Unicode 14.0, Python 3.11 `str.casefold()`), the
+// normalization the Python fallback applies for §6.1.2 String Equivalence
+// (fhir4ds/fhirpath/engine/invocations/equality.py::normalize_string).
+// Entry forms: `lo-hi+delta` (a run of code points folding to cp + delta),
+// `cp=cp` (single code point), `cp=cp,cp` (expanding fold, e.g. ß -> ss).
+// v0.0.33 QA-D02-004: upper-casing is not a case-insensitive equivalence
+// under Unicode (`'ı' ~ 'I'` was true and `'ß' ~ 'ẞ'` false natively).
+// This table is DERIVED from the Python fallback, the conformance
+// authority; never hand-edit it.
+static const char *kUnicodeCaseFold =
+	"41-5a+20;b5=3bc;c0-d6+20;d8-de+20;100=101;102=103;104=105;106=107;108=109;10a=10b;10c=10d;10e=10f;110=111;112=113;114=115;116=117;118=119;11a=11b;11c=11d;11e=11f;120=121;122=123;124=125;126=127;128=129;12a=12b;12c=12d;12e=12f;132=133;134=135;136=137;139=13a;13b=13c;13d=13e;13f=140;141=142;143=144;145=146;147=148;14a=14b;14c=14d;14e=14f;150=151;152=153;154=155;156=157;158=159;15a=15b;15c=15d;15e=15f;160=161;162=163;164=165;166=167;168=169;16a=16b;16c=16d;16e=16f;170=171;172=173;174=175;176=177;178=ff;179=17a;17b=17c;17d=17e;17f=73;181=253;182=183;184=185;186=254;187=188;189=256;18a=257;18b=18c;18e=1dd;18f=259;190=25b;191=192;193=260;194=263;196=269;197=268;198=199;19c=26f;19d=272;19f=275;1a0=1a1;1a2=1a3;1a4=1a5;1a6=280;1a7=1a8;1a9=283;1ac=1ad;1ae=288;1af=1b0;1b1=28a;1b2=28b;1b3=1b4;1b5=1b6;1b7=292;1b8=1b9;1bc=1bd;1c4=1c6;1c5=1c6;1c7=1c9;1c8=1c9;1ca=1cc;1cb=1cc;1cd=1ce;1cf=1d0;1d1=1d2;1d3=1d4;1d5=1d6;1d7=1d8;1d9=1da;1db=1dc;1de=1df;1e0=1e1;1e2=1e3;1e4=1e5;1e6=1e7;1e8=1e9;1ea=1eb;1ec=1ed;1ee=1ef;1f1=1f3;1f2=1f3;1f4=1f5;1f6=195;1f7=1bf;1f8=1f9;1fa=1fb;1fc=1fd;1fe=1ff;200=201;202=203;204=205;206=207;208=209;20a=20b;20c=20d;20e=20f;210=211;212=213;214=215;216=217;218=219;21a=21b;21c=21d;21e=21f;220=19e;222=223;224=225;226=227;228=229;22a=22b;22c=22d;22e=22f;230=231;232=233;23a=2c65;23b=23c;23d=19a;23e=2c66;241=242;243=180;244=289;245=28c;246=247;248=249;24a=24b;24c=24d;24e=24f;345=3b9;370=371;372=373;376=377;37f=3f3;386=3ac;388-38a+25;38c=3cc;38e=3cd;38f=3ce;391-3a1+20;3a3-3ab+20;3c2=3c3;3cf=3d7;3d0=3b2;3d1=3b8;3d5=3c6;3d6=3c0;3d8=3d9;3da=3db;3dc=3dd;3de=3df;3e0=3e1;3e2=3e3;3e4=3e5;3e6=3e7;3e8=3e9;3ea=3eb;3ec=3ed;3ee=3ef;3f0=3ba;3f1=3c1;3f4=3b8;3f5=3b5;3f7=3f8;3f9=3f2;3fa=3fb;3fd-3ff+-82;400-40f+50;410-42f+20;460=461;462=463;464=465;466=467;468=469;46a=46b;46c=46d;46e=46f;470=471;472=473;474=475;476=477;478=479;47a=47b;47c=47d;47e=47f;480=481;48a=48b;48c=48d;48e=48f;490=491;492=493;494=495;496=497;498=499;49a=49b;49c=49d;49e=49f;4a0=4a1;4a2=4a3;4a4=4a5;4a6=4a7;4a8=4a9;4aa=4ab;4ac=4ad;4ae=4af;4b0=4b1;4b2=4b3;4b4=4b5;4b6=4b7;4b8=4b9;4ba=4bb;4bc=4bd;4be=4bf;4c0=4cf;4c1=4c2;4c3=4c4;4c5=4c6;4c7=4c8;4c9=4ca;4cb=4cc;4cd=4ce;4d0=4d1;4d2=4d3;4d4=4d5;4d6=4d7;4d8=4d9;4da=4db;4dc=4dd;4de=4df;4e0=4e1;4e2=4e3;4e4=4e5;4e6=4e7;4e8=4e9;4ea=4eb;4ec=4ed;4ee=4ef;4f0=4f1;4f2=4f3;4f4=4f5;4f6=4f7;4f8=4f9;4fa=4fb;4fc=4fd;4fe=4ff;500=501;502=503;504=505;506=507;508=509;50a=50b;50c=50d;50e=50f;510=511;512=513;514=515;516=517;518=519;51a=51b;51c=51d;51e=51f;520=521;522=523;524=525;526=527;528=529;52a=52b;52c=52d;52e=52f;531-556+30;10a0-10c5+1c60;10c7=2d27;10cd=2d2d;13f8-13fd+-8;1c80=432;1c81=434;1c82=43e;1c83=441;1c84=442;1c85=442;1c86=44a;1c87=463;1c88=a64b;1c90-1cba+-bc0;1cbd-1cbf+-bc0;1e00=1e01;1e02=1e03;1e04=1e05;1e06=1e07;1e08=1e09;1e0a=1e0b;1e0c=1e0d;1e0e=1e0f;1e10=1e11;1e12=1e13;1e14=1e15;1e16=1e17;1e18=1e19;1e1a=1e1b;1e1c=1e1d;1e1e=1e1f;1e20=1e21;1e22=1e23;1e24=1e25;1e26=1e27;1e28=1e29;1e2a=1e2b;1e2c=1e2d;1e2e=1e2f;1e30=1e31;1e32=1e33;1e34=1e35;1e36=1e37;1e38=1e39;1e3a=1e3b;1e3c=1e3d;1e3e=1e3f;1e40=1e41;1e42=1e43;1e44=1e45;1e46=1e47;1e48=1e49;1e4a=1e4b;1e4c=1e4d;1e4e=1e4f;1e50=1e51;1e52=1e53;1e54=1e55;1e56=1e57;1e58=1e59;1e5a=1e5b;1e5c=1e5d;1e5e=1e5f;1e60=1e61;1e62=1e63;1e64=1e65;1e66=1e67;1e68=1e69;1e6a=1e6b;1e6c=1e6d;1e6e=1e6f;1e70=1e71;1e72=1e73;1e74=1e75;1e76=1e77;1e78=1e79;1e7a=1e7b;1e7c=1e7d;1e7e=1e7f;1e80=1e81;1e82=1e83;1e84=1e85;1e86=1e87;1e88=1e89;1e8a=1e8b;1e8c=1e8d;1e8e=1e8f;1e90=1e91;1e92=1e93;1e94=1e95;1e9b=1e61;1ea0=1ea1;1ea2=1ea3;1ea4=1ea5;1ea6=1ea7;1ea8=1ea9;1eaa=1eab;1eac=1ead;1eae=1eaf;1eb0=1eb1;1eb2=1eb3;1eb4=1eb5;1eb6=1eb7;1eb8=1eb9;1eba=1ebb;1ebc=1ebd;1ebe=1ebf;1ec0=1ec1;1ec2=1ec3;1ec4=1ec5;1ec6=1ec7;1ec8=1ec9;1eca=1ecb;1ecc=1ecd;1ece=1ecf;1ed0=1ed1;1ed2=1ed3;1ed4=1ed5;1ed6=1ed7;1ed8=1ed9;1eda=1edb;1edc=1edd;1ede=1edf;1ee0=1ee1;1ee2=1ee3;1ee4=1ee5;1ee6=1ee7;1ee8=1ee9;1eea=1eeb;1eec=1eed;1eee=1eef;1ef0=1ef1;1ef2=1ef3;1ef4=1ef5;1ef6=1ef7;1ef8=1ef9;1efa=1efb;1efc=1efd;1efe=1eff;1f08-1f0f+-8;1f18-1f1d+-8;1f28-1f2f+-8;1f38-1f3f+-8;1f48-1f4d+-8;1f59=1f51;1f5b=1f53;1f5d=1f55;1f5f=1f57;1f68-1f6f+-8;1fb8=1fb0;1fb9=1fb1;1fba=1f70;1fbb=1f71;1fbe=3b9;1fc8-1fcb+-56;1fd8=1fd0;1fd9=1fd1;1fda=1f76;1fdb=1f77;1fe8=1fe0;1fe9=1fe1;1fea=1f7a;1feb=1f7b;1fec=1fe5;1ff8=1f78;1ff9=1f79;1ffa=1f7c;1ffb=1f7d;2126=3c9;212a=6b;212b=e5;2132=214e;2160-216f+10;2183=2184;24b6-24cf+1a;2c00-2c2f+30;2c60=2c61;2c62=26b;2c63=1d7d;2c64=27d;2c67=2c68;2c69=2c6a;2c6b=2c6c;2c6d=251;2c6e=271;2c6f=250;2c70=252;2c72=2c73;2c75=2c76;2c7e=23f;2c7f=240;2c80=2c81;2c82=2c83;2c84=2c85;2c86=2c87;2c88=2c89;2c8a=2c8b;2c8c=2c8d;2c8e=2c8f;2c90=2c91;2c92=2c93;2c94=2c95;2c96=2c97;2c98=2c99;2c9a=2c9b;2c9c=2c9d;2c9e=2c9f;2ca0=2ca1;2ca2=2ca3;2ca4=2ca5;2ca6=2ca7;2ca8=2ca9;2caa=2cab;2cac=2cad;2cae=2caf;2cb0=2cb1;2cb2=2cb3;2cb4=2cb5;2cb6=2cb7;2cb8=2cb9;2cba=2cbb;2cbc=2cbd;2cbe=2cbf;2cc0=2cc1;2cc2=2cc3;2cc4=2cc5;2cc6=2cc7;2cc8=2cc9;2cca=2ccb;2ccc=2ccd;2cce=2ccf;2cd0=2cd1;2cd2=2cd3;2cd4=2cd5;2cd6=2cd7;2cd8=2cd9;2cda=2cdb;2cdc=2cdd;2cde=2cdf;2ce0=2ce1;2ce2=2ce3;2ceb=2cec;2ced=2cee;2cf2=2cf3;a640=a641;a642=a643;a644=a645;a646=a647;a648=a649;a64a=a64b;a64c=a64d;a64e=a64f;a650=a651;a652=a653;a654=a655;a656=a657;a658=a659;a65a=a65b;a65c=a65d;a65e=a65f;a660=a661;a662=a663;a664=a665;a666=a667;a668=a669;a66a=a66b;a66c=a66d;a680=a681;a682=a683;a684=a685;a686=a687;a688=a689;a68a=a68b;a68c=a68d;a68e=a68f;a690=a691;a692=a693;a694=a695;a696=a697;a698=a699;a69a=a69b;a722=a723;a724=a725;a726=a727;a728=a729;a72a=a72b;a72c=a72d;a72e=a72f;a732=a733;a734=a735;a736=a737;a738=a739;a73a=a73b;a73c=a73d;a73e=a73f;a740=a741;a742=a743;a744=a745;a746=a747;a748=a749;a74a=a74b;a74c=a74d;a74e=a74f;a750=a751;a752=a753;a754=a755;a756=a757;a758=a759;a75a=a75b;a75c=a75d;a75e=a75f;a760=a761;a762=a763;a764=a765;a766=a767;a768=a769;a76a=a76b;a76c=a76d;a76e=a76f;a779=a77a;a77b=a77c;a77d=1d79;a77e=a77f;a780=a781;a782=a783;a784=a785;a786=a787;a78b=a78c;a78d=265;a790=a791;a792=a793;a796=a797;a798=a799;a79a=a79b;a79c=a79d;a79e=a79f;a7a0=a7a1;a7a2=a7a3;a7a4=a7a5;a7a6=a7a7;a7a8=a7a9;a7aa=266;a7ab=25c;a7ac=261;a7ad=26c;a7ae=26a;a7b0=29e;a7b1=287;a7b2=29d;a7b3=ab53;a7b4=a7b5;a7b6=a7b7;a7b8=a7b9;a7ba=a7bb;a7bc=a7bd;a7be=a7bf;a7c0=a7c1;a7c2=a7c3;a7c4=a794;a7c5=282;a7c6=1d8e;a7c7=a7c8;a7c9=a7ca;a7d0=a7d1;a7d6=a7d7;a7d8=a7d9;a7f5=a7f6;ab70-abbf+-97d0;ff21-ff3a+20;10400-10427+28;104b0-104d3+28;10570-1057a+27;1057c-1058a+27;1058c-10592+27;10594=105bb;10595=105bc;10c80-10cb2+40;118a0-118bf+20;16e40-16e5f+20;1e900-1e921+22;df=73,73;130=69,307;149=2bc,6e;1f0=6a,30c;390=3b9,308,301;3b0=3c5,308,301;587=565,582;1e96=68,331;1e97=74,308;1e98=77,30a;1e99=79,30a;1e9a=61,2be;1e9e=73,73;1f50=3c5,313;1f52=3c5,313,300;1f54=3c5,313,301;1f56=3c5,313,342;1f80=1f00,3b9;1f81=1f01,3b9;1f82=1f02,3b9;1f83=1f03,3b9;1f84=1f04,3b9;1f85=1f05,3b9;1f86=1f06,3b9;1f87=1f07,3b9;1f88=1f00,3b9;1f89=1f01,3b9;1f8a=1f02,3b9;1f8b=1f03,3b9;1f8c=1f04,3b9;1f8d=1f05,3b9;1f8e=1f06,3b9;1f8f=1f07,3b9;1f90=1f20,3b9;1f91=1f21,3b9;1f92=1f22,3b9;1f93=1f23,3b9;1f94=1f24,3b9;1f95=1f25,3b9;1f96=1f26,3b9;1f97=1f27,3b9;1f98=1f20,3b9;1f99=1f21,3b9;1f9a=1f22,3b9;1f9b=1f23,3b9;1f9c=1f24,3b9;1f9d=1f25,3b9;1f9e=1f26,3b9;1f9f=1f27,3b9;1fa0=1f60,3b9;1fa1=1f61,3b9;1fa2=1f62,3b9;1fa3=1f63,3b9;1fa4=1f64,3b9;1fa5=1f65,3b9;1fa6=1f66,3b9;1fa7=1f67,3b9;1fa8=1f60,3b9;1fa9=1f61,3b9;1faa=1f62,3b9;1fab=1f63,3b9;1fac=1f64,3b9;1fad=1f65,3b9;1fae=1f66,3b9;1faf=1f67,3b9;1fb2=1f70,3b9;1fb3=3b1,3b9;1fb4=3ac,3b9;1fb6=3b1,342;1fb7=3b1,342,3b9;1fbc=3b1,3b9;1fc2=1f74,3b9;1fc3=3b7,3b9;1fc4=3ae,3b9;1fc6=3b7,342;1fc7=3b7,342,3b9;1fcc=3b7,3b9;1fd2=3b9,308,300;1fd3=3b9,308,301;1fd6=3b9,342;1fd7=3b9,308,342;1fe2=3c5,308,300;1fe3=3c5,308,301;1fe4=3c1,313;1fe6=3c5,342;1fe7=3c5,308,342;1ff2=1f7c,3b9;1ff3=3c9,3b9;1ff4=3ce,3b9;1ff6=3c9,342;1ff7=3c9,342,3b9;1ffc=3c9,3b9;fb00=66,66;fb01=66,69;fb02=66,6c;fb03=66,66,69;fb04=66,66,6c;fb05=73,74;fb06=73,74;fb13=574,576;fb14=574,565;fb15=574,56b;fb16=57e,576;fb17=574,56d";
+// END GENERATED UNICODE CASEFOLD
+
+struct CaseFoldTable {
+	std::vector<std::pair<std::pair<int32_t, int32_t>, int32_t>> ranges;
+	std::unordered_map<int32_t, std::string> singles;
+};
+
+static const CaseFoldTable &caseFoldTable() {
+	static const CaseFoldTable table = [] {
+		CaseFoldTable t;
+		std::istringstream blob(kUnicodeCaseFold);
+		std::string entry;
+		while (std::getline(blob, entry, ';')) {
+			size_t plus = entry.find('+');
+			size_t eq = entry.find('=');
+			if (plus != std::string::npos && eq == std::string::npos) {
+				size_t dash = entry.find('-');
+				if (dash == std::string::npos || dash > plus) continue;
+				int32_t lo = static_cast<int32_t>(std::stol(entry.substr(0, dash), nullptr, 16));
+				int32_t hi = static_cast<int32_t>(std::stol(entry.substr(dash + 1, plus - dash - 1), nullptr, 16));
+				int32_t delta = static_cast<int32_t>(std::stol(entry.substr(plus + 1), nullptr, 16));
+				t.ranges.push_back(std::make_pair(std::make_pair(lo, hi), delta));
+				continue;
+			}
+			if (eq == std::string::npos) continue;
+			std::string key = entry.substr(0, eq);
+			std::string value = entry.substr(eq + 1);
+			{
+				int32_t cp = static_cast<int32_t>(std::stol(key, nullptr, 16));
+				std::string folded;
+				size_t start = 0;
+				while (start <= value.size()) {
+					size_t comma = value.find(',', start);
+					appendUtf8Codepoint(folded, static_cast<int32_t>(std::stol(value.substr(start, comma - start), nullptr, 16)));
+					if (comma == std::string::npos) break;
+					start = comma + 1;
+				}
+				t.singles[cp] = folded;
+				}
+		}
+		return t;
+	}();
+	return table;
+}
+
+static void appendCaseFoldedCodepoint(std::string &out, int32_t cp) {
+	const CaseFoldTable &table = caseFoldTable();
+	auto single = table.singles.find(cp);
+	if (single != table.singles.end()) {
+		out += single->second;
+		return;
+	}
+	for (const auto &range : table.ranges) {
+		if (cp >= range.first.first && cp <= range.first.second) {
+			appendUtf8Codepoint(out, cp + range.second);
+			return;
+		}
+	}
+	appendUtf8Codepoint(out, cp);
+}
+
 static std::string normalizeEquivalentString(const std::string &in) {
 	std::string out;
 	size_t byte = 0;
@@ -1506,7 +1579,9 @@ static std::string normalizeEquivalentString(const std::string &in) {
 		if (white_space) {
 			out += ' ';
 		} else {
-			appendCaseMappedCodepoint(out, cp, true);
+			// v0.0.33 QA-D02-004: case-fold (as the Python fallback does), do
+			// not upper-case — see kUnicodeCaseFold.
+			appendCaseFoldedCodepoint(out, cp);
 		}
 		byte += static_cast<size_t>(char_bytes);
 	}
@@ -3836,6 +3911,128 @@ static const char* structuralFHIRComplexType(yyjson_val *obj, const std::string 
 	return nullptr;
 }
 
+// BEGIN GENERATED FHIR R4 ELEMENT-NAME TYPES
+// Two tables rendered from fhir4ds/fhirpath/models/r4/path2Type.json (the
+// same model the Python fallback reads), so the native engine names a
+// complex element from the model instead of from its JSON shape alone.
+//   kFhirElementNameTypes  `element:Type,Type;...`  the complex types the
+//                          model gives an element of that name, over every
+//                          R4 path (`category` -> CodeableConcept | Coding)
+//   kFhirTypeChildren      `Type:child,child;...`   the element names of
+//                          each datatype (`Coding` -> code, display, ...)
+// v0.0.33 QA-D01-003: the shape-only heuristic answered `object` for a
+// CodeableConcept that carries just `text` (`Observation.category` is a
+// CodeableConcept with or without `coding`). Never hand-edit these tables.
+static const char *kFhirElementNameTypes =
+	"abatementAge:Age;abatementPeriod:Period;abatementRange:Range;abnormalCodedValueSet:Reference;about:Reference;accessionIdentifier:Identifier;account:Reference;achievementStatus:CodeableConcept;action:CodeableConcept;activity:CodeableConcept;actor:Reference;additionalCharacteristic:CodeableConcept;additionalClassification:CodeableConcept;additionalIdentifier:Identifier;additionalInstruction:CodeableConcept;additionalMonitoringIndicator:CodeableConcept;additive:Reference;additiveCodeableConcept:CodeableConcept;additiveReference:Reference;additiveType:CodeableConcept;address:Address;addresses:CodeableConcept,Reference;adjustment:Money;adjustmentReason:CodeableConcept;administeredBy:Reference;administrableDoseForm:CodeableConcept;admitSource:CodeableConcept;age:Range;ageAge:Age;ageCodeableConcept:CodeableConcept;ageRange:Range;allergyIntolerance:Reference;allowedCodeableConcept:CodeableConcept;allowedMoney:Money;alternateMaterial:CodeableConcept;amount:Money,Quantity,Ratio,SubstanceAmount;amountQuantity:Quantity;amountRange:Range;amountRatio:Ratio;amountRatioLowLimit:Ratio;amountType:CodeableConcept;answerCoding:Coding;answerQuantity:Quantity;answerReference:Reference;applicability:CodeableConcept;applies:Period;appliesTo:CodeableConcept;appointment:Reference;appointmentType:CodeableConcept;areaUnderCurve:Quantity;asNeededCodeableConcept:CodeableConcept;asserter:Reference;assessment:CodeableConcept,Reference;assessor:Reference;assigner:Reference;associatedMedication:Reference;attachedDocument:Reference;attachment:Attachment;attestationSignature:Signature;authenticator:Reference;author:ContactDetail,Reference;authorReference:Reference;authorType:CodeableConcept;authorisationReferenceNumber:Identifier;authority:CodeableConcept,Reference;authorizationSupporting:CodeableConcept;authorizingPrescription:Reference;baseFormulaType:CodeableConcept;basedOn:Reference;basis:Reference;beneficiary:Reference;benefitPeriod:Period;billablePeriod:Period;bodySite:CodeableConcept,Coding;bodysite:CodeableConcept;bornPeriod:Period;boundsDuration:Duration;boundsPeriod:Period;boundsRange:Range;businessStatus:CodeableConcept;cTerminalModificationId:Identifier;caloricDensity:Quantity;canPushUpdates:CodeableConcept;cancelationReason:CodeableConcept;candidate:Reference;cap:CodeableConcept;capacity:Quantity;careManager:Reference;careTeam:Reference;category:CodeableConcept,Coding;characteristic:CodeableConcept;characteristicCodeableConcept:CodeableConcept;characteristicQuantity:Quantity;chargeItemCodeableConcept:CodeableConcept;chargeItemReference:Reference;chromosome:CodeableConcept;claim:Reference;claimResponse:Reference;class:CodeableConcept,Coding;classification:CodeableConcept,Coding;clinicalStatus:CodeableConcept;clinicalTrial:Reference;code:CodeableConcept,Coding;codeCodeableConcept:CodeableConcept;codeReference:Reference;coding:Coding;collectedPeriod:Period;collection:CodeableConcept;collector:Reference;combinedPharmaceuticalDoseForm:CodeableConcept;communication:CodeableConcept;communicationMethod:CodeableConcept;communicationRequest:Reference;comorbidity:CodeableConcept;complication:CodeableConcept;complicationDetail:Reference;component:Identifier;compositeScoring:CodeableConcept;concentration:Ratio;concentrationLowLimit:Ratio;conclusionCode:CodeableConcept;condition:CodeableConcept,Expression,Reference;confidentiality:CodeableConcept;confidentialityIndicator:CodeableConcept;connectionType:Coding;consent:Reference;contact:ContactDetail,ContactPoint,Reference;content:Attachment,Reference;contentAttachment:Attachment;contentDerivative:CodeableConcept;contentReference:Reference;context:CodeableConcept,Reference;contract:Reference;contraindicatedVaccineCode:CodeableConcept;contraindication:Reference;contributor:Reference;control:Coding;copolymerConnectivity:CodeableConcept;cost:Money;costCenter:Reference;country:CodeableConcept;countryOfOrigin:CodeableConcept;courseOfTherapyType:CodeableConcept;coverage:Reference;coverageArea:Reference;createdPeriod:Period;criteria:Expression;criticalCodedValueSet:Reference;crossReference:Identifier;custodian:Reference;customaryUnit:CodeableConcept;dailyAmount:Quantity;data:DataRequirement;dataAbsentReason:CodeableConcept;dataExclusivityPeriod:Period;dataPeriod:Period;dataRequirement:DataRequirement;datePeriod:Period;dateRange:Period;daysSupply:Quantity;deceasedAge:Age;deceasedRange:Range;decision:CodeableConcept;decisionMode:CodeableConcept;defaultValueAddress:Address;defaultValueAge:Age;defaultValueAnnotation:Annotation;defaultValueAttachment:Attachment;defaultValueCodeableConcept:CodeableConcept;defaultValueCoding:Coding;defaultValueContactDetail:ContactDetail;defaultValueContactPoint:ContactPoint;defaultValueContributor:Contributor;defaultValueCount:Count;defaultValueDataRequirement:DataRequirement;defaultValueDistance:Distance;defaultValueDosage:Dosage;defaultValueDuration:Duration;defaultValueExpression:Expression;defaultValueHumanName:HumanName;defaultValueIdentifier:Identifier;defaultValueMeta:Meta;defaultValueMoney:Money;defaultValueParameterDefinition:ParameterDefinition;defaultValuePeriod:Period;defaultValueQuantity:Quantity;defaultValueRange:Range;defaultValueRatio:Ratio;defaultValueReference:Reference;defaultValueRelatedArtifact:RelatedArtifact;defaultValueSampledData:SampledData;defaultValueSignature:Signature;defaultValueTiming:Timing;defaultValueTriggerDefinition:TriggerDefinition;defaultValueUsageContext:UsageContext;definingSubstanceCodeableConcept:CodeableConcept;definingSubstanceReference:Reference;definition:Reference;definitionCodeableConcept:CodeableConcept;definitionDataRequirement:DataRequirement;definitionExpression:Expression;definitionReference:Reference;definitionTriggerDefinition:TriggerDefinition;degree:CodeableConcept;deliverFrom:Reference;deliverTo:Reference;denominator:Quantity;depth:Quantity;derivedFrom:Reference;description:CodeableConcept;destination:Reference;detail:Reference;detailCodeableConcept:CodeableConcept;detailQuantity:Quantity;detailRange:Range;detailRatio:Ratio;details:CodeableConcept,Reference;detectedIssue:Reference;developmentStage:CodeableConcept;device:Reference;diagnosisCodeableConcept:CodeableConcept;diagnosisReference:Reference;dietPreference:CodeableConcept;dischargeDisposition:CodeableConcept;disease:CodeableConcept;diseaseStatus:CodeableConcept;diseaseSymptomProcedure:CodeableConcept;dispenseInterval:Duration;document:Attachment;documentation:RelatedArtifact;domain:CodeableConcept,Coding,Reference;dosage:Dosage;dosageInstruction:Dosage;dose:Quantity;doseForm:CodeableConcept;doseQuantity:Quantity;doseRange:Range;doseStatus:CodeableConcept;doseStatusReason:CodeableConcept;due:Duration;dueDuration:Duration;duration:Duration,Period,Quantity;during:Period;editor:ContactDetail;effect:CodeableConcept;effectivePeriod:Period;effectiveTiming:Timing;element:ElementDefinition,Identifier;emptyReason:CodeableConcept;encounter:Reference;endorser:ContactDetail;endpoint:Reference;enrollment:Reference;enterer:Reference;entity:Reference;entityCodeableConcept:CodeableConcept;entityReference:Reference;entry:Reference;episodeOfCare:Reference;evaluatedResource:Reference;evaluationMessage:Reference;event:CodeableConcept;eventCoding:Coding;eventHistory:Reference;excludeFoodModifier:CodeableConcept;executionPeriod:Period;expectedSupplyDuration:Duration;expirationType:CodeableConcept;exposure:Reference;exposureAlternative:Reference;exposureBackground:Reference;exposureRoute:CodeableConcept;exposureVariant:Reference;expressedBy:Reference;expression:Expression;extension:Extension;externalDiameter:Quantity;facility:Reference;facilityType:CodeableConcept;failureAction:CodeableConcept;family:CodeableConcept;fastingStatusCodeableConcept:CodeableConcept;fastingStatusDuration:Duration;firstDose:Quantity;fivePrime:CodeableConcept;fixedAddress:Address;fixedAge:Age;fixedAnnotation:Annotation;fixedAttachment:Attachment;fixedCodeableConcept:CodeableConcept;fixedCoding:Coding;fixedContactDetail:ContactDetail;fixedContactPoint:ContactPoint;fixedContributor:Contributor;fixedCount:Count;fixedDataRequirement:DataRequirement;fixedDistance:Distance;fixedDosage:Dosage;fixedDuration:Duration;fixedExpression:Expression;fixedHumanName:HumanName;fixedIdentifier:Identifier;fixedMeta:Meta;fixedMoney:Money;fixedParameterDefinition:ParameterDefinition;fixedPeriod:Period;fixedQuantity:Quantity;fixedRange:Range;fixedRatio:Ratio;fixedReference:Reference;fixedRelatedArtifact:RelatedArtifact;fixedSampledData:SampledData;fixedSignature:Signature;fixedTiming:Timing;fixedTriggerDefinition:TriggerDefinition;fixedUsageContext:UsageContext;flag:CodeableConcept;fluidConsistencyType:CodeableConcept;focus:CodeableConcept,Reference;followUp:CodeableConcept;foodPreferenceModifier:CodeableConcept;foodType:CodeableConcept;for:Reference;forecastReason:CodeableConcept;forecastStatus:CodeableConcept;form:Attachment,CodeableConcept;formCode:CodeableConcept;format:Coding;frequency:Timing;frequencyOfOccurrence:CodeableConcept;function:CodeableConcept;fundingSource:CodeableConcept;fundsReserve:CodeableConcept;fundsReserveRequested:CodeableConcept;gender:CodeableConcept;gene:CodeableConcept;geneSequenceOrigin:CodeableConcept;generalPractitioner:Reference;genus:CodeableConcept;geometry:CodeableConcept;gestationalAge:Range;goal:Reference;group:CodeableConcept;groupIdentifier:Identifier;halfLife:Quantity;halfLifePeriod:Duration;hasMember:Reference;healthcareService:Reference;height:Quantity;high:Quantity;highLimit:Quantity;holder:Reference;hybridType:CodeableConcept;identifiedPeriod:Period;identifier:Identifier;image:Attachment;imagingStudy:Reference;immediatePackaging:Identifier;immunizationEvent:Reference;implicated:Reference;improvementNotation:CodeableConcept;inResponseTo:Reference;incidence:CodeableConcept;indicationCodeableConcept:CodeableConcept;indicationReference:Reference;individual:Reference;information:Reference;informationSource:Reference;ingredient:Reference;input:DataRequirement;instance:Reference;instantiatesCanonical:Reference;insurance:Reference;insurer:Reference;intendedEffect:CodeableConcept;intendedRoute:CodeableConcept;intendedUse:CodeableConcept;intent:CodeableConcept;interaction:CodeableConcept;interpretation:CodeableConcept;interpreter:Reference;intraspecificType:CodeableConcept;issuer:Reference;item:Reference;itemCodeableConcept:CodeableConcept;itemReference:Reference;jurisdiction:CodeableConcept;keyword:CodeableConcept,Coding;kingdom:CodeableConcept;language:CodeableConcept;languageCode:CodeableConcept;laterality:Coding;legalBasis:CodeableConcept;legalState:CodeableConcept;legalStatusOfSupply:CodeableConcept;legallyBindingAttachment:Attachment;legallyBindingReference:Reference;length:Duration;lethalDose50:Quantity;lifecycle:Coding;link:Reference;location:CodeableConcept,Reference;locationAddress:Address;locationCode:CodeableConcept;locationCodeableConcept:CodeableConcept;locationQualifier:CodeableConcept;locationReference:Reference;low:Quantity;lowLimit:Quantity;management:CodeableConcept;managingEntity:Reference;managingOrganization:Reference;manifestation:CodeableConcept;manipulated:Reference;manufacturedDoseForm:CodeableConcept;manufacturedItem:Reference;manufacturer:Reference;manufacturerReference:Reference;maritalStatus:CodeableConcept;marketingAuthorization:Reference;marketingStatus:MarketingStatus;masterFile:Reference;masterIdentifier:Identifier;material:CodeableConcept;materialType:CodeableConcept;maxDosePerAdministration:Quantity;maxDosePerDay:Quantity;maxDosePerLifetime:Quantity;maxDosePerPeriod:Ratio;maxDosePerTreatmentPeriod:Ratio;maxDuration:Duration;maxSingleDose:Quantity;maxTreatmentPeriod:Duration;maxValueQuantity:Quantity;maxVolumeToDeliver:Quantity;measure:CodeableConcept;measureScore:Quantity;measurementPeriod:Timing;media:Coding;medicationCodeableConcept:CodeableConcept;medicationReference:Reference;medium:CodeableConcept;member:Reference;meta:Meta;method:CodeableConcept;minValueQuantity:Quantity;minimumVolumeQuantity:Quantity;modality:CodeableConcept,Coding;modifier:CodeableConcept;modifierExtension:Extension;moduleCodeableConcept:CodeableConcept;morphology:CodeableConcept;nTerminalModificationId:Identifier;name:CodeableConcept,HumanName;nameReference:Reference;need:CodeableConcept;net:Money;network:CodeableConcept,Reference;nominalVolume:Quantity;normalCodedValueSet:Reference;note:Annotation;nucleicAcid:Reference;numerator:Quantity;observationRequirement:Reference;observationResultRequirement:Reference;observer:Reference;occurredPeriod:Period;occurrencePeriod:Period;occurrenceTiming:Timing;offsetDuration:Duration;offsetRange:Range;oligoNucleotideType:CodeableConcept;onAdmission:CodeableConcept;onBehalfOf:Reference;onsetAge:Age;onsetPeriod:Period;onsetRange:Range;operationType:CodeableConcept;operationalStatus:Coding;operator:Reference;opticalActivity:CodeableConcept;order:CodeableConcept;orderDetail:CodeableConcept;orderedBy:CodeableConcept;orderer:Reference;organism:CodeableConcept;organismId:Identifier;organismType:CodeableConcept;organization:Reference;orientationOfPolymerisation:CodeableConcept;origin:Quantity,Reference;originalPrescription:Reference;other:Reference;otherCharacteristics:CodeableConcept;outcome:CodeableConcept,Reference;outcomeCode:CodeableConcept;outcomeCodeableConcept:CodeableConcept;outcomeReference:Reference;outerPackaging:Identifier;output:DataRequirement;outputParameters:Reference;ownedBy:Reference;owner:Reference;packageCode:CodeableConcept;packagedMedicinalProduct:Reference;paediatricUseIndicator:CodeableConcept;parameter:ParameterDefinition;parent:Reference;parentDevice:Reference;parentSubstanceId:Identifier;part:CodeableConcept;partLocation:CodeableConcept;partOf:Reference;participant:Reference;participantEffectiveDuration:Duration;participantEffectivePeriod:Period;participantEffectiveTimeFromStart:Duration;participantEffectiveTiming:Timing;participantType:CodeableConcept;participatingOrganization:Reference;party:Reference;patient:Reference;patientPreparation:CodeableConcept;patternAddress:Address;patternAge:Age;patternAnnotation:Annotation;patternAttachment:Attachment;patternCodeableConcept:CodeableConcept;patternCoding:Coding;patternContactDetail:ContactDetail;patternContactPoint:ContactPoint;patternContributor:Contributor;patternCount:Count;patternDataRequirement:DataRequirement;patternDistance:Distance;patternDosage:Dosage;patternDuration:Duration;patternExpression:Expression;patternHumanName:HumanName;patternIdentifier:Identifier;patternMeta:Meta;patternMoney:Money;patternParameterDefinition:ParameterDefinition;patternPeriod:Period;patternQuantity:Quantity;patternRange:Range;patternRatio:Ratio;patternReference:Reference;patternRelatedArtifact:RelatedArtifact;patternSampledData:SampledData;patternSignature:Signature;patternTiming:Timing;patternTriggerDefinition:TriggerDefinition;patternUsageContext:UsageContext;payee:Reference;payeeType:CodeableConcept;payloadType:CodeableConcept;payment:Reference;paymentAmount:Money;paymentIdentifier:Identifier;paymentIssuer:Reference;paymentStatus:CodeableConcept;payor:Reference;performedAge:Age;performedPeriod:Period;performedRange:Range;performer:Reference;performerRole:CodeableConcept;performerType:CodeableConcept;performingOrganization:Reference;period:Duration,Period,Quantity;periodType:CodeableConcept;pharmaceuticalProduct:Reference;phase:CodeableConcept;photo:Attachment;phylum:CodeableConcept;physicalCharacteristics:ProdCharacteristic;physicalType:CodeableConcept;physiologicalCondition:CodeableConcept;planningHorizon:Period;pointer:Reference;policyHolder:Reference;policyRule:CodeableConcept;polymer:Reference;population:Population,Reference;practiceSetting:CodeableConcept;practitioner:Reference;preAdmissionIdentifier:Identifier;preAuthPeriod:Period;preAuthRefPeriod:Period;predecessor:Identifier;prescriber:Reference;prescription:Reference;presentation:Ratio;presentationLowLimit:Ratio;presentedForm:Attachment;previous:Reference;priceOverride:Money;primaryPurposeType:CodeableConcept;principalInvestigator:Reference;priorPrescription:Reference;priorRequest:Reference;priority:CodeableConcept;probabilityRange:Range;problem:Reference;procedure:CodeableConcept;procedureCode:CodeableConcept;procedureCodeableConcept:CodeableConcept;procedureReference:Reference;product:CodeableConcept;productClassification:CodeableConcept;productCode:CodeableConcept;productCodeableConcept:CodeableConcept;productOrService:CodeableConcept;productReference:Reference;productType:CodeableConcept;profile:Coding,Reference;prognosisCodeableConcept:CodeableConcept;prognosisReference:Reference;program:CodeableConcept;programCode:CodeableConcept;programEligibility:CodeableConcept;progress:Annotation;protein:Reference;protocol:Coding,Reference;providedBy:Reference;provider:Reference;proxySignature:Signature;publisher:Reference;purpose:CodeableConcept,Coding;purposeOfEvent:CodeableConcept;purposeOfUse:CodeableConcept;pushTypeAvailable:CodeableConcept;qualification:CodeableConcept;qualifiers:CodeableConcept;qualitativeRisk:CodeableConcept;quantity:Quantity,Ratio;quantityQuantity:Quantity;quantityRange:Range;quantityRatio:Ratio;race:CodeableConcept;range:Range;rateQuantity:Quantity;rateRange:Range;rateRatio:Ratio;rating:CodeableConcept;ratioType:CodeableConcept;reAdmission:CodeableConcept;reason:CodeableConcept,Coding;reasonCode:CodeableConcept;reasonReference:Reference;reasonStopped:CodeableConcept;receiver:Reference;recipient:Reference;recorder:Reference;ref:Reference;reference:Identifier,Reference;referenceDocument:Reference;referenceInformation:Reference;referenceSeqId:CodeableConcept;referenceSeqPointer:Reference;referencedItem:Reference;referral:Reference;referralMethod:CodeableConcept;referralRequest:Reference;referrer:Reference;regulator:Reference;regulatoryAuthority:Reference;rejectionCriterion:CodeableConcept;related:Reference;relatedArtifact:RelatedArtifact;relationship:CodeableConcept,Coding;relevantHistory:Reference;repeatUnitAmountType:CodeableConcept;replaces:Reference;report:Reference;reportOrigin:CodeableConcept;reportedReference:Reference;reporter:Reference;request:Reference;requestIdentifier:Identifier;requestProvider:Reference;requestedPeriod:Period;requester:Reference;requestingOrganization:Reference;requestor:Reference;requisition:Identifier;resource:Reference;response:Reference;responsible:Reference;responsibleParty:Reference;result:Reference;resultingCondition:Reference;resultsInterpreter:Reference;retentionTime:Duration;revenue:CodeableConcept;reviewer:ContactDetail;riskEvidenceSynthesis:Reference;role:CodeableConcept,Coding;route:CodeableConcept;routeofAdministration:CodeableConcept;safety:CodeableConcept;schedule:CodeableConcept,Reference,Timing;scheduledPeriod:Period;scheduledTiming:Timing;scope:CodeableConcept;score:Quantity;scoring:CodeableConcept;security:Coding;securityContext:Reference;securityLabel:CodeableConcept,Coding;sender:Reference;sequenceAttachment:Attachment;sequenceType:CodeableConcept;seriousness:CodeableConcept;service:CodeableConcept,Reference;serviceCategory:CodeableConcept;servicePeriod:Period;serviceProvider:Reference;serviceProvisionCode:CodeableConcept;serviceType:CodeableConcept;servicedPeriod:Period;severity:CodeableConcept;sex:CodeableConcept;shelfLifeStorage:ProductShelfLife;signature:Signature;site:CodeableConcept,Reference;slot:Reference;sopClass:Coding;source:Reference;sourceAttachment:Attachment;sourceMaterial:Reference;sourceMaterialClass:CodeableConcept;sourceMaterialState:CodeableConcept;sourceMaterialType:CodeableConcept;sourcePatientInfo:Reference;sourceReference:Reference;sourceSignature:Signature;specialArrangement:CodeableConcept;specialCourtesy:CodeableConcept;specialPrecautionsForStorage:CodeableConcept;specialty:CodeableConcept;species:CodeableConcept;specimen:Reference;specimenQuantity:Quantity;specimenRequirement:Reference;sponsor:Reference;standardSequence:CodeableConcept;start:CodeableConcept;startCodeableConcept:CodeableConcept;status:CodeableConcept;statusReason:CodeableConcept;statusReasonCodeableConcept:CodeableConcept;statusReasonReference:Reference;stereochemistry:CodeableConcept;strength:Ratio;strengthLowLimit:Ratio;study:Reference;studyEffectiveDuration:Duration;studyEffectivePeriod:Period;studyEffectiveTimeFromStart:Duration;studyEffectiveTiming:Timing;studyType:CodeableConcept;subSite:CodeableConcept;subType:CodeableConcept;subject:Reference;subjectCodeableConcept:CodeableConcept;subjectMedicalHistory:Reference;subjectReference:Reference;subjectResults:Reference;submitter:Reference;subpotentReason:CodeableConcept;subscriber:Reference;substance:CodeableConcept;substanceCodeableConcept:CodeableConcept;substanceReference:Reference;substitution:CodeableConcept;subtype:CodeableConcept,Coding;summary:CodeableConcept;supplier:Reference;supportingImmunization:Reference;supportingInfo:Reference;supportingInformation:Reference;supportingPatientInformation:Reference;symptomConditionEffect:CodeableConcept;synthesisType:CodeableConcept;systemType:CodeableConcept;tag:Coding;target:Identifier,Reference;targetDisease:CodeableConcept;targetIdentifier:Identifier;targetReference:Reference;team:Reference;telecom:ContactPoint;temperatureQualifier:CodeableConcept;temperatureRange:Range;term:CodeableConcept;testScript:Reference;text:Narrative;therapeuticIndication:Reference;therapyRelationshipType:CodeableConcept;threePrime:CodeableConcept;timeFromStart:Duration;timePeriod:Period;timing:Timing;timingAge:Age;timingDuration:Duration;timingPeriod:Period;timingRange:Range;timingReference:Reference;timingTiming:Timing;tissue:CodeableConcept;topic:CodeableConcept,Reference;topicCodeableConcept:CodeableConcept;topicReference:Reference;total:Money;totalGross:Money;totalNet:Money;trigger:TriggerDefinition;type:CodeableConcept,Coding;typeCollected:CodeableConcept;typeReference:Reference;udi:Reference;undesirableEffect:Reference;unit:CodeableConcept;unitOfMeasure:CodeableConcept;unitOfPresentation:CodeableConcept;unitPrice:Money;usage:CodeableConcept;usageContext:UsageContext;use:CodeableConcept,Coding;useContext:UsageContext;usePeriod:Period;usedCode:CodeableConcept;usedMoney:Money;usedReference:Reference;vaccineCode:CodeableConcept;validCodedValueSet:Reference;validationProcess:CodeableConcept;validationStatus:CodeableConcept;validationType:CodeableConcept;validityPeriod:Period;value:CodeableConcept,Quantity;valueAddress:Address;valueAge:Age;valueAnnotation:Annotation;valueAttachment:Attachment;valueCode:CodeableConcept;valueCodeableConcept:CodeableConcept;valueCoding:Coding;valueContactDetail:ContactDetail;valueContactPoint:ContactPoint;valueContributor:Contributor;valueCount:Count;valueDataRequirement:DataRequirement;valueDistance:Distance;valueDosage:Dosage;valueDuration:Duration;valueExpression:Expression;valueHumanName:HumanName;valueIdentifier:Identifier;valueMeta:Meta;valueMoney:Money;valueParameterDefinition:ParameterDefinition;valuePeriod:Period;valueQuantity:Quantity;valueRange:Range;valueRatio:Ratio;valueReference:Reference;valueRelatedArtifact:RelatedArtifact;valueSampledData:SampledData;valueSignature:Signature;valueTiming:Timing;valueTriggerDefinition:TriggerDefinition;valueUsageContext:UsageContext;variantPointer:Reference;variantState:CodeableConcept;variantType:CodeableConcept;verificationStatus:CodeableConcept;verifiedWith:Reference;view:CodeableConcept;weight:Quantity;what:Reference;whenPeriod:Period;whenRange:Range;who:Reference;width:Quantity";
+static const char *kFhirTypeChildren =
+	"Address:city,country,district,extension,id,line,period,postalCode,state,text,type,use;Age:code,comparator,extension,id,system,unit,value;Annotation:authorReference,authorString,extension,id,text,time;Attachment:contentType,creation,data,extension,hash,id,language,size,title,url;BackboneElement:extension,id,modifierExtension;CodeableConcept:coding,extension,id,text;Coding:code,display,extension,id,system,userSelected,version;ContactDetail:extension,id,name,telecom;ContactPoint:extension,id,period,rank,system,use,value;Contributor:contact,extension,id,name,type;Count:code,comparator,extension,id,system,unit,value;DataRequirement:extension,id,limit,mustSupport,profile,subjectCodeableConcept,subjectReference,type;Distance:code,comparator,extension,id,system,unit,value;Dosage:additionalInstruction,asNeededBoolean,asNeededCodeableConcept,extension,id,maxDosePerAdministration,maxDosePerLifetime,maxDosePerPeriod,method,modifierExtension,patientInstruction,route,sequence,site,text,timing;Duration:code,comparator,extension,id,system,unit,value;Element:extension,id;ElementDefinition:alias,code,comment,condition,contentReference,defaultValueAddress,defaultValueAge,defaultValueAnnotation,defaultValueAttachment,defaultValueBase64Binary,defaultValueBoolean,defaultValueCanonical,defaultValueCode,defaultValueCodeableConcept,defaultValueCoding,defaultValueContactDetail,defaultValueContactPoint,defaultValueContributor,defaultValueCount,defaultValueDataRequirement,defaultValueDate,defaultValueDateTime,defaultValueDecimal,defaultValueDistance,defaultValueDosage,defaultValueDuration,defaultValueExpression,defaultValueHumanName,defaultValueId,defaultValueIdentifier,defaultValueInstant,defaultValueInteger,defaultValueMarkdown,defaultValueMeta,defaultValueMoney,defaultValueOid,defaultValueParameterDefinition,defaultValuePeriod,defaultValuePositiveInt,defaultValueQuantity,defaultValueRange,defaultValueRatio,defaultValueReference,defaultValueRelatedArtifact,defaultValueSampledData,defaultValueSignature,defaultValueString,defaultValueTime,defaultValueTiming,defaultValueTriggerDefinition,defaultValueUnsignedInt,defaultValueUri,defaultValueUrl,defaultValueUsageContext,defaultValueUuid,definition,extension,fixedAddress,fixedAge,fixedAnnotation,fixedAttachment,fixedBase64Binary,fixedBoolean,fixedCanonical,fixedCode,fixedCodeableConcept,fixedCoding,fixedContactDetail,fixedContactPoint,fixedContributor,fixedCount,fixedDataRequirement,fixedDate,fixedDateTime,fixedDecimal,fixedDistance,fixedDosage,fixedDuration,fixedExpression,fixedHumanName,fixedId,fixedIdentifier,fixedInstant,fixedInteger,fixedMarkdown,fixedMeta,fixedMoney,fixedOid,fixedParameterDefinition,fixedPeriod,fixedPositiveInt,fixedQuantity,fixedRange,fixedRatio,fixedReference,fixedRelatedArtifact,fixedSampledData,fixedSignature,fixedString,fixedTime,fixedTiming,fixedTriggerDefinition,fixedUnsignedInt,fixedUri,fixedUrl,fixedUsageContext,fixedUuid,id,isModifier,isModifierReason,isSummary,label,max,maxLength,maxValueDate,maxValueDateTime,maxValueDecimal,maxValueInstant,maxValueInteger,maxValuePositiveInt,maxValueQuantity,maxValueTime,maxValueUnsignedInt,meaningWhenMissing,min,minValueDate,minValueDateTime,minValueDecimal,minValueInstant,minValueInteger,minValuePositiveInt,minValueQuantity,minValueTime,minValueUnsignedInt,modifierExtension,mustSupport,orderMeaning,path,patternAddress,patternAge,patternAnnotation,patternAttachment,patternBase64Binary,patternBoolean,patternCanonical,patternCode,patternCodeableConcept,patternCoding,patternContactDetail,patternContactPoint,patternContributor,patternCount,patternDataRequirement,patternDate,patternDateTime,patternDecimal,patternDistance,patternDosage,patternDuration,patternExpression,patternHumanName,patternId,patternIdentifier,patternInstant,patternInteger,patternMarkdown,patternMeta,patternMoney,patternOid,patternParameterDefinition,patternPeriod,patternPositiveInt,patternQuantity,patternRange,patternRatio,patternReference,patternRelatedArtifact,patternSampledData,patternSignature,patternString,patternTime,patternTiming,patternTriggerDefinition,patternUnsignedInt,patternUri,patternUrl,patternUsageContext,patternUuid,representation,requirements,short,sliceIsConstraining,sliceName;Expression:description,expression,extension,id,language,name,reference;Extension:extension,id,url,valueAddress,valueAge,valueAnnotation,valueAttachment,valueBase64Binary,valueBoolean,valueCanonical,valueCode,valueCodeableConcept,valueCoding,valueContactDetail,valueContactPoint,valueContributor,valueCount,valueDataRequirement,valueDate,valueDateTime,valueDecimal,valueDistance,valueDosage,valueDuration,valueExpression,valueHumanName,valueId,valueIdentifier,valueInstant,valueInteger,valueMarkdown,valueMeta,valueMoney,valueOid,valueParameterDefinition,valuePeriod,valuePositiveInt,valueQuantity,valueRange,valueRatio,valueReference,valueRelatedArtifact,valueSampledData,valueSignature,valueString,valueTime,valueTiming,valueTriggerDefinition,valueUnsignedInt,valueUri,valueUrl,valueUsageContext,valueUuid;HumanName:extension,family,given,id,period,prefix,suffix,text,use;Identifier:assigner,extension,id,period,system,type,use,value;MarketingStatus:country,dateRange,extension,id,jurisdiction,modifierExtension,restoreDate,status;Meta:extension,id,lastUpdated,profile,security,source,tag,versionId;MetadataResource:contact,contained,date,description,experimental,extension,id,implicitRules,jurisdiction,language,meta,modifierExtension,name,publisher,status,text,title,url,useContext,version;Money:currency,extension,id,value;Narrative:div,extension,id,status;ParameterDefinition:documentation,extension,id,max,min,name,profile,type,use;Period:end,extension,id,start;Population:ageCodeableConcept,ageRange,extension,gender,id,modifierExtension,physiologicalCondition,race;ProdCharacteristic:color,depth,extension,externalDiameter,height,id,image,imprint,modifierExtension,nominalVolume,scoring,shape,weight,width;ProductShelfLife:extension,id,identifier,modifierExtension,period,specialPrecautionsForStorage,type;Quantity:code,comparator,extension,id,system,unit,value;Range:extension,high,id,low;Ratio:denominator,extension,id,numerator;Reference:display,extension,id,identifier,reference,type;RelatedArtifact:citation,display,document,extension,id,label,resource,type,url;SampledData:data,dimensions,extension,factor,id,lowerLimit,origin,period,upperLimit;Signature:data,extension,id,onBehalfOf,sigFormat,targetFormat,type,when,who;SubstanceAmount:amountQuantity,amountRange,amountString,amountText,amountType,extension,id,modifierExtension;Timing:code,event,extension,id,modifierExtension;TriggerDefinition:condition,data,extension,id,name,timingDate,timingDateTime,timingReference,timingTiming,type;UsageContext:code,extension,id,valueCodeableConcept,valueQuantity,valueRange,valueReference";
+// END GENERATED FHIR R4 ELEMENT-NAME TYPES
+
+struct FhirTypeModel {
+	std::unordered_map<std::string, std::vector<std::string>> element_types;
+	std::unordered_map<std::string, std::unordered_set<std::string>> children;
+};
+
+static void splitFhirTypeModelEntries(const char *blob,
+                                      std::function<void(const std::string &, const std::string &)> emit) {
+	std::istringstream stream(blob);
+	std::string entry;
+	while (std::getline(stream, entry, ';')) {
+		size_t colon = entry.find(':');
+		if (colon == std::string::npos) continue;
+		emit(entry.substr(0, colon), entry.substr(colon + 1));
+	}
+}
+
+static const FhirTypeModel &fhirTypeModel() {
+	static const FhirTypeModel model = [] {
+		FhirTypeModel m;
+		splitFhirTypeModelEntries(kFhirElementNameTypes, [&](const std::string &name, const std::string &types) {
+			auto &out = m.element_types[name];
+			std::istringstream stream(types);
+			std::string type;
+			while (std::getline(stream, type, ',')) out.push_back(type);
+		});
+		splitFhirTypeModelEntries(kFhirTypeChildren, [&](const std::string &type, const std::string &names) {
+			auto &out = m.children[type];
+			std::istringstream stream(names);
+			std::string name;
+			while (std::getline(stream, name, ',')) out.insert(name);
+		});
+		return m;
+	}();
+	return model;
+}
+
+// The FHIR type of a JSON object reached through `field_name`: the model's
+// answer (modelComplexType), else the structural heuristic, else "".
+static std::string inferredFHIRComplexType(yyjson_val *obj, const std::string &field_name);
+
+// Names a JSON object reached through `field_name` from the R4 model: the
+// element-name candidates whose declared child elements cover every key
+// the object carries. One candidate left -> that type; several -> the
+// structural heuristic may pick one of them; none -> "" (the caller falls
+// back to the structural heuristic). An object key that starts with `_`
+// is a primitive-extension companion, not an element.
+static std::string modelComplexType(yyjson_val *obj, const std::string &field_name) {
+	const FhirTypeModel &model = fhirTypeModel();
+	auto candidates = model.element_types.find(field_name);
+	if (candidates == model.element_types.end()) return "";
+	std::unordered_set<std::string> keys;
+	yyjson_obj_iter it;
+	yyjson_obj_iter_init(obj, &it);
+	yyjson_val *key;
+	while ((key = yyjson_obj_iter_next(&it))) {
+		const char *key_text = yyjson_get_str(key);
+		if (!key_text || key_text[0] == '_') continue;
+		keys.insert(key_text);
+	}
+	std::vector<std::string> compatible;
+	for (const auto &type : candidates->second) {
+		auto children = model.children.find(type);
+		if (children == model.children.end()) continue;
+		bool covers = true;
+		for (const auto &k : keys) {
+			if (children->second.find(k) == children->second.end()) {
+				covers = false;
+				break;
+			}
+		}
+		if (covers) compatible.push_back(type);
+	}
+	if (compatible.size() == 1) return compatible[0];
+	if (compatible.size() > 1) {
+		const char *structural = structuralFHIRComplexType(obj, field_name);
+		if (structural) {
+			for (const auto &type : compatible) {
+				if (type == structural) return type;
+			}
+		}
+	}
+	return "";
+}
+
+static std::string inferredFHIRComplexType(yyjson_val *obj, const std::string &field_name) {
+	std::string modeled = modelComplexType(obj, field_name);
+	if (!modeled.empty()) return modeled;
+	// The model named nothing (no candidate, or several it cannot split):
+	// keep the field-name and marker-key rules that predates it.
+	const char *named = nullptr;
+	if (field_name == "name") named = "HumanName";
+	else if (field_name == "address") named = "Address";
+	else if (field_name == "identifier") named = "Identifier";
+	else if (field_name == "telecom") named = "ContactPoint";
+	else if (field_name == "coding") named = "Coding";
+	else if (field_name == "code") named = "CodeableConcept";
+	else if (field_name == "extension" || field_name == "modifierExtension") named = "Extension";
+	else if (yyjson_obj_get(obj, "reference")) named = "Reference";
+	else if (yyjson_obj_get(obj, "contentType")) named = "Attachment";
+	if (named) return named;
+	const char *structural = structuralFHIRComplexType(obj, field_name);
+	return structural ? structural : "";
+}
+
 FPCollection Evaluator::evaluate(const ASTNode &ast, yyjson_doc *doc, yyjson_val *root) {
 	current_doc_ = doc;
 	resource_context_ = root;
@@ -4170,14 +4367,17 @@ FPCollection Evaluator::evalMemberAccess(const ASTNode &node, const FPCollection
 	std::function<void(yyjson_val*, const std::string&, const std::string&, yyjson_val*)> add_flattened =
 		[&](yyjson_val *v, const std::string &fname, const std::string &ftype, yyjson_val *shadow) {
 			if (yyjson_is_arr(v)) {
-				size_t idx, max; yyjson_val *elem;
-				yyjson_arr_foreach(v, idx, max, elem) {
-					yyjson_val *shadow_elem = nullptr;
-					if (shadow && yyjson_is_arr(shadow)) {
-						shadow_elem = yyjson_arr_get(shadow, idx);
-					}
-					add_flattened(elem, fname, ftype, shadow_elem);
-				}
+				// v0.0.33 QA-D02-006: `v` is already one element SLOT of
+				// `fname` (add_element_slots walked the repeating array), so
+				// an array here is an array item — a shape FHIR JSON never
+				// produces (R4 JSON: array items are objects or primitives).
+				// It is one item of the collection, not a level to flatten
+				// away: the Python fallback and children() keep it whole, so
+				// `ll.count()` is 2 for `"ll": [[1,2],[3]]`, not 3.
+				FPValue fpv = FPValue::FromJson(v);
+				if (!fname.empty()) fpv.field_name = fname;
+				if (!ftype.empty()) fpv.fhir_type = ftype;
+				result.push_back(fpv);
 			} else if (!yyjson_is_null(v)) {
 				// FHIRPath §2.1.1: null values from navigation produce empty collections.
 				// Skip null JSON values to maintain consistency across all existence functions.
@@ -4517,6 +4717,27 @@ FPCollection Evaluator::evalOfType(const ASTNode &node, const FPCollection &inpu
 	return result;
 }
 
+// v0.0.33 QA-D01-002/004: the §5.6 preamble rule shared by the string
+// functions that take one String argument — "if there is more than one
+// item, or an item that is not a String, the evaluation of the expression
+// will end and signal an error". Empty operands are the caller's job
+// (§4.4.2 propagates them before any type is looked at).
+static void requireStringFunctionOperands(const std::string &name, const FPCollection &input,
+                                          const FPCollection &arg) {
+	if (input.size() > 1) {
+		throw FHIRPathSpecError(name + "() requires a single item input collection");
+	}
+	if (!input.empty() && effectiveType(input[0]) != FPValue::Type::String) {
+		throw FHIRPathSpecError(name + "() requires a String input");
+	}
+	if (arg.size() > 1) {
+		throw FHIRPathSpecError(name + "() requires a single String argument");
+	}
+	if (!arg.empty() && effectiveType(arg[0]) != FPValue::Type::String) {
+		throw FHIRPathSpecError(name + "() requires a single String argument");
+	}
+}
+
 // Helper: evaluate function argument with chain scope isolation
 FPCollection Evaluator::evalArgIsolated(const ASTNode &arg_node, const FPCollection &ctx, yyjson_doc *doc) {
 	auto saved_chain = chain_defined_vars_;
@@ -4563,6 +4784,16 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 	}
 	if (name == "replace" && arg_count != 2) {
 		throw FHIRPathSpecError(name + "() takes exactly 2 arguments");
+	}
+	if (name == "join" && arg_count > 1) {
+		throw FHIRPathSpecError("join() takes at most 1 argument");
+	}
+	if ((name == "split" || name == "encode" || name == "decode" || name == "escape" ||
+	     name == "unescape") && arg_count != 1) {
+		// v0.0.33 QA-D01-004: signatures are split(separator: String),
+		// encode(format: String), decode(format: String),
+		// escape(target: String), unescape(target: String).
+		throw FHIRPathSpecError(name + "() takes exactly 1 argument");
 	}
 	if (name == "replaceMatches" && !(arg_count == 2 || arg_count == 3)) {
 		throw FHIRPathSpecError("replaceMatches() takes 2 or 3 arguments");
@@ -4645,7 +4876,9 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 		    name == "toDateTime" || name == "toTime" || name == "toQuantity" || name == "toBoolean" ||
 		    name == "convertsToInteger" || name == "convertsToDecimal" || name == "convertsToString" || 
 		    name == "convertsToDate" || name == "convertsToDateTime" || name == "convertsToTime" || 
-		    name == "convertsToQuantity" || name == "convertsToBoolean" || name == "iif") {
+		    name == "convertsToQuantity" || name == "convertsToBoolean" || name == "iif" ||
+		    name == "split" || name == "encode" || name == "decode" || name == "escape" ||
+		    name == "unescape" || name == "precision") {
 			throw FHIRPathSpecError(name + "() requires a single item input collection");
 		}
 	}
@@ -4813,15 +5046,11 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 	if (name == "tail") {
 		return fn_tail(input);
 	}
-	if (name == "join") {
-		// join() with no args uses empty string as separator
-		if (node.children.empty()) {
-			std::string result;
-			for (size_t i = 0; i < input.size(); i++) {
-				result += toString(input[i]);
-			}
-			return {FPValue::FromString(result)};
-		}
+	if (name == "join" && node.children.empty()) {
+		// v0.0.33 QA-D01-002: the zero-argument form takes the same guards
+		// as the separator form (fn_join) — it used to coerce every item via
+		// toString and to return '' for an empty input.
+		return fn_join(input, nullptr);
 	}
 	if (name == "empty_collection") {
 		return {};
@@ -4959,22 +5188,19 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 						} else if (val.field_name == "telecom") {
 							ns = "FHIR";
 							nm = "ContactPoint";
-						} else if (val.field_name == "coding") {
-							ns = "FHIR";
-							nm = "Coding";
-						} else if (val.field_name == "code") {
-							ns = "FHIR";
-							nm = "CodeableConcept";
-						} else if (val.field_name == "extension" || val.field_name == "modifierExtension") {
-							// FP-12 EXPLORER QA-002 (2026-08-17)
-							ns = "FHIR";
-							nm = "Extension";
 						} else {
-							const char *structural = structuralFHIRComplexType(val.json_val, val.field_name);
 							ns = "FHIR";
+							// v0.0.33 QA-D01-003: one inference for is/as/ofType/
+							// type(): the R4 model's element-name candidates
+							// narrowed by the object's keys, else the former
+							// field-name rules and structural heuristic
+							// (inferredFHIRComplexType). A `code` object is
+							// CodeableConcept OR Coding in the model, so its
+							// keys decide now.
+							//
 							// Match the Python fallback's value-based inference:
 							// unknown objects report FHIR.object, not BackboneElement.
-							nm = structural ? structural : "object";
+							nm = inferredFHIRComplexType(val.json_val, val.field_name);
 						}
 					}
 					break;
@@ -5524,6 +5750,9 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 		if (node.children.empty()) return {};
 		auto arg = evalArgIsolated(*node.children[0], input, doc);
 		if (arg.empty()) return {};
+		// v0.0.33 QA-D01-004: escape(target: String) / unescape(target: String)
+		// take single Strings on both sides (§5.6 preamble).
+		requireStringFunctionOperands("escape", input, arg);
 		std::string mode = toString(arg[0]);
 		std::string s = toString(input[0]);
 		if (mode == "html") {
@@ -5572,6 +5801,8 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 		if (node.children.empty()) return {};
 		auto arg = evalArgIsolated(*node.children[0], input, doc);
 		if (arg.empty()) return {};
+		// v0.0.33 QA-D01-004 (see escape()).
+		requireStringFunctionOperands("unescape", input, arg);
 		std::string mode = toString(arg[0]);
 		std::string s = toString(input[0]);
 		if (mode == "html") {
@@ -5970,30 +6201,17 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 			}
 		}
 		if (name == "join") {
-			// v0.0.24 it2 (upstream corpus refresh): join of an empty
-			// collection is EMPTY, not '' — official pin testJoinEmpty
-			// (`name.prefix.join(',')` // {}).
-			if (input.empty()) {
+			// v0.0.33 QA-D01-001: an empty separator argument is the empty
+			// collection (§4.4.2), never a read of arg[0] (segfault); a
+			// non-String or multi-item separator signals an error (§5.6).
+			if (arg.empty()) {
 				return {};
 			}
-			// v0.0.24 it4 (SKEPTIC): N1 §join "takes a collection of
-			// strings" — non-String items signal an error (empty at the
-			// UDF boundary), they are NOT coerced via toString.
-			std::string separator = toString(arg[0]);
-			std::string result;
-			for (size_t i = 0; i < input.size(); i++) {
-				const auto &item = input[i];
-				bool is_string = item.type == FPValue::Type::String ||
-				                 (item.type == FPValue::Type::JsonVal &&
-				                  item.json_val && yyjson_is_str(item.json_val));
-				if (!is_string) {
-					throw FHIRPathSpecError(
-					    "join() requires a collection of strings");
-				}
-				if (i > 0) result += separator;
-				result += toString(item);
+			if (arg.size() > 1 || effectiveType(arg[0]) != FPValue::Type::String) {
+				throw FHIRPathSpecError("join() requires a single String separator");
 			}
-			return {FPValue::FromString(result)};
+			std::string separator = toString(arg[0]);
+			return fn_join(input, &separator);
 		}
 		if (name == "take") {
 			return fn_take(input, arg);
@@ -6053,13 +6271,20 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 			auto substitution = evalArgIsolated(*node.children[1], string_arg_ctx, doc);
 			return fn_replace(input, arg, substitution);
 		}
-		if (name == "split") {
-			return fn_split(input, arg);
-		}
-		if (name == "encode") {
-			return fn_encode(input, arg);
-		}
-		if (name == "decode") {
+		if (name == "split" || name == "encode" || name == "decode") {
+			// v0.0.33 QA-D01-004: §5.6 preamble — the input and the argument
+			// are single Strings; anything else signals an error instead of
+			// being coerced through toString.
+			if (input.empty()) return {};
+			if (effectiveType(input[0]) != FPValue::Type::String) {
+				throw FHIRPathSpecError(name + "() requires a String input");
+			}
+			if (arg.empty()) return {};
+			if (arg.size() > 1 || effectiveType(arg[0]) != FPValue::Type::String) {
+				throw FHIRPathSpecError(name + "() requires a single String argument");
+			}
+			if (name == "split") return fn_split(input, arg);
+			if (name == "encode") return fn_encode(input, arg);
 			return fn_decode(input, arg);
 		}
 		if (name == "lowBoundary") {
@@ -7266,8 +7491,17 @@ FPCollection Evaluator::fn_round(const FPCollection &input, const FPCollection *
 		return {makeQuantityMathResult(quantity, rounded[0].decimal_val, rounded[0].source_text)};
 	}
 	if (isNumericType(val)) {
-		if (!val.source_text.empty()) {
-			std::string text = roundDecimalSourceText(val.source_text, prec);
+		// v0.0.33 QA-D01-007: an Integer carries no source text, so it used
+		// to take the binary64 branch below, where pow(10, 1000) overflows
+		// and `1.round(1000)` rendered '-nan'. Its exact text rounds in the
+		// Decimal branch like every other numeric input (parity with the
+		// Python fallback's `Decimal(str(1)).quantize(...)`).
+		std::string source_text = val.source_text;
+		if (source_text.empty() && effectiveType(val) == FPValue::Type::Integer) {
+			source_text = std::to_string(static_cast<int64_t>(getNumericValue(val)));
+		}
+		if (!source_text.empty()) {
+			std::string text = roundDecimalSourceText(source_text, prec);
 			std::istringstream iss(text);
 			double rounded_value = 0.0;
 			iss >> rounded_value;
@@ -8527,6 +8761,12 @@ FPCollection Evaluator::fn_power(const FPCollection &input, const FPCollection &
 	double exp = getNumericValue(expVal);
 	// FHIRPath spec: 0^0 is undefined
 	if (base == 0.0 && exp == 0.0) {
+		return {};
+	}
+	// v0.0.33 QA-D01-007: §5.7.7 "If the power cannot be represented …
+	// the result is empty" — a zero base raised to a negative exponent is
+	// a division by zero, for a Decimal base exactly as for an Integer one.
+	if (base == 0.0 && exp < 0.0) {
 		return {};
 	}
 	int64_t exact_exp = 0;
@@ -11687,20 +11927,11 @@ FPCollection Evaluator::fn_isType(const FPCollection &input, const std::string &
 	// FHIR type checks
 	if (ns == "FHIR") {
 			if (val.type == FPValue::Type::JsonVal && val.json_val && yyjson_is_obj(val.json_val)) {
-				const char *inferred_type = nullptr;
-				if (val.field_name == "name") inferred_type = "HumanName";
-				else if (val.field_name == "address") inferred_type = "Address";
-				else if (val.field_name == "identifier") inferred_type = "Identifier";
-				else if (val.field_name == "telecom") inferred_type = "ContactPoint";
-				else if (val.field_name == "coding") inferred_type = "Coding";
-				else if (val.field_name == "code") inferred_type = "CodeableConcept";
-				// FP-12 EXPLORER QA-002 (2026-08-17): extension-array elements
-				// are FHIR.Extension for is()/ofType()/type(), matching the
-				// Python fallback's "Extension" path typing.
-				else if (val.field_name == "extension" || val.field_name == "modifierExtension") inferred_type = "Extension";
-				else if (yyjson_obj_get(val.json_val, "reference")) inferred_type = "Reference";
-				else if (yyjson_obj_get(val.json_val, "contentType")) inferred_type = "Attachment";
-				else inferred_type = structuralFHIRComplexType(val.json_val, val.field_name);
+				// v0.0.33 QA-D01-003: is()/as()/ofType() and type() share
+				// inferredFHIRComplexType (model first, then structure), so
+				// `x is T` and `x.type().name` can no longer disagree.
+				std::string modeled = inferredFHIRComplexType(val.json_val, val.field_name);
+				const char *inferred_type = modeled.empty() ? nullptr : modeled.c_str();
 				if (inferred_type) {
 					if (target == inferred_type) return {FPValue::FromBoolean(true)};
 				if (!exact && fhirTypeIsA(inferred_type, target)) return {FPValue::FromBoolean(true)};
@@ -11939,6 +12170,24 @@ FPCollection Evaluator::fn_split(const FPCollection &input, const FPCollection &
 		pos = found + delim.size();
 	}
 	return result;
+}
+
+// v0.0.33 QA-D01-001/002: one implementation for `join()` and `join(sep)`.
+// N1 §join: the input is a collection of Strings (anything else signals an
+// error, it is NOT coerced), an empty input gives an empty result (official
+// pin testJoinEmpty) and no separator means direct concatenation.
+FPCollection Evaluator::fn_join(const FPCollection &input, const std::string *separator) {
+	if (input.empty()) return {};
+	std::string result;
+	for (size_t i = 0; i < input.size(); i++) {
+		const auto &item = input[i];
+		if (effectiveType(item) != FPValue::Type::String) {
+			throw FHIRPathSpecError("join() requires a collection of strings");
+		}
+		if (i > 0 && separator) result += *separator;
+		result += toString(item);
+	}
+	return {FPValue::FromString(result)};
 }
 
 // --- Phase 5: toTime() ---
@@ -12695,12 +12944,16 @@ FPCollection Evaluator::fn_highBoundary(const FPCollection &input, const FPColle
 }
 
 FPCollection Evaluator::fn_precision(const FPCollection &input) {
+	// v0.0.33 QA-D01-005: §5.9 precision() "can only be used with Decimal,
+	// Date, DateTime, and Time values" — an Integer input gives an empty
+	// result (parity with the Python fallback), a multi-item input is a
+	// singleton violation (enforced in evalFunction).
 	if (input.empty()) return {};
 	auto &val = input[0];
 	auto t = effectiveType(val);
 
 	if (t == FPValue::Type::Integer) {
-		return {FPValue::FromInteger(0)};
+		return {};
 	}
 	if (t == FPValue::Type::Decimal) {
 		return {FPValue::FromInteger(countDecimalPlaces(val))};

@@ -45,6 +45,12 @@
   `fhir4ds/fhirpath/models/r4/choiceTypePaths.json` via
   `scripts/build_fhirpath_choice_arms.py`) and tripwire-tested — never
   hand-edit it.
+- `kUnicodeCaseFold`, `kFhirElementNameTypes` and `kFhirTypeChildren` in
+  `evaluator.cpp` are GENERATED (Python 3.11 `str.casefold()`; the Python
+  engine's `models/r4/path2Type.json`) and sit between GENERATED markers —
+  never hand-edit them; the generator belongs in `scripts/`.
+- Every `arg[n]` read in `evalFunction` follows an `arg.empty()` check
+  (`X.join(<empty>)` segfaulted the process without it, v0.0.33 QA-D01-001).
 - `ucum_units.hpp` is a duplicated copy (canonical source in
   duckdb-fhirpath-cpp); keep the copies in sync, and never multiply by the
   temperature sentinel factors (-1.0/-2.0).
