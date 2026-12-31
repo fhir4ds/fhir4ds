@@ -59,11 +59,15 @@ def _one(connection, sql: str):
 
 
 def _quantity(value: object) -> tuple[Decimal, str] | None:
-    """A Quantity result as (value, unit), whatever JSON spacing the engine used."""
+    """A Quantity result as (value, unit), whatever JSON spacing the engine used.
+
+    The value is read from the JSON text exactly (never through a float), so a
+    20-digit quotient keeps its digits.
+    """
     if value is None:
         return None
-    parsed = json.loads(value) if isinstance(value, str) else value
-    return Decimal(str(parsed["value"])), parsed["unit"]
+    parsed = json.loads(value, parse_float=Decimal, parse_int=Decimal) if isinstance(value, str) else value
+    return Decimal(parsed["value"]), parsed["unit"]
 
 
 def _number(value: object) -> Decimal | None:
@@ -102,6 +106,10 @@ MODULO_CASES = [
     ("10.0 'g' mod 3.0 'mg'", ("1.0", "mg")),
     ("3 mod 2.0 'g'", None),  # '1' does not convert to 'g'
     ("3 'cm' mod 2", ("1.0", "cm")),  # an integer-authored Quantity and a number
+    ("10 'mg' mod 3.5 'g'", ("0.01", "g")),  # -10 / -3.5 truncate toward zero on both sides
+    ("-10 'mg' mod 3.5 'g'", ("-0.01", "g")),
+    ("10 'mg' mod -3.5 'g'", ("0.01", "g")),
+    ("100000000000 'g' mod 7 'g'", ("5.0", "g")),  # 1E+11: past the native 64-bit-unit fallback, exact
 ]
 
 # (expression, expected (value, unit) or None): a unitless divisor now divides.
@@ -111,6 +119,35 @@ DIV_CASES = [
     ("10.0 'g' div 0.0 'g'", None),  # TruncatedDivide10GBy0GQuantity
     ("10.0 'g' div 3", ("3.0", "1")),
     ("-10.0 'g' div 3", ("-3.0", "1")),
+    ("0.3 'g' div 0.1 'g'", ("3.0", "1")),  # the same exact counts as `mod`: 3 * 0.1 + 0.0 == 0.3
+    ("3 'mg' div 10", ("0.0", "1")),
+    ("10 div 3 'mg'", None),  # a unitless LEFT operand does not convert to 'mg' (like `3 mod 2.0 'g'`)
+]
+
+# (left JSON, right JSON, expected (value, unit) or None): the AUTHORED JSON
+# digits, as a resource column carries them. The CQL literal transport
+# renders a Quantity value through a float (parser.py `Quantity(value=float(...))`,
+# `parse_quantity`), so a literal above 15 significant digits reaches the UDF
+# already rounded; the JSON text is passed here without that wrapper.
+MODULO_UDF_CASES = [
+    ('{"value":123456789012.12345678,"unit":"g"}', '{"value":1,"unit":"g"}', ("0.12345678", "g")),
+    ('{"value":12345678901234567890.12345678,"unit":"g"}', '{"value":7,"unit":"g"}', ("1.12345678", "g")),
+    ('{"value":99999999999999999999.99999999,"unit":"g"}', '{"value":-7.5,"unit":"g"}', ("2.49999999", "g")),  # negative divisor, exact
+    ('{"value":99999999999999999999.99999999,"unit":"g"}', '{"value":3,"unit":"g"}', ("0.99999999", "g")),
+    ('{"value":1E+11,"unit":"g"}', '{"value":3,"unit":"g"}', ("1.0", "g")),  # exponent JSON: the double's own digits
+    ('{"value":1E+20,"unit":"g"}', '{"value":3,"unit":"g"}', None),  # outside the Decimal range in both engines
+    ('{"value":100000000000000000000,"unit":"g"}', '{"value":3,"unit":"g"}', None),
+    ('{"value":123456789012.12345678,"unit":"mg"}', '{"value":1.0,"unit":"g"}', ("0.01212346", "g")),  # 0.01212345678 rounded
+    ('{"value":12345678901.23456789,"unit":"g"}', '{"value":1,"unit":"mg"}', ("0.56789", "mg")),  # × 1000, exact
+    ('{"value":-0.000000005,"unit":"g"}', '{"value":1,"unit":"g"}', ("-0.00000001", "g")),  # half away from zero
+]
+
+# (left JSON, right JSON, expected (value, unit) or None)
+DIV_UDF_CASES = [
+    ('{"value":0.3,"unit":"g"}', '{"value":0.1,"unit":"g"}', ("3", "1")),
+    ('{"value":123456789012.12345678,"unit":"g"}', '{"value":1,"unit":"g"}', ("123456789012", "1")),
+    ('{"value":10,"unit":"1"}', '{"value":3,"unit":"mg"}', None),
+    ('{"value":99999999999999999999.99999999,"unit":"g"}', '{"value":-7.5,"unit":"g"}', ("-13333333333333333333", "1")),
 ]
 
 # (expression, expected (value, unit) or None)
@@ -148,6 +185,22 @@ POWER_CASES = [
     ("2.0^4.0", Decimal("16.00000000")),  # Power2DTo4D
     ("10.0^20.0", None),  # above the Decimal maximum 99999999999999999999.99999999
     ("Power(2, 2)", Decimal(4)),  # Power2To2, the function form
+    ("2.0^40.0", Decimal("1099511627776.00000000")),  # the Decimal overload: representable
+    ("Power(2.0, 100.0)", None),  # Power(Decimal, Decimal) above the Decimal range: null
+    ("First({2.0}) ^ First({100.0})", Decimal("1.2676506002282294e+30")),  # the Double overload keeps the Double's range
+    ("Power(First({2.0}), First({100.0}))", Decimal("1.2676506002282294e+30")),
+    ("First({2.0}) ^ First({-2.0})", Decimal("0.25")),
+    ("First({-2.0}) ^ First({0.5})", None),  # a complex result is not representable: null
+    ("First({0.0}) ^ First({-1.0})", None),  # infinite: null
+]
+
+# (expression, expected exact Decimal or None)
+WIDTH_CASES = [
+    (f"width of Interval[-9223372036854775808L, {LONG_MAX}L]", None),  # 2^64 - 1 is outside the Long point type
+    ("width of Interval[-2147483648, 2147483647]", None),  # 2^32 - 1 is outside the Integer point type
+    ("width of Interval[1, 3]", Decimal(2)),
+    (f"width of Interval[{LONG_MAX_MINUS_1}L, {LONG_MAX}L]", Decimal(1)),  # a Long width that fits
+    ("width of Interval[-10, 2147483640]", None),  # an Integer interval of width 2^31 + 4
 ]
 
 # (expression, expected exact Decimal or None)
@@ -191,6 +244,12 @@ UDF_CASES = [
         ('{"value":0.123456789,"unit":"g"}', '{"value":0.1,"unit":"g"}', ("0.02345679", "g")),
     ]
 ] + [
+    ("SELECT mathPower('%s', '%s')" % (a, b), expected)
+    for a, b, expected in [
+        ("2.0", "40.0", "1099511627776"),  # the Decimal overload, inside its range
+        ("10.0", "20.0", None),  # the Decimal overload at its maximum + 1
+    ]
+] + [
     ("SELECT mathPower('2', '62')", "4611686018427387904"),
     ("SELECT mathPower('3', '40')", "12157665459056928801"),  # a Decimal holds it; the Long narrowing nulls it
     ("SELECT mathPower('-2', '31')", "-2147483648"),
@@ -219,17 +278,42 @@ def _as_decimals(expected):
 
 @pytest.mark.parametrize(("expression", "expected"), MODULO_CASES,
                          ids=["m-cm", "kg-g", "g-by-3", "cm-control", "by-zero", "negative", "negative-divisor",
-                              "exact-scale", "cm-by-m", "g-by-mg", "number-by-g", "decimal-control"])
+                              "exact-scale", "cm-by-m", "g-by-mg", "number-by-g", "decimal-control",
+                              "mg-by-g", "negative-mg-by-g", "mg-by-negative-g", "1e11-exact"])
 def test_quantity_modulo_converts_to_the_divisor_unit(connection, expression, expected):
     value = _quantity(_one(connection, _translated(expression)))
     assert value == (None if expected is None else (Decimal(expected[0]), expected[1]))
 
 
 @pytest.mark.parametrize(("expression", "expected"), DIV_CASES,
-                         ids=["cm-by-m", "kg-by-g", "by-zero", "g-by-3", "negative-g-by-3"])
+                         ids=["cm-by-m", "kg-by-g", "by-zero", "g-by-3", "negative-g-by-3", "exact-scale",
+                              "mg-by-10", "number-by-mg"])
 def test_quantity_truncated_divide_accepts_a_unitless_divisor(connection, expression, expected):
     value = _quantity(_one(connection, _translated(expression)))
     assert value == (None if expected is None else (Decimal(expected[0]), expected[1]))
+
+
+@pytest.mark.parametrize(("left", "right", "expected"), MODULO_UDF_CASES,
+                         ids=["authored-digits", "authored-20-digits", "decimal-maximum", "decimal-maximum-by-3",
+                              "exponent-1e11", "exponent-1e20", "1e20-plain", "converted-authors-digits",
+                              "converted-to-smaller-unit", "half-away-from-zero"])
+def test_quantity_modulo_reads_the_authored_digits(connection, left, right, expected):
+    value = _quantity(_one(connection, f"SELECT quantityModulo('{left}', '{right}')"))
+    assert value == (None if expected is None else (Decimal(expected[0]), expected[1]))
+
+
+@pytest.mark.parametrize(("left", "right", "expected"), DIV_UDF_CASES,
+                         ids=["exact-counts", "authored-digits", "unitless-left-by-unit", "decimal-maximum"])
+def test_quantity_truncated_divide_at_the_udf_level(connection, left, right, expected):
+    value = _quantity(_one(connection, f"SELECT quantityTruncatedDivide('{left}', '{right}')"))
+    assert value == (None if expected is None else (Decimal(expected[0]), expected[1]))
+
+
+@pytest.mark.parametrize(("expression", "expected"), WIDTH_CASES,
+                         ids=["long-range-overflow", "integer-range-overflow", "integer-control",
+                              "long-control", "integer-2-31-plus-4"])
+def test_width_is_null_past_the_point_type_range(connection, expression, expected):
+    assert _number(_one(connection, _translated(expression))) == expected
 
 
 @pytest.mark.parametrize(("expression", "expected"), ORDINAL_CASES,
@@ -252,7 +336,9 @@ def test_predecessor_successor_stop_at_the_type_range(connection, expression, ex
                          ids=["long-62", "long-exponent-outside-integer", "long-overflow", "long-3-to-40",
                               "integer-overflow", "negative-integer-at-minimum", "integer-in-range", "long-control",
                               "one-large-exponent", "neg-one-large-exponent", "neg-one-min-integer", "zero-negative",
-                              "negative-exponent", "decimal", "decimal-above-range", "function-form"])
+                              "negative-exponent", "decimal", "decimal-above-range", "function-form",
+                              "decimal-40", "function-decimal-above-range", "double-above-decimal-range",
+                              "double-function-form", "double-control", "double-complex", "double-infinite"])
 def test_power_is_exact_and_null_past_the_result_range(connection, expression, expected):
     assert _number(_one(connection, _translated(expression))) == expected
 

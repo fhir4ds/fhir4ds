@@ -1227,6 +1227,9 @@ def quantityCompare(q1_json: str | None, q2_json: str | None, op: str) -> bool |
         return None
 
 
+#: The CQL Decimal maximum 99999999999999999999.99999999 in 1e-8 units.
+_CQL_DECIMAL_MAX_UNITS = 10**28 - 1
+
 #: The CQL Decimal implementation scale (DECIMAL(38,8); CQL-01 doctrine). Quantity
 #: arithmetic results are quantized to it, matching the C++ `at_cql_decimal_scale`.
 _QUANTITY_DECIMAL_SCALE = Decimal("1e-8")
@@ -1648,110 +1651,176 @@ def quantityDivide(q1_json: str | None, q2_json: str | None) -> str | None:
         return None
 
 
-def _divisor_in_left_units(pint_q1, pint_q2, code2: str):
-    """The divisor expressed in the left operand's unit.
+def _cql_scale_units(value: Decimal) -> int | None:
+    """A Decimal as a signed count of 1e-8 units (the CQL Decimal scale).
+
+    Rounded half away from zero at the 8th fractional digit, like
+    `_exact_decimal_sum`; None once the magnitude leaves the CQL Decimal
+    range (±99999999999999999999.99999999), which no Quantity can hold.
+    Mirrors the C++ `decimal_text_to_scale8_units`.
+    """
+    from decimal import localcontext
+
+    if not value.is_finite():
+        return None
+    with localcontext() as ctx:
+        # The exact product before quantizing can exceed the default 28 digits.
+        ctx.prec = 60
+        try:
+            exact = value.quantize(_QUANTITY_DECIMAL_SCALE, rounding=ROUND_HALF_UP)
+        except InvalidOperation:
+            return None
+    units = int(exact.scaleb(8))
+    if abs(units) > _CQL_DECIMAL_MAX_UNITS:
+        return None
+    return units
+
+
+def _authored_scale8_units(q_json: str) -> int | None:
+    """The AUTHORED Quantity value (the JSON decimal text, never the binary64
+    pint magnitude) as 1e-8 units: `123456789012.12345678 'g'` is 12345678901212345678
+    units, where a float round trip stops at 123456789012.12346."""
+    match = _JSON_VALUE_RE.search(q_json or "")
+    if match is None:
+        return None
+    return _cql_scale_units(Decimal(match.group(1)))
+
+
+def _conversion_factor_text(pint_q1, pint_q2) -> str | None:
+    """The unit conversion factor from the left operand's unit to the
+    divisor's, as its shortest decimal text (the text pint's binary64 factor
+    round-trips through), so the converted value is the authored Decimal times
+    that text, never a binary64 product. C++ `scale_units_times_factor` reads
+    the same text from `from_base(to_base(1, code1), code2)`."""
+    return repr(float((1 * pint_q1.units).to(pint_q2.units).magnitude))
+
+
+def _converted_scale8_units(q1_json: str, q1_dict: dict, q2_dict: dict) -> int | None:
+    """The left operand in the divisor's unit, as 1e-8 units."""
+    left = _authored_scale8_units(q1_json)
+    if left is None:
+        return None
+    code1 = q1_dict.get("code") or "1"
+    code2 = q2_dict.get("code") or "1"
+    if code1 == code2 or code2 == "1":
+        return left
+    try:
+        pint_q1 = _quantity_to_pint(q1_dict)
+        pint_q2 = _quantity_to_pint(q2_dict)
+        if pint_q1 is None or pint_q2 is None:
+            return None
+        factor = _conversion_factor_text(pint_q1, pint_q2)
+    except (DimensionalityError, UndefinedUnitError) as e:
+        # Not convertible: the specified null for incompatible units, not a
+        # failure (same doctrine as quantityConvert).
+        _logger.debug(
+            "quantity modulo/divide: %s and %s are not commensurable: %s",
+            q1_dict.get("code"), q2_dict.get("code"), e,
+        )
+        return None
+    from decimal import localcontext
+
+    with localcontext() as ctx:
+        ctx.prec = 60
+        product = Decimal(left).scaleb(-8) * Decimal(factor)
+    return _cql_scale_units(product)
+
+
+def _divided_pair(q1_json: str, q2_json: str):
+    """The operands of Quantity `mod` / `div` in the DIVISOR's unit, as
+    1e-8 unit counts, or None for the specified nulls.
 
     CQL §Modulo / §TruncatedDivide: a number operand is implicitly converted
-    to a Quantity in the default UCUM unit ('1'), which has no dimension to
-    convert, so a unitless divisor is taken as it is; a unit-bearing divisor
-    is converted (``DimensionalityError`` for an incommensurable pair).
-    """
-    if code2 == "1":
-        return pint_q2
-    return pint_q2.to(pint_q1.units)
-
-
-def quantityTruncatedDivide(q1_json: str | None, q2_json: str | None) -> str | None:
-    """Truncated division of two quantities (CQL §16.13).
-
-    Returns integer division result (truncated toward zero).
-    When both operands have the same unit, result keeps that unit.
-    Division by zero returns null per CQL spec.
+    to a Quantity in the default unit ('1'); the operands are brought to a
+    common unit as for division (FHIR-59659), so `x div y * y + x mod y == x`
+    holds for both operators at the CQL scale. A unitless divisor has no
+    dimension to convert and divides the left value in its own unit; a
+    unitless LEFT operand has no dimension to convert to a unit divisor, so
+    that pair is null like any incommensurable pair. The divisor's own value
+    is never converted, so its authored digits are exact too.
     """
     q1_dict = _parse_quantity(q1_json)
     q2_dict = _parse_quantity(q2_json)
     if not q1_dict or not q2_dict:
         return None
-    pint_q1 = _quantity_to_pint(q1_dict)
-    pint_q2 = _quantity_to_pint(q2_dict)
-    if pint_q1 is None or pint_q2 is None:
+    code1 = q1_dict.get("code") or "1"
+    code2 = q2_dict.get("code") or "1"
+    if code1 == "1" and code2 != "1":
+        _logger.debug(
+            "quantity modulo/divide: a unitless left operand does not convert to %s", code2
+        )
         return None
-    try:
-        if pint_q2.magnitude == 0:
-            return None  # CQL §16.13: division by zero → null
-        # Convert q2 to q1's units for same-dimension comparison
-        pint_q2_converted = _divisor_in_left_units(pint_q1, pint_q2, q2_dict.get("code") or "1")
-        import math
-        truncated_mag = float(math.trunc(pint_q1.magnitude / pint_q2_converted.magnitude))
-        # Quantity / Quantity cancels units: the truncated quotient is the
-        # dimensionless '1' quantity (cql-tests TruncatedDivide10By5DQuantity).
-        ureg = _get_ureg()
-        truncated = truncated_mag * ureg.dimensionless
-        return _format_quantity(truncated)
-    except (DimensionalityError, Exception) as e:
-        _logger.warning("UDF quantityTruncatedDivide failed: %s", e)
-        return None
+    left_units = _converted_scale8_units(q1_json, q1_dict, q2_dict)
+    right_units = _authored_scale8_units(q2_json)
+    if left_units is None or right_units is None or right_units == 0:
+        return None  # CQL §Modulo / §TruncatedDivide: a zero divisor is null
+    return left_units, right_units, code2 if code2 != "1" else code1
 
 
-def _cql_scale_units(converted_magnitude) -> int | None:
-    """A converted magnitude as a signed count of 1e-8 units (the CQL Decimal scale).
+def _truncated_quotient(left_units: int, right_units: int) -> int:
+    """trunc(left / right): the quotient truncates toward zero."""
+    quotient = abs(left_units) // abs(right_units)
+    return -quotient if (left_units < 0) != (right_units < 0) else quotient
 
-    ``Decimal(str(x))`` is the shortest round-trip text of the binary64 value
-    pint converted (the decimal the author wrote), rounded half-up at scale 8
-    like `_exact_decimal_sum`; integer arithmetic on the counts is then exact
-    and matches the C++ `to_cql_scale_units` path.
+
+def _exact_quantity_value(value: Decimal, code: str) -> str:
+    """A Quantity whose value keeps every digit of `value` (REV-26-001).
+
+    The scale-8 trailing zeros are dropped (`10.00000000` renders `10.0`,
+    `0.12345678` as it is), the text a binary64 rendering would give while it
+    is exact; C++ `scale8_units_text` renders the same way.
     """
-    exact = _exact_decimal_sum(converted_magnitude, 0)
-    if exact is None:
+    from decimal import localcontext
+
+    with localcontext() as ctx:
+        ctx.prec = 60
+        value = value.normalize()
+    return (
+        '{"value":'
+        + _exact_decimal_text(value)
+        + ',"unit":'
+        + orjson.dumps(code).decode("utf-8")
+        + ',"code":'
+        + orjson.dumps(code).decode("utf-8")
+        + ',"system":"http://unitsofmeasure.org"}'
+    )
+
+
+def quantityTruncatedDivide(q1_json: str | None, q2_json: str | None) -> str | None:
+    """Truncated division of two quantities (CQL §TruncatedDivide).
+
+    `x div y` is `trunc(x / y)` on the operands in the divisor's unit
+    (`_divided_pair`: a unitless divisor divides the left value in its own
+    unit, a unitless left operand against a unit divisor and a zero divisor
+    are null), so `x div y * y + x mod y == x`. Quantity / Quantity cancels
+    the unit: the quotient is the dimensionless `'1'` quantity
+    (cql-tests TruncatedDivide10By5DQuantity), as an exact Decimal.
+    """
+    pair = _divided_pair(q1_json, q2_json)
+    if pair is None:
         return None
-    return int(exact.scaleb(8))
+    left_units, right_units, _ = pair
+    return _exact_quantity_value(Decimal(_truncated_quotient(left_units, right_units)), "1")
 
 
 def quantityModulo(q1_json: str | None, q2_json: str | None) -> str | None:
     """Modulo of two quantities (CQL §Modulo).
 
-    x mod y = x - y * trunc(x / y). The operands are brought to the DIVISOR's
-    unit (FHIR-59659, the common unit of division), so the remainder carries
-    that unit; a unitless divisor (a number, converted to the Quantity
-    ``y '1'``) has no dimension to convert and the remainder keeps the left
-    unit. The arithmetic is on integer 1e-8 unit counts of the converted
-    magnitudes, so no binary64 drift reaches the result. Division by zero or
-    an incommensurable pair returns null.
+    x mod y = x - y * trunc(x / y) on 1e-8 unit counts of the AUTHORED
+    values in the divisor's unit (`_divided_pair`), so no binary64 transit
+    reaches the remainder: `123456789012.12345678 'g' mod 1 'g'` is
+    `0.12345678 'g'` and `0.3 'g' mod 0.1 'g'` is `0.0 'g'`. A unit
+    conversion multiplies the authored Decimal by the conversion factor's
+    shortest decimal text. The remainder carries the common unit; a zero
+    divisor, a unitless left operand against a unit divisor and an
+    incommensurable pair are null.
     """
-    q1_dict = _parse_quantity(q1_json)
-    q2_dict = _parse_quantity(q2_json)
-    if not q1_dict or not q2_dict:
+    pair = _divided_pair(q1_json, q2_json)
+    if pair is None:
         return None
-    pint_q1 = _quantity_to_pint(q1_dict)
-    pint_q2 = _quantity_to_pint(q2_dict)
-    if pint_q1 is None or pint_q2 is None:
-        return None
-    code1 = q1_dict.get("code") or "1"
-    code2 = q2_dict.get("code") or "1"
-    if code1 == code2:
-        left_value, result_code = pint_q1.magnitude, code1
-    elif code2 == "1":
-        left_value, result_code = pint_q1.magnitude, code1
-    else:
-        try:
-            left_value, result_code = pint_q1.to(pint_q2.units).magnitude, code2
-        except (DimensionalityError, UndefinedUnitError) as e:
-            # Not convertible: the specified null for incompatible units,
-            # not a failure (same doctrine as quantityConvert).
-            _logger.debug(
-                "quantityModulo: %s and %s are not commensurable: %s", code1, code2, e
-            )
-            return None
-    left_units = _cql_scale_units(left_value)
-    right_units = _cql_scale_units(pint_q2.magnitude)
-    if left_units is None or right_units is None or right_units == 0:
-        return None  # CQL §Modulo: modulo by zero → null
-    # trunc(x / y): the quotient truncates toward zero.
-    quotient = abs(left_units) // abs(right_units)
-    if (left_units < 0) != (right_units < 0):
-        quotient = -quotient
-    remainder = Decimal(left_units - right_units * quotient).scaleb(-8)
-    return _format_quantity_value_with_code(float(remainder), result_code)
+    left_units, right_units, result_code = pair
+    remainder = Decimal(left_units - right_units * _truncated_quotient(left_units, right_units))
+    return _exact_quantity_value(remainder.scaleb(-8), result_code)
 
 
 def toQuantity(s) -> str | None:

@@ -1343,7 +1343,12 @@ def intervalWidth(interval: str | None) -> str | None:
         result = high - low
         if isinstance(low, float) or isinstance(high, float):
             return _format_decimal(float(result))
-        return str(result)
+        # CQL §Width: the result has the point type (Integer or Long), and
+        # the §Arithmetic Operators header makes an unrepresentable result
+        # null, exactly as for Size: `Width(Interval[minimum Long, maximum
+        # Long])` is 2^64 - 1 and is null (`_is_long_peer` doctrine).
+        limit = _CQL_LONG_MAX if (_is_long_peer(low) or _is_long_peer(high)) else _CQL_INTEGER_MAX
+        return str(result) if result <= limit else None
 
     return str(high - low)
 

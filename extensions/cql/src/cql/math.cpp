@@ -232,9 +232,12 @@ Optional<std::string> math_power(const std::string &x, const std::string &exp) {
 		std::snprintf(buf, sizeof(buf), "%.8f", result);
 		return Optional<std::string>(std::string(buf));
 	}
-	// Beyond the CQL Decimal range the result is not representable in any
-	// result type of Power (§Power): null, not a DOUBLE that the
-	// DECIMAL(38,8) narrowing would let through (Python `mathPower` agrees).
+	// Beyond the CQL Decimal range the result is not representable in the
+	// Decimal result type of Power (§Power ^(Decimal, Decimal) Decimal):
+	// null, not a DOUBLE that the DECIMAL(38,8) narrowing would let through
+	// (Python `mathPower` agrees). Every translator branch through this UDF
+	// has that bound or a tighter one; the Double overload is lowered to
+	// DuckDB's own `pow` and never comes here.
 	if (std::fabs(result) >= 1.0e20) {
 		return NullOpt<std::string>();
 	}

@@ -403,9 +403,13 @@ def mathPower(x: str | None, exponent: str | None) -> str | None:
         # 0.00000001 instead of the correctly quantized 0.00000000.
         return f"{result:.8f}"
     if abs(result) >= float(_CQL_DECIMAL_MAX):
-        # Beyond the CQL Decimal range: not representable in any CQL result
-        # type of Power (§Power), so null rather than a DOUBLE that the
-        # DECIMAL(38,8) narrowing would otherwise let through.
+        # Beyond the CQL Decimal range: not representable in the Decimal
+        # result type of Power (§Power ^(Decimal, Decimal) Decimal), so
+        # null rather than a DOUBLE that the DECIMAL(38,8) narrowing would
+        # otherwise let through. Every translator branch through this UDF
+        # (Integer, Long, Decimal) has that bound or a tighter one; the
+        # Double overload ^(Double, Double) Double is lowered to DuckDB's
+        # own `pow` (translator `_sql_double_power`) and never comes here.
         return None
     return _format_math_result(result)
 

@@ -1364,7 +1364,9 @@ define DateTimeLiteral: @2012-06-01T12:00:00 in Interval[@2012-01-01T00:00:00, @
         assert "BETWEEN" in translated["UniformTime"].to_sql()
     finally:
         py.close()
-    # Date/DateTime points keep the raw comparison too: precision is
-    # resolved inside the interval UDFs (seconds and milliseconds are one
-    # combined precision from CQL 1.4, every other mismatch is uncertain).
+    # A Date/DateTime point at ONE precision with its bounds keeps the raw
+    # comparison. A point at another precision than its bounds, or a mixed
+    # Date/DateTime pair, goes to the interval engine instead
+    # (`_is_engine_routed_mixed_precision_interval_membership`, cql-tests
+    # cbba01a; `test_cql_tests_cbba01a_interval_in_parity.py`).
     assert "BETWEEN" in translated["DateTimeLiteral"].to_sql()

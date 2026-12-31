@@ -1370,142 +1370,246 @@ Optional<std::string> quantity_abs(const std::string &q_json) {
 	return format_quantity_json(*q);
 }
 
-// A binary64 magnitude as a signed count of 1e-8 units at the CQL Decimal
-// scale: its shortest round-trip text (the decimal the author wrote, not the
-// 17-digit binary expansion), rounded half-up at the 8th fractional digit.
-// False when the text does not fit the 64-bit unit domain; the caller then
-// falls back to plain binary64 arithmetic (the `add_at_cql_decimal_scale`
-// doctrine). Mirrors the Python `_cql_scale_units`.
-static bool to_cql_scale_units(double value, long long &units) {
-	if (!std::isfinite(value)) return false;
-	char text[64], plain[64];
-	if (!shortest_text(value, text, sizeof(text)) || !expand_exponent(text, plain, sizeof(plain))) {
-		return false;
-	}
-	if (std::strlen(plain) >= 20) return false;
-	const char *t = plain;
-	bool neg = (*t == '-');
-	if (*t == '-' || *t == '+') {
-		t++;
-	}
-	long long count = 0;
-	int digits = 0;
-	for (; *t && *t != '.'; t++) {
-		int digit = *t - '0';
-		if (count > (9223372036854775807LL - digit) / 10) return false;
+// A signed count of 1e-8 units at the CQL Decimal scale. The whole Decimal
+// range (±99999999999999999999.99999999 = 10^28 - 1 units) fits, so every
+// representable Quantity is divided exactly and no magnitude falls back to
+// binary64 arithmetic. Mirrors the Python int counts of `_cql_scale_units`.
+typedef __int128 CqlScale8Units;
+static const CqlScale8Units kCqlScale8Max = static_cast<CqlScale8Units>(
+    (static_cast<unsigned __int128>(9999999999999999999ULL) * 10ULL + 9ULL) * 100000000ULL + 99999999ULL);
+
+// Plain decimal text (integer part, fractional part, sign) as 1e-8 units,
+// rounded half away from zero at the 8th fractional digit. False when the
+// magnitude leaves the CQL Decimal range.
+static bool decimal_text_to_scale8_units(bool neg, const std::string &int_part, const std::string &frac_part,
+                                         CqlScale8Units &units) {
+	static const char kZeros[9] = "00000000";
+	std::string digits = int_part;
+	digits.reserve(int_part.size() + 9);
+	size_t frac_count = frac_part.size();
+	size_t keep = frac_count < 8 ? frac_count : 8;
+	digits.append(frac_part, 0, keep);
+	digits.append(kZeros, 8 - keep);
+	CqlScale8Units count = 0;
+	for (char ch : digits) {
+		int digit = ch - '0';
+		if (count > (kCqlScale8Max - digit) / 10) {
+			return false;
+		}
 		count = count * 10 + digit;
 	}
-	bool round_up = false;
-	if (*t == '.') {
-		for (t++; *t; t++) {
-			if (digits < 8) {
-				int digit = *t - '0';
-				if (count > (9223372036854775807LL - digit) / 10) return false;
-				count = count * 10 + digit;
-				digits++;
-			} else if (digits == 8) {
-				// The first digit beyond scale 8 decides the rounding (half
-				// away from zero, the Python ROUND_HALF_UP rule).
-				round_up = (*t >= '5');
-				digits++;
-			}
+	if (frac_count > 8 && frac_part[8] >= '5') {
+		if (count >= kCqlScale8Max) {
+			return false;
 		}
+		count += 1;
 	}
-	for (; digits < 8; digits++) {
-		if (count > 9223372036854775807LL / 10) return false;
-		count *= 10;
-	}
-	count = neg ? -count : count;
-	if (round_up) {
-		count += neg ? -1 : 1;
-	}
-	units = count;
+	units = neg ? -count : count;
 	return true;
 }
 
-// A signed count of 1e-8 units as the binary64 nearest to its exact Decimal
-// value (the text route keeps `10.00000000` at 10, not 9.999999999999998).
-static std::string scale8_units_text(long long units) {
+// The shortest round-trip text of a binary64 value, as 1e-8 units. Used for a
+// Quantity whose JSON value is in exponent notation (the authored digits are
+// then the double's anyway).
+static bool double_to_scale8_units(double value, CqlScale8Units &units) {
+	if (!std::isfinite(value)) return false;
+	char text[64], plain[512];
+	if (!shortest_text(value, text, sizeof(text)) || !expand_exponent(text, plain, sizeof(plain))) {
+		return false;
+	}
+	bool int_neg = false;
+	std::string int_part, frac_part;
+	if (!is_plain_decimal_token(std::string(plain), int_neg, int_part, frac_part)) {
+		return false;
+	}
+	return decimal_text_to_scale8_units(int_neg, int_part, frac_part, units);
+}
+
+// The AUTHORED Quantity value (the JSON decimal token, never the binary64
+// `value`) as 1e-8 units: `123456789012.12345678` is 12345678901212345678
+// units, where a double round trip stops at 123456789012.12346.
+static bool authored_scale8_units(const std::string &q_json, double fallback, CqlScale8Units &units) {
+	std::string token = extract_raw_value_token(q_json);
+	bool neg = false;
+	std::string int_part, frac_part;
+	if (!token.empty() && is_plain_decimal_token(token, neg, int_part, frac_part)) {
+		return decimal_text_to_scale8_units(neg, int_part, frac_part, units);
+	}
+	return double_to_scale8_units(fallback, units);
+}
+
+// A count of 1e-8 units as plain fixed-point text with 8 fractional digits
+// (the text route keeps `10.00000000` at 10, not 9.999999999999998).
+static std::string scale8_units_text(CqlScale8Units units) {
 	bool neg = units < 0;
-	unsigned long long mag = neg ? -(unsigned long long)units : (unsigned long long)units;
-	char buffer[64];
-	std::snprintf(buffer, sizeof(buffer), "%s%llu.%08llu", neg ? "-" : "",
-	              (unsigned long long)(mag / 100000000ULL), (unsigned long long)(mag % 100000000ULL));
-	return std::string(buffer);
+	unsigned __int128 whole = neg ? -(unsigned __int128)units : (unsigned __int128)units;
+	unsigned long long fraction = (unsigned long long)(whole % 100000000ULL);
+	whole /= 100000000ULL;
+	std::string text;
+	if (whole >= 1000000000000000000ULL) {
+		char pad[32];
+		std::snprintf(pad, sizeof(pad), "%018llu", (unsigned long long)(whole % 1000000000000000000ULL));
+		text = std::to_string((unsigned long long)(whole / 1000000000000000000ULL)) + pad;
+	} else {
+		text = std::to_string((unsigned long long)whole);
+	}
+	// The scale-8 trailing zeros are dropped (`10.00000000` renders `10.0`),
+	// like the Python `_exact_quantity_value`.
+	char frac[32];
+	std::snprintf(frac, sizeof(frac), "%08llu", fraction);
+	std::string fraction_text(frac);
+	while (fraction_text.size() > 1 && fraction_text.back() == '0') {
+		fraction_text.pop_back();
+	}
+	return (neg ? "-" : "") + text + "." + fraction_text;
+}
+
+// `units * factor`, the factor read from its shortest decimal text, rounded
+// half away from zero at scale 8: an exact decimal product, never a binary64
+// one. The Python twin multiplies the authored Decimal by the same text
+// (`_conversion_factor_text`). False for a non-finite or unparsable factor.
+static bool scale_units_times_factor(CqlScale8Units units, double factor, CqlScale8Units &out) {
+	if (!std::isfinite(factor)) return false;
+	char text[64], plain[512];
+	if (!shortest_text(factor, text, sizeof(text)) || !expand_exponent(text, plain, sizeof(plain))) {
+		return false;
+	}
+	bool neg = false;
+	std::string int_part, frac_part;
+	if (!is_plain_decimal_token(std::string(plain), neg, int_part, frac_part)) {
+		return false;
+	}
+	std::string digits = int_part + frac_part;
+	if (digits.size() > 30) {
+		return false;
+	}
+	CqlScale8Units mantissa = 0;
+	for (char ch : digits) {
+		mantissa = mantissa * 10 + (ch - '0');
+	}
+	// units * mantissa / 10^frac, in two halves so the 128-bit product cannot
+	// overflow for any representable units.
+	const CqlScale8Units base = 1000000000;
+	CqlScale8Units divisor = 1;
+	size_t frac_count = frac_part.size();
+	bool tiny = frac_count > 30; // the factor is below 1e-30: every product rounds to zero
+	if (!tiny) {
+		for (size_t i = 0; i < frac_count; i++) {
+			divisor *= 10;
+		}
+	}
+	CqlScale8Units high = mantissa / base, low = mantissa % base;
+	CqlScale8Units quotient = 0, remainder = 0;
+	if (!tiny && high > 0) {
+		quotient = units * high / divisor;
+		remainder = units * high % divisor;
+		if (quotient > kCqlScale8Max / base || quotient < -kCqlScale8Max / base) {
+			return false;
+		}
+		quotient *= base;
+	}
+	if (!tiny) {
+		CqlScale8Units tail = remainder * base + units * low;
+		CqlScale8Units extra = tail / divisor;
+		if ((quotient > 0 && extra > kCqlScale8Max - quotient) ||
+		    (quotient < 0 && extra < -kCqlScale8Max - quotient)) {
+			return false;
+		}
+		quotient += extra;
+		remainder = tail % divisor;
+	} else {
+		remainder = 0;
+	}
+	if (2 * remainder >= divisor || 2 * remainder <= -divisor) {
+		quotient += (units < 0) ? -1 : 1; // half away from zero
+	}
+	out = quotient;
+	return true;
+}
+
+// The operands of `mod` / `div` in the DIVISOR's unit as 1e-8 unit counts
+// (`left` in that unit, `right` as authored), or NullOpt for the specified
+// nulls (CQL §Modulo / §TruncatedDivide; Python `_divided_pair`): a number is
+// implicitly the Quantity `n '1'`; the operands are brought to a common unit
+// as for division (FHIR-59659). A unitless divisor divides the left value in
+// its own unit; a unitless LEFT operand cannot convert to a unit divisor
+// (null, like an incommensurable pair); a zero divisor is null.
+struct DividedPair {
+	CqlScale8Units left;
+	CqlScale8Units right;
+	std::string result_code;
+};
+
+static Optional<DividedPair> divided_pair(const std::string &q1_json, const ParsedQuantity &q1,
+                                          const std::string &q2_json, const ParsedQuantity &q2) {
+	std::string code1 = q1.code.empty() ? "1" : q1.code;
+	std::string code2 = q2.code.empty() ? "1" : q2.code;
+	if (code1 == "1" && code2 != "1") {
+		return NullOpt<DividedPair>();
+	}
+	CqlScale8Units left = 0, right = 0;
+	if (!authored_scale8_units(q2_json, q2.value, right)) return NullOpt<DividedPair>();
+	if (code1 == code2 || code2 == "1") {
+		if (!authored_scale8_units(q1_json, q1.value, left)) return NullOpt<DividedPair>();
+	} else {
+		if (!units_compatible(code1, code2)) return NullOpt<DividedPair>();
+		// Offset temperatures convert affinely (to_base shifts by 32 / 273.15),
+		// which a factor cannot carry; the Python twin (pint) refuses them.
+		if (code1 == "[degF]" || code1 == "degF" || code1 == "K" || code2 == "[degF]" || code2 == "degF" ||
+		    code2 == "K") {
+			return NullOpt<DividedPair>();
+		}
+		auto base1 = to_base(1.0, code1);
+		auto factor = base1.has_value() ? from_base(base1.value(), code2) : NullOpt<double>();
+		if (!factor.has_value()) return NullOpt<DividedPair>();
+		CqlScale8Units authored = 0;
+		if (!authored_scale8_units(q1_json, q1.value, authored)) return NullOpt<DividedPair>();
+		if (!scale_units_times_factor(authored, factor.value(), left)) return NullOpt<DividedPair>();
+	}
+	if (right == 0) return NullOpt<DividedPair>();
+	DividedPair pair;
+	pair.left = left;
+	pair.right = right;
+	pair.result_code = code2 == "1" ? code1 : code2;
+	return Optional<DividedPair>(pair);
+}
+
+// trunc(left / right): the quotient truncates toward zero.
+static CqlScale8Units truncated_quotient(CqlScale8Units left, CqlScale8Units right) {
+	return left / right;
 }
 
 Optional<std::string> quantity_modulo(const std::string &q1_json, const std::string &q2_json) {
 	auto q1 = parse_quantity_json(q1_json);
 	auto q2 = parse_quantity_json(q2_json);
 	if (!q1 || !q2) return NullOpt<std::string>();
-	std::string code1 = q1->code.empty() ? "1" : q1->code;
-	std::string code2 = q2->code.empty() ? "1" : q2->code;
-	if (code1 != code2 && code2 != "1") {
-		if (!units_compatible(code1, code2)) return NullOpt<std::string>();
-	}
-	if (q2->value == 0) return NullOpt<std::string>();
-	// CQL §Modulo: the operands are brought to the DIVISOR's unit (the
-	// common unit of division, FHIR-59659) and the remainder carries it. A
-	// unitless divisor (a number, implicitly the Quantity `y '1'`) has no
-	// dimension to convert, so the left operand is taken as it is.
-	double left_value = q1->value;
-	std::string result_code = code1;
-	if (code1 != code2 && code2 != "1") {
-		auto b1 = to_base(q1->value, code1);
-		auto converted = b1.has_value() ? from_base(b1.value(), code2) : NullOpt<double>();
-		if (!converted.has_value()) return NullOpt<std::string>();
-		left_value = converted.value();
-		result_code = code2;
-	}
+	auto pair = divided_pair(q1_json, *q1, q2_json, *q2);
+	if (!pair.has_value()) return NullOpt<std::string>();
+	// x - y * trunc(x / y) on exact 1e-8 unit counts of the authored values.
+	CqlScale8Units remainder = pair->left - pair->right * truncated_quotient(pair->left, pair->right);
 	ParsedQuantity result;
 	result.system = q1->system;
-	result.code = result_code;
-	long long left_units = 0, right_units = 0;
-	if (to_cql_scale_units(left_value, left_units) && to_cql_scale_units(q2->value, right_units)) {
-		// Integer 1e-8 unit counts of the converted magnitudes (the Python
-		// `_cql_scale_units` path): the remainder is exact at the Decimal
-		// scale, with no binary64 drift.
-		if (right_units == 0) return NullOpt<std::string>();
-		long long quotient = left_units / right_units; // truncates toward zero
-		long long remainder = left_units - right_units * quotient;
-		result.value = remainder == 0 ? 0.0 : std::strtod(scale8_units_text(remainder).c_str(), nullptr);
-		return format_quantity_json(result);
-	}
-	// Magnitudes beyond the scale-8 domain: CQL modulo, x - y * trunc(x / y).
-	if (q2->value == 0) return NullOpt<std::string>();
-	double quotient = left_value / q2->value;
-	double trunc_q = (quotient >= 0) ? std::floor(quotient) : std::ceil(quotient);
-	result.value = left_value - q2->value * trunc_q;
-	return format_quantity_json(result);
+	result.code = pair->result_code;
+	return format_quantity_json_value_text(result, scale8_units_text(remainder));
 }
 
 Optional<std::string> quantity_truncated_divide(const std::string &q1_json, const std::string &q2_json) {
 	auto q1 = parse_quantity_json(q1_json);
 	auto q2 = parse_quantity_json(q2_json);
 	if (!q1 || !q2) return NullOpt<std::string>();
-	std::string code1 = q1->code.empty() ? "1" : q1->code;
-	std::string code2 = q2->code.empty() ? "1" : q2->code;
-	double q2_value_in_q1_units = q2->value;
-	// A unitless divisor (a number, implicitly the Quantity `y '1'`) has no
-	// dimension to convert: it divides the left value as it is (§Modulo /
-	// §TruncatedDivide convert a number operand to a Quantity).
-	if (code1 != code2 && code2 != "1") {
-		if (!units_compatible(code1, code2)) return NullOpt<std::string>();
-		auto b2 = to_base(q2->value, code2);
-		auto converted = b2.has_value() ? from_base(b2.value(), code1) : NullOpt<double>();
-		if (!converted.has_value()) return NullOpt<std::string>();
-		q2_value_in_q1_units = converted.value();
-	}
-	if (q2_value_in_q1_units == 0) return NullOpt<std::string>();
-	double quotient = q1->value / q2_value_in_q1_units;
+	auto pair = divided_pair(q1_json, *q1, q2_json, *q2);
+	if (!pair.has_value()) return NullOpt<std::string>();
+	// Quantity / Quantity cancels units: the truncated quotient is the
+	// dimensionless '1' quantity (cql-tests TruncatedDivide10By5DQuantity).
 	ParsedQuantity result;
-	result.value = (quotient >= 0) ? std::floor(quotient) : std::ceil(quotient);
-	// Quantity / Quantity cancels units: same-unit (or converted-compatible)
-	// division yields the dimensionless '1' quantity (cql-tests
-	// TruncatedDivide10By5DQuantity: 10 'g' div 5 'g' -> {value:2, unit:'1'}).
-	result.code = "1";
 	result.system = q1->system;
-	return format_quantity_json(result);
+	result.code = "1";
+	// The quotient is a whole number: 1e-8 units of the count.
+	CqlScale8Units quotient = truncated_quotient(pair->left, pair->right);
+	if (quotient > kCqlScale8Max / 100000000 || quotient < -kCqlScale8Max / 100000000) {
+		return NullOpt<std::string>(); // more digits than a Decimal holds
+	}
+	return format_quantity_json_value_text(result, scale8_units_text(quotient * 100000000));
 }
 
 Optional<std::string> to_quantity(const std::string &s) {

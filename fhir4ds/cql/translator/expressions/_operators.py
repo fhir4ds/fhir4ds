@@ -264,6 +264,26 @@ def _static_numeric_value(node: Any) -> Optional[float]:
     return None
 
 
+def _sql_double_power(left_arg: SQLExpression, right_arg: SQLExpression) -> SQLExpression:
+    """CQL §Power ``^(Double, Double) Double`` lowering.
+
+    Used only when the operand types are statically unknown (the result
+    column is DOUBLE): DuckDB's own Double ``pow`` with the Double's
+    range. ``mathPower`` carries the Decimal overload, whose result the
+    §Power table bounds by the Decimal range (NULL past 10^20 - 10^-8),
+    so it must not answer a Double-typed call. A Double power that is
+    NaN or infinite (``(-2.0)^0.5``, ``0.0^-1``) is "a result that cannot
+    be represented": NULL, as ``mathPower`` answers for the same inputs.
+    """
+    power = SQLFunctionCall(name="pow", args=[
+        SQLCast(expression=left_arg, target_type="DOUBLE", try_cast=True),
+        SQLCast(expression=right_arg, target_type="DOUBLE", try_cast=True),
+    ])
+    return SQLCase(
+        when_clauses=[(SQLFunctionCall(name="isfinite", args=[power]), power)],
+    )
+
+
 def _sql_list_type_for_cql_list_specifier(specifier: ListTypeSpecifier) -> str:
     """Return a DuckDB list type for a statically typed empty CQL list."""
     element = specifier.element_type
@@ -2714,16 +2734,16 @@ class OperatorsMixin:
         if any(info is None for info in infos):
             return False
 
-        def _is_date(node) -> bool:
-            # `_static_temporal_precision_info` reports a day-precision
-            # DateTime literal (``@2024-01-01T``) as date-only; the ``T`` is
-            # what makes it a DateTime.
+        # `_static_temporal_precision_info` reports a day-precision DateTime
+        # literal (``@2024-01-01T``) as date-only; the ``T`` is what makes it
+        # a DateTime. Every other operand takes the flag `infos` already holds.
+        def _is_date(node, info) -> bool:
             if isinstance(node, DateTimeLiteral):
                 return "T" not in str(node.value)
-            return self._static_temporal_precision_info(node)[1]
+            return info[1]
 
         operands = (point_ast, interval_ast.low, interval_ast.high)
-        if len({_is_date(operand) for operand in operands}) != 1:
+        if len({_is_date(operand, info) for operand, info in zip(operands, infos)}) != 1:
             return False
         return len({info[0] for info in infos}) > 1
 
@@ -4613,9 +4633,9 @@ class OperatorsMixin:
             # otherwise Integer/Long stays integral.
             if "Decimal" in operand_types or "Quantity" in operand_types:
                 # CQL §16 Power Decimal overload: result must fit in Decimal
-                # range. Use DECIMAL(38, 8) (the implementation's standard
-                # Decimal width) so TRY_CAST returns NULL on overflow
-                # (e.g. Power(10.0, 100.0) = 1e100 cannot be represented).
+                # range. mathPower answers NULL past the Decimal maximum
+                # (10.0^20.0); DECIMAL(38, 8) is the implementation's
+                # standard Decimal width.
                 target_sql_type = "DECIMAL(38, 8)"
             elif "Long" in operand_types:
                 target_sql_type = "BIGINT"
@@ -4634,7 +4654,10 @@ class OperatorsMixin:
                 else:
                     target_sql_type = "INTEGER"
             else:
-                target_sql_type = "DOUBLE"
+                # Statically unknown operands: the result column is DOUBLE,
+                # so this is the Double overload (§Power ^(Double, Double)
+                # Double) with the Double's range, not the Decimal one.
+                return _sql_double_power(left_arg, right_arg)
             return SQLCast(
                 expression=power_core,
                 target_type=target_sql_type,

@@ -2140,14 +2140,23 @@ return NullOpt<std::string>();
 switch (bound_type) {
 case BoundType::Integer:
 if (start->int_val && end->int_val) {
-// CQL-17 EXPLORER QA-003: Long MIN..MAX width = 2^64 - 1 which overflows
-// int64_t. Use unsigned arithmetic (end >= start invariant from interval
-// validation) to compute the exact width.
-std::ostringstream oss;
-uint64_t start_u = static_cast<uint64_t>(*start->int_val);
-uint64_t end_u = static_cast<uint64_t>(*end->int_val);
-oss << (end_u - start_u);
-return Optional<std::string>(oss.str());
+	// CQL §Width: the result has the point type (Integer or Long), and the
+	// §Arithmetic Operators header makes an unrepresentable result null,
+	// exactly as for Size: Long MIN..MAX is 2^64 - 1 and is null (Python
+	// `interval_width`). Authored Long-ness is erased at translation, so a
+	// bound outside int32 is the only recoverable Long signal.
+	const int64_t int_min = -2147483647LL - 1;
+	const int64_t int_max = 2147483647LL;
+	const bool long_point_type = *start->int_val < int_min || *start->int_val > int_max ||
+	                             *end->int_val < int_min || *end->int_val > int_max;
+	__int128 start_w = static_cast<__int128>(*start->int_val);
+	__int128 end_w = static_cast<__int128>(*end->int_val);
+	__int128 width = (end_w < start_w) ? 0 : end_w - start_w;
+	const __int128 width_limit = long_point_type ? static_cast<__int128>(9223372036854775807LL) : int_max;
+	if (width > width_limit) {
+		return NullOpt<std::string>();
+	}
+	return Optional<std::string>(std::to_string(static_cast<long long>(width)));
 }
 // CQL-17 HISTORIAN QA-003: mixed Integer/Decimal bounds.
 if (auto s_num = NumericBoundValue(*start)) {

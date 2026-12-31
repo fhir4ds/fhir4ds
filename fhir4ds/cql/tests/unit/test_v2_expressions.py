@@ -343,21 +343,15 @@ class TestArithmeticOperators:
         assert "%" in sql_str or "MOD" in sql_str.upper() or "mod" in sql_str
 
     def test_power(self, translator: ExpressionTranslator):
-        """Test power: 2 ^ 10 -> TRY_CAST(mathPower(2, 10) AS DOUBLE)."""
+        """Test power with statically untyped operands: the §Power Double
+        overload, lowered to DuckDB's finite-guarded ``pow`` (REV4-004)."""
         result = translator.translate(
             BinaryExpression(operator="^", left=Literal(value=2), right=Literal(value=10))
         )
-        assert isinstance(result, SQLCast)
-        assert result.target_type == "DOUBLE"
-        assert result.try_cast
-        assert isinstance(result.expression, SQLFunctionCall)
-        assert result.expression.name == "mathPower"
-        assert isinstance(result.expression.args[0], SQLCast)
-        assert isinstance(result.expression.args[1], SQLCast)
-        assert result.expression.args[0].target_type == "VARCHAR"
-        assert result.expression.args[1].target_type == "VARCHAR"
-        assert result.expression.args[0].expression.value == 2
-        assert result.expression.args[1].expression.value == 10
+        sql_str = result.to_sql()
+        assert "mathPower" not in sql_str
+        assert "isfinite(pow(" in sql_str
+        assert "THEN pow(" in sql_str
 
 
 class TestComparisonOperators:

@@ -117,7 +117,9 @@ static Optional<std::string> step_quantity_json(const std::string &value, int di
 		while (num_end < value.size() &&
 		       (std::isdigit(static_cast<unsigned char>(value[num_end])) || value[num_end] == '.' ||
 		        value[num_end] == 'e' || value[num_end] == 'E' ||
-		        ((value[num_end] == '-' || value[num_end] == '+') && num_end == num_start))) {
+		        // a sign opens the number or directly follows an exponent marker
+		        ((value[num_end] == '-' || value[num_end] == '+') &&
+		         (num_end == num_start || value[num_end - 1] == 'e' || value[num_end - 1] == 'E')))) {
 			num_end++;
 		}
 		if (num_start != std::string::npos) {

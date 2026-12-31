@@ -84,3 +84,64 @@ were already exact (`DecimalMinValue`, `DecimalMaxValue` pass).
 - Two older pins encoded the superseded behaviour and were corrected to the spec, not weakened:
   `test_arithmetic_part2_parity.py` pinned `10 'mg' mod 3 'g'` = `10 'mg'` ("only mod preserves the
   left operand unit") and `10 'mg' mod 3` = null; they now expect `0.01 'g'` and `1 'mg'`.
+
+## Round 2 (code review 4, REV4-001…010)
+
+- **REV4-004 — Double `^` lost the Double's range.** Round 1 nulled every `mathPower` result
+  ≥ 1e20 in the UDF, which also served the translator's DOUBLE branch (operands of unknown static
+  type): a dynamically typed `2.0^100` became null. §Power types `Power(Double, Double)` Double
+  with the Double's range; only the Decimal overload is bounded by the Decimal range. Fix
+  (translator, `_sql_double_power` in `expressions/_operators.py`, used by `_operators.py` and
+  `_functions.py`): the DOUBLE branch lowers to DuckDB's own `pow` on `TRY_CAST(... AS DOUBLE)`
+  operands, NULL when the result is NaN or infinite (§Power: not representable; `mathPower`
+  answers the same for `(-2)^0.5` and `0^-1`). `mathPower` keeps the Decimal-range null for the
+  Integer / Long / Decimal branches. No C++ change; `test_v2_expressions.py::test_power` pins the
+  new lowering.
+- **REV4-003 — `div` widened beyond the citation.** Round 1 let `div` accept a unitless divisor
+  whatever the LEFT unit and compute in binary64 (`0.3 'g' div 0.1 'g'` → 2.0). §TruncatedDivide
+  and §Modulo convert a NUMBER operand to the Quantity `n '1'` and bring both operands to a common
+  unit as for division; a unitless left operand has no dimension to convert to `'mg'`, exactly
+  like `3 mod 2.0 'g'`. Decision: `10 div 3 'mg'` is null again; `div` shares `mod`'s operand
+  resolution (`_divided_pair` / `divided_pair`) and its exact counts, so
+  `x div y * y + x mod y == x` (`0.3 'g' div 0.1 'g'` is `3 '1'`, `10.0 'g' div 3` is `3 '1'`).
+- **REV4-001 / REV4-002 — the inputs were binary64, and native had a fallback.** The remainder
+  arithmetic was on counts of a float-parsed value and a pint float product
+  (`123456789012.12345678 'g' mod 1 'g'` → `0.12346`), and `quantity.cpp` fell back to plain
+  `fmod` for magnitudes ≥ 9.22e10 while Python did not. Fix: both engines read the AUTHORED JSON
+  value digits as 1e-8 counts rounded half away from zero (Python `_authored_scale8_units` /
+  `_cql_scale_units`; C++ `decimal_text_to_scale8_units` on `__int128`, the whole Decimal range),
+  a unit conversion multiplies by the conversion factor's shortest decimal text (Python
+  `_conversion_factor_text` from pint, C++ `scale_units_times_factor` from `from_base(to_base(1))`),
+  both answer null outside the Decimal range (`1E+20 'g' mod 3 'g'`), and the native binary64
+  fallback is gone. The result renders the exact value with the scale-8 zeros dropped
+  (`format_quantity_json_value_text`, `_exact_decimal_text`). Offset temperatures are null on
+  both (a factor cannot carry the affine shift; pint refuses them). Stated limits: pint and the
+  C++ UCUM table do not know the same units (`'mi'`, `'ly'`, `'yr'`: native null, Python a value —
+  pre-existing, the old code had the same `to_base` / `units_compatible` gates), and the CQL
+  literal transport still renders a Quantity value through a float (`parser.py`
+  `Quantity(value=float(...))`, `parse_quantity`), so a literal above 15 significant digits reaches
+  the UDF rounded; a resource column's JSON does not. Follow-up for the translator owner.
+- **REV4-005 — `Width` at the Long range.** §Width returns the point type, so
+  `Width(Interval[minimum Long, maximum Long])` = 2^64 - 1 is null by the same §Arithmetic
+  Operators header as Size. Fix: `interval_width` / `Interval::width_string` apply the
+  `_is_long_peer` limit; the CQL-17 QA-003 pin now expects null for Width too (its docstring said
+  "per spec" for the exact value).
+- **REV4-006 / 007 / 010 (LOW).** `ExpandIntegerInterval` range-checks the double before the
+  `int64_t` cast; the `step_quantity_json` token scan accepts a sign after `e` / `E` (`1e-5`);
+  `_is_date` reuses `infos`; the duplicate zero check is gone with the rewrite; the `div`
+  docstring and the part1 parity comment state the current rule.
+- **REV4-008 — not changed.** A Date point beside DateTime bounds stays on `BETWEEN`: the interval
+  UDFs compare mixed kinds as text, so routing them needs a kind-aware comparison there first.
+  Reported as a follow-up (pre-existing, low risk: the grammar excludes the spellings that would
+  make the string order differ from the day order).
+
+## Verification without a build (round 2)
+
+- `g++ -fsyntax-only -Wall -Wextra` on `cql/quantity.cpp`, `cql/interval.cpp`, `cql/boundary.cpp`,
+  `cql/math.cpp` and `cql_extension.cpp` (the latter with the build tree's own include set):
+  no error, no new warning. A standalone harness (`quantity.cpp` + the vendored yyjson) against
+  the Python functions on 44 mod / div pairs agrees on every pair where both engines know the
+  units (the 4 `'mi'` / `'ly'` / `'yr'` pairs are the pre-existing table divergence above).
+- `test_cql_tests_cbba01a_limits_parity.py` (126 ids × 3 surfaces): Python-only 126 / 126 on
+  Python 3.10 and on 3.11 + DuckDB 2.0.1; desktop and C++-only fail the native ids on the
+  pre-round-9 bundles (the rebuild acceptance list).

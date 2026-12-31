@@ -2370,8 +2370,13 @@ ExpandNumericInterval(double low, double high, bool low_closed, bool high_closed
 // ExpandPer5LastIntervalEndsAtIntegerMaximum).
 static cql::Optional<std::vector<ExpandedInterval>>
 ExpandIntegerInterval(int64_t low, int64_t high, bool low_closed, bool high_closed, double step_value) {
+	// Range-check the double BEFORE the cast: a NaN, infinite or ≥ 2^63
+	// step makes the double→int64 conversion undefined behaviour.
+	if (!(step_value >= 1.0 && step_value < 9223372036854775808.0)) {
+		return cql::NullOpt<std::vector<ExpandedInterval>>();
+	}
 	int64_t step = static_cast<int64_t>(step_value);
-	if (step <= 0 || static_cast<double>(step) != step_value) {
+	if (static_cast<double>(step) != step_value) {
 		return cql::NullOpt<std::vector<ExpandedInterval>>();
 	}
 	const int64_t int64_max = std::numeric_limits<int64_t>::max();
