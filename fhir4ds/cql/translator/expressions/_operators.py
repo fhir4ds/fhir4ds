@@ -2675,6 +2675,58 @@ class OperatorsMixin:
                 return False
         return True
 
+    def _is_engine_routed_mixed_precision_interval_membership(self, point_ast, interval_ast) -> bool:
+        """True when ``point in Interval[..]`` compares Date/DateTime spellings of
+        DIFFERENT static precision.
+
+        The literal-``Interval`` branch of ``_translate_in_op`` compares the
+        VARCHAR spellings with SQL ``BETWEEN`` / ``>`` / ``<``.  That is right
+        only when every operand is written to the same precision; otherwise the
+        answer is the point type's three-valued comparison (CQL reference,
+        In: "comparisons of values are performed with the same semantics as
+        specified for the comparison of the point type"; Greater Or Equal:
+        "if one input has a value for the precision and the other does not, the
+        comparison stops and the result is null"), which a string comparison
+        cannot give: ``'2024-01-01T00:00:00'`` sorted below its own closed
+        ``.000`` bound, and a day-precision ``'2024-01-01T'`` was sorted
+        instead of answered null (cql-tests cbba01a,
+        ``DateTimeInSecondPrecisionAtMillisecondStart`` and the
+        ``...DayPrecisionAtMillisecond...`` cells).  ``contains`` / ``during``
+        already reach the interval engine; this hands the point-in-interval
+        form there too, for either bracket.
+
+        Fires only when the point and both bounds are statically Date (or all
+        DateTime, or all Time) operands and their precisions are not all one
+        rank.  Time operands at second-or-finer precision are routed whatever
+        their ranks by ``_is_engine_routed_time_interval_membership`` (the
+        combined seconds/milliseconds rule).  Operands of mixed kinds (a Date
+        point beside DateTime bounds), numeric/String/dynamic operands and
+        Age/Duration uncertainties keep their existing lowering.
+        """
+        if not isinstance(interval_ast, Interval):
+            return False
+        if interval_ast.low is None or interval_ast.high is None:
+            return False
+        infos = [
+            self._static_temporal_precision_info(operand)
+            for operand in (point_ast, interval_ast.low, interval_ast.high)
+        ]
+        if any(info is None for info in infos):
+            return False
+
+        def _is_date(node) -> bool:
+            # `_static_temporal_precision_info` reports a day-precision
+            # DateTime literal (``@2024-01-01T``) as date-only; the ``T`` is
+            # what makes it a DateTime.
+            if isinstance(node, DateTimeLiteral):
+                return "T" not in str(node.value)
+            return self._static_temporal_precision_info(node)[1]
+
+        operands = (point_ast, interval_ast.low, interval_ast.high)
+        if len({_is_date(operand) for operand in operands}) != 1:
+            return False
+        return len({info[0] for info in infos}) > 1
+
     def _is_definite_uncertainty_interval_expr(self, node, _depth: int = 0) -> bool:
         """Return true when static duration/difference math is known interval-valued."""
         if _depth > 4:
@@ -6475,8 +6527,9 @@ class OperatorsMixin:
                     # Time membership to the same engine path the mirror
                     # operators (contains/during) already use. Every other
                     # operand shape keeps the fast path below.
-                    if self._is_engine_routed_time_interval_membership(
-                        expr.left, expr.right
+                    if (
+                        self._is_engine_routed_time_interval_membership(expr.left, expr.right)
+                        or self._is_engine_routed_mixed_precision_interval_membership(expr.left, expr.right)
                     ):
                         time_interval = SQLFunctionCall(
                             name="intervalFromBounds",
@@ -6499,6 +6552,23 @@ class OperatorsMixin:
                         precedence=PRECEDENCE["BETWEEN"],
                     )
                 else:
+                    # Mixed-precision Date/DateTime spellings at either bracket
+                    # are the interval engine's three-valued comparison, not
+                    # a string ordering (`_is_engine_routed_mixed_precision_interval_membership`).
+                    if self._is_engine_routed_mixed_precision_interval_membership(expr.left, expr.right):
+                        mixed_interval = SQLFunctionCall(
+                            name="intervalFromBounds",
+                            args=[
+                                low_sql,
+                                high_sql,
+                                SQLLiteral(value=interval.low_closed),
+                                SQLLiteral(value=interval.high_closed),
+                            ],
+                        )
+                        return SQLFunctionCall(
+                            name="intervalContains",
+                            args=[mixed_interval, self._ensure_interval_varchar(left)],
+                        )
                     # For open bounds, use comparison operators
                     # (a, b) -> x > a AND x < b
                     # [a, b) -> x >= a AND x < b

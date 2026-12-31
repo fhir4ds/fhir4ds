@@ -1370,28 +1370,112 @@ Optional<std::string> quantity_abs(const std::string &q_json) {
 	return format_quantity_json(*q);
 }
 
+// A binary64 magnitude as a signed count of 1e-8 units at the CQL Decimal
+// scale: its shortest round-trip text (the decimal the author wrote, not the
+// 17-digit binary expansion), rounded half-up at the 8th fractional digit.
+// False when the text does not fit the 64-bit unit domain; the caller then
+// falls back to plain binary64 arithmetic (the `add_at_cql_decimal_scale`
+// doctrine). Mirrors the Python `_cql_scale_units`.
+static bool to_cql_scale_units(double value, long long &units) {
+	if (!std::isfinite(value)) return false;
+	char text[64], plain[64];
+	if (!shortest_text(value, text, sizeof(text)) || !expand_exponent(text, plain, sizeof(plain))) {
+		return false;
+	}
+	if (std::strlen(plain) >= 20) return false;
+	const char *t = plain;
+	bool neg = (*t == '-');
+	if (*t == '-' || *t == '+') {
+		t++;
+	}
+	long long count = 0;
+	int digits = 0;
+	for (; *t && *t != '.'; t++) {
+		int digit = *t - '0';
+		if (count > (9223372036854775807LL - digit) / 10) return false;
+		count = count * 10 + digit;
+	}
+	bool round_up = false;
+	if (*t == '.') {
+		for (t++; *t; t++) {
+			if (digits < 8) {
+				int digit = *t - '0';
+				if (count > (9223372036854775807LL - digit) / 10) return false;
+				count = count * 10 + digit;
+				digits++;
+			} else if (digits == 8) {
+				// The first digit beyond scale 8 decides the rounding (half
+				// away from zero, the Python ROUND_HALF_UP rule).
+				round_up = (*t >= '5');
+				digits++;
+			}
+		}
+	}
+	for (; digits < 8; digits++) {
+		if (count > 9223372036854775807LL / 10) return false;
+		count *= 10;
+	}
+	count = neg ? -count : count;
+	if (round_up) {
+		count += neg ? -1 : 1;
+	}
+	units = count;
+	return true;
+}
+
+// A signed count of 1e-8 units as the binary64 nearest to its exact Decimal
+// value (the text route keeps `10.00000000` at 10, not 9.999999999999998).
+static std::string scale8_units_text(long long units) {
+	bool neg = units < 0;
+	unsigned long long mag = neg ? -(unsigned long long)units : (unsigned long long)units;
+	char buffer[64];
+	std::snprintf(buffer, sizeof(buffer), "%s%llu.%08llu", neg ? "-" : "",
+	              (unsigned long long)(mag / 100000000ULL), (unsigned long long)(mag % 100000000ULL));
+	return std::string(buffer);
+}
+
 Optional<std::string> quantity_modulo(const std::string &q1_json, const std::string &q2_json) {
 	auto q1 = parse_quantity_json(q1_json);
 	auto q2 = parse_quantity_json(q2_json);
 	if (!q1 || !q2) return NullOpt<std::string>();
 	std::string code1 = q1->code.empty() ? "1" : q1->code;
 	std::string code2 = q2->code.empty() ? "1" : q2->code;
-	double q2_value_in_q1_units = q2->value;
-	if (code1 != code2) {
+	if (code1 != code2 && code2 != "1") {
 		if (!units_compatible(code1, code2)) return NullOpt<std::string>();
-		auto b2 = to_base(q2->value, code2);
-		auto converted = b2.has_value() ? from_base(b2.value(), code1) : NullOpt<double>();
-		if (!converted.has_value()) return NullOpt<std::string>();
-		q2_value_in_q1_units = converted.value();
 	}
-	if (q2_value_in_q1_units == 0) return NullOpt<std::string>();
-	// CQL modulo: x - y * trunc(x/y)
-	double quotient = q1->value / q2_value_in_q1_units;
-	double trunc_q = (quotient >= 0) ? std::floor(quotient) : std::ceil(quotient);
+	if (q2->value == 0) return NullOpt<std::string>();
+	// CQL §Modulo: the operands are brought to the DIVISOR's unit (the
+	// common unit of division, FHIR-59659) and the remainder carries it. A
+	// unitless divisor (a number, implicitly the Quantity `y '1'`) has no
+	// dimension to convert, so the left operand is taken as it is.
+	double left_value = q1->value;
+	std::string result_code = code1;
+	if (code1 != code2 && code2 != "1") {
+		auto b1 = to_base(q1->value, code1);
+		auto converted = b1.has_value() ? from_base(b1.value(), code2) : NullOpt<double>();
+		if (!converted.has_value()) return NullOpt<std::string>();
+		left_value = converted.value();
+		result_code = code2;
+	}
 	ParsedQuantity result;
-	result.value = q1->value - q2_value_in_q1_units * trunc_q;
-	result.code = code1;
 	result.system = q1->system;
+	result.code = result_code;
+	long long left_units = 0, right_units = 0;
+	if (to_cql_scale_units(left_value, left_units) && to_cql_scale_units(q2->value, right_units)) {
+		// Integer 1e-8 unit counts of the converted magnitudes (the Python
+		// `_cql_scale_units` path): the remainder is exact at the Decimal
+		// scale, with no binary64 drift.
+		if (right_units == 0) return NullOpt<std::string>();
+		long long quotient = left_units / right_units; // truncates toward zero
+		long long remainder = left_units - right_units * quotient;
+		result.value = remainder == 0 ? 0.0 : std::strtod(scale8_units_text(remainder).c_str(), nullptr);
+		return format_quantity_json(result);
+	}
+	// Magnitudes beyond the scale-8 domain: CQL modulo, x - y * trunc(x / y).
+	if (q2->value == 0) return NullOpt<std::string>();
+	double quotient = left_value / q2->value;
+	double trunc_q = (quotient >= 0) ? std::floor(quotient) : std::ceil(quotient);
+	result.value = left_value - q2->value * trunc_q;
 	return format_quantity_json(result);
 }
 
@@ -1402,7 +1486,10 @@ Optional<std::string> quantity_truncated_divide(const std::string &q1_json, cons
 	std::string code1 = q1->code.empty() ? "1" : q1->code;
 	std::string code2 = q2->code.empty() ? "1" : q2->code;
 	double q2_value_in_q1_units = q2->value;
-	if (code1 != code2) {
+	// A unitless divisor (a number, implicitly the Quantity `y '1'`) has no
+	// dimension to convert: it divides the left value as it is (§Modulo /
+	// §TruncatedDivide convert a number operand to a Quantity).
+	if (code1 != code2 && code2 != "1") {
 		if (!units_compatible(code1, code2)) return NullOpt<std::string>();
 		auto b2 = to_base(q2->value, code2);
 		auto converted = b2.has_value() ? from_base(b2.value(), code1) : NullOpt<double>();

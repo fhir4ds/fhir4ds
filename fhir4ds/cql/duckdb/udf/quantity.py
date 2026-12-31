@@ -1648,6 +1648,19 @@ def quantityDivide(q1_json: str | None, q2_json: str | None) -> str | None:
         return None
 
 
+def _divisor_in_left_units(pint_q1, pint_q2, code2: str):
+    """The divisor expressed in the left operand's unit.
+
+    CQL §Modulo / §TruncatedDivide: a number operand is implicitly converted
+    to a Quantity in the default UCUM unit ('1'), which has no dimension to
+    convert, so a unitless divisor is taken as it is; a unit-bearing divisor
+    is converted (``DimensionalityError`` for an incommensurable pair).
+    """
+    if code2 == "1":
+        return pint_q2
+    return pint_q2.to(pint_q1.units)
+
+
 def quantityTruncatedDivide(q1_json: str | None, q2_json: str | None) -> str | None:
     """Truncated division of two quantities (CQL §16.13).
 
@@ -1667,7 +1680,7 @@ def quantityTruncatedDivide(q1_json: str | None, q2_json: str | None) -> str | N
         if pint_q2.magnitude == 0:
             return None  # CQL §16.13: division by zero → null
         # Convert q2 to q1's units for same-dimension comparison
-        pint_q2_converted = pint_q2.to(pint_q1.units)
+        pint_q2_converted = _divisor_in_left_units(pint_q1, pint_q2, q2_dict.get("code") or "1")
         import math
         truncated_mag = float(math.trunc(pint_q1.magnitude / pint_q2_converted.magnitude))
         # Quantity / Quantity cancels units: the truncated quotient is the
@@ -1680,10 +1693,30 @@ def quantityTruncatedDivide(q1_json: str | None, q2_json: str | None) -> str | N
         return None
 
 
-def quantityModulo(q1_json: str | None, q2_json: str | None) -> str | None:
-    """Modulo of two quantities (CQL §16.6).
+def _cql_scale_units(converted_magnitude) -> int | None:
+    """A converted magnitude as a signed count of 1e-8 units (the CQL Decimal scale).
 
-    x mod y = x - y * (x div y). Division by zero returns null.
+    ``Decimal(str(x))`` is the shortest round-trip text of the binary64 value
+    pint converted (the decimal the author wrote), rounded half-up at scale 8
+    like `_exact_decimal_sum`; integer arithmetic on the counts is then exact
+    and matches the C++ `to_cql_scale_units` path.
+    """
+    exact = _exact_decimal_sum(converted_magnitude, 0)
+    if exact is None:
+        return None
+    return int(exact.scaleb(8))
+
+
+def quantityModulo(q1_json: str | None, q2_json: str | None) -> str | None:
+    """Modulo of two quantities (CQL §Modulo).
+
+    x mod y = x - y * trunc(x / y). The operands are brought to the DIVISOR's
+    unit (FHIR-59659, the common unit of division), so the remainder carries
+    that unit; a unitless divisor (a number, converted to the Quantity
+    ``y '1'``) has no dimension to convert and the remainder keeps the left
+    unit. The arithmetic is on integer 1e-8 unit counts of the converted
+    magnitudes, so no binary64 drift reaches the result. Division by zero or
+    an incommensurable pair returns null.
     """
     q1_dict = _parse_quantity(q1_json)
     q2_dict = _parse_quantity(q2_json)
@@ -1693,20 +1726,32 @@ def quantityModulo(q1_json: str | None, q2_json: str | None) -> str | None:
     pint_q2 = _quantity_to_pint(q2_dict)
     if pint_q1 is None or pint_q2 is None:
         return None
-    try:
-        if pint_q2.magnitude == 0:
-            return None  # CQL §16.6: modulo by zero → null
-        # CQL modulo: x - y * trunc(x/y)
-        import math
-        pint_q2_converted = pint_q2.to(pint_q1.units)
-        if pint_q2_converted.magnitude == 0:
+    code1 = q1_dict.get("code") or "1"
+    code2 = q2_dict.get("code") or "1"
+    if code1 == code2:
+        left_value, result_code = pint_q1.magnitude, code1
+    elif code2 == "1":
+        left_value, result_code = pint_q1.magnitude, code1
+    else:
+        try:
+            left_value, result_code = pint_q1.to(pint_q2.units).magnitude, code2
+        except (DimensionalityError, UndefinedUnitError) as e:
+            # Not convertible: the specified null for incompatible units,
+            # not a failure (same doctrine as quantityConvert).
+            _logger.debug(
+                "quantityModulo: %s and %s are not commensurable: %s", code1, code2, e
+            )
             return None
-        trunc_q = math.trunc(pint_q1.magnitude / pint_q2_converted.magnitude)
-        result = pint_q1 - pint_q2_converted * trunc_q
-        return _format_quantity(result)
-    except Exception as e:
-        _logger.warning("UDF quantityModulo failed: %s", e)
-        return None
+    left_units = _cql_scale_units(left_value)
+    right_units = _cql_scale_units(pint_q2.magnitude)
+    if left_units is None or right_units is None or right_units == 0:
+        return None  # CQL §Modulo: modulo by zero → null
+    # trunc(x / y): the quotient truncates toward zero.
+    quotient = abs(left_units) // abs(right_units)
+    if (left_units < 0) != (right_units < 0):
+        quotient = -quotient
+    remainder = Decimal(left_units - right_units * quotient).scaleb(-8)
+    return _format_quantity_value_with_code(float(remainder), result_code)
 
 
 def toQuantity(s) -> str | None:

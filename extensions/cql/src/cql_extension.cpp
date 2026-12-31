@@ -2362,6 +2362,44 @@ ExpandNumericInterval(double low, double high, bool low_closed, bool high_closed
 	return result;
 }
 
+// Integer/Long interval expansion on exact int64 bounds (CQL §Expand, the
+// per-integer range for Integer and Long point types). The bounds never pass
+// through binary64, so a bound at the Long maximum keeps its value. The
+// accumulators are 128-bit, so no addition wraps: an interval end past the
+// last point ends the expansion (a partial last interval is not contributed,
+// ExpandPer5LastIntervalEndsAtIntegerMaximum).
+static cql::Optional<std::vector<ExpandedInterval>>
+ExpandIntegerInterval(int64_t low, int64_t high, bool low_closed, bool high_closed, double step_value) {
+	int64_t step = static_cast<int64_t>(step_value);
+	if (step <= 0 || static_cast<double>(step) != step_value) {
+		return cql::NullOpt<std::vector<ExpandedInterval>>();
+	}
+	const int64_t int64_max = std::numeric_limits<int64_t>::max();
+	const int64_t int64_min = std::numeric_limits<int64_t>::min();
+	if (!low_closed && low == int64_max) {
+		return std::vector<ExpandedInterval>();
+	}
+	if (!high_closed && high == int64_min) {
+		return std::vector<ExpandedInterval>();
+	}
+	// 128-bit accumulators: `max - current` itself overflows int64 for a
+	// negative current, so the bounds are widened before any addition.
+	__int128 current = low_closed ? static_cast<__int128>(low) : static_cast<__int128>(low) + 1;
+	__int128 last = high_closed ? static_cast<__int128>(high) : static_cast<__int128>(high) - 1;
+	const __int128 width = static_cast<__int128>(step);
+	std::vector<ExpandedInterval> result;
+	while (current <= last && result.size() < MAX_EXPAND_POINTS) {
+		__int128 interval_end = current + width - 1;
+		if (interval_end > last) {
+			break;
+		}
+		result.push_back({std::to_string(static_cast<int64_t>(current)),
+		                  std::to_string(static_cast<int64_t>(interval_end)), false});
+		current += width;
+	}
+	return result;
+}
+
 static cql::Optional<double> QuantityValueInUnit(const std::string &quantity_json, const std::string &target_unit) {
 	auto converted = cql::quantity_convert(quantity_json, target_unit);
 	if (!converted) {
@@ -2840,8 +2878,7 @@ ExpandIntervalUnits(const cql::Interval &iv, const ExpandStep &step) {
 			double high = static_cast<double>(*iv.high->int_val) + (iv.high_closed ? 1.0 : 0.0) - 1e-8;
 			return ExpandNumericInterval(low, high, true, true, step_value, false);
 		}
-		return ExpandNumericInterval(static_cast<double>(*iv.low->int_val), static_cast<double>(*iv.high->int_val),
-		                             iv.low_closed, iv.high_closed, step_value, true);
+		return ExpandIntegerInterval(*iv.low->int_val, *iv.high->int_val, iv.low_closed, iv.high_closed, step_value);
 	}
 
 	if (iv.bound_type == cql::BoundType::Decimal && iv.low->dec_val && iv.high->dec_val) {

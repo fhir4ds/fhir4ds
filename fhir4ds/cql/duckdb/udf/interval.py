@@ -917,6 +917,12 @@ def _quantity_unit_for_sentinel(peer: Any, raw_peer: Any) -> str:
     return "1"
 
 
+#: The CQL Integer and Long maxima (§Types): the result of Size on an integer
+#: interval has the point type, so a size above it cannot be represented.
+_CQL_INTEGER_MAX = 2147483647
+_CQL_LONG_MAX = 9223372036854775807
+
+
 def _is_long_peer(peer: Any) -> bool:
     """True when an integer peer bound is outside the Integer (int32) range.
 
@@ -1415,7 +1421,16 @@ def interval_size(interval: str | None) -> str | None:
             return None
 
     if isinstance(low, int) and isinstance(high, int):
-        return str(high - low + 1)
+        size = high - low + 1
+        # CQL §Size: the result has the point type (Integer or Long), and the
+        # §Arithmetic Operators header makes an unrepresentable result null:
+        # `Size(Interval[-2147483648, 2147483647])` is null (cql-tests
+        # SizeOfIntegerRangeOverflow). Authored Long-ness is erased at
+        # translation, so magnitude is the only recoverable Long signal
+        # (`_is_long_peer`): an int32-range interval is an Integer interval.
+        if _is_long_peer(low) or _is_long_peer(high):
+            return str(size) if size <= _CQL_LONG_MAX else None
+        return str(size) if size <= _CQL_INTEGER_MAX else None
 
     if isinstance(low, (int, float)) and isinstance(high, (int, float)):
         return _format_decimal(float(Decimal(str(high)) - Decimal(str(low)) + _DECIMAL_STEP))
@@ -1476,22 +1491,45 @@ def intervalContains(interval: str | None, point: str | None) -> bool | None:
     # extends past its start.
     low, high = iv["low"], iv["high"]
 
+    # A temporal bound beside a temporal point compares with the point type's
+    # own three-valued rule (CQL §In: "comparisons of values are performed with
+    # the same semantics as specified for comparison of the point type";
+    # Greater Or Equal: a precision one input has and the other does not stops
+    # the comparison with null, seconds and milliseconds being one decimal
+    # precision).  ``_compare_interval_values`` reads both as full datetimes,
+    # which decided ``@2024-01-01T`` against a millisecond boundary where the
+    # spec says null (cql-tests cbba01a).  The AUTHORED raw text carries the
+    # precision; a bound stepped from an open bracket is the effective
+    # Start/End at the authored precision (§Start / §End) and is compared the
+    # same way.
+    point_is_temporal = _is_temporal_string(point)
+    low_compare = _interval_bound(iv, "low", "low_raw") if point_is_temporal else low
+    high_compare = _interval_bound(iv, "high", "high_raw") if point_is_temporal else high
+
     # None means unbounded (always satisfies that side), except for an OPEN
     # null bound, which is unknown (see FHIR4-42 above).
     low_ok: bool | None = True
     if low is not None:
-        cmp = _compare_interval_values(low, pt)
+        if point_is_temporal:
+            cmp = _precision_aware_compare(low_compare, point)
+        else:
+            cmp = _compare_interval_values(low, pt)
         if cmp is None:
-            return None
-        low_ok = cmp <= 0 if iv["low_closed"] else cmp < 0
+            low_ok = None
+        else:
+            low_ok = cmp <= 0 if iv["low_closed"] else cmp < 0
     elif not iv["low_closed"]:
         low_ok = None
     high_ok: bool | None = True
     if high is not None:
-        cmp = _compare_interval_values(pt, high)
+        if point_is_temporal:
+            cmp = _precision_aware_compare(point, high_compare)
+        else:
+            cmp = _compare_interval_values(pt, high)
         if cmp is None:
-            return None
-        high_ok = cmp <= 0 if iv["high_closed"] else cmp < 0
+            high_ok = None
+        else:
+            high_ok = cmp <= 0 if iv["high_closed"] else cmp < 0
     elif not iv["high_closed"]:
         high_ok = None
 

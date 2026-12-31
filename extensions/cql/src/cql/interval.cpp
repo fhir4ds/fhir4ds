@@ -1588,15 +1588,40 @@ Optional<bool> Interval::meets_nullable_reference(const Interval &other) const {
 Optional<bool> Interval::contains_point_nullable(const BoundValue &point) const {
 	const auto start = desktop_effective_bound(low, low_closed, true);
 	const auto end = desktop_effective_bound(high, high_closed, false);
-	const int from_start = start ? compare_interval_points(*start, point) : 0;
-	const int to_end = end ? compare_interval_points(point, *end) : 0;
-	if (from_start == -2 || to_end == -2) {
-		return NullOpt<bool>();
-	}
-	if ((low && !start) || (high && !end) || from_start > 0 || to_end > 0) {
+	// CQL §In: "comparisons of values are performed with the same semantics as
+	// specified for comparison of the point type" - a precision one input has
+	// and the other does not makes the comparison null, and seconds and
+	// milliseconds are one decimal precision (cql-tests cbba01a: a day-precision
+	// point on a millisecond boundary is null, a second-precision one is in).
+	// `compare_interval_points` decided both, having read each operand as a full
+	// instant.  A temporal bound therefore compares through
+	// `compare_bounds_nullable`; a bound stepped from an open bracket is the
+	// effective Start/End at the authored precision and is compared the same
+	// way.  Mirrors `intervalContains` in udf/interval.py.
+	const bool point_temporal = point.type == BoundType::DateTime || point.type == BoundType::Time;
+	// One boundary comparison in the orientation "positive means the point is
+	// outside": the start against the point, the point against the end.
+	auto bound_compare = [&](const Optional<BoundValue> &bound, const BoundValue &a, const BoundValue &b) -> Optional<int> {
+		if (!bound) {
+			return Optional<int>(0);
+		}
+		if (point_temporal && bound->type == point.type) {
+			return compare_bounds_nullable(a, b);
+		}
+		const int cmp = compare_interval_points(a, b);
+		return cmp == -2 ? NullOpt<int>() : Optional<int>(cmp);
+	};
+	const auto from_start = start ? bound_compare(start, *start, point) : Optional<int>(0);
+	const auto to_end = end ? bound_compare(end, point, *end) : Optional<int>(0);
+	// Three-valued, like `ref_in` (the reference InEvaluator): a point
+	// definitely outside one boundary is not in, whatever the other knows.
+	if ((low && !start) || (high && !end)) {
 		return Optional<bool>(false);
 	}
-	if ((!low && !low_closed) || (!high && !high_closed)) {
+	if ((from_start && *from_start > 0) || (to_end && *to_end > 0)) {
+		return Optional<bool>(false);
+	}
+	if (!from_start || !to_end || (!low && !low_closed) || (!high && !high_closed)) {
 		return NullOpt<bool>();
 	}
 	return Optional<bool>(true);
@@ -2175,12 +2200,26 @@ switch (bound_type) {
 case BoundType::Integer:
 if (start->int_val && end->int_val) {
 	// CQL-17 EXPLORER QA-003: Long MIN..MAX size = 2^64 which overflows
-	// both int64_t and uint64_t. Use unsigned __int128 to compute exactly
-	// and emit decimal string digit-by-digit.
+	// both int64_t and uint64_t. Use unsigned __int128 to compute exactly.
 	__int128 start_w = static_cast<__int128>(*start->int_val);
 	__int128 end_w = static_cast<__int128>(*end->int_val);
 	unsigned __int128 size = (end_w < start_w) ? 0
 	    : static_cast<unsigned __int128>(end_w - start_w) + 1;
+	// CQL §Size: the result has the point type (Integer or Long), and the
+	// §Arithmetic Operators header makes an unrepresentable result null
+	// (cql-tests SizeOfIntegerRangeOverflow: Size(Interval[-2147483648,
+	// 2147483647]) is null; SizeToLongMaximum is representable). Authored
+	// Long-ness is erased at translation, so a bound outside int32 is the
+	// only recoverable Long signal (Python `_is_long_peer`).
+	const int64_t int_min = -2147483647LL - 1;
+	const int64_t int_max = 2147483647LL;
+	const bool long_point_type = *start->int_val < int_min || *start->int_val > int_max ||
+	                             *end->int_val < int_min || *end->int_val > int_max;
+	const unsigned __int128 size_limit = static_cast<unsigned __int128>(
+	    long_point_type ? 9223372036854775807LL : int_max);
+	if (size > size_limit) {
+		return NullOpt<std::string>();
+	}
 	char buf[42];
 	int pos = sizeof(buf) - 1;
 	buf[pos--] = '\0';

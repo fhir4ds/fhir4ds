@@ -603,7 +603,12 @@ def test_cql_interval_part3_explorer_long_minmax_width_size_exact_per_spec() -> 
     return the same type as the point type (Integer/Long). For
     ``Interval[-9223372036854775808L, 9223372036854775807L]``:
       - Width = ``9223372036854775807 - (-9223372036854775808) = 2^64 - 1``
-      - Size  = ``Width + 1 = 2^64``
+      - Size  = ``Width + 1 = 2^64``, which a Long cannot hold, so Size is
+        null: the §Arithmetic Operators header makes an unrepresentable
+        result null and cql-tests SizeOfIntegerRangeOverflow /
+        SizeToLongMaximum pin it (it was pinned here as the exact 2^64 until
+        the cql-tests cbba01a pin, upstream #206; Width keeps its exact
+        value because no cell pins its own overflow).
 
     Previously the C++ extension classified Long MIN..MAX bounds as Decimal
     (the cutoff `d <= 9.22e18` was too narrow; INT64_MAX ~ 9.223372036854776e18
@@ -623,8 +628,8 @@ def test_cql_interval_part3_explorer_long_minmax_width_size_exact_per_spec() -> 
             )
             # Width = 2^64 - 1
             expected_width = "18446744073709551615"
-            # Size = 2^64
-            expected_size = "18446744073709551616"
+            # Size = 2^64 is above the Long maximum: null
+            expected_size = None
 
             for sql, expected in [
                 ("SELECT intervalWidth(?)", expected_width),

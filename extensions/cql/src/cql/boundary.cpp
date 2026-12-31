@@ -101,39 +101,50 @@ static Optional<bool> quantity_value_uses_decimal_step(const std::string &json) 
 	return Optional<bool>(decimal_step);
 }
 
+static bool decimal_step_overflows(const std::string &value, int direction);
+
 static Optional<std::string> step_quantity_json(const std::string &value, int direction) {
 	auto decimal_step = quantity_value_uses_decimal_step(value);
 	if (!decimal_step) return NullOpt<std::string>();
 	auto q = parse_quantity_json(value);
 	if (!q) return NullOpt<std::string>();
+	// The authored value number inside the JSON.
+	std::string num;
+	size_t vpos = value.find("\"value\"");
+	if (vpos != std::string::npos) {
+		size_t num_start = value.find_first_of("-+0123456789", vpos);
+		size_t num_end = num_start;
+		while (num_end < value.size() &&
+		       (std::isdigit(static_cast<unsigned char>(value[num_end])) || value[num_end] == '.' ||
+		        value[num_end] == 'e' || value[num_end] == 'E' ||
+		        ((value[num_end] == '-' || value[num_end] == '+') && num_end == num_start))) {
+			num_end++;
+		}
+		if (num_start != std::string::npos) {
+			num = value.substr(num_start, num_end - num_start);
+		}
+	}
+	// CQL §Predecessor / §Successor: "If the result of the operation cannot be
+	// represented (i.e. would result in an underflow/overflow), the result is
+	// null". The Quantity value is a Decimal, so the Decimal range check
+	// applies (cql-tests PredecessorUnderflowQuantity / SuccessorOverflowQuantity).
+	if (decimal_step_overflows(num, direction)) return NullOpt<std::string>();
 	// Decimal-authored quantities step by 10^-fractional-scale of the
 	// authored value number inside the JSON (PredecessorOf1QCMPrecision:
 	// 1.0 'cm' -> 0.9 'cm').
 	double step = 1.0;
 	if (decimal_step.value()) {
 		int64_t scale = 0;
-		size_t vpos = value.find("\"value\"");
-		if (vpos != std::string::npos) {
-			size_t num_start = value.find_first_of("-+0123456789", vpos);
-			size_t num_end = num_start;
-			while (num_end < value.size() &&
-			       (std::isdigit(static_cast<unsigned char>(value[num_end])) || value[num_end] == '.' ||
-			        value[num_end] == 'e' || value[num_end] == 'E' ||
-			        ((value[num_end] == '-' || value[num_end] == '+') && num_end == num_start))) {
-				num_end++;
+		size_t dot = num.find('.');
+		if (dot != std::string::npos) {
+			size_t epos = num.find_first_of("eE");
+			int64_t frac = static_cast<int64_t>((epos == std::string::npos ? num.size() : epos) - dot - 1);
+			int64_t exp = 0;
+			if (epos != std::string::npos) {
+				try { exp = std::stoll(num.substr(epos + 1)); } catch (const std::exception &) { exp = 0; }
 			}
-			std::string num = value.substr(num_start, num_end - num_start);
-			size_t dot = num.find('.');
-			if (dot != std::string::npos) {
-				size_t epos = num.find_first_of("eE");
-				int64_t frac = static_cast<int64_t>((epos == std::string::npos ? num.size() : epos) - dot - 1);
-				int64_t exp = 0;
-				if (epos != std::string::npos) {
-					try { exp = std::stoll(num.substr(epos + 1)); } catch (const std::exception &) { exp = 0; }
-				}
-				scale = frac - exp;
-				if (scale < 0) scale = 0;
-			}
+			scale = frac - exp;
+			if (scale < 0) scale = 0;
 		}
 		step = scale > 0 ? std::pow(10.0, -static_cast<double>(scale)) : 0.00000001;
 	}
