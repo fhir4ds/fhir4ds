@@ -593,10 +593,19 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 		// performed as part of other operations such as interval meets and
 		// overlaps."  A TIME bound therefore compares at millisecond precision
 		// with a null millisecond read as 0, so the result is DETERMINED rather
-		// than uncertain.  DATE/DATETIME keep the uncertainty pinned by
-		// CqlIntervalOperatorsTest.xml DateTimeIncludedInNull (fixtures outrank
-		// prose).
-		if (left.type == BoundType::Time) {
+		// than uncertain (cql-tests #184).
+		//
+		// Every interval operator repeats the rule for DateTime too ("for the
+		// purposes of comparison of DateTime or Time values, seconds and
+		// milliseconds are combined as a single precision using a decimal ...
+		// performed before any comparisons used in the operation", CQL 1.4):
+		// DateTimeIncludedInNoMillisecondsTrue supersedes the pre-1.4
+		// DateTimeIncludedInNull (cql-tests a3cb48b).  Every OTHER
+		// mixed-precision DATE/DATETIME pair stays uncertain.
+		const int second_rank = interval_precision_rank(DateTimeValue::Precision::Second);
+		const bool second_vs_millisecond =
+		    std::min(left_rank, right_rank) == second_rank && std::max(left_rank, right_rank) == millisecond_rank;
+		if (left.type == BoundType::Time || (left.type == BoundType::DateTime && second_vs_millisecond)) {
 			return Optional<int>(
 			    left_value.compare_at_precision(right_value, DateTimeValue::Precision::Millisecond));
 		}
@@ -767,7 +776,9 @@ Optional<bool> Interval::includes_precise_nullable(const Interval &other, DateTi
 // for a precision and the other does not, comparison stops and the
 // result is null. For interval equality (which uses Start/End
 // semantics), this means mixed-precision temporal bounds make the
-// equality uncertain (null). Returns NullOpt for uncertain.
+// equality uncertain (null) - EXCEPT seconds vs milliseconds, which every
+// interval operator combines as one decimal precision first (CQL 1.4).
+// Returns NullOpt for uncertain.
 static Optional<bool> bound_equals_nullable(const BoundValue &left, const BoundValue &right) {
 	if ((left.type == BoundType::DateTime || left.type == BoundType::Time) &&
 	    left.type == right.type && left.dt_val && right.dt_val) {
@@ -779,11 +790,19 @@ static Optional<bool> bound_equals_nullable(const BoundValue &left, const BoundV
 			return Optional<bool>(false);
 		}
 		if (left_rank != right_rank) {
-			// AMUX-171: TIME bounds combine seconds+milliseconds with a null
-			// millisecond read as .0 (§Time), so mixed second/ms precision is
-			// a DETERMINED equality rather than uncertainty.  DATE/DATETIME
-			// keep the DateTimeIncludedInNull uncertainty.
-			if (left.type == BoundType::Time) {
+			// Seconds and milliseconds are ONE combined decimal precision for
+			// Time AND DateTime ("seconds and milliseconds are combined as a
+			// single precision using a decimal ... performed before any
+			// comparisons used in the operation", CQL 1.4; every interval
+			// operator repeats it), so a mixed second/ms pair is a DETERMINED
+			// equality: cql-tests DateTimeIncludedInNoMillisecondsTrue (1.4)
+			// supersedes the pre-1.4 DateTimeIncludedInNull.  Every OTHER
+			// mixed-precision pair stays uncertain, as in `compare_bounds_nullable`.
+			const int second_rank = interval_precision_rank(DateTimeValue::Precision::Second);
+			const int millisecond_rank = interval_precision_rank(DateTimeValue::Precision::Millisecond);
+			const bool second_vs_millisecond = std::min(left_rank, right_rank) == second_rank &&
+			                                   std::max(left_rank, right_rank) == millisecond_rank;
+			if (left.type == BoundType::Time || second_vs_millisecond) {
 				int fine = left.dt_val->compare_at_precision(
 				    *right.dt_val, DateTimeValue::Precision::Millisecond);
 				return Optional<bool>(fine == 0);
@@ -1810,9 +1829,117 @@ Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &poin
 	return Optional<bool>(true);
 }
 
+static bool interval_open_null_uncertain(const Interval &iv) {
+	if (!iv.low && !iv.low_closed) {
+		return true;
+	}
+	if (!iv.high && !iv.high_closed) {
+		return true;
+	}
+	return false;
+}
+
+// CQL §Start / §End over an OPEN null boundary: the boundary is an
+// UNCERTAINTY, not a point.  Each range is (lowest, highest) possible value;
+// nothing when the point type or the other end of the uncertainty is unknown.
+// Mirrors Python `_end_range` / `_start_range`.
+static Optional<std::pair<BoundValue, BoundValue>> end_range(const Interval &iv) {
+	if (auto v = effective_end_bound(iv)) {
+		return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*v, *v));
+	}
+	if (!iv.low) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	auto text = maximum_sentinel_text(*iv.low);
+	auto maximum = text ? BoundValue::from_interval_bound_string(*text) : NullOpt<BoundValue>();
+	if (!maximum) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	if (iv.high_closed) {
+		return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*maximum, *maximum));
+	}
+	if (!iv.low_closed) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	auto low = sentinel_start_bound(iv);
+	if (!low) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*low, *maximum));
+}
+
+static Optional<std::pair<BoundValue, BoundValue>> start_range(const Interval &iv) {
+	if (auto v = effective_start_bound(iv)) {
+		return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*v, *v));
+	}
+	if (!iv.high) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	auto text = minimum_sentinel_text(*iv.high);
+	auto minimum = text ? BoundValue::from_interval_bound_string(*text) : NullOpt<BoundValue>();
+	if (!minimum) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	if (iv.low_closed) {
+		return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*minimum, *minimum));
+	}
+	if (!iv.high_closed) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	auto high = sentinel_end_bound(iv);
+	if (!high) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*minimum, *high));
+}
+
+// §Meets: "the ending point of the first interval is equal to the predecessor of
+// the starting point of the second", evaluated over the uncertainties an OPEN
+// null boundary makes of Start/End.  TRUE when every possible pair matches,
+// FALSE when no possible pair can (cql-tests b6c8df1: `Interval(null, 5] meets
+// after Interval[11, null)` is false, the first start is at most 5 and the
+// second end at least 11), otherwise unknown.  Mirrors Python
+// `_meets_before_with_uncertain_bounds`.
+static Optional<bool> meets_before_over_uncertainties(const Interval &left, const Interval &right) {
+	const auto ends = end_range(left);
+	const auto starts = start_range(right);
+	if (!ends || !starts) {
+		if (interval_definitely_after(left, right)) {
+			return Optional<bool>(false);
+		}
+		return NullOpt<bool>();
+	}
+	// Predecessor of the possible starts; absent when the step left the point
+	// type, i.e. that side of the range is unbounded.
+	const auto pred_low = predecessor_bound(starts->first);
+	const auto pred_high = predecessor_bound(starts->second);
+	if (!pred_low && !pred_high) {
+		// The start is exactly the point-type minimum: nothing meets it from
+		// before (the existing unrepresentable-predecessor behaviour).
+		return Optional<bool>(false);
+	}
+	const auto cmp_low = pred_high ? compare_bounds_nullable(ends->first, *pred_high) : NullOpt<int>();
+	const auto cmp_high = pred_low ? compare_bounds_nullable(ends->second, *pred_low) : NullOpt<int>();
+	if ((cmp_low && *cmp_low > 0) || (cmp_high && *cmp_high < 0)) {
+		return Optional<bool>(false);
+	}
+	if (!cmp_low || !cmp_high) {
+		return NullOpt<bool>();
+	}
+	const auto ends_fixed = compare_bounds_nullable(ends->first, ends->second);
+	const auto starts_fixed = compare_bounds_nullable(starts->first, starts->second);
+	if (ends_fixed && *ends_fixed == 0 && starts_fixed && *starts_fixed == 0 && *cmp_low == 0 && *cmp_high == 0) {
+		return Optional<bool>(true);
+	}
+	return NullOpt<bool>();
+}
+
 Optional<bool> Interval::meets_before_nullable(const Interval &other) const {
 	if (reference_applies(other)) {
 		return meets_before_nullable_reference(other);
+	}
+	if (interval_open_null_uncertain(*this) || interval_open_null_uncertain(other)) {
+		return meets_before_over_uncertainties(*this, other);
 	}
 	auto this_end = sentinel_end_bound(*this);
 	auto other_start = sentinel_start_bound(other);

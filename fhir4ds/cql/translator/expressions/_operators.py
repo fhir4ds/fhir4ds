@@ -2596,10 +2596,12 @@ class OperatorsMixin:
         Returns ``None`` for anything that is not provably a Time value at
         second-or-finer (but no finer than millisecond) precision:
 
-        * Date / DateTime operands — a second-vs-millisecond precision
-          mismatch at a DATE/TIME BOUNDARY is *uncertain* per the official
-          fixture ``CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull``
-          (CQL-16/CQL-03 doctrine), which ``intervalContains`` does not model.
+        * Date / DateTime operands — out of scope here: this helper types
+          Time values only.  (A second-vs-millisecond mismatch at a
+          DATE/TIME BOUNDARY is *determined*, not uncertain: CQL 1.4 combines
+          them as one decimal precision for every interval operator, and
+          ``CqlIntervalOperatorsTest.xml::DateTimeIncludedInNoMillisecondsTrue``
+          supersedes ``DateTimeIncludedInNull``, `versionTo` 1.3.)
         * hour/minute-precision Time operands — the CQL comparison of those is
           *uncertain* (precision mismatch), not a lexicographic verdict; that
           is an orthogonal, still-unpinned gap.
@@ -4989,7 +4991,7 @@ class OperatorsMixin:
                 same = (
                     self._interval_same_at_precision(left_interval, right_interval, precision)
                     if right_for_precision_is_interval
-                    else self._point_same_as_interval_boundary_at_precision(left_interval, right_interval, precision)
+                    else self._point_is_unit_interval_at_precision(left_interval, right_interval, precision)
                 )
                 return SQLBinaryOp(operator="AND", left=includes, right=SQLUnaryOp(operator="NOT", operand=same))
             if right_is_interval:
@@ -5094,7 +5096,7 @@ class OperatorsMixin:
                 same = (
                     self._interval_same_at_precision(left_interval, right_interval, precision)
                     if left_for_precision_is_interval
-                    else self._point_same_as_interval_boundary_at_precision(right_interval, left_interval, precision)
+                    else self._point_is_unit_interval_at_precision(right_interval, left_interval, precision)
                 )
                 return SQLBinaryOp(operator="AND", left=included, right=SQLUnaryOp(operator="NOT", operand=same))
             left_is_interval = self._is_fhir_interval_expression(left)
@@ -9004,7 +9006,7 @@ class OperatorsMixin:
         return SQLBinaryOp(operator="AND", left=starts_same, right=ends_same)
 
     @staticmethod
-    def _point_same_as_interval_boundary_at_precision(
+    def _point_is_unit_interval_at_precision(
         interval: SQLExpression,
         point_interval: SQLExpression,
         precision: str,
@@ -9013,6 +9015,15 @@ class OperatorsMixin:
             expression=SQLFunctionCall(name="intervalStart", args=[point_interval]),
             target_type="VARCHAR",
         )
+        # CQL §Properly Includes / §Properly Included In (point overload): true
+        # "if the interval contains (i.e. includes) the point, and the interval
+        # is not a unit interval containing only the point".  The excluded
+        # case is the UNIT interval (start AND end are the point at the
+        # precision), not a point on either boundary: a closed boundary point
+        # is properly included, as the no-precision lowering
+        # (``intervalProperlyContains``) and cql-tests afa54db
+        # (``TimeProperContainsPrecisionStart``, the Java strict reading is
+        # clinical_quality_language#1854) both say.
         starts_same = SQLFunctionCall(
             name="cqlSameAsP",
             args=[
@@ -9035,7 +9046,7 @@ class OperatorsMixin:
                 SQLLiteral(value=precision),
             ],
         )
-        return SQLBinaryOp(operator="OR", left=starts_same, right=ends_same)
+        return SQLBinaryOp(operator="AND", left=starts_same, right=ends_same)
 
     def _translate_before_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""

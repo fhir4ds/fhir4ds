@@ -38,7 +38,32 @@ def test_start_end_with_partial_dates_and_null_bounds(connection):
             _interval(None, "2147483648"),
             _interval("2020-02-01", None, high_closed=False),
         ],
-    ).fetchone() == ("2020-02", "2019-12", "-9223372036854775808", None)
+    ).fetchone() == (
+        "2020-02",
+        "2019-12",
+        # Closed null low: the Long point-type minimum (bounds beyond int32).
+        "-9223372036854775808",
+        # Open null high: CQL §End returns an uncertainty from the Start of
+        # the interval to the point-type maximum (cql-tests 2.0
+        # EndOfOpenNullHighInterval), serialized as a closed interval in the
+        # engine's interval text (the shape `intervalFromBounds` emits).
+        '{"low": "2020-02-01", "high": "9999-12-31", "lowClosed": true, "highClosed": true}',
+    )
+    # Text-level parity: the uncertainty is an Interval VALUE, so its text is
+    # exactly what the constructor emits for the same closed interval -- the
+    # same serializer as every other interval emitter, on every engine.
+    constructed = connection.execute(
+        "SELECT intervalFromBounds(?, ?, true, true)", ["2020-02-01", "9999-12-31"]
+    ).fetchone()[0]
+    assert constructed == '{"low": "2020-02-01", "high": "9999-12-31", "lowClosed": true, "highClosed": true}'
+    for function, operand in (("intervalStart", _interval(None, "2019-12-31", low_closed=False)),
+                              ("intervalEnd", _interval("2020-02-01", None, high_closed=False))):
+        (uncertainty,) = connection.execute(f"SELECT {function}(?)", [operand]).fetchone()
+        bounds = json.loads(uncertainty)
+        (as_constructed,) = connection.execute(
+            "SELECT intervalFromBounds(?, ?, true, true)", [bounds["low"], bounds["high"]]
+        ).fetchone()
+        assert uncertainty == as_constructed
     # AMUX-287: the open partial bounds step at their OWN precision.  CQL 1.5
     # §9.28 Start: "If the low boundary of the interval is open, this operator
     # returns the successor of the low value of the interval"; §6.18
@@ -105,13 +130,28 @@ def test_contains_respects_open_null_discrete_bound_and_unparseable_point(connec
     ).fetchone() == (False, None, False, None)
 
 
-def test_includes_and_interval_contains_preserve_precision_uncertainty(connection):
+def test_includes_second_precision_bound_reads_as_zero_milliseconds(connection):
+    # "Seconds and milliseconds are combined as a single precision using a
+    # decimal ... and this combination is performed before any comparisons used
+    # in the operation" (every interval operator, CQL 1.4).  A second-precision
+    # DateTime bound reads as ``.000`` next to a millisecond one, so the
+    # inclusion is determined (cql-tests a3cb48b,
+    # DateTimeIncludedInNoMillisecondsTrue, which supersedes the pre-1.4
+    # DateTimeIncludedInNull).
     second = _interval("2017-09-01T00:00:00", "2017-09-01T00:00:00")
     millisecond = _interval("2017-09-01T00:00:00.000", "2017-12-30T23:59:59.999")
     assert connection.execute(
         "SELECT intervalIncludes(?, ?), intervalContains(?, ?), intervalIncludes(?, ?)",
         [millisecond, second, millisecond, second, _interval("1", "5"), _interval("2", "4")],
-    ).fetchone() == (None, None, True)
+    ).fetchone() == (True, True, True)
+
+
+def test_includes_keeps_uncertainty_at_other_mixed_precisions(connection):
+    assert connection.execute(
+        "SELECT intervalIncludes(?, ?)",
+        [_interval("2017-09-01T00:00", "2017-12-30T23:59:59.999"),
+         _interval("2017-09-01T00:00:00", "2017-09-01T00:00:00")],
+    ).fetchone() == (None,)
 
 
 # FHIR4-147: a precision-qualified inclusion must compare the other interval's

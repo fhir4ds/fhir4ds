@@ -5,11 +5,12 @@ This directory contains the official CQL (Clinical Quality Language) test suite 
 ## Provenance / Pin
 
 - **Repository**: https://github.com/cqframework/cql-tests
-- **Pinned commit**: `79139fcc69e16dc4e8a4546e608889f4fee61961`
-- **Commit date**: 2026-12-09
-- **Subject**: `Merge pull request #166 from bryantaustin13/fractional-second-literal-tests`
-- **Previous pin**: `0a8f7d32809cd1b8f595b89e415bcfc855913b28` (2026-11-21,
-  `#186 … truncate-integer-range-tests`)
+- **Pinned commit**: `3b2e4825d4b1734bdfc19d5e99349471ebfed3ee`
+- **Commit date**: 2026-12-30
+- **Subject**: `Merge pull request #224 from cqframework/add-199-fraction-truncation-te`
+- **Previous pin**: `915af70dd23a498433c16e5bb04ca6c06d421855` (2026-12-29,
+  `#210 … expand-time-past-midnight`); before it `79139fcc69e16dc4e8a4546e608889f4fee61961` (2026-12-09,
+  `#166 … fractional-second-literal-tests`)
 
 ### What the FHIR4-135 refresh brought (2026-12-10)
 
@@ -31,6 +32,50 @@ string-matching `2.0`, and pins both spellings.
 
 How this directory is vendored: **as plain files committed to this repository**
 (vendored snapshot). There is no submodule and no `.gitmodules` entry for it.
+
+### What the 915af70 refresh brought (2026-12-29)
+
+The pin moved **61 commits** forward (merged #88, #142, #151, #164, #173, #174, #183,
+#184, #185, #188, #193, #194, #203, #209, #210, #211 and the spec-example batches),
+from 2,230 to **2,479** gate cells in 18 files (two new: `CQLTimeZoneOffsetTest.xml`,
+`CqlOverloadMatching.xml`). The gate read **2,459/2,479** on the first run: 20 cells in
+seven groups, each fixed at the root in both engines:
+
+| cells | what was wrong | rule left behind |
+|---|---|---|
+| 7 | the gate could not read a `<library>`-shaped fixture (whole library + `<output name>`) and failed every such cell before asking the engine | `test_expression` reads `<expression>` OR `<library>`; `<capability>` codes are recorded on the cell, never a skip (the reference runner types them and reads nothing) |
+| 1 | `A(1)` with `A(Long)` and `A(Decimal)` overloads silently resolved to the last declaration | a provable tie on implicit-conversion count is a `TranslationError` at every value-lowering call site |
+| 4 | `start of` / `end of` on a null boundary returned `null` | CQL 2.0: the §Start/§End uncertainty interval, extremum derived from the point type |
+| 5 | `expand` over a Time interval produced steps that leave the day; a 25-hour step produced a point | a step that crosses midnight contributes nothing; a contribution is `[start, start + per - one per-unit]` |
+| 2 | `days between` across differing offsets normalised to instants | day and week read the written wall clock; offsets normalise only for hours and finer |
+| 1 | `included in` applied the seconds-as-`.000` rule to Time only | the combined rule is repeated in §Included In, §Overlaps and §Meets After and applies to DateTime too |
+| 1 | `meets after` with an open-null operand returned `null` | Start/End are evaluated as ranges: `false` when no pair can meet |
+
+It also exposed two defects the corpus does NOT assert, found by the first native run of
+the existing parity suite: plain `meets` kept a guard its `meets before`/`meets after`
+siblings had lost (NULL where they said FALSE), and the Python engine returned `None` for
+every mixed-rank DateTime comparison on the offset-aware path where C++ said `True`.
+
+**#183 and #184 merged** (`d22efdc`, `1ccd594`), so the four cells the upstream-pending
+ledger was holding now pass and the ledger is **empty**. The gate failed on them by design
+(`EXIT_LEDGER_STALE`: "a listed cell that now PASSES") until the entries were deleted.
+
+### What the same-day follow-ups brought (2026-12-30: `3a1baae`, `a29e1da`, `3b2e482`)
+
+Upstream merged three more times within a day. Each pin move was gated before anything
+was changed, and every failing cell was fixed at the root in every engine:
+
+| pin | cells | first run | gaps → rule left behind |
+|---|---|---|---|
+| `3a1baae` | 2,483 | 2483/2483 | none (`ToDateTime('2014-01-01T')` → null already held) |
+| `a29e1da` | 2,502 | 2489/2502 | 13 cells: out-of-range Date/DateTime arithmetic is null, not an error; `ToTime` refuses a timezone offset; `properly includes` at a precision excludes only the unit interval (one token in the lowering, so the browser is corrected too) |
+| `3b2e482` | **2,527** | 2511/2527 | 16 cells: a fractional-seconds part longer than three digits is TRUNCATED to milliseconds, never rounded and never rejected, in every parser |
+
+The browser surface (duckdb-wasm has only the native scalars) then exposed three
+deficits desktop hides, because desktop routes the same calls to Python: `ConvertsToDate`
+of a DateTime string was false, `predecessor of 1.00000000` stepped by 1 (no DECIMAL-typed
+overload), and the first truncation fix dropped the timezone offset after a fraction.
+All three are fixed natively and their known-gaps entries are gone.
 
 ### Why vendored and not a submodule (FHIR4-45, 2026-11-24)
 
@@ -60,8 +105,8 @@ Submodule was rejected because it would not have fixed the observed failure:
   `tests/data/ecqm-content-qicore-2025`), so CI would still have been empty.
 
 Vendoring makes the corpus present in every checkout by construction, which is
-the property a gate needs. It is affordable: the snapshot is ~524 KB across
-16 XML files. The upstream commit pin is recorded in
+the property a gate needs. It is affordable: the snapshot is ~612 KB across
+18 XML files. The upstream commit pin is recorded in
 [`corpus_manifest.json`](corpus_manifest.json) and in this note.
 
 Snapshot contents: `tests/cql/*.xml` (the corpus, verbatim),
@@ -121,94 +166,28 @@ cd ~/src/fhir4ds
 Do **not** hand-edit the vendored XML to silence a failure — the pin is
 upstream's content, and the failures are the honest inventory.
 
-### Upstream PRs NOT yet in this pin
+### The upstream-pending ledger (empty since 2026-12-29)
 
-Two open cqframework/cql-tests PRs correct fixtures whose oracles this pin
-still carries; the engine already answers the corrected values, so these cells
-fail until the PRs merge and the pin moves past them:
-
-- **#183** (`Count duration uncertainties from the end of an imprecise start`)
-  — `CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval`
-  (expects 17, spec/reference arithmetic gives 16) and
-  `::TimeDurationBetweenHourDiffPrecision2` (expects 1, gives `[0, 1]`).
-  See the AMUX-169 entry in `fhir4ds/cql/AGENTS.md`.
-- **#184** (`Time ms-null`) — `CqlIntervalOperatorsTest.xml::TimeProperContainsNull`
-  and `::TimeProperInNull` still pin `null` at `version="1.0"`; #184 caps those
-  at `versionTo="1.5.2"` and adds the 1.5.3 `false` pins. See the AMUX-171
-  entry in `fhir4ds/cql/AGENTS.md`.
-
-Do **not** hand-edit the vendored XML to silence them — the pin is upstream's
-content, and the failures are the honest inventory.
-
-### The four failing cells, attributed (2026-12-10, FHIR4-135)
-
-`run_cql.py` attributes every failing cell to the FIXTURE that asserts it and prints
-the composition under the summary, because a rate on its own ("2,226/2,230") invites
-exactly the wrong reading:
-
-```
-Summary: 2226/2230 tests passed (99.8%)
-  4 failing cell(s), attributed to the fixture that asserts them (the engine runs CQL 2.0 semantics):
-      4  pre-2.0 fixture run against a CQL 2.0 engine
-```
-
-Attribution is derived from the corpus XML — the `<test version="...">` declaration
-and the `<expression invalid="...">` marker — **never** from a list of test names in
-code. A cell that lands in `UNEXPLAINED oracle mismatch` prints a WARNING and fails
-`test_cql_corpus_gate_integrity::test_the_shipped_corpus_has_no_unexplained_failing_cell`,
-so a genuine regression cannot hide inside the rate. The same fields are recorded per
-cell in `conformance/reports/cql_report.json` (`failure_class`, `fixture_version`,
-`invalid`).
-
-All four remaining cells are fixtures whose oracle **only changes in an upstream PR
-that is still open**, so nothing here is a value this engine gets wrong:
-
-| cell | fixture `version` | fixture says | engine says | why |
-|---|---|---|---|---|
-| `CqlDateTimeOperatorsTest::DateTimeDurationBetweenUncertainInterval` | 1.4 | `Interval[17, 44]` | `[16, 44]` | upstream **#183** (open): the uncertain low bound starts from the first comparand's MAXIMUM possible value (AMUX-169) |
-| `::TimeDurationBetweenHourDiffPrecision2` | 1.4 | `1` | `[0, 1]` | upstream **#183** (open): an operand whose precision IS the requested unit still has unknown finer components |
-| `CqlIntervalOperatorsTest::TimeProperContainsNull` | 1.0 | `null` | `false` | upstream **#184** (open): §Time combines seconds and milliseconds into ONE decimal, so `.001` is a real boundary (AMUX-171) |
-| `::TimeProperInNull` | 1.0 | `null` | `false` | same |
-
-Those four are also on the gate's **upstream-pending ledger**
-(`run_cql.py::UPSTREAM_PENDING_FIXTURES`), which is why they do not drag the
-compliance rate down while they wait:
-
-```
-Summary: 2226/2230 tests passed (99.8%)
-  4 cell(s) pending an upstream fixture correction - NOT counted as engine failures:
-       2  #183  DateTimeDurationBetweenUncertainInterval, TimeDurationBetweenHourDiffPrecision2
-       2  #184  TimeProperContainsNull, TimeProperInNull
-  compliance rate over the 2226 cell(s) the engine owes: 2226/2226 (100.0%)
-  ledger expires 2027-03-10; a listed cell that starts passing fails this gate ...
-```
-
-The ledger is NOT a skip list, and it is checked in four directions — any one of
-them fails the gate:
+`run_cql.py::UPSTREAM_PENDING_FIXTURES` names cells whose FIXTURE upstream is still
+correcting — where the engine already answers the corrected value. It held four cells
+for cql-tests #183/#184 from 2026-12-10 until both PRs merged and the pin moved past
+them. A cell on the ledger still records `"passed": false` plus `"pending_upstream":
+"<PR>"` in `conformance/reports/cql_report.json`, and `run_all.py` excludes marked cells
+from BOTH sides of its total. It is a LEDGER, not a silencer, and it is checked in four
+directions — any one fails the gate:
 
 | condition | why it fails |
 |---|---|
-| a listed cell starts **passing** | the fix landed (or the entry was wrong): delete the entry and its row above |
+| a listed cell starts **passing** | the fix landed (or the entry was wrong): delete the entry |
 | a listed cell is **missing** from its corpus file | the fixture was renamed or dropped; a stale entry must not linger |
-| the ledger is **expired** (`UPSTREAM_PENDING_EXPIRY`) | "upstream still owes this" is a claim that needs re-verification |
+| the ledger is **expired** (`UPSTREAM_PENDING_EXPIRY`) | "upstream still owes this" is a claim that needs re-verification; an empty ledger does not trip it |
 | an entry names a cell that is **not pre-2.0** | that would be our own 2.0 disagreement wearing an upstream excuse |
 
-A cell on the ledger still records `"passed": false` plus `"pending_upstream":
-"<PR>"` in `conformance/reports/cql_report.json`, so the report never claims it
-passed; `run_all.py` excludes the marked cells from BOTH sides of its total so
-the master gate is not shown a fake gap. The ledger is scoped to the corpus files
-a run actually reads, so a slice run (tests, `--corpus-dir`) is unaffected.
+The audit rule is exercised against a synthetic non-empty ledger in
+`fhir4ds/cql/tests/integration/test_cql_corpus_gate_integrity.py`. Never solve this
+class with `pytest.skip`, an XML edit, or a "known failures" list keyed by test name.
 
-When #183/#184 merge: refresh the pin, and the first run fails on the now-passing
-cells, which is the reminder to delete the entries.
-
-The engine runs `DEFAULT_CQL_VERSION` (2.0), and the gate only *skips* a
-`versionTo`-capped pin when a SIBLING asserts the same expression at a LATER
-version (see the `versionTo` note above) — these four are not capped at all in
-this pin, so they run and fail honestly. When #183/#184 merge, ordinary refresh
-drops them with no code change.
-
-**What the refresh CLOSED, for the record** (do not re-open any of these):
+**What earlier refreshes CLOSED, for the record** (do not re-open any of these):
 
 | cells | why it failed | how it was fixed |
 |---|---|---|
@@ -226,10 +205,10 @@ by editing the XML; the pin is upstream's content.
 Counted at the pinned commit (the CQL gate runs every `<test>` element; the
 `versionTo`-superseded cells are counted too, as skips/superseded passes):
 
-- **Total Test Cases**: 2,230
-- **Test Files**: 16 XML files
-- **Groups**: 211
-- **Total Lines**: 12,078
+- **Total Test Cases**: 2,527
+- **Test Files**: 18 XML files
+- **Groups**: 219
+- **Total Lines**: 13,914
 
 ## Test Categories
 
@@ -245,7 +224,7 @@ Counted at the pinned commit (the CQL gate runs every `<test>` element; the
 | **Value Literals & Selectors** | ValueLiteralsAndSelectors.xml | 78 | 14 | 491 |
 | **Type Operators** | CqlTypeOperatorsTest.xml | 77 | 15 | 458 |
 | **Types** | CqlTypesTest.xml | 41 | 11 | 326 |
-| **Logical Operators** | CqlLogicalOperatorsTest.xml | 39 | 5 | 216 |
+| **Logical Operators** | CqlLogicalOperatorsTest.xml | 39 | 5 | 219 |
 | **Nullological Operators** | CqlNullologicalOperatorsTest.xml | 38 | 4 | 220 |
 | **Query Tests** | CqlQueryTests.xml | 20 | 8 | 137 |
 | **Conditional Operators** | CqlConditionalOperatorsTest.xml | 14 | 3 | 145 |
@@ -322,41 +301,51 @@ Tests are expressed in an XML format defined by the [Test Schema](cql-tests/test
 
 ## Test Groups by Category
 
-### 1. Arithmetic Functions (212 tests)
+### 1. Arithmetic Functions (317 tests)
 Operators: `Abs`, `Add`, `Ceiling`, `Divide`, `Floor`, `Exp`, `HighBoundary`, `Log`, `LowBoundary`, `Ln`, `MinValue`, `MaxValue`, `Modulo`, `Multiply`, `Negate`, `Precision`, `Predecessor`, `Power`, `Round`, `Subtract`, `Successor`, `Truncate`, `TruncatedDivide`
 
-### 2. Comparison Operators (198 tests)
+### 2. Comparison Operators (345 tests)
 Operators: `Between`, `Equal`, `Greater`, `GreaterOrEqual`, `Less`, `LessOrEqual`, `Equivalent`, `NotEqual`
 
-### 3. Date/Time Operators (318 tests)
+### 3. Date/Time Operators (363 tests)
 Operators: `Add`, `After`, `Before`, `DateTime`, `DateTimeComponentFrom`, `Difference`, `Duration`, `Now`, `SameAs`, `SameOrAfter`, `SameOrBefore`, `Subtract`, `Time`, `TimeOfDay`, `Today`
 
-### 4. Interval Operators (412 tests)
+### 4. Interval Operators (510 tests)
 Operators: `After`, `Before`, `Collapse`, `Expand`, `Contains`, `End`, `Ends`, `Equal`, `Except`, `In`, `Includes`, `IncludedIn`, `Intersect`, `Equivalent`, `Meets`, `MeetsBefore`, `MeetsAfter`, `NotEqual`, `OnOrAfter`, `OnOrBefore`, `Overlaps`, `OverlapsBefore`, `OverlapsAfter`, `PointFrom`, `ProperContains`, `ProperIn`, `ProperlyIncludes`, `ProperlyIncludedIn`, `Start`, `Starts`
 
-### 5. List Operators (212 tests)
+### 5. List Operators (331 tests)
 Operators: `Sort`, `Contains`, `Descendents`, `Distinct`, `Equal`, `Except`, `Exists`, `Flatten`, `First`, `In`, `Includes`, `IncludedIn`, `Indexer`, `IndexOf`, `Intersect`, `Last`, `Length`, `Equivalent`, `NotEqual`, `ProperContains`, `ProperIn`, `ProperlyIncludes`, `ProperlyIncludedIn`, `SingletonFrom`, `Skip`, `Tail`, `Take`, `Union`
 
-### 6. String Operators (81 tests)
+### 6. String Operators (145 tests)
 Operators: `Combine`, `Concatenate`, `EndsWith`, `Indexer`, `LastPositionOf`, `Length`, `Lower`, `Matches`, `PositionOf`, `ReplaceMatches`, `Split`, `StartsWith`, `Substring`, `Upper`, `ToString`
 
 ### 7. Logical Operators (39 tests)
 Operators: `And`, `Implies`, `Not`, `Or`, `Xor`
 
-### 8. Nullological Operators (22 tests)
+### 8. Nullological Operators (38 tests)
 Operators: `Coalesce`, `IsNull`, `IsFalse`, `IsTrue`
 
-### 9. Type Operators (35 tests)
+### 9. Type Operators (118 tests)
 Operators: `As`, `Convert`, `Is`, `ToBoolean`, `ToConcept`, `ToDateTime`, `ToDecimal`, `ToInteger`, `ToQuantity`, `ToString`, `ToTime`
 
-### 10. Aggregate Functions (50 tests)
+### 10. Aggregate Functions (111 tests)
 Operators: `AllTrue`, `AnyTrue`, `Avg`, `Product`, `Count`, `Max`, `Median`, `Min`, `Mode`, `PopulationStdDev`, `PopulationVariance`, `StdDev`, `Sum`, `Variance`
 
-### 11. Conditional Operators (9 tests)
+### 11. Conditional Operators (14 tests)
 Operators: `If-Then-Else`, `Case` (standard, selected)
 
-### 12. Value Literals & Selectors (66 tests)
+### 12. Value Literals & Selectors (85 tests)
 Types: `Null`, `Boolean`, `Integer`, `Decimal`, `String`, `DateTime`, `Time`, `List`, `Interval`, `Tuple`, `Quantity`, `Code`, `Concept`, `Instance`
+
+### 13. Time Zone Offset Tests (23 tests)
+`CQLTimeZoneOffsetTest.xml` (new at `915af70`): `DateTimeComponentFrom` / `TimezoneOffset`
+of a DateTime constructed with and without an offset, around the evaluation request offset.
+
+### 14. Overload Matching (7 tests)
+`CqlOverloadMatching.xml` (new at `915af70`): the Developer's Guide conversion-precedence
+table — exact match over conversion, implicit Integer→Decimal / →Long, and an ambiguous
+call that must fail to translate. Every test carries a `<library>` and is scored on
+`<output name="output">`.
 
 ## Compliance Requirements
 

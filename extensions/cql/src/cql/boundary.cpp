@@ -970,6 +970,76 @@ Optional<double> cql_timezone_offset(const std::string &value) {
 }
 
 // =====================================================================
+// Decimal step (CQL 2.0 §22.25 Predecessor / §22.26 Successor)
+// =====================================================================
+
+// 10^exponent for 0 <= exponent <= 38 (10^38 still fits __int128).
+static __int128 pow10_u128(int exponent) {
+	__int128 value = 1;
+	for (int i = 0; i < exponent; i++) {
+		value *= 10;
+	}
+	return value;
+}
+
+bool decimal_units_fit(__int128 units, int width) {
+	if (width > 38) {
+		return true;
+	}
+	const __int128 limit = pow10_u128(width);
+	return units < limit && units > -limit;
+}
+
+Optional<DecimalUnits> decimal_units_step(DecimalUnits value, int direction) {
+	// The CQL Decimal maximum is 10^20 - 10^-8. Scaled to the operand's scale
+	// it is 10^(20+scale) - 10^(scale-8); a value is outside the range once
+	// its unscaled integer reaches the ceiling of that. Past scale 17 a
+	// DECIMAL(38, scale) holds fewer than 20 integer digits, so every value
+	// is inside the range and the ceiling would not fit __int128.
+	if (value.scale <= 17) {
+		__int128 limit = pow10_u128(20 + value.scale);
+		if (value.scale >= 8) {
+			limit -= pow10_u128(value.scale - 8);
+		}
+		if (direction > 0 ? value.units >= limit : value.units <= -limit) {
+			return NullOpt<DecimalUnits>();
+		}
+	}
+	DecimalUnits result = value;
+	if (result.scale == 0) {
+		// The step at scale 0 is the minimum Decimal precision, 10^-8.
+		result.units *= pow10_u128(8);
+		result.scale = 8;
+	}
+	result.units += direction;
+	return result;
+}
+
+std::string decimal_units_text(__int128 units, int scale) {
+	const bool negative = units < 0;
+	// Magnitude as unsigned: -INT128_MIN has no positive __int128 twin, but
+	// no DECIMAL value is INT128_MIN (it is not a multiple of 10^scale).
+	unsigned __int128 magnitude = negative ? -static_cast<unsigned __int128>(units) : units;
+	std::string digits;
+	if (magnitude == 0) {
+		digits = "0";
+	}
+	while (magnitude > 0) {
+		digits.push_back(static_cast<char>('0' + static_cast<int>(magnitude % 10)));
+		magnitude /= 10;
+	}
+	std::reverse(digits.begin(), digits.end());
+	std::string text = negative ? "-" : "";
+	if (scale <= 0) {
+		return text + digits;
+	}
+	if (static_cast<int>(digits.size()) <= scale) {
+		digits.insert(0, scale + 1 - digits.size(), '0');
+	}
+	return text + digits.substr(0, digits.size() - scale) + "." + digits.substr(digits.size() - scale);
+}
+
+// =====================================================================
 // predecessorOf
 // =====================================================================
 Optional<std::string> predecessor_of(const std::string &value) {

@@ -587,3 +587,113 @@ def test_fluent_arguments_that_tie_do_not_pick_a_side():
         "pick", resource_type="Condition", argument_nodes=[Retrieve(type="Encounter")]
     )
     assert chosen.parameters[1].name == "Two"
+
+
+# ---------------------------------------------------------------------------
+# Lowering a call: a provable tie is the ambiguous resolution error
+# ---------------------------------------------------------------------------
+
+
+def _lower_output(functions: str, call: str):
+    """Translate `define output: <call>` against ``functions``; return its value SQL."""
+    from fhir4ds.cql.parser import parse_cql
+    from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
+    library = parse_cql(f"library OverloadCalls version '1.0.0'\n{functions}\ndefine output: {call}\n")
+    sql = CQLToSQLTranslator().translate_library_to_population_sql(library, output_columns={"output": "output"})
+    return sql
+
+
+@pytest.mark.parametrize(
+    "functions, call, tied",
+    [
+        # cql-tests CqlOverloadMatching.xml AmbiguousOverload: Integer converts
+        # implicitly to Long and to Decimal with the same precedence.
+        (
+            "define function A(foo Long): 'LongOverload'\ndefine function A(foo Decimal): 'DecimalOverload'",
+            "A(1)",
+            r"'A\(Long\)', 'A\(Decimal\)'",
+        ),
+        # N candidates: the Quantity overload converts more (class conversion)
+        # and is dominated; the two that tie are still ambiguous.
+        (
+            "define function A(foo Long): 'Long'\ndefine function A(foo Quantity): 'Quantity'\n"
+            "define function A(foo Decimal): 'Decimal'",
+            "A(1)",
+            r"'A\(Long\)', 'A\(Decimal\)'",
+        ),
+        # A tie at different argument positions is still a tie.
+        (
+            "define function A(x Integer, y Decimal): 1\ndefine function A(x Decimal, y Integer): 2",
+            "A(1, 1)",
+            r"'A\(Integer, Decimal\)', 'A\(Decimal, Integer\)'",
+        ),
+    ],
+)
+def test_lowering_an_ambiguous_call_is_a_translation_error(functions, call, tied):
+    with pytest.raises(TranslationError, match=r"Ambiguous call to function 'A'\(" + r".*" + tied):
+        _lower_output(functions, call)
+
+
+@pytest.mark.parametrize(
+    "functions, call, expected",
+    [
+        # An exact match beats an equal-precedence implicit conversion.
+        (
+            "define function A(foo Integer): 'IntegerOverload'\ndefine function A(foo Decimal): 'DecimalOverload'",
+            "A(1)",
+            "IntegerOverload",
+        ),
+        (
+            "define function A(foo Long): 'LongOverload'\ndefine function A(foo Decimal): 'DecimalOverload'\n"
+            "define function A(foo Integer): 'IntegerOverload'",
+            "A(1)",
+            "IntegerOverload",
+        ),
+        ("define function A(foo Integer): 'IntegerOverload'\ndefine function A(foo Decimal): 'DecimalOverload'", "A(1.0)", "DecimalOverload"),
+        # Implicit Integer -> Decimal when only Decimal exists.
+        ("define function A(foo Decimal): 'DecimalOverload'", "A(1)", "DecimalOverload"),
+        # Exact Long wins over Decimal for a Long literal.
+        ("define function A(foo Long): 'LongOverload'\ndefine function A(foo Decimal): 'DecimalOverload'", "A(1L)", "LongOverload"),
+        # Different precedence: a simple conversion beats a class conversion.
+        ("define function A(foo Decimal): 'Decimal'\ndefine function A(foo Quantity): 'Quantity'", "A(1)", "Decimal"),
+        # Different precedence, and a non-candidate dropped: Date -> DateTime is
+        # implicit, Date -> Integer is nothing.
+        ("define function A(foo DateTime): 'DT'\ndefine function A(foo Integer): 'Int'", "A(@2020-01-01)", "DT"),
+        # An explicit cast resolves the ambiguous family.
+        (
+            "define function A(foo Long): 'LongOverload'\ndefine function A(foo Decimal): 'DecimalOverload'",
+            "A(convert 1 to Long)",
+            "LongOverload",
+        ),
+        # Declared in either order, the result is the same.
+        (
+            "define function A(foo Decimal): 'DecimalOverload'\ndefine function A(foo Integer): 'IntegerOverload'",
+            "A(1)",
+            "IntegerOverload",
+        ),
+    ],
+)
+def test_lowering_a_non_ambiguous_overloaded_call_still_resolves(functions, call, expected):
+    assert f"'{expected}'" in _lower_output(functions, call)
+
+
+def test_strict_call_policy_answers_none_for_a_tie_it_cannot_prove():
+    # FHIRHelpers ToDateTime(value dateTime) / ToDateTime(value instant) for an
+    # argument only known as DateTime: both candidates are carried as DateTime,
+    # so the tie is not provable and the strict policy must not raise.
+    from fhir4ds.cql.parser import parse_cql
+    from fhir4ds.cql.parser.ast_nodes import FunctionRef
+    from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+    from fhir4ds.cql.translator.overload_call import choose_call_overload
+
+    library = parse_cql(
+        "library OverloadCalls version '1.0.0'\n"
+        "define function A(foo dateTime): 'dateTime'\n"
+        "define function A(foo instant): 'instant'\n"
+        "define output: A(@2020-01-01T00:00:00)\n"
+    )
+    translator = CQLToSQLTranslator()
+    translator.prepare_population_metadata(library)
+    call = FunctionRef(name="A", arguments=[library.statements[-1].expression.arguments[0]])
+    assert choose_call_overload(translator._context, "A", call.arguments, strict=True) is None

@@ -27,6 +27,26 @@ Optional<double> cql_timezone_offset(const std::string &value);
 // `cql_set_evaluation_offset`, never the host's local offset.
 int evaluation_request_offset_minutes();
 
+// A Decimal as its unscaled integer and scale (value = units * 10^-scale).
+struct DecimalUnits {
+	__int128 units;
+	int scale;
+};
+
+// CQL §22.25/§22.26 Predecessor / Successor of a Decimal: one step of the
+// operand's own scale (10^-scale; 10^-8, the minimum Decimal precision, when
+// the scale is 0). NullOpt outside the CQL Decimal range
+// +/-99999999999999999999.99999999, where the §6 Arithmetic Operators header
+// makes the result null. Mirrors udf/math.py `_decimal_step` / `_step_value`.
+Optional<DecimalUnits> decimal_units_step(DecimalUnits value, int direction);
+
+// Whether the unscaled integer fits a DECIMAL of the given width at its scale.
+bool decimal_units_fit(__int128 units, int width);
+
+// The plain decimal text of an unscaled integer at a scale (the text the
+// string boundary helpers read; what Python's str(Decimal) hands them).
+std::string decimal_units_text(__int128 units, int scale);
+
 // CQL §22.25: Predecessor — value one step less than input
 Optional<std::string> predecessor_of(const std::string &value);
 
