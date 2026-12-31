@@ -50,6 +50,7 @@ __all__ = [
     "distance",
     "embed",
     "embedding_model_id",
+    "latin_signal",
     "manifest",
     "name_distance_band",
     "reload",
@@ -199,10 +200,29 @@ def band_u_values() -> tuple[tuple[str, float], ...]:
     return tuple((b, float(u[b])) for b in ("tight", "mid", "loose") if b in u)
 
 
-def _normalize(name: str) -> str:
+def _folded(name: str) -> str:
     decomposed = unicodedata.normalize("NFKD", name)
-    folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    return "".join(ch for ch in folded.lower() if "a" <= ch <= "z" or ch == " ")[:MAX_NAME_LEN]
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+
+
+def _latin_only(folded: str) -> str:
+    return "".join(ch for ch in folded if "a" <= ch <= "z" or ch == " ")[:MAX_NAME_LEN]
+
+
+def _normalize(name: str) -> str:
+    return _latin_only(_folded(name))
+
+
+def latin_signal(name: str) -> Optional[str]:
+    """The model's normalized form of ``name``, or ``None`` when that
+    normalization would DROP a letter of the name: a non-Latin letter in a
+    mixed-script name ("Аlex" -> "lex"). The runtime truncates instead of
+    transliterating, so a band computed on the truncated name compares
+    strings that are not the names (QA-D14-001(c))."""
+    folded = _folded(name)
+    if any(ch.isalpha() and not ("a" <= ch <= "z") for ch in folded):
+        return None
+    return _latin_only(folded)
 
 
 @lru_cache(maxsize=8192)
@@ -283,7 +303,9 @@ def name_distance_band(a: Optional[str], b: Optional[str]) -> Optional[str]:
     carries no Latin-letter signal (non-Latin scripts normalize to the
     empty string — a vacuous comparison that must never yield a band, lest
     two distinct non-Latin given names embed identically and land in the
-    ``tight`` band; QA-D14S-002)."""
+    ``tight`` band; QA-D14S-002). This is the RAW model measurement;
+    the matching rules admit it only through ``fuzzy.name_variant_band``,
+    which refuses pairs that are not variants of one name (QA-D14-001)."""
     if not a or not b:
         return None
     if not _load():

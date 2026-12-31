@@ -12,8 +12,10 @@ for every rule field. Fuzzy fields are then verified pairwise against each
 candidate's indexed values — a field matches when ANY of the query
 entity's values matches ANY of the candidate's values, exact first, then
 fuzzy (person names: nickname equivalence or Damerau-Levenshtein <= 1 at
->= 5 chars; DOB: +/- 1 day; org/location names: DL <= 1 at >= 5 chars).
-Suffix-conflict negation is unchanged.
+>= 5 chars; DOB: +/- 1 day; org/location names and the street line: DL <= 1
+at >= 5 chars). A placeholder given name (``Babyboy`` ...) carries no
+positive evidence — it never matches as a rule field; it only contradicts
+in the rule-30 first-name guard. Suffix-conflict negation is unchanged.
 
 fhir4ds deviation (Joel-approved 2026-11-17): rules may carry post-
 verification ``guards`` (rule 30: ssn4/first-name agreement) - after
@@ -36,8 +38,8 @@ from typing import Optional
 
 import duckdb
 
-from .fuzzy import dob_fuzzy_matches, name_fuzzy_match, text_fuzzy_match
-from .normalizers import extract_patient_fields, suffix_conflict
+from .fuzzy import dob_fuzzy_matches, name_fuzzy_match, name_variant_band, text_fuzzy_match
+from .normalizers import extract_patient_fields, is_placeholder_name, suffix_conflict
 from .rules import (
     CATEGORY1_RULES,
     EMBED,
@@ -154,15 +156,22 @@ def _field_match(
 
     Exact-any first (patient value present among the candidate's indexed
     values); then, when the field is fuzzy-marked, pairwise fuzzy
-    verification (person names / org-location names / dob comparators).
+    verification (person names / org-location names / street line / dob
+    comparators). A placeholder person-name value is dropped from BOTH
+    sides first: it is no evidence of agreement (rules.py rule-30 sibling
+    guard; QA-D14-002).
     EMBED-mode name fields verify through the pinned name-embedding
-    distance bands (FHIR4-20); the matched band is returned so the
+    distance bands (FHIR4-20), admitted only for variant pairs by
+    ``fuzzy.name_variant_band``; the matched band is returned so the
     decider can select the band's u-value, and the evidence carries
     ``a~b|band=<band>|model=name-embed-v1@<sha8>``.
     ``embed_bands_allowed`` (FHIR4-20 P4 calibration) gates the band to
     the rule's approvable band list — a pair landing in a band the rule
     does not carry (dropped by the approval budget) does NOT match.
     """
+    if field_name in _NAME_FIELDS:
+        patient_values = _evidence_values(patient_values)
+        candidate_values = _evidence_values(candidate_values)
     cand_set = set(candidate_values)
     for pv in patient_values:
         if pv in cand_set:
@@ -175,7 +184,9 @@ def _field_match(
                 model_id = name_embedding.embedding_model_id() or "unavailable"
                 for pv in patient_values:
                     for cv in candidate_values:
-                        band = name_embedding.name_distance_band(pv, cv)
+                        # QA-D14-001: a band is evidence only for a pair
+                        # that may be variants of one name.
+                        band = name_variant_band(field_name, pv, cv)
                         if band is not None and (
                             embed_bands_allowed is None
                             or band in embed_bands_allowed
@@ -196,12 +207,28 @@ def _field_match(
                 for cv in candidate_values:
                     if text_fuzzy_match(pv, cv):
                         return True, True, f"{pv}~{cv}", None
+        elif field_name == "street_line":
+            # Rule 01 declares Street Line* (upstream FUZZY_ELIGIBLE): the
+            # same DL <= 1 at >= 5 chars comparator as org/location names
+            # (QA-D14-005 — the declaration had no comparator).
+            for pv in patient_values:
+                for cv in candidate_values:
+                    if text_fuzzy_match(pv, cv):
+                        return True, True, f"{pv}~{cv}", None
         elif field_name == "dob":
             for pv in patient_values:
                 for cv in candidate_values:
                     if dob_fuzzy_matches(pv, cv):
                         return True, True, f"{pv}~{cv}", None
     return False, False, "", None
+
+
+def _evidence_values(values: list[str]) -> list[str]:
+    """Person-name values that can stand as evidence: placeholders
+    (``Babyboy``, ``Test Patient`` ...) are removed — they may contradict
+    (rule-30 first-name guard compares the unfiltered sets) but never
+    agree (QA-D14-002)."""
+    return [v for v in values if not is_placeholder_name(v)]
 
 
 def _guard_passes(
@@ -326,10 +353,14 @@ def _combined_p_with_corroboration(
         if field_name not in FIELD_U_PROBS:
             continue
         query_values = fields.get(field_name) or []
+        if field_name in _NAME_FIELDS:
+            query_values = _evidence_values(query_values)
         if not query_values:
             continue
         candidate_values = _indexed_values(
             conn, entity_type, field_name, candidate_id)
+        if field_name in _NAME_FIELDS:
+            candidate_values = _evidence_values(candidate_values)
         if candidate_values and \
                 set(query_values) & set(candidate_values):
             combined *= FIELD_U_PROBS[field_name][0]

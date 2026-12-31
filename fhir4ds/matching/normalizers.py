@@ -22,6 +22,8 @@ __all__ = [
     "norm_name_parts",
     "parse_suffix",
     "nickname_set",
+    "is_placeholder_name",
+    "string_values",
     "extract_patient_fields",
     "suffix_conflict",
 ]
@@ -157,22 +159,44 @@ def parse_suffix(token: str) -> Optional[str]:
     return None
 
 
+def is_placeholder_name(value: Optional[str]) -> bool:
+    """True when ``value`` normalizes to a placeholder name (``Babyboy``,
+    ``Test Patient``, ``John Doe`` ...): a token that stands for an unknown
+    name, not for a person's name."""
+    return norm_text(value) in _PLACEHOLDER_NAMES
+
+
 def norm_name_parts(value: Optional[str]) -> Optional[tuple[list[str], list[str]]]:
     """Split a display-name string into (given/family parts, suffixes).
 
     Placeholder names (test patient, baby boy/girl, john/jane doe) return None.
     Parts are norm_text-normalized; suffix tokens are stripped from the parts.
+
+    A single-letter token is a given-name INITIAL ("V.", the ``j`` of
+    ``fuzzy.ABBREV_INITIALS``), never a generation suffix — except an
+    UNdotted single letter that closes a multi-token display string
+    ("John Smith V"): FHIR R4 keeps a generation suffix in ``HumanName.
+    suffix``, so a letter delivered as a given token is an initial
+    (QA-D14-008).
     """
-    normalized = norm_text(value)
-    if normalized is None:
+    if value is None:
         return None
-    if normalized in _PLACEHOLDER_NAMES:
+    tokens: list[tuple[str, bool]] = []
+    for raw in _WS_RE.split(value.strip()):
+        tok = norm_text(raw)
+        if tok is not None:
+            tokens.append((tok, raw.endswith(".")))
+    if not tokens:
         return None
-    tokens = normalized.split()
+    if " ".join(tok for tok, _dotted in tokens) in _PLACEHOLDER_NAMES:
+        return None
     parts: list[str] = []
     suffixes: list[str] = []
-    for tok in tokens:
+    for tok, dotted in tokens:
         tok_clean = tok.replace(".", "")
+        if len(tok_clean) == 1 and (dotted or not parts):
+            parts.append(tok_clean)  # initial
+            continue
         suffix = parse_suffix(tok_clean)
         if suffix is not None:
             suffixes.append(suffix)
@@ -491,6 +515,20 @@ def _norm_ident(value: str) -> Optional[str]:
     return n.replace(" ", "") or None
 
 
+def string_values(value: object) -> list[str]:
+    """Boundary for a FHIR ``list<string>`` element (``HumanName.given``,
+    ``Address.line``): a string is ONE value, a list keeps its string
+    entries in order, and any other shape (number, boolean, mapping,
+    null) carries no value. The M1 contract is crash-free degradation on
+    adversarial resources: a malformed element is skipped, and a mapping
+    never contributes its KEYS as values (QA-D14-003)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [entry for entry in value if isinstance(entry, str)]
+    return []
+
+
 def extract_patient_fields(patient_resource: dict) -> dict[str, list[str]]:
     """Extract the CMS match-field vocabulary from a Patient resource.
 
@@ -521,12 +559,10 @@ def extract_patient_fields(patient_resource: dict) -> dict[str, list[str]]:
     ]
     for name in official:
         family = name.get("family")
-        given = name.get("given") or []
-        if isinstance(given, str):
-            given = [given]
-        # Pathological-resource guard: non-string given entries (e.g. a bare
-        # number) are skipped, not crashed on.
-        given = [g for g in given if isinstance(g, str)]
+        # FHIR list<string> boundary: a scalar is one value, non-string
+        # entries and non-list shapes contribute nothing (never a crash,
+        # never a mapping's keys) — QA-D14-003.
+        given = string_values(name.get("given"))
         # Name-level placeholder detection (john doe / test patient etc.)
         full_name = " ".join([given[0] if given else "", family if isinstance(family, str) else ""])
         if norm_text(full_name) in _PLACEHOLDER_NAMES:
@@ -540,22 +576,28 @@ def extract_patient_fields(patient_resource: dict) -> dict[str, list[str]]:
                     add("suffix", suf)
         for g in given:
             parsed = norm_name_parts(g)
+            placeholder = norm_text(g) if parsed is None else None
             if parsed is not None:
                 if parsed[0]:
                     add("first", " ".join(parsed[0]))
                 for suf in parsed[1]:
                     add("suffix", suf)
+            elif placeholder in _PLACEHOLDER_NAMES:
+                # A placeholder given name (Babyboy / Babygirl ...) is not a
+                # name, but it IS indexed as the `first` value so the rule-30
+                # sibling guard sees it: two records whose placeholders
+                # disagree (Babyboy vs Babygirl, Babyboy vs Jane) contradict
+                # on the given name instead of passing a vacuous guard
+                # (rules.py rule-30 sibling guard; QA-D14-002). The engine's
+                # EMBED comparator refuses to band a placeholder.
+                add("first", placeholder)
 
     add("dob", norm_date(patient_resource.get("birthDate")))
 
     for address in patient_resource.get("address") or []:
         if not isinstance(address, dict):
             continue  # pathological-resource guard: non-dict entries skipped
-        lines = address.get("line") or []
-        if isinstance(lines, str):
-            lines = [lines]
-        # Pathological-resource guard: non-string line entries are skipped.
-        lines = [ln for ln in lines if isinstance(ln, str)]
+        lines = string_values(address.get("line"))
         if lines:
             # v1: norm_text of the raw first line (USPS standardization v2).
             add("street_line", norm_text(lines[0]))

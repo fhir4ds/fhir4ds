@@ -2,8 +2,14 @@
 
 Standalone API — NOT yet wired into ``FHIRDataLoader`` (gated on Joel's
 default decision in a later slice). For each Patient resource in the batch:
-index it, match it against the corpus indexed so far (self excluded), record
-the audit row(s), and upsert a Linkage resource on approved matches.
+match it against the corpus indexed so far (self excluded — match runs
+BEFORE index), record the audit row(s), upsert a Linkage resource on
+approved matches, then index it (``AGENTS.md``: "In ingest, match BEFORE
+index").
+
+Batch contract: every Patient in the batch is validated — id and field
+extraction — BEFORE the first row is written, so a malformed resource
+aborts the batch with nothing half-linked (QA-D14-003).
 """
 
 from __future__ import annotations
@@ -16,11 +22,13 @@ import duckdb
 from .audit import record_match_audit
 from .engine import match_patient
 from .linkage import upsert_linkage
-from .store import index_patient
+from .normalizers import extract_patient_fields
+from .store import index_patient, require_patient_id
 
 __all__ = [
     "IngestReport",
     "VALID_OUTCOMES",
+    "validated_batch",
     "match_on_ingest",
     "maybe_match_on_ingest",
 ]
@@ -41,6 +49,24 @@ class IngestReport:
         return asdict(self)
 
 
+def validated_batch(resources: list[dict]) -> list[tuple[str, dict]]:
+    """The Patients of ``resources`` as ``(patient_id, resource)``, each one
+    validated (id pattern + field extraction) BEFORE any write happens.
+
+    Raises ``TypeError``/``ValueError`` for the first malformed Patient and
+    touches nothing: an ingest batch is all-or-nothing up to the first
+    write (QA-D14-003). Non-Patient and non-dict entries are ignored, as
+    in the ingest loop itself."""
+    batch: list[tuple[str, dict]] = []
+    for resource in resources:
+        if not isinstance(resource, dict) or resource.get("resourceType") != "Patient":
+            continue
+        patient_id = require_patient_id(resource)
+        extract_patient_fields(resource)
+        batch.append((patient_id, resource))
+    return batch
+
+
 def match_on_ingest(
     conn: duckdb.DuckDBPyConnection,
     resources: list[dict],
@@ -51,7 +77,8 @@ def match_on_ingest(
 
     Patients are matched BEFORE being indexed (new patient vs existing
     corpus), with their own id excluded so re-running an ingest against an
-    already-indexed corpus never self-matches. Linkage resources are
+    already-indexed corpus never self-matches. The batch is validated
+    whole before the first write (:func:`validated_batch`). Linkage resources are
     created for every outcome in ``link_threshold`` (default: approved
     matches only; ``{"match", "ambiguous"}`` also links ambiguous pairs for
     human-review workflows).
@@ -64,13 +91,12 @@ def match_on_ingest(
         raise ValueError(
             f"link_threshold entries must be outcomes {sorted(VALID_OUTCOMES)}, got {sorted(invalid)}"
         )
+    # Validate the whole batch first: a malformed Patient aborts before the
+    # first match/audit/linkage/index write, never after earlier resources
+    # were linked (batch contract, module docstring).
+    batch = validated_batch(resources)
     report = IngestReport()
-    for resource in resources:
-        if not isinstance(resource, dict) or resource.get("resourceType") != "Patient":
-            continue
-        patient_id = resource.get("id")
-        if not isinstance(patient_id, str) or not patient_id:
-            raise ValueError("Patient resource must carry a non-empty string 'id'")
+    for patient_id, resource in batch:
         result = match_patient(conn, resource, exclude={patient_id})
         index_patient(conn, resource)
         report.indexed += 1

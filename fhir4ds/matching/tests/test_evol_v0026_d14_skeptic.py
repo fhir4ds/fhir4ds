@@ -59,11 +59,11 @@ class TestEruleEvidenceCanonicalization:
         # canonicalize to the SAME string, with the annotations staying a
         # pair-level suffix (never migrating onto one name token).
         c1 = _canonical_evidence(
-            {"first": "kathryn~jonathan|band=loose|model=m"})
+            {"first": "justus~justin|band=mid|model=m"})
         c2 = _canonical_evidence(
-            {"first": "jonathan~kathryn|band=loose|model=m"})
+            {"first": "justin~justus|band=mid|model=m"})
         assert c1 == c2
-        assert c1["first"] == "jonathan~kathryn|band=loose|model=m"
+        assert c1["first"] == "justin~justus|band=mid|model=m"
 
     def test_legacy_fuzzy_evidence_canonicalization_unchanged(self):
         c1 = _canonical_evidence({"first": "thompson~thompsno"})
@@ -73,8 +73,10 @@ class TestEruleEvidenceCanonicalization:
     def test_ingest_linkage_order_independent_with_embedding(self):
         # The domain key question: identical patient SETS produce identical
         # Linkage/audit decisions regardless of insertion order.
-        a = _patient("p1", "Jonathan")
-        b = _patient("p2", "Kathryn")
+        # a genuine variant pair (QA-D14-001: the E-rules no longer link
+        # two different given names such as Jonathan / Kathryn)
+        a = _patient("p1", "Justin")
+        b = _patient("p2", "Justus")
         stored = {}
         for label, order in (("ab", [a, b]), ("ba", [b, a])):
             conn = _fresh_conn()
@@ -90,7 +92,7 @@ class TestEruleEvidenceCanonicalization:
         ][0]["extension"]
         first = [e["valueString"] for e in evidence if e["url"] == "first"][0]
         assert first == (
-            "jonathan~kathryn|band=loose|model="
+            "justin~justus|band=mid|model="
             f"{name_embedding.embedding_model_id()}")
 
 

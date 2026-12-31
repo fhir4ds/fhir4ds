@@ -23,6 +23,7 @@ __all__ = [
     "index_patient",
     "index_entity",
     "exact_candidates",
+    "require_patient_id",
     "FIELD_VALUES_DDL",
 ]
 
@@ -67,6 +68,35 @@ def create_matching_tables(conn: duckdb.DuckDBPyConnection) -> None:
     conn.execute(_ENTITY_INDEX_DDL)
 
 
+def require_entity_id(resource: dict, label: str = "Patient") -> str:
+    """Validate and return the FHIR ``id`` of ``resource``: a non-empty
+    string matching the FHIR R4 id pattern (also what keeps the ``|`` pair
+    key separator-free). Raises ``TypeError`` for a non-dict resource and
+    ``ValueError`` for a missing or malformed id."""
+    if not isinstance(resource, dict):
+        raise TypeError(
+            f"resource must be a dict, got {type(resource).__name__}")
+    entity_id = resource.get("id")
+    if not isinstance(entity_id, str) or not entity_id:
+        raise ValueError(f"{label} resource must carry a non-empty string 'id'")
+    if not _FHIR_ID_RE.fullmatch(entity_id):
+        raise ValueError(
+            f"{label} id {entity_id!r} does not match the FHIR id pattern "
+            "^[A-Za-z0-9-.]{1,64}$"
+        )
+    return entity_id
+
+
+def require_patient_id(resource: dict) -> str:
+    """``require_entity_id`` for a Patient, with the Patient wording."""
+    if not isinstance(resource, dict):
+        raise TypeError(
+            f"patient_resource must be a dict (a FHIR Patient resource), "
+            f"got {type(resource).__name__}"
+        )
+    return require_entity_id(resource)
+
+
 def index_entity(
     conn: duckdb.DuckDBPyConnection,
     entity_type: str,
@@ -85,14 +115,7 @@ def index_entity(
     if not isinstance(resource, dict):
         raise TypeError(
             f"resource must be a dict, got {type(resource).__name__}")
-    entity_id = resource.get("id")
-    if not isinstance(entity_id, str) or not entity_id:
-        raise ValueError("resource must carry a non-empty string 'id'")
-    if not _FHIR_ID_RE.fullmatch(entity_id):
-        raise ValueError(
-            f"Entity id {entity_id!r} does not match the FHIR id pattern "
-            "^[A-Za-z0-9-.]{1,64}$"
-        )
+    entity_id = require_entity_id(resource, "Entity")
     create_matching_tables(conn)
     conn.execute(
         "DELETE FROM field_values WHERE entity_type = ? AND patient_id = ?",
@@ -110,19 +133,7 @@ def index_patient(conn: duckdb.DuckDBPyConnection, patient_resource: dict) -> in
     Idempotent: deletes any prior rows for the patient_id first.
     Returns the number of rows inserted.
     """
-    if not isinstance(patient_resource, dict):
-        raise TypeError(
-            f"patient_resource must be a dict (a FHIR Patient resource), "
-            f"got {type(patient_resource).__name__}"
-        )
-    patient_id = patient_resource.get("id")
-    if not isinstance(patient_id, str) or not patient_id:
-        raise ValueError("Patient resource must carry a non-empty string 'id'")
-    if not _FHIR_ID_RE.fullmatch(patient_id):
-        raise ValueError(
-            f"Patient id {patient_id!r} does not match the FHIR id pattern "
-            "^[A-Za-z0-9-.]{1,64}$"
-        )
+    patient_id = require_patient_id(patient_resource)
     return index_entity(
         conn, "Patient", patient_resource,
         extract_patient_fields(patient_resource))

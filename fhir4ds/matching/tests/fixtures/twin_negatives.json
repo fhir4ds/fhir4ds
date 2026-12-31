@@ -1,0 +1,2816 @@
+{
+ "description": "Generate the household-twin labeled corpus for the matching precision gate.",
+ "generator": "fhir4ds/matching/scripts/gen_twin_negatives.py",
+ "patients": [
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-001-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Bennett",
+     "given": [
+      "A."
+     ]
+    }
+   ],
+   "birthDate": "1980-01-18",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2015550001"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "101 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-001-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Bennett",
+     "given": [
+      "E."
+     ]
+    }
+   ],
+   "birthDate": "1980-01-18",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2015550001"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "101 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-002-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Carver",
+     "given": [
+      "J"
+     ]
+    }
+   ],
+   "birthDate": "1980-02-04",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2025550002"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "102 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-002-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Carver",
+     "given": [
+      "M"
+     ]
+    }
+   ],
+   "birthDate": "1980-02-04",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2025550002"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "102 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-003-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Delgado",
+     "given": [
+      "X"
+     ]
+    }
+   ],
+   "birthDate": "1980-02-21",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2035550003"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "103 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-003-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Delgado",
+     "given": [
+      "Z"
+     ]
+    }
+   ],
+   "birthDate": "1980-02-21",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2035550003"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "103 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-004-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ellison",
+     "given": [
+      "T."
+     ]
+    }
+   ],
+   "birthDate": "1980-03-09",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2045550004"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "104 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-004-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ellison",
+     "given": [
+      "W"
+     ]
+    }
+   ],
+   "birthDate": "1980-03-09",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2045550004"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "104 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-005-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ferraro",
+     "given": [
+      "D"
+     ]
+    }
+   ],
+   "birthDate": "1980-03-26",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2055550005"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "105 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-005-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ferraro",
+     "given": [
+      "K."
+     ]
+    }
+   ],
+   "birthDate": "1980-03-26",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2055550005"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "105 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-006-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Gutierrez",
+     "given": [
+      "B."
+     ]
+    }
+   ],
+   "birthDate": "1980-04-12",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2065550006"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "106 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-initial-pair-006-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Gutierrez",
+     "given": [
+      "S"
+     ]
+    }
+   ],
+   "birthDate": "1980-04-12",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2065550006"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "106 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-007-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Hollis",
+     "given": [
+      "Jo"
+     ]
+    }
+   ],
+   "birthDate": "1980-04-29",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2075550007"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "107 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-007-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Hollis",
+     "given": [
+      "Ja"
+     ]
+    }
+   ],
+   "birthDate": "1980-04-29",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2075550007"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "107 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-008-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Iverson",
+     "given": [
+      "Bo"
+     ]
+    }
+   ],
+   "birthDate": "1980-05-16",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2085550008"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "108 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-008-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Iverson",
+     "given": [
+      "Be"
+     ]
+    }
+   ],
+   "birthDate": "1980-05-16",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2085550008"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "108 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-009-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Jansen",
+     "given": [
+      "Amy"
+     ]
+    }
+   ],
+   "birthDate": "1980-06-02",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2095550009"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "109 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-009-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Jansen",
+     "given": [
+      "Ann"
+     ]
+    }
+   ],
+   "birthDate": "1980-06-02",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2095550009"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "109 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-010-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Kowalski",
+     "given": [
+      "Li"
+     ]
+    }
+   ],
+   "birthDate": "1980-06-19",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2105550010"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "110 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-010-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Kowalski",
+     "given": [
+      "Lu"
+     ]
+    }
+   ],
+   "birthDate": "1980-06-19",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2105550010"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "110 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-011-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Lindqvist",
+     "given": [
+      "Mia"
+     ]
+    }
+   ],
+   "birthDate": "1980-07-06",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2115550011"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "111 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-011-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Lindqvist",
+     "given": [
+      "Max"
+     ]
+    }
+   ],
+   "birthDate": "1980-07-06",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2115550011"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "111 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-012-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Moreau",
+     "given": [
+      "Eva"
+     ]
+    }
+   ],
+   "birthDate": "1980-07-23",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2125550012"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "112 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-012-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Moreau",
+     "given": [
+      "Eli"
+     ]
+    }
+   ],
+   "birthDate": "1980-07-23",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2125550012"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "112 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-013-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Nakamura",
+     "given": [
+      "Sam"
+     ]
+    }
+   ],
+   "birthDate": "1980-08-09",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2135550013"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "113 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-013-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Nakamura",
+     "given": [
+      "Saul"
+     ]
+    }
+   ],
+   "birthDate": "1980-08-09",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2135550013"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "113 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-014-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Okafor",
+     "given": [
+      "Kim"
+     ]
+    }
+   ],
+   "birthDate": "1980-08-26",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2145550014"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "114 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-short-pair-014-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Okafor",
+     "given": [
+      "Kit"
+     ]
+    }
+   ],
+   "birthDate": "1980-08-26",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2145550014"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "114 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-015-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Petrakis",
+     "given": [
+      "Alex"
+     ]
+    }
+   ],
+   "birthDate": "1980-09-12",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2155550015"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "115 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-015-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Petrakis",
+     "given": [
+      "Аlex"
+     ]
+    }
+   ],
+   "birthDate": "1980-09-12",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2155550015"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "115 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-016-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Quintana",
+     "given": [
+      "Nina"
+     ]
+    }
+   ],
+   "birthDate": "1980-09-29",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2165550016"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "116 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-016-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Quintana",
+     "given": [
+      "Ninа"
+     ]
+    }
+   ],
+   "birthDate": "1980-09-29",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2165550016"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "116 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-017-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Reyes",
+     "given": [
+      "Dan"
+     ]
+    }
+   ],
+   "birthDate": "1980-10-16",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2175550017"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "117 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-017-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Reyes",
+     "given": [
+      "Dаn"
+     ]
+    }
+   ],
+   "birthDate": "1980-10-16",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2175550017"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "117 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-018-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Sandoval",
+     "given": [
+      "Mara"
+     ]
+    }
+   ],
+   "birthDate": "1980-11-02",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2185550018"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "118 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-018-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Sandoval",
+     "given": [
+      "Mаra"
+     ]
+    }
+   ],
+   "birthDate": "1980-11-02",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2185550018"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "118 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-019-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Thatcher",
+     "given": [
+      "Ivan"
+     ]
+    }
+   ],
+   "birthDate": "1980-11-19",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2195550019"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "119 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-019-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Thatcher",
+     "given": [
+      "Ivаn"
+     ]
+    }
+   ],
+   "birthDate": "1980-11-19",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2195550019"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "119 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-020-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ueda",
+     "given": [
+      "Petr"
+     ]
+    }
+   ],
+   "birthDate": "1980-12-06",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2205550020"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "120 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-mixed-script-020-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ueda",
+     "given": [
+      "Pеtr"
+     ]
+    }
+   ],
+   "birthDate": "1980-12-06",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2205550020"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "120 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-021-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Vasquez",
+     "given": [
+      "Jessica"
+     ]
+    }
+   ],
+   "birthDate": "1980-12-23",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2215550021"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "121 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-021-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Vasquez",
+     "given": [
+      "Rebecca"
+     ]
+    }
+   ],
+   "birthDate": "1980-12-23",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2215550021"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "121 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-022-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Whitfield",
+     "given": [
+      "Jonathan"
+     ]
+    }
+   ],
+   "birthDate": "1981-01-09",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2225550022"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "122 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-022-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Whitfield",
+     "given": [
+      "Kathryn"
+     ]
+    }
+   ],
+   "birthDate": "1981-01-09",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2225550022"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "122 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-023-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Xiong",
+     "given": [
+      "Rick"
+     ]
+    }
+   ],
+   "birthDate": "1981-01-26",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2235550023"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "123 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-023-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Xiong",
+     "given": [
+      "Nick"
+     ]
+    }
+   ],
+   "birthDate": "1981-01-26",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2235550023"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "123 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-024-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Yilmaz",
+     "given": [
+      "Becky"
+     ]
+    }
+   ],
+   "birthDate": "1981-02-12",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2245550024"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "124 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-024-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Yilmaz",
+     "given": [
+      "Abbey"
+     ]
+    }
+   ],
+   "birthDate": "1981-02-12",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2245550024"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "124 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-025-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Zimmerman",
+     "given": [
+      "Leo"
+     ]
+    }
+   ],
+   "birthDate": "1981-03-01",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2255550025"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "125 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-025-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Zimmerman",
+     "given": [
+      "Leon"
+     ]
+    }
+   ],
+   "birthDate": "1981-03-01",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2255550025"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "125 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-026-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Alvarez",
+     "given": [
+      "Evelyn"
+     ]
+    }
+   ],
+   "birthDate": "1981-03-18",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2265550026"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "126 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-026-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Alvarez",
+     "given": [
+      "Eve"
+     ]
+    }
+   ],
+   "birthDate": "1981-03-18",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2265550026"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "126 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-027-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Bennett",
+     "given": [
+      "Martha"
+     ]
+    }
+   ],
+   "birthDate": "1981-04-04",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2275550027"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "127 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-long-pair-027-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Bennett",
+     "given": [
+      "Mat"
+     ]
+    }
+   ],
+   "birthDate": "1981-04-04",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2275550027"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "127 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-placeholder-pair-028-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Carver",
+     "given": [
+      "Babyboy"
+     ]
+    }
+   ],
+   "birthDate": "1981-04-21",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2285550028"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "128 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-placeholder-pair-028-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Carver",
+     "given": [
+      "Babygirl"
+     ]
+    }
+   ],
+   "birthDate": "1981-04-21",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2285550028"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "128 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-placeholder-pair-029-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Delgado",
+     "given": [
+      "Babyboy"
+     ]
+    }
+   ],
+   "birthDate": "1981-05-08",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2295550029"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "129 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-placeholder-pair-029-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Delgado",
+     "given": [
+      "Jane"
+     ]
+    }
+   ],
+   "birthDate": "1981-05-08",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2295550029"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "129 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-placeholder-pair-030-a",
+   "gender": "male",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ellison",
+     "given": [
+      "Baby Girl"
+     ]
+    }
+   ],
+   "birthDate": "1981-05-25",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2305550030"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "130 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-placeholder-pair-030-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ellison",
+     "given": [
+      "Baby Boy"
+     ]
+    }
+   ],
+   "birthDate": "1981-05-25",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2305550030"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "130 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-031-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ferraro",
+     "given": [
+      "Justin"
+     ]
+    }
+   ],
+   "birthDate": "1981-06-11",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2315550031"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "131 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-031-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Ferraro",
+     "given": [
+      "Justus"
+     ]
+    }
+   ],
+   "birthDate": "1981-06-11",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2315550031"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "131 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-032-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Gutierrez",
+     "given": [
+      "Heather"
+     ]
+    }
+   ],
+   "birthDate": "1981-06-28",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2325550032"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "132 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-032-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Gutierrez",
+     "given": [
+      "Hetty"
+     ]
+    }
+   ],
+   "birthDate": "1981-06-28",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2325550032"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "132 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-033-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Hollis",
+     "given": [
+      "Roberta"
+     ]
+    }
+   ],
+   "birthDate": "1981-07-15",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2335550033"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "133 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-033-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Hollis",
+     "given": [
+      "Robbie"
+     ]
+    }
+   ],
+   "birthDate": "1981-07-15",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2335550033"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "133 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-034-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Iverson",
+     "given": [
+      "Debra"
+     ]
+    }
+   ],
+   "birthDate": "1981-08-01",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2345550034"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "134 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-034-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Iverson",
+     "given": [
+      "Debbie"
+     ]
+    }
+   ],
+   "birthDate": "1981-08-01",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2345550034"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "134 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-035-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Jansen",
+     "given": [
+      "Mohammed"
+     ]
+    }
+   ],
+   "birthDate": "1981-08-18",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2355550035"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "135 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-035-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Jansen",
+     "given": [
+      "Muhummad"
+     ]
+    }
+   ],
+   "birthDate": "1981-08-18",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2355550035"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "135 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-036-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Kowalski",
+     "given": [
+      "Rosa"
+     ]
+    }
+   ],
+   "birthDate": "1981-09-04",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2365550036"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "136 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-036-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Kowalski",
+     "given": [
+      "Rose"
+     ]
+    }
+   ],
+   "birthDate": "1981-09-04",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2365550036"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "136 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-037-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Lindqvist",
+     "given": [
+      "Nicholas"
+     ]
+    }
+   ],
+   "birthDate": "1981-09-21",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2375550037"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "137 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-037-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Lindqvist",
+     "given": [
+      "Nico"
+     ]
+    }
+   ],
+   "birthDate": "1981-09-21",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2375550037"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "137 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-038-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Moreau",
+     "given": [
+      "Edna"
+     ]
+    }
+   ],
+   "birthDate": "1981-10-08",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2385550038"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "138 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-038-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Moreau",
+     "given": [
+      "Edny"
+     ]
+    }
+   ],
+   "birthDate": "1981-10-08",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2385550038"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "138 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-039-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Nakamura",
+     "given": [
+      "Johann"
+     ]
+    }
+   ],
+   "birthDate": "1981-10-25",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2395550039"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "139 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-variant-039-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Nakamura",
+     "given": [
+      "John"
+     ]
+    }
+   ],
+   "birthDate": "1981-10-25",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2395550039"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "139 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  }
+ ],
+ "pairs": [
+  {
+   "a": "twin-initial-pair-001-a",
+   "b": "twin-initial-pair-001-b",
+   "kind": "initial_pair",
+   "label": "non_duplicate",
+   "given": [
+    "A.",
+    "E."
+   ]
+  },
+  {
+   "a": "twin-initial-pair-002-a",
+   "b": "twin-initial-pair-002-b",
+   "kind": "initial_pair",
+   "label": "non_duplicate",
+   "given": [
+    "J",
+    "M"
+   ]
+  },
+  {
+   "a": "twin-initial-pair-003-a",
+   "b": "twin-initial-pair-003-b",
+   "kind": "initial_pair",
+   "label": "non_duplicate",
+   "given": [
+    "X",
+    "Z"
+   ]
+  },
+  {
+   "a": "twin-initial-pair-004-a",
+   "b": "twin-initial-pair-004-b",
+   "kind": "initial_pair",
+   "label": "non_duplicate",
+   "given": [
+    "T.",
+    "W"
+   ]
+  },
+  {
+   "a": "twin-initial-pair-005-a",
+   "b": "twin-initial-pair-005-b",
+   "kind": "initial_pair",
+   "label": "non_duplicate",
+   "given": [
+    "D",
+    "K."
+   ]
+  },
+  {
+   "a": "twin-initial-pair-006-a",
+   "b": "twin-initial-pair-006-b",
+   "kind": "initial_pair",
+   "label": "non_duplicate",
+   "given": [
+    "B.",
+    "S"
+   ]
+  },
+  {
+   "a": "twin-short-pair-007-a",
+   "b": "twin-short-pair-007-b",
+   "kind": "short_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Jo",
+    "Ja"
+   ]
+  },
+  {
+   "a": "twin-short-pair-008-a",
+   "b": "twin-short-pair-008-b",
+   "kind": "short_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Bo",
+    "Be"
+   ]
+  },
+  {
+   "a": "twin-short-pair-009-a",
+   "b": "twin-short-pair-009-b",
+   "kind": "short_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Amy",
+    "Ann"
+   ]
+  },
+  {
+   "a": "twin-short-pair-010-a",
+   "b": "twin-short-pair-010-b",
+   "kind": "short_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Li",
+    "Lu"
+   ]
+  },
+  {
+   "a": "twin-short-pair-011-a",
+   "b": "twin-short-pair-011-b",
+   "kind": "short_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Mia",
+    "Max"
+   ]
+  },
+  {
+   "a": "twin-short-pair-012-a",
+   "b": "twin-short-pair-012-b",
+   "kind": "short_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Eva",
+    "Eli"
+   ]
+  },
+  {
+   "a": "twin-short-pair-013-a",
+   "b": "twin-short-pair-013-b",
+   "kind": "short_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Sam",
+    "Saul"
+   ]
+  },
+  {
+   "a": "twin-short-pair-014-a",
+   "b": "twin-short-pair-014-b",
+   "kind": "short_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Kim",
+    "Kit"
+   ]
+  },
+  {
+   "a": "twin-mixed-script-015-a",
+   "b": "twin-mixed-script-015-b",
+   "kind": "mixed_script",
+   "label": "non_duplicate",
+   "given": [
+    "Alex",
+    "Аlex"
+   ]
+  },
+  {
+   "a": "twin-mixed-script-016-a",
+   "b": "twin-mixed-script-016-b",
+   "kind": "mixed_script",
+   "label": "non_duplicate",
+   "given": [
+    "Nina",
+    "Ninа"
+   ]
+  },
+  {
+   "a": "twin-mixed-script-017-a",
+   "b": "twin-mixed-script-017-b",
+   "kind": "mixed_script",
+   "label": "non_duplicate",
+   "given": [
+    "Dan",
+    "Dаn"
+   ]
+  },
+  {
+   "a": "twin-mixed-script-018-a",
+   "b": "twin-mixed-script-018-b",
+   "kind": "mixed_script",
+   "label": "non_duplicate",
+   "given": [
+    "Mara",
+    "Mаra"
+   ]
+  },
+  {
+   "a": "twin-mixed-script-019-a",
+   "b": "twin-mixed-script-019-b",
+   "kind": "mixed_script",
+   "label": "non_duplicate",
+   "given": [
+    "Ivan",
+    "Ivаn"
+   ]
+  },
+  {
+   "a": "twin-mixed-script-020-a",
+   "b": "twin-mixed-script-020-b",
+   "kind": "mixed_script",
+   "label": "non_duplicate",
+   "given": [
+    "Petr",
+    "Pеtr"
+   ]
+  },
+  {
+   "a": "twin-long-pair-021-a",
+   "b": "twin-long-pair-021-b",
+   "kind": "long_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Jessica",
+    "Rebecca"
+   ]
+  },
+  {
+   "a": "twin-long-pair-022-a",
+   "b": "twin-long-pair-022-b",
+   "kind": "long_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Jonathan",
+    "Kathryn"
+   ]
+  },
+  {
+   "a": "twin-long-pair-023-a",
+   "b": "twin-long-pair-023-b",
+   "kind": "long_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Rick",
+    "Nick"
+   ]
+  },
+  {
+   "a": "twin-long-pair-024-a",
+   "b": "twin-long-pair-024-b",
+   "kind": "long_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Becky",
+    "Abbey"
+   ]
+  },
+  {
+   "a": "twin-long-pair-025-a",
+   "b": "twin-long-pair-025-b",
+   "kind": "long_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Leo",
+    "Leon"
+   ]
+  },
+  {
+   "a": "twin-long-pair-026-a",
+   "b": "twin-long-pair-026-b",
+   "kind": "long_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Evelyn",
+    "Eve"
+   ]
+  },
+  {
+   "a": "twin-long-pair-027-a",
+   "b": "twin-long-pair-027-b",
+   "kind": "long_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Martha",
+    "Mat"
+   ]
+  },
+  {
+   "a": "twin-placeholder-pair-028-a",
+   "b": "twin-placeholder-pair-028-b",
+   "kind": "placeholder_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Babyboy",
+    "Babygirl"
+   ]
+  },
+  {
+   "a": "twin-placeholder-pair-029-a",
+   "b": "twin-placeholder-pair-029-b",
+   "kind": "placeholder_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Babyboy",
+    "Jane"
+   ]
+  },
+  {
+   "a": "twin-placeholder-pair-030-a",
+   "b": "twin-placeholder-pair-030-b",
+   "kind": "placeholder_pair",
+   "label": "non_duplicate",
+   "given": [
+    "Baby Girl",
+    "Baby Boy"
+   ]
+  },
+  {
+   "a": "twin-variant-031-a",
+   "b": "twin-variant-031-b",
+   "kind": "variant_positive",
+   "label": "duplicate",
+   "given": [
+    "Justin",
+    "Justus"
+   ]
+  },
+  {
+   "a": "twin-variant-032-a",
+   "b": "twin-variant-032-b",
+   "kind": "variant_positive",
+   "label": "duplicate",
+   "given": [
+    "Heather",
+    "Hetty"
+   ]
+  },
+  {
+   "a": "twin-variant-033-a",
+   "b": "twin-variant-033-b",
+   "kind": "variant_positive",
+   "label": "duplicate",
+   "given": [
+    "Roberta",
+    "Robbie"
+   ]
+  },
+  {
+   "a": "twin-variant-034-a",
+   "b": "twin-variant-034-b",
+   "kind": "variant_positive",
+   "label": "duplicate",
+   "given": [
+    "Debra",
+    "Debbie"
+   ]
+  },
+  {
+   "a": "twin-variant-035-a",
+   "b": "twin-variant-035-b",
+   "kind": "variant_positive",
+   "label": "duplicate",
+   "given": [
+    "Mohammed",
+    "Muhummad"
+   ]
+  },
+  {
+   "a": "twin-variant-036-a",
+   "b": "twin-variant-036-b",
+   "kind": "variant_positive",
+   "label": "duplicate",
+   "given": [
+    "Rosa",
+    "Rose"
+   ]
+  },
+  {
+   "a": "twin-variant-037-a",
+   "b": "twin-variant-037-b",
+   "kind": "variant_positive",
+   "label": "duplicate",
+   "given": [
+    "Nicholas",
+    "Nico"
+   ]
+  },
+  {
+   "a": "twin-variant-038-a",
+   "b": "twin-variant-038-b",
+   "kind": "variant_positive",
+   "label": "duplicate",
+   "given": [
+    "Edna",
+    "Edny"
+   ]
+  },
+  {
+   "a": "twin-variant-039-a",
+   "b": "twin-variant-039-b",
+   "kind": "variant_positive",
+   "label": "duplicate",
+   "given": [
+    "Johann",
+    "John"
+   ]
+  }
+ ]
+}

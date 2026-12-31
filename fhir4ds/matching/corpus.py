@@ -13,9 +13,14 @@ pairs (union-find, edges iterated in sorted linkage-key order) and writes
 ``patient_membership(member_patient_id, individual_id)`` with the
 lexicographically smallest member id as the component's individual id.
 Patients not in any linkage get identity rows so downstream joins are
-uniform. ``veto_pairs`` excludes operator-supplied edges from the union
+uniform. ``veto_pairs`` excludes operator-supplied pairs from the union
 (hard-contradiction split path — v1 surfaces contradictions via
-``find_contradictions`` but never auto-splits).
+``find_contradictions`` but never auto-splits). A veto is TRANSITIVE: the
+two members must never share a component, so when the vetoed pair is not
+itself a linkage edge (a DOB-drift chain A-B-C surfaced by
+``find_contradictions`` as A|C), the edges are unioned in canonical order
+and an edge whose union would co-locate a vetoed pair is excluded too
+(QA-D14-004 — vetoing a non-edge used to be a silent no-op).
 
 Determinism doctrine: no wall-clock timestamps, sorted iteration
 everywhere; the same patient SET yields byte-identical membership rows
@@ -44,6 +49,7 @@ __all__ = [
     "build_membership",
     "individual_context_patients",
     "find_contradictions",
+    "excluded_linkage_edges",
     "individual_patients_view",
 ]
 
@@ -197,13 +203,33 @@ def _veto_set(
     return frozenset(vetoes)
 
 
+def _checked_vetoes(
+    members: list[str], veto_pairs: Iterable[Iterable[str]]
+) -> frozenset[tuple[str, str]]:
+    """``_veto_set`` after checking every vetoed member is indexed: a veto
+    naming an unknown patient could never take effect, so it is an error,
+    not a silent no-op (QA-D14-004)."""
+    vetoes = _veto_set(veto_pairs)
+    known = set(members)
+    unknown = sorted({m for pair in vetoes for m in pair if m not in known})
+    if unknown:
+        raise ValueError(
+            f"veto_pairs reference unindexed patients: {unknown}")
+    return vetoes
+
+
 def _components(
-    members: list[str], edges: list[tuple[str, str]], vetoes: frozenset[tuple[str, str]]
+    members: list[str], edges: list[tuple[str, str]], vetoes: frozenset[tuple[str, str]],
+    excluded: Optional[list[tuple[str, str]]] = None,
 ) -> dict[str, str]:
     """Union-find over the (non-vetoed) edges; member -> component id.
 
     The component id is the lexicographically smallest member id
-    (deterministic tie-break, design doc §5).
+    (deterministic tie-break, design doc §5). Edges are unioned in the
+    given (canonical sorted) order; an edge is excluded — appended to
+    ``excluded`` when a list is supplied — when it is itself vetoed or
+    when its union would place the two members of ANY vetoed pair in one
+    component (a veto is a statement about the pair, not about an edge).
     """
     parent: dict[str, str] = {m: m for m in members}
 
@@ -218,9 +244,17 @@ def _components(
     for a, b in edges:
         if a not in parent or b not in parent:
             continue  # edge references an unindexed patient
-        if (a, b) in vetoes:
-            continue
         ra, rb = find(a), find(b)
+        vetoed = (a, b) in vetoes or (
+            ra != rb
+            and any(
+                (find(x), find(y)) in ((ra, rb), (rb, ra)) for x, y in vetoes
+            )
+        )
+        if vetoed:
+            if excluded is not None:
+                excluded.append((a, b))
+            continue
         if ra != rb:
             # Union by smaller id so the root IS the component label.
             if ra < rb:
@@ -237,21 +271,39 @@ def build_membership(
     """(Re)build ``patient_membership`` from the current linkage pairs.
 
     Every indexed patient gets exactly one row; unlinked patients get
-    identity rows. ``veto_pairs`` names linkage edges (patient ids or
-    ``Patient/<id>`` refs) to EXCLUDE from the union-find — the operator
-    path for hard-contradiction splits. Returns the component count.
+    identity rows. ``veto_pairs`` names patient pairs (patient ids or
+    ``Patient/<id>`` refs, linkage edges or not) that must NOT share a
+    component — the operator path for hard-contradiction splits, applied
+    transitively (module docstring; QA-D14-004). A veto naming an
+    unindexed patient raises ``ValueError``. Returns the component count;
+    :func:`excluded_linkage_edges` reports the edges the vetoes removed.
     """
     create_matching_tables(conn)
     create_linkage_tables(conn)
     members = _indexed_patient_ids(conn)
     edges = _linkage_edges(conn)
-    roots = _components(members, edges, _veto_set(veto_pairs))
+    roots = _components(members, edges, _checked_vetoes(members, veto_pairs))
     conn.execute(MEMBERSHIP_DDL)
     conn.execute("DELETE FROM patient_membership")
     rows = [(m, roots[m]) for m in members]  # members sorted -> deterministic order
     if rows:
         insert_rows(conn, "patient_membership", rows)
     return len(set(roots.values()))
+
+
+def excluded_linkage_edges(
+    conn: duckdb.DuckDBPyConnection,
+    veto_pairs: Iterable[Iterable[str]] = (),
+) -> list[tuple[str, str]]:
+    """Linkage edges ``build_membership(conn, veto_pairs)`` leaves out of
+    the union, in canonical order: the vetoed edges themselves plus every
+    edge whose union would co-locate a vetoed pair (QA-D14-004 — the
+    operator sees which links a transitive veto cost)."""
+    members = _indexed_patient_ids(conn)
+    edges = _linkage_edges(conn)
+    excluded: list[tuple[str, str]] = []
+    _components(members, edges, _checked_vetoes(members, veto_pairs), excluded)
+    return excluded
 
 
 def individual_context_patients(
@@ -347,13 +399,16 @@ def find_contradictions(
 
     v1 is conservative: contradictions are RETURNED for operator review —
     no component is split automatically. The operator path is
-    ``build_membership(conn, veto_pairs=[...])`` with the offending pairs.
+    ``build_membership(conn, veto_pairs=[...])`` with the offending pairs
+    (members of a contradiction, not necessarily a linkage edge — the
+    veto applies transitively; QA-D14-004). ``veto_pairs`` here are the
+    vetoes already applied and must name indexed patients.
     """
     create_matching_tables(conn)
     create_linkage_tables(conn)
     members = _indexed_patient_ids(conn)
     edges = _linkage_edges(conn)
-    roots = _components(members, edges, _veto_set(veto_pairs))
+    roots = _components(members, edges, _checked_vetoes(members, veto_pairs))
     by_root: dict[str, list[str]] = {}
     for m in members:
         by_root.setdefault(roots[m], []).append(m)

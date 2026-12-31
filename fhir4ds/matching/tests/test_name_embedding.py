@@ -384,17 +384,19 @@ class TestEngineEmbed:
     def test_band_gate_rejects_unapprovable_band_per_rule(self):
         """P4 calibration: a pair landing in a band the rule does NOT
         carry (dropped by the 2e-12 approval budget) must not match that
-        rule. abbey/becky sits at cosine distance ~0.484 = loose-only.
+        rule. roberta/robbie sits at cosine distance ~0.470 = loose-only
+        (a variant pair; the former vehicle abbey/becky is two different
+        names and is refused before the band gate — QA-D14-001).
         """
         from fhir4ds.matching.engine import _field_match
 
         # direct verification gate
         matched, _fuzzy, _ev, band = _field_match(
-            "first", ["becky"], ["abbey"], EMBED,
+            "first", ["roberta"], ["robbie"], EMBED,
             embed_bands_allowed=frozenset({"tight", "mid"}))
         assert not matched and band is None
         matched, _fuzzy, ev, band = _field_match(
-            "first", ["becky"], ["abbey"], EMBED,
+            "first", ["roberta"], ["robbie"], EMBED,
             embed_bands_allowed=frozenset({"tight", "mid", "loose"}))
         assert matched and band == "loose"
         assert "band=loose" in ev
@@ -404,14 +406,14 @@ class TestEngineEmbed:
         conn = _conn()
         base = json.loads(json.dumps(_BASE))
         base["name"] = [
-            {"use": "official", "family": "Ibrahim", "given": ["Becky"]}]
+            {"use": "official", "family": "Ibrahim", "given": ["Roberta"]}]
         base["telecom"] = [
             {"system": "phone", "value": "555-301-4444", "use": "home"}]
         index_patient(conn, base)
         variant = json.loads(json.dumps(base))
         variant["id"] = "p2"
         variant["name"] = [
-            {"use": "official", "family": "Ibrahim", "given": ["Abbey"]}]
+            {"use": "official", "family": "Ibrahim", "given": ["Robbie"]}]
         index_patient(conn, variant)
         result = match_patient(conn, variant, exclude=frozenset({"p2"}))
         assert result.rule_id != "E1", (
