@@ -806,6 +806,18 @@
         }
       },
       {
+        "name": "ProductIntegerOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "aggregate-functions",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "ProductAllNullsIsNull",
         "result": {
           "passed": true,
@@ -1530,6 +1542,46 @@
         }
       },
       {
+        "name": "SumIntegerOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "aggregate-functions",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SumLongOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "aggregate-functions",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SumIntegerAtMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "aggregate-functions",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "DecimalSum",
         "result": {
           "passed": true,
@@ -2161,6 +2213,26 @@
             {
               "code": "decimal-precision-and-scale",
               "value": "28,8"
+            }
+          ]
+        }
+      },
+      {
+        "name": "AddLongOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
             }
           ]
         }
@@ -4658,6 +4730,78 @@
         }
       },
       {
+        "name": "Modulo1MBy30CMQuantity",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "ucum-unit-conversion-support",
+              "value": null
+            },
+            {
+              "code": "modular-arithmetic-for-quantities",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "Modulo1KGBy300GQuantity",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "ucum-unit-conversion-support",
+              "value": null
+            },
+            {
+              "code": "modular-arithmetic-for-quantities",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "Modulo10GBy3Quantity",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "ucum-unit-conversion-support",
+              "value": null
+            },
+            {
+              "code": "modular-arithmetic-for-quantities",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "IntegerModulo",
         "result": {
           "passed": true,
@@ -4841,6 +4985,46 @@
             {
               "code": "decimal-precision-and-scale",
               "value": "28,8"
+            }
+          ]
+        }
+      },
+      {
+        "name": "MultiplyLongOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "MultiplyMinLongByNeg1Overflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
             }
           ]
         }
@@ -5561,6 +5745,138 @@
         }
       },
       {
+        "name": "PredecessorUnderflowInteger",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "PredecessorUnderflowLong",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "PredecessorUnderflowDecimal",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "PredecessorOfIntegerAboveMinimum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "PredecessorOfLongAboveMinimum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "PredecessorUnderflowQuantity",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            },
+            {
+              "code": "ucum-unit-conversion-support",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "IntegerPredecessor",
         "result": {
           "passed": true,
@@ -5924,6 +6240,186 @@
             }
           ],
           "skipped": "superseded by 2.0 pin"
+        }
+      },
+      {
+        "name": "PowerIntegerOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            }
+          ]
+        }
+      },
+      {
+        "name": "PowerNegativeIntegerAtMinimum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            }
+          ]
+        }
+      },
+      {
+        "name": "PowerLongOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "PowerZeroToNegativeExponent",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            }
+          ]
+        }
+      },
+      {
+        "name": "PowerZeroLToNegativeLongExponent",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "PowerNeg1ToMinInteger",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            }
+          ]
+        }
+      },
+      {
+        "name": "PowerNeg1LToNegativeLongExponent",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "Power1ToLargeExponent",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Power2LTo62L",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "PowerLongExponentOutsideIntegerRange",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
         }
       },
       {
@@ -6517,6 +7013,26 @@
         }
       },
       {
+        "name": "SubtractLongOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "SubtractQuantityInvalidDimension",
         "result": {
           "passed": true,
@@ -6858,6 +7374,138 @@
             },
             {
               "code": "date-and-time-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SuccessorOverflowInteger",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SuccessorOverflowLong",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SuccessorOverflowDecimal",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SuccessorOfIntegerBelowMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SuccessorOfLongBelowMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SuccessorOverflowQuantity",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "date-and-time-operators",
+              "value": null
+            },
+            {
+              "code": "ucum-unit-conversion-support",
               "value": null
             }
           ]
@@ -7701,6 +8349,122 @@
       },
       {
         "name": "TruncatedDivide10By0DQuantity",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "ucum-unit-conversion-support",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "TruncatedDivideMinIntegerByNeg1Overflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            }
+          ]
+        }
+      },
+      {
+        "name": "TruncatedDivideMinLongByNeg1Overflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "TruncatedDivide250CMBy1MQuantity",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "ucum-unit-conversion-support",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "TruncatedDivideNeg250CMBy1MQuantity",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "ucum-unit-conversion-support",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "TruncatedDivide10CMBy1MQuantity",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "arithmetic-operators",
+              "value": null
+            },
+            {
+              "code": "decimal-precision-and-scale",
+              "value": "28,8"
+            },
+            {
+              "code": "ucum-unit-conversion-support",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "TruncatedDivide7KGBy2GQuantity",
         "result": {
           "passed": true,
           "capabilities": [
@@ -42720,6 +43484,118 @@
         }
       },
       {
+        "name": "ExpandPer5NearIntegerMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ExpandPer1NearIntegerMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ExpandPer5EndingAtIntegerMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ExpandPer5LastIntervalEndsAtIntegerMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ExpandPerLargerThanRemainingIntegerRange",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ExpandPer2StartingAtIntegerMinimum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ExpandIntervalPer1StartingAtIntegerMinimum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ExpandIntervalPer1EndingAtIntegerMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ExpandLongPer3EndingAtLongMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "ExpandIntervalOpenPer2",
         "result": {
           "passed": true,
@@ -42985,6 +43861,18 @@
       },
       {
         "name": "TimeIntervalEnd",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "EndOfOpenHighIntervalAtIntegerMinimum",
         "result": {
           "passed": true,
           "capabilities": [
@@ -43857,6 +44745,78 @@
       },
       {
         "name": "DateTimeInOpenStartInterval",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeInSecondPrecisionAtMillisecondStart",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeInSecondPrecisionAtMillisecondEnd",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeInDayPrecisionAtMillisecondStart",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeInDayPrecisionAtMillisecondEnd",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeDuringDayOfDayPrecisionAtMillisecondStart",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeDuringDayOfDayPrecisionAtMillisecondEnd",
         "result": {
           "passed": true,
           "capabilities": [
@@ -46896,6 +47856,18 @@
         }
       },
       {
+        "name": "StartOfOpenLowIntervalAtIntegerMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "StartOfClosedInterval",
         "result": {
           "passed": true,
@@ -47685,6 +48657,46 @@
       },
       {
         "name": "SizeIsNull",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SizeToIntegerMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SizeToLongMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "interval-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "SizeOfIntegerRangeOverflow",
         "result": {
           "passed": true,
           "capabilities": [
@@ -55998,12 +57010,88 @@
         }
       },
       {
+        "name": "StringAboveMaximumToInteger",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "LongAboveMaximumToInteger",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "LongInRangeToInteger",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "ToIntegerIsNull",
         "result": {
           "passed": true,
           "capabilities": [
             {
               "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "LongAboveMaximumConvertsToInteger",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "LongInRangeConvertsToInteger",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "system.long",
               "value": null
             }
           ]

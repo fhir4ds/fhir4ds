@@ -5,10 +5,11 @@ This directory contains the official CQL (Clinical Quality Language) test suite 
 ## Provenance / Pin
 
 - **Repository**: https://github.com/cqframework/cql-tests
-- **Pinned commit**: `3b2e4825d4b1734bdfc19d5e99349471ebfed3ee`
+- **Pinned commit**: `cbba01a276df046c89367add2f263f2e8117d125`
 - **Commit date**: 2026-12-30
-- **Subject**: `Merge pull request #224 from cqframework/add-199-fraction-truncation-te`
-- **Previous pin**: `915af70dd23a498433c16e5bb04ca6c06d421855` (2026-12-29,
+- **Subject**: `Merge pull request #206 from cqframework/overflow-edge-cases`
+- **Previous pin**: `3b2e4825d4b1734bdfc19d5e99349471ebfed3ee` (2026-12-30, `#224 … fraction truncation`);
+  before it `915af70dd23a498433c16e5bb04ca6c06d421855` (2026-12-29,
   `#210 … expand-time-past-midnight`); before it `79139fcc69e16dc4e8a4546e608889f4fee61961` (2026-12-09,
   `#166 … fractional-second-literal-tests`)
 
@@ -77,6 +78,18 @@ of a DateTime string was false, `predecessor of 1.00000000` stepped by 1 (no DEC
 overload), and the first truncation fix dropped the timezone offset after a fraction.
 All three are fixed natively and their known-gaps entries are gone.
 
+### What `cbba01a` brought (2026-12-30, PRs #167 / #206 / #225)
+
+A fourth merge the same day: 2,527 → **2,591** cells, first run **2,580 / 2,591**, 11 cells in
+four groups, fixed at the root in both engines:
+
+| cells | gap | rule left behind |
+|---|---|---|
+| 3 | mixed-unit Quantity `mod` (`1.0 'm' mod 30.0 'cm'`); a unitless `mod 3` was null | operands in the DIVISOR's unit on exact 1e-8 counts read from the authored digits; a number is a Quantity in the default unit; `div` and `mod` share one resolution |
+| 2 | `predecessor`/`successor` of a Quantity at the Decimal range returned a value | null beyond the type's range (as Decimal/Integer/Long already did) |
+| 3 | `2L^62L` through binary64; `expand` took Long bounds as DOUBLE; `Size` never overflowed | exact integer power and integer-typed bounds; `Size` and `Width` null past the point type's range; `Power(Double, Double)` keeps the Double's range |
+| 3 | a DateTime point coarser than the interval it is tested against | membership compares with the point type's semantics (a coarser point on a finer boundary is null); the translator no longer lowers mixed-precision temporal literal-interval membership to a text `BETWEEN`; natively, `@2024-01-01T` is a day-precision DateTime, not a Date, and only the seconds/ms pair is combined for Time |
+
 ### Why vendored and not a submodule (FHIR4-45, 2026-11-24)
 
 Until this card the `cql-tests` entry was a bare **gitlink** with no
@@ -105,7 +118,7 @@ Submodule was rejected because it would not have fixed the observed failure:
   `tests/data/ecqm-content-qicore-2025`), so CI would still have been empty.
 
 Vendoring makes the corpus present in every checkout by construction, which is
-the property a gate needs. It is affordable: the snapshot is ~612 KB across
+the property a gate needs. It is affordable: the snapshot is ~636 KB across
 18 XML files. The upstream commit pin is recorded in
 [`corpus_manifest.json`](corpus_manifest.json) and in this note.
 
@@ -205,10 +218,10 @@ by editing the XML; the pin is upstream's content.
 Counted at the pinned commit (the CQL gate runs every `<test>` element; the
 `versionTo`-superseded cells are counted too, as skips/superseded passes):
 
-- **Total Test Cases**: 2,527
+- **Total Test Cases**: 2,591
 - **Test Files**: 18 XML files
-- **Groups**: 219
-- **Total Lines**: 13,914
+- **Groups**: 220
+- **Total Lines**: 14,283
 
 ## Test Categories
 
@@ -224,7 +237,7 @@ Counted at the pinned commit (the CQL gate runs every `<test>` element; the
 | **Value Literals & Selectors** | ValueLiteralsAndSelectors.xml | 78 | 14 | 491 |
 | **Type Operators** | CqlTypeOperatorsTest.xml | 77 | 15 | 458 |
 | **Types** | CqlTypesTest.xml | 41 | 11 | 326 |
-| **Logical Operators** | CqlLogicalOperatorsTest.xml | 39 | 5 | 219 |
+| **Logical Operators** | CqlLogicalOperatorsTest.xml | 39 | 5 | 220 |
 | **Nullological Operators** | CqlNullologicalOperatorsTest.xml | 38 | 4 | 220 |
 | **Query Tests** | CqlQueryTests.xml | 20 | 8 | 137 |
 | **Conditional Operators** | CqlConditionalOperatorsTest.xml | 14 | 3 | 145 |
@@ -301,7 +314,7 @@ Tests are expressed in an XML format defined by the [Test Schema](cql-tests/test
 
 ## Test Groups by Category
 
-### 1. Arithmetic Functions (317 tests)
+### 1. Arithmetic Functions (352 tests)
 Operators: `Abs`, `Add`, `Ceiling`, `Divide`, `Floor`, `Exp`, `HighBoundary`, `Log`, `LowBoundary`, `Ln`, `MinValue`, `MaxValue`, `Modulo`, `Multiply`, `Negate`, `Precision`, `Predecessor`, `Power`, `Round`, `Subtract`, `Successor`, `Truncate`, `TruncatedDivide`
 
 ### 2. Comparison Operators (345 tests)
@@ -310,7 +323,7 @@ Operators: `Between`, `Equal`, `Greater`, `GreaterOrEqual`, `Less`, `LessOrEqual
 ### 3. Date/Time Operators (363 tests)
 Operators: `Add`, `After`, `Before`, `DateTime`, `DateTimeComponentFrom`, `Difference`, `Duration`, `Now`, `SameAs`, `SameOrAfter`, `SameOrBefore`, `Subtract`, `Time`, `TimeOfDay`, `Today`
 
-### 4. Interval Operators (510 tests)
+### 4. Interval Operators (530 tests)
 Operators: `After`, `Before`, `Collapse`, `Expand`, `Contains`, `End`, `Ends`, `Equal`, `Except`, `In`, `Includes`, `IncludedIn`, `Intersect`, `Equivalent`, `Meets`, `MeetsBefore`, `MeetsAfter`, `NotEqual`, `OnOrAfter`, `OnOrBefore`, `Overlaps`, `OverlapsBefore`, `OverlapsAfter`, `PointFrom`, `ProperContains`, `ProperIn`, `ProperlyIncludes`, `ProperlyIncludedIn`, `Start`, `Starts`
 
 ### 5. List Operators (331 tests)
@@ -325,10 +338,10 @@ Operators: `And`, `Implies`, `Not`, `Or`, `Xor`
 ### 8. Nullological Operators (38 tests)
 Operators: `Coalesce`, `IsNull`, `IsFalse`, `IsTrue`
 
-### 9. Type Operators (118 tests)
+### 9. Type Operators (123 tests)
 Operators: `As`, `Convert`, `Is`, `ToBoolean`, `ToConcept`, `ToDateTime`, `ToDecimal`, `ToInteger`, `ToQuantity`, `ToString`, `ToTime`
 
-### 10. Aggregate Functions (111 tests)
+### 10. Aggregate Functions (103 tests)
 Operators: `AllTrue`, `AnyTrue`, `Avg`, `Product`, `Count`, `Max`, `Median`, `Min`, `Mode`, `PopulationStdDev`, `PopulationVariance`, `StdDev`, `Sum`, `Variance`
 
 ### 11. Conditional Operators (14 tests)

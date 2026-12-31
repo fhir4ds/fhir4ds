@@ -127,17 +127,17 @@ The unified engine is rigorously tested against official specifications.
 | Component | Unit Tests | Official Compliance |
 |-----------|------------|---------------------|
 | `fhir4ds.fhirpath` | ✅ Passing | 1038/1038 FHIRPath R4 (100%) |
-| `fhir4ds.cql` | ✅ Passing | 2527/2527 CQL (100%) |
+| `fhir4ds.cql` | ✅ Passing | 2591/2591 CQL (100%) |
 | `fhir4ds.viewdef` | ✅ Passing | 144/144 ViewDefinition v2 (100%) |
 | OMOP CDM v5.5 | ✅ Passing | 39/39 OMOP mapping suite (100%) |
 | IPS Patient Summary | ✅ Passing | 48/48 IPS conformance suite (100%) |
 | `fhir4ds.sqlquery` | ✅ Passing | SQL-on-FHIR Analytics Layer Library profile validation (no official corpus) |
 | `fhir4ds.dqm` | ✅ Passing | 47/47 measures, 11,762 cells DQM QI-Core 2025; 74/74 measures, 22,145 cells DQM US-Core 2025 (100%) |
 
-These are the gate results at the cql-tests `3b2e482` corpus pin (2026-12-30):
-3,917 of 3,917 across the suites, counting each DQM measure as one entry (its
-cell counts are in the table). The CQL row moved from 2226/2226 to 2527/2527:
-the official corpus grew to 2,527 cells, every one is scored, and the
+These are the gate results at the cql-tests `cbba01a` corpus pin (2026-12-30):
+3,981 of 3,981 across the suites, counting each DQM measure as one entry (its
+cell counts are in the table). The CQL row moved from 2226/2226 to 2591/2591:
+the official corpus grew to 2,591 cells, every one is scored, and the
 upstream-pending ledger that used to hold four cells is empty.
 
 ## Browser Apps

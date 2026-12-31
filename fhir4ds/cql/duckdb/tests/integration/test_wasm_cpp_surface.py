@@ -306,16 +306,19 @@ def test_cql_browser_interval_and_boundary_udfs_run_without_python_fallback(cpp_
             "SELECT quantityModulo('{\"value\":10,\"code\":\"mg\"}', '{\"value\":3,\"code\":\"g\"}')"
         ).fetchone()[0]
     )
-    assert q_mod_mg["value"] == 10.0
-    assert q_mod_mg["code"] == "mg"
+    # CQL §Modulo on Quantity (FHIR-59659): the operands are converted to the DIVISOR's
+    # unit, so 10 mg mod 3 g is 0.01 g mod 3 g = 0.01 'g' (it was pinned to the left unit).
+    assert q_mod_mg["value"] == 0.01
+    assert q_mod_mg["code"] == "g"
     q_div_mg = json.loads(
         cpp_only_con.execute(
             "SELECT quantityTruncatedDivide('{\"value\":10,\"code\":\"mg\"}', '{\"value\":3,\"code\":\"g\"}')"
         ).fetchone()[0]
     )
     # Corpus-pinned (TruncatedDivide10By5DQuantity): quantity div cancels
-    # units -> dimensionless '1' on BOTH engines; only mod preserves the
-    # left operand unit (see test_arithmetic_part2_parity.py).
+    # units -> dimensionless '1' on BOTH engines. mod keeps a unit: the
+    # DIVISOR's (CQL §Modulo on Quantity, FHIR-59659), so the two mod pins
+    # below are in mg and g respectively, not in the left operand's unit.
     assert q_div_mg["value"] == 0.0
     assert q_div_mg["code"] == "1"
     q_mod_g = json.loads(
@@ -323,8 +326,8 @@ def test_cql_browser_interval_and_boundary_udfs_run_without_python_fallback(cpp_
             "SELECT quantityModulo('{\"value\":10,\"code\":\"g\"}', '{\"value\":3000,\"code\":\"mg\"}')"
         ).fetchone()[0]
     )
-    assert q_mod_g["value"] == 1.0
-    assert q_mod_g["code"] == "g"
+    assert q_mod_g["value"] == 1000.0
+    assert q_mod_g["code"] == "mg"
     q_div_g = json.loads(
         cpp_only_con.execute(
             "SELECT quantityTruncatedDivide('{\"value\":10,\"code\":\"g\"}', '{\"value\":3000,\"code\":\"mg\"}')"
