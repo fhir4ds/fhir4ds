@@ -101,39 +101,52 @@ static Optional<bool> quantity_value_uses_decimal_step(const std::string &json) 
 	return Optional<bool>(decimal_step);
 }
 
+static bool decimal_step_overflows(const std::string &value, int direction);
+
 static Optional<std::string> step_quantity_json(const std::string &value, int direction) {
 	auto decimal_step = quantity_value_uses_decimal_step(value);
 	if (!decimal_step) return NullOpt<std::string>();
 	auto q = parse_quantity_json(value);
 	if (!q) return NullOpt<std::string>();
+	// The authored value number inside the JSON.
+	std::string num;
+	size_t vpos = value.find("\"value\"");
+	if (vpos != std::string::npos) {
+		size_t num_start = value.find_first_of("-+0123456789", vpos);
+		size_t num_end = num_start;
+		while (num_end < value.size() &&
+		       (std::isdigit(static_cast<unsigned char>(value[num_end])) || value[num_end] == '.' ||
+		        value[num_end] == 'e' || value[num_end] == 'E' ||
+		        // a sign opens the number or directly follows an exponent marker
+		        ((value[num_end] == '-' || value[num_end] == '+') &&
+		         (num_end == num_start || value[num_end - 1] == 'e' || value[num_end - 1] == 'E')))) {
+			num_end++;
+		}
+		if (num_start != std::string::npos) {
+			num = value.substr(num_start, num_end - num_start);
+		}
+	}
+	// CQL §Predecessor / §Successor: "If the result of the operation cannot be
+	// represented (i.e. would result in an underflow/overflow), the result is
+	// null". The Quantity value is a Decimal, so the Decimal range check
+	// applies (cql-tests PredecessorUnderflowQuantity / SuccessorOverflowQuantity).
+	if (decimal_step_overflows(num, direction)) return NullOpt<std::string>();
 	// Decimal-authored quantities step by 10^-fractional-scale of the
 	// authored value number inside the JSON (PredecessorOf1QCMPrecision:
 	// 1.0 'cm' -> 0.9 'cm').
 	double step = 1.0;
 	if (decimal_step.value()) {
 		int64_t scale = 0;
-		size_t vpos = value.find("\"value\"");
-		if (vpos != std::string::npos) {
-			size_t num_start = value.find_first_of("-+0123456789", vpos);
-			size_t num_end = num_start;
-			while (num_end < value.size() &&
-			       (std::isdigit(static_cast<unsigned char>(value[num_end])) || value[num_end] == '.' ||
-			        value[num_end] == 'e' || value[num_end] == 'E' ||
-			        ((value[num_end] == '-' || value[num_end] == '+') && num_end == num_start))) {
-				num_end++;
+		size_t dot = num.find('.');
+		if (dot != std::string::npos) {
+			size_t epos = num.find_first_of("eE");
+			int64_t frac = static_cast<int64_t>((epos == std::string::npos ? num.size() : epos) - dot - 1);
+			int64_t exp = 0;
+			if (epos != std::string::npos) {
+				try { exp = std::stoll(num.substr(epos + 1)); } catch (const std::exception &) { exp = 0; }
 			}
-			std::string num = value.substr(num_start, num_end - num_start);
-			size_t dot = num.find('.');
-			if (dot != std::string::npos) {
-				size_t epos = num.find_first_of("eE");
-				int64_t frac = static_cast<int64_t>((epos == std::string::npos ? num.size() : epos) - dot - 1);
-				int64_t exp = 0;
-				if (epos != std::string::npos) {
-					try { exp = std::stoll(num.substr(epos + 1)); } catch (const std::exception &) { exp = 0; }
-				}
-				scale = frac - exp;
-				if (scale < 0) scale = 0;
-			}
+			scale = frac - exp;
+			if (scale < 0) scale = 0;
 		}
 		step = scale > 0 ? std::pow(10.0, -static_cast<double>(scale)) : 0.00000001;
 	}
@@ -967,6 +980,76 @@ Optional<double> cql_timezone_offset(const std::string &value) {
 		}
 	}
 	return NullOpt<double>();
+}
+
+// =====================================================================
+// Decimal step (CQL 2.0 §22.25 Predecessor / §22.26 Successor)
+// =====================================================================
+
+// 10^exponent for 0 <= exponent <= 38 (10^38 still fits __int128).
+static __int128 pow10_u128(int exponent) {
+	__int128 value = 1;
+	for (int i = 0; i < exponent; i++) {
+		value *= 10;
+	}
+	return value;
+}
+
+bool decimal_units_fit(__int128 units, int width) {
+	if (width > 38) {
+		return true;
+	}
+	const __int128 limit = pow10_u128(width);
+	return units < limit && units > -limit;
+}
+
+Optional<DecimalUnits> decimal_units_step(DecimalUnits value, int direction) {
+	// The CQL Decimal maximum is 10^20 - 10^-8. Scaled to the operand's scale
+	// it is 10^(20+scale) - 10^(scale-8); a value is outside the range once
+	// its unscaled integer reaches the ceiling of that. Past scale 17 a
+	// DECIMAL(38, scale) holds fewer than 20 integer digits, so every value
+	// is inside the range and the ceiling would not fit __int128.
+	if (value.scale <= 17) {
+		__int128 limit = pow10_u128(20 + value.scale);
+		if (value.scale >= 8) {
+			limit -= pow10_u128(value.scale - 8);
+		}
+		if (direction > 0 ? value.units >= limit : value.units <= -limit) {
+			return NullOpt<DecimalUnits>();
+		}
+	}
+	DecimalUnits result = value;
+	if (result.scale == 0) {
+		// The step at scale 0 is the minimum Decimal precision, 10^-8.
+		result.units *= pow10_u128(8);
+		result.scale = 8;
+	}
+	result.units += direction;
+	return result;
+}
+
+std::string decimal_units_text(__int128 units, int scale) {
+	const bool negative = units < 0;
+	// Magnitude as unsigned: -INT128_MIN has no positive __int128 twin, but
+	// no DECIMAL value is INT128_MIN (it is not a multiple of 10^scale).
+	unsigned __int128 magnitude = negative ? -static_cast<unsigned __int128>(units) : units;
+	std::string digits;
+	if (magnitude == 0) {
+		digits = "0";
+	}
+	while (magnitude > 0) {
+		digits.push_back(static_cast<char>('0' + static_cast<int>(magnitude % 10)));
+		magnitude /= 10;
+	}
+	std::reverse(digits.begin(), digits.end());
+	std::string text = negative ? "-" : "";
+	if (scale <= 0) {
+		return text + digits;
+	}
+	if (static_cast<int>(digits.size()) <= scale) {
+		digits.insert(0, scale + 1 - digits.size(), '0');
+	}
+	return text + digits.substr(0, digits.size() - scale) + "." + digits.substr(digits.size() - scale);
 }
 
 // =====================================================================

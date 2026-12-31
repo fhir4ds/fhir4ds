@@ -917,6 +917,12 @@ def _quantity_unit_for_sentinel(peer: Any, raw_peer: Any) -> str:
     return "1"
 
 
+#: The CQL Integer and Long maxima (§Types): the result of Size on an integer
+#: interval has the point type, so a size above it cannot be represented.
+_CQL_INTEGER_MAX = 2147483647
+_CQL_LONG_MAX = 9223372036854775807
+
+
 def _is_long_peer(peer: Any) -> bool:
     """True when an integer peer bound is outside the Integer (int32) range.
 
@@ -986,8 +992,9 @@ def _cql_maximum_for_peer_bound(peer: Any, raw_peer: Any) -> str | None:
 def intervalStart(interval: str | None) -> str | None:
     """Get the start of an interval.
 
-    Per CQL spec: for a closed interval with null low boundary,
-    returns the minimum value of the point type.
+    CQL §Start: a closed null low boundary is the minimum value of the point
+    type; an OPEN null low boundary is the uncertainty from that minimum to
+    the End of the interval, serialized as a closed interval's JSON.
     For non-interval point values, returns the value itself.
     """
     return _interval_start(interval)
@@ -1039,7 +1046,10 @@ def _interval_start(interval: str | None, peer_iv: dict | None = None) -> str | 
                     sentinel = _cql_minimum_for_peer_bound(*sample)
             if sentinel is not None:
                 return sentinel
+        else:
+            return _open_null_start_uncertainty(iv, peer_iv, interval)
         return None
+
     # Return raw bound values only when the authored boundary was closed.
     # _parse_interval normalizes open discrete bounds to closed effective
     # bounds, so iv["low_closed"] no longer tells us whether the source bound
@@ -1062,11 +1072,75 @@ def _interval_start(interval: str | None, peer_iv: dict | None = None) -> str | 
     return formatted if isinstance(formatted, str) else str(formatted)
 
 
+def _point_type_minimum_text(iv: dict, peer_iv: dict | None) -> str | None:
+    """§Start: minimum of the interval's point type, inferred from the other
+    bound of the interval and then from the peer operand (shared Interval<T>)."""
+    if iv.get("high") is not None:
+        return _cql_minimum_for_peer_bound(iv["high"], iv.get("high_raw"))
+    sample = _peer_point_type_sample(peer_iv)
+    return None if sample is None else _cql_minimum_for_peer_bound(*sample)
+
+
+def _point_type_maximum_text(iv: dict, peer_iv: dict | None) -> str | None:
+    """§End: maximum of the interval's point type (mirror of the minimum)."""
+    if iv.get("low") is not None:
+        return _cql_maximum_for_peer_bound(iv["low"], iv.get("low_raw"))
+    sample = _peer_point_type_sample(peer_iv)
+    return None if sample is None else _cql_maximum_for_peer_bound(*sample)
+
+
+def _uncertainty_interval_json(low_text: str, high_text: Any) -> str:
+    """Serialize a closed uncertainty ``Interval[low, high]`` (§Start/§End).
+
+    Both bounds go through the same serializer ``intervalFromBounds`` uses
+    (``_unwrap_bound_for_json``): an Integer, Long or Decimal bound is the
+    QUOTED point text, a Quantity bound its object shape.  The text is the
+    engine's interval text, so it round-trips as an interval value.
+    """
+    import json as _json
+
+    return _json.dumps({
+        "low": _unwrap_bound_for_json(low_text),
+        "high": _unwrap_bound_for_json(high_text),
+        "lowClosed": True,
+        "highClosed": True,
+    })
+
+
+def _open_null_start_uncertainty(iv: dict, peer_iv: dict | None, interval: str) -> str | None:
+    """§Start: "If the low boundary of the interval is open and null, this
+    operator returns an uncertainty from the minimum value for the point type
+    of the interval to the high boundary of the interval (using End operator
+    semantics to determine the high boundary)."  None when either end of the
+    uncertainty is itself unknown (open null high, or an unknown point type).
+    """
+    if iv.get("high") is None and not iv.get("high_closed", True):
+        return None
+    minimum = _point_type_minimum_text(iv, peer_iv)
+    high = _interval_end(interval, peer_iv)
+    if minimum is None or high is None:
+        return None
+    return _uncertainty_interval_json(minimum, high)
+
+
+def _open_null_end_uncertainty(iv: dict, peer_iv: dict | None, interval: str) -> str | None:
+    """§End: an open null high boundary is an uncertainty from the low boundary
+    (Start semantics) to the point-type maximum."""
+    if iv.get("low") is None and not iv.get("low_closed", True):
+        return None
+    maximum = _point_type_maximum_text(iv, peer_iv)
+    low = _interval_start(interval, peer_iv)
+    if maximum is None or low is None:
+        return None
+    return _uncertainty_interval_json(low, maximum)
+
+
 def intervalEnd(interval: str | None) -> str | None:
     """Get the end of an interval.
 
-    Per CQL spec: for a closed interval with null high boundary,
-    returns the maximum value of the point type.
+    CQL §End: a closed null high boundary is the maximum value of the point
+    type; an OPEN null high boundary is the uncertainty from the Start of the
+    interval to that maximum, serialized as a closed interval's JSON.
     For non-interval point values, returns the value itself.
     """
     return _interval_end(interval)
@@ -1115,6 +1189,8 @@ def _interval_end(interval: str | None, peer_iv: dict | None = None) -> str | No
                     sentinel = _cql_maximum_for_peer_bound(*sample)
             if sentinel is not None:
                 return sentinel
+        else:
+            return _open_null_end_uncertainty(iv, peer_iv, interval)
         return None
     try:
         raw = orjson.loads(interval)
@@ -1267,7 +1343,12 @@ def intervalWidth(interval: str | None) -> str | None:
         result = high - low
         if isinstance(low, float) or isinstance(high, float):
             return _format_decimal(float(result))
-        return str(result)
+        # CQL §Width: the result has the point type (Integer or Long), and
+        # the §Arithmetic Operators header makes an unrepresentable result
+        # null, exactly as for Size: `Width(Interval[minimum Long, maximum
+        # Long])` is 2^64 - 1 and is null (`_is_long_peer` doctrine).
+        limit = _CQL_LONG_MAX if (_is_long_peer(low) or _is_long_peer(high)) else _CQL_INTEGER_MAX
+        return str(result) if result <= limit else None
 
     return str(high - low)
 
@@ -1345,7 +1426,16 @@ def interval_size(interval: str | None) -> str | None:
             return None
 
     if isinstance(low, int) and isinstance(high, int):
-        return str(high - low + 1)
+        size = high - low + 1
+        # CQL §Size: the result has the point type (Integer or Long), and the
+        # §Arithmetic Operators header makes an unrepresentable result null:
+        # `Size(Interval[-2147483648, 2147483647])` is null (cql-tests
+        # SizeOfIntegerRangeOverflow). Authored Long-ness is erased at
+        # translation, so magnitude is the only recoverable Long signal
+        # (`_is_long_peer`): an int32-range interval is an Integer interval.
+        if _is_long_peer(low) or _is_long_peer(high):
+            return str(size) if size <= _CQL_LONG_MAX else None
+        return str(size) if size <= _CQL_INTEGER_MAX else None
 
     if isinstance(low, (int, float)) and isinstance(high, (int, float)):
         return _format_decimal(float(Decimal(str(high)) - Decimal(str(low)) + _DECIMAL_STEP))
@@ -1406,22 +1496,45 @@ def intervalContains(interval: str | None, point: str | None) -> bool | None:
     # extends past its start.
     low, high = iv["low"], iv["high"]
 
+    # A temporal bound beside a temporal point compares with the point type's
+    # own three-valued rule (CQL §In: "comparisons of values are performed with
+    # the same semantics as specified for comparison of the point type";
+    # Greater Or Equal: a precision one input has and the other does not stops
+    # the comparison with null, seconds and milliseconds being one decimal
+    # precision).  ``_compare_interval_values`` reads both as full datetimes,
+    # which decided ``@2024-01-01T`` against a millisecond boundary where the
+    # spec says null (cql-tests cbba01a).  The AUTHORED raw text carries the
+    # precision; a bound stepped from an open bracket is the effective
+    # Start/End at the authored precision (§Start / §End) and is compared the
+    # same way.
+    point_is_temporal = _is_temporal_string(point)
+    low_compare = _interval_bound(iv, "low", "low_raw") if point_is_temporal else low
+    high_compare = _interval_bound(iv, "high", "high_raw") if point_is_temporal else high
+
     # None means unbounded (always satisfies that side), except for an OPEN
     # null bound, which is unknown (see FHIR4-42 above).
     low_ok: bool | None = True
     if low is not None:
-        cmp = _compare_interval_values(low, pt)
+        if point_is_temporal:
+            cmp = _precision_aware_compare(low_compare, point)
+        else:
+            cmp = _compare_interval_values(low, pt)
         if cmp is None:
-            return None
-        low_ok = cmp <= 0 if iv["low_closed"] else cmp < 0
+            low_ok = None
+        else:
+            low_ok = cmp <= 0 if iv["low_closed"] else cmp < 0
     elif not iv["low_closed"]:
         low_ok = None
     high_ok: bool | None = True
     if high is not None:
-        cmp = _compare_interval_values(pt, high)
+        if point_is_temporal:
+            cmp = _precision_aware_compare(point, high_compare)
+        else:
+            cmp = _compare_interval_values(pt, high)
         if cmp is None:
-            return None
-        high_ok = cmp <= 0 if iv["high_closed"] else cmp < 0
+            high_ok = None
+        else:
+            high_ok = cmp <= 0 if iv["high_closed"] else cmp < 0
     elif not iv["high_closed"]:
         high_ok = None
 
@@ -1537,28 +1650,23 @@ def _precision_aware_compare(a, b) -> int | None:
     """Precision-aware comparison of two interval bounds.
 
     Returns -1 (a < b), 0 (a == b), 1 (a > b), or None (uncertain).
-    Handles partial-precision ISO 8601 strings per CQL §18.4.
+    Handles partial-precision ISO 8601 strings per the CQL interval operators.
 
-    CQL §18.4 / CqlIntervalOperatorsTest.xml DateTimeIncludedInNull:
-    when two temporal bounds share the same wall-clock value but differ
-    in precision (e.g. ``'2017-09-01T00:00:00.000'`` ms vs
-    ``'2017-09-01T00:00:00'`` second), the comparison is uncertain —
-    the coarser-precision operand does not specify the finer components,
-    so the spec returns null rather than assuming they are zero.
+    When two temporal bounds differ in precision (e.g. ``'2017-09-01'`` vs
+    ``'2017-09-01T00'``), the comparison is uncertain: the coarser operand
+    does not specify the finer components.
 
-    TIME bounds are the documented EXCEPTION.  CQL §Time (present from
-    1.5.3) says "seconds and milliseconds are combined and represented as
-    a Decimal for the purposes of comparison ... When milliseconds are
-    null, they are combined as .0 ... This is true of all comparison
-    operations for time values ... or when comparison is performed as part
-    of other operations such as interval meets and overlaps".  A Time bound
-    therefore compares at millisecond precision with a null millisecond
-    read as 0, so ``Interval[@T12:00:00.001, ...] properly includes
-    @T12:00:00`` is determined FALSE (the point is 12:00:00.000, before the
-    closed start) rather than null — cql-tests PR #184.  DateTime bounds
-    keep the uncertainty above (fixtures outrank prose).
+    The SECOND/MILLISECOND pair is the documented exception, for Time and
+    DateTime alike.  Every interval operator says: "for the purposes of
+    comparison of DateTime or Time values, seconds and milliseconds are
+    combined as a single precision using a decimal, with decimal comparison
+    semantics, and this combination is performed before any comparisons used
+    in the operation" (CQL 1.4; cql-tests PR #184 for Time, a3cb48b for
+    DateTime, whose ``DateTimeIncludedInNoMillisecondsTrue`` supersedes the
+    pre-1.4 ``DateTimeIncludedInNull``).  A second-precision bound therefore
+    reads as ``.000``.
     """
-    from .datetime import _compare_at_min_precision, _infer_precision, _is_time_only_text
+    from .datetime import _compare_at_min_precision, _infer_precision
     # If both are strings and they're date/datetime values, use precision-aware comparison
     if isinstance(a, str) and isinstance(b, str):
         a_s = _normalize_datetime_str(a.strip())
@@ -1575,14 +1683,7 @@ def _precision_aware_compare(a, b) -> int | None:
                         a_s,
                         b_s,
                         promote_date_to_datetime=True,
-                        # Official CqlIntervalOperatorsTest.xml
-                        # DateTimeIncludedInNull pins interval-boundary
-                        # second-vs-millisecond precision mismatch as
-                        # UNCERTAIN; fixtures outrank the combined-decimal
-                        # rule for public comparisons.  TIME bounds are the
-                        # §Time exception (combined .0 for null ms) — see the
-                        # docstring.
-                        combined_seconds_ms=_is_time_only_text(a_s) and _is_time_only_text(b_s),
+                        combined_seconds_ms=True,
                     )
                     if not certain:
                         return None  # Uncertain due to precision mismatch
@@ -2084,16 +2185,25 @@ def _t_compare_with_offsets(a: str, b: str) -> int | None | _NotWithOffset:
     b_rank = _PRECISION_INDEX[_infer_precision(b)]
     if max(a_rank, b_rank) < _HOUR_PRECISION_INDEX:
         return _NOT_WITH_OFFSET
-    shared = min(a_rank, b_rank)
     assumed = _evaluation_request_offset_minutes()
     a_comps = _in_evaluation_zone(_normalize_to_utc(a_comps, assumed), assumed)
     b_comps = _in_evaluation_zone(_normalize_to_utc(b_comps, assumed), assumed)
-    for field in _PRECISION_ORDER[: shared + 1]:
+    second_vs_millisecond = {a_rank, b_rank} == {
+        _PRECISION_INDEX["second"], _PRECISION_INDEX["millisecond"]
+    }
+    if second_vs_millisecond:
+        # One combined decimal precision (CQL 1.4, every interval operator),
+        # exactly as the offset-less `_compare_at_min_precision` and the C++
+        # `compare_bounds_nullable` read it: a null millisecond is 0.
+        compared = _PRECISION_INDEX["millisecond"] + 1
+    else:
+        compared = min(a_rank, b_rank) + 1
+    for field in _PRECISION_ORDER[:compared]:
         if a_comps[field] < b_comps[field]:
             return -1
         if a_comps[field] > b_comps[field]:
             return 1
-    return 0 if a_rank == b_rank else None
+    return 0 if a_rank == b_rank or second_vs_millisecond else None
 
 
 def _t_cmp(a: str | None, b: str | None) -> int | None:
@@ -2389,11 +2499,17 @@ def intervalMeets(interval1: str | None, interval2: str | None) -> bool | None:
     _temporal = _temporal_ref("intervalMeets", iv1, iv2)
     if _temporal is not _NOT_TEMPORAL:
         return _temporal
-    if _open_null_bound_uncertain(iv1) or _open_null_bound_uncertain(iv2):
-        return None
-
     if not iv1 or not iv2:
         return None
+    if _open_null_bound_uncertain(iv1) or _open_null_bound_uncertain(iv2):
+        # §Meets: "the first interval ends immediately before the second
+        # starts, or ... starts immediately after the second ends" - the
+        # three-valued OR of both directions over the uncertainties an open
+        # null boundary makes of Start/End.
+        return _t_or(
+            _meets_before_with_uncertain_bounds(iv1, iv2),
+            _meets_before_with_uncertain_bounds(iv2, iv1),
+        )
 
     # Check iv1 meets iv2: successor(effective end of iv1) == effective start of iv2
     # Closed null bounds sentinelize to the min/max of the point type
@@ -2794,7 +2910,9 @@ def intervalEquals(interval1: str | None, interval2: str | None) -> bool | None:
     """CQL interval equality using semantic Start/End boundaries.
 
     Per CQL 1.5.3 §Equal (interval) + §Equal (Date/DateTime/Time),
-    mixed-precision temporal bounds make the equality uncertain (null).
+    mixed-precision temporal bounds make the equality uncertain (null),
+    except seconds vs milliseconds, which are one combined decimal
+    precision for every interval operator (CQL 1.4).
     """
     if interval1 is None or interval2 is None:
         return None
@@ -3025,6 +3143,93 @@ def _interval_definitely_after(iv1: dict, iv2: dict) -> bool:
     return cmp is not None and cmp > 0
 
 
+def _end_range(iv: dict, peer_iv: dict | None = None):
+    """(lowest, highest) possible End of ``iv`` per CQL §End: a known boundary
+    is a point, a CLOSED null boundary is the point-type maximum, an OPEN
+    null boundary is the uncertainty ``[Start, maximum]``.  None when the
+    point type or the other end is unknown."""
+    v = _effective_end(iv)
+    if v is not None:
+        return (v, v)
+    maximum = _point_type_maximum_text(iv, peer_iv)
+    if maximum is None:
+        return None
+    maximum = _parse_interval_bound(maximum)
+    if iv.get("high_closed", True):
+        return (maximum, maximum)
+    if iv.get("low") is None and not iv.get("low_closed", True):
+        return None
+    low = _sentinel_effective_start(iv, peer_iv)
+    return None if low is None else (low, maximum)
+
+
+def _start_range(iv: dict, peer_iv: dict | None = None):
+    """(lowest, highest) possible Start of ``iv`` per CQL §Start (mirror of
+    ``_end_range``): an OPEN null low boundary is ``[minimum, End]``."""
+    v = _effective_start(iv)
+    if v is not None:
+        return (v, v)
+    minimum = _point_type_minimum_text(iv, peer_iv)
+    if minimum is None:
+        return None
+    minimum = _parse_interval_bound(minimum)
+    if iv.get("low_closed", True):
+        return (minimum, minimum)
+    if iv.get("high") is None and not iv.get("high_closed", True):
+        return None
+    high = _sentinel_effective_end(iv, peer_iv)
+    return None if high is None else (minimum, high)
+
+
+def _meets_before_with_uncertain_bounds(iv1: dict, iv2: dict) -> bool | None:
+    """§Meets: "the ending point of the first interval is equal to the
+    predecessor of the starting point of the second", evaluated over the
+    uncertainties an OPEN null boundary makes of Start/End (§Start, §End).
+
+    TRUE when every possible end1/predecessor equals every possible start2;
+    FALSE when no possible pair can (cql-tests b6c8df1: ``Interval(null, 5]
+    meets after Interval[11, null)`` is false, because the first start is at
+    most 5 and the second end at least 11); otherwise unknown."""
+    end_range = _end_range(iv1)
+    start_range = _start_range(iv2)
+    if end_range is None or start_range is None:
+        # The range is unknowable (e.g. a String point type has no maximum,
+        # so End of an open null high is unbounded): still FALSE when iv1
+        # starts after iv2 ends, because then no end of iv1 can precede any
+        # start of iv2.  Never TRUE here.  Same rule as the native
+        # `meets_before_over_uncertainties` fallback.
+        return False if _interval_definitely_after(iv1, iv2) else None
+    # Predecessor of the possible starts; None means the step left the point
+    # type, i.e. that side of the range is unbounded.
+    pred_low = _bound_predecessor(start_range[0], iv2, "low")
+    pred_high = _bound_predecessor(start_range[1], iv2, "low")
+    if pred_low is None and pred_high is None:
+        # start2 is exactly the point-type minimum: nothing can meet it from
+        # before (existing behaviour for an unrepresentable predecessor).
+        return False
+    cmp_low = None if pred_high is None else _compare_interval_values(end_range[0], pred_high)
+    cmp_high = None if pred_low is None else _compare_interval_values(end_range[1], pred_low)
+    if (cmp_low is not None and cmp_low > 0) or (cmp_high is not None and cmp_high < 0):
+        return False
+    if cmp_low is None or cmp_high is None:
+        return None
+    if (
+        end_range[0] == end_range[1]
+        and start_range[0] == start_range[1]
+        and cmp_low == 0
+        and cmp_high == 0
+    ):
+        return True
+    return None
+
+
+def _bound_predecessor(value: Any, iv: dict, side: str) -> Any | None:
+    raw = iv.get(f"{side}_raw")
+    if raw is not None:
+        return _predecessor_for_bound(value, raw)
+    return _predecessor(value)
+
+
 def intervalMeetsBefore(interval1: str | None, interval2: str | None) -> bool | None:
     """Check if interval1 meets interval2 from before (successor(end1) == start2).
 
@@ -3036,10 +3241,10 @@ def intervalMeetsBefore(interval1: str | None, interval2: str | None) -> bool | 
     _temporal = _temporal_ref("intervalMeetsBefore", iv1, iv2)
     if _temporal is not _NOT_TEMPORAL:
         return _temporal
-    if _open_null_bound_uncertain(iv1) or _open_null_bound_uncertain(iv2):
-        return None
     if not iv1 or not iv2:
         return None
+    if _open_null_bound_uncertain(iv1) or _open_null_bound_uncertain(iv2):
+        return _meets_before_with_uncertain_bounds(iv1, iv2)
     end1 = _sentinel_effective_end(iv1)
     start2 = _sentinel_effective_start(iv2)
     if end1 is None or start2 is None:
@@ -3634,6 +3839,16 @@ def _parse_collapse_per(per_json: Any) -> Any:
     return (float(value), str(unit))
 
 
+# Whole days in one sub-day unit: a sub-day collapse per on a Date-precision
+# bound is restated in days (24 hours = 1 day).
+_SUB_DAY_PER_IN_DAYS = {
+    "hour": 24, "hours": 24, "h": 24,
+    "minute": 24 * 60, "minutes": 24 * 60, "min": 24 * 60,
+    "second": 24 * 3600, "seconds": 24 * 3600, "s": 24 * 3600,
+    "millisecond": 24 * 3600 * 1000, "milliseconds": 24 * 3600 * 1000, "ms": 24 * 3600 * 1000,
+}
+
+
 def _extend_bound_by_per(iv: dict, per_ext: tuple) -> tuple | str | None:
     """Extend an interval's high bound by the Collapse per quantity.
 
@@ -3667,15 +3882,52 @@ def _extend_bound_by_per(iv: dict, per_ext: tuple) -> tuple | str | None:
                     iv, (7.0 * (per_value if per_value else 1.0), "days")
                 )
             return "PRECISION_MEETS"
-        from .datetime import dateAddQuantity
+        from .datetime import (
+            _format_result_at_input_precision,
+            _is_supported_date_quantity_value,
+            dateAddQuantity,
+        )
         raw = iv.get("high_raw")
         raw_str = str(raw) if raw is not None else str(high)
+        # The window size is stated in the per VALUE: a value past the
+        # supported cap cannot be applied at all, so no extension applies
+        # (the bound is kept apart; the same check as the native extend_high,
+        # before any range arithmetic).
+        if not _is_supported_date_quantity_value(per_value, unit_l):
+            return None
+        # CQL 1.5 §9.1: for Date-valued intervals the per must carry a
+        # temporal unit, and it partitions the Date value-space in units of
+        # size `per`; a sub-day per is that many whole days (48 hours = 2
+        # days), as the Add scalars convert a finer unit to the input
+        # precision. The Date Add scalar rejects sub-day units (§8.1), so
+        # restate the per in days before it runs.
+        if "T" not in raw_str and unit_l in _SUB_DAY_PER_IN_DAYS:
+            per_value = int(int(per_value) / _SUB_DAY_PER_IN_DAYS[unit_l])
+            if per_value == 0:
+                return None
+            per_unit = "days"
         per_json_text = orjson.dumps(
             {"value": per_value, "unit": per_unit}
         ).decode("utf-8")
         extended_raw = dateAddQuantity(raw_str, per_json_text)
         if extended_raw is None:
-            return None
+            # dateAddQuantity answers None for an unsupported operand too, and
+            # only an unsupported operand means "no extension". Adding ZERO of
+            # the same unit passes every operand check and never leaves the
+            # range, so a None probe is the unsupported case.
+            zero_per = orjson.dumps({"value": 0, "unit": per_unit}).decode("utf-8")
+            if dateAddQuantity(raw_str, zero_per) is None:
+                return None
+            # The extension left the Date/DateTime range (CQL 1.5 §1.6/§1.7
+            # ... @9999-12-31T23:59:59.999). The merge window is [low,
+            # high + per] (§9.1 Collapse): every point of the type lies
+            # within `per` of such a high bound, so the window stops at the
+            # range maximum - it is neither an error nor the unextended
+            # bound, which would keep @9999-12-29 and @9999-12-31 apart
+            # under a 3-day per. The native extend_high answers the same
+            # point (MaxCqlDateTimeLike).
+            maximum = datetime(9999, 12, 31, 23, 59, 59, 999000)
+            extended_raw = _format_result_at_input_precision(maximum, raw_str)
         extended_val = _parse_interval_bound(extended_raw)
         if extended_val is None:
             return None
@@ -3776,6 +4028,13 @@ def _temporal_precision_meets_or_overlaps(
             else:
                 base = datetime.fromisoformat(h_t)
                 succ = (base + timedelta(seconds=1)).isoformat()
+        except OverflowError:
+            # The successor of the type maximum (CQL 1.5 §1.6/§1.7) lies
+            # beyond every representable point, so no later low can fail
+            # `low <= successor`: the window reaches the range maximum and
+            # the intervals merge (native TemporalPrecisionMeetsOrOverlaps is
+            # pure arithmetic and answers the same).
+            return True
         except ValueError:
             return None
     return l_t <= succ[:n]
@@ -4750,8 +5009,10 @@ def _expand_time(low_raw, high_raw, low_parsed_millis, high_parsed_millis,
                  low_closed, high_closed, step_value, step_unit):
     """Expand a time interval into unit intervals.
 
-    CQL §19.25: If per is more precise than the boundary precision, return empty.
-    Output times are formatted at the per unit's precision.
+    CQL §Expand: If per is more precise than the boundary precision, return
+    empty; a step that would cross midnight is null and contributes nothing;
+    each contributed interval is a whole number of per-units.  Output times
+    are formatted at the per unit's precision.
     """
     if step_unit is None:
         step_unit = "hour"
@@ -4804,28 +5065,20 @@ def _expand_time(low_raw, high_raw, low_parsed_millis, high_parsed_millis,
         low_parsed_millis = (int(low_parsed_millis) // _unit_ms) * _unit_ms
 
     step_ms = int(step_value * millis_per.get(step_unit.lower(), 3600000))
+    # One unit of the per PRECISION (a `3 hours` step is three of these).
+    unit_ms = millis_per.get(step_unit.lower(), 3600000)
 
     start_ms = int(low_parsed_millis)
     end_ms = int(high_parsed_millis)
-    # Open bounds: exclude any partition whose START is not strictly inside the
-    # interval. Per CQL §19.25 Expand: "contribute all the intervals of size per
-    # that start on or after the lower boundary and end on or before the upper
-    # boundary". For an open low boundary, partitions whose start equals the low
-    # are excluded (low value itself is not contained); we advance start_ms to
-    # the next partition boundary. For an open high boundary, partitions whose
-    # start equals the high are excluded; we use strict `current < end_ms` in
-    # the loop instead of `<=`.
+    # Open low boundary: a partition whose start equals the low is excluded
+    # (the low value itself is not contained); advance start_ms to the next
+    # partition boundary.
     if not low_closed:
-        # Advance to the start of the next partition (partition aligned to step_ms).
-        # If start_ms is already on a partition boundary, advance to the next one;
-        # otherwise round up to the next boundary.
         remainder = start_ms % step_ms
         if remainder == 0:
             start_ms = start_ms + step_ms
         else:
             start_ms = ((start_ms // step_ms) + 1) * step_ms
-    # Note: high-closed vs high-open distinction is handled in the while-loop
-    # condition below (`<=` for closed, `<` for open).
 
     def _ms_to_time(ms, rank):
         h = ms // 3600000
@@ -4841,22 +5094,35 @@ def _expand_time(low_raw, high_raw, low_parsed_millis, high_parsed_millis,
         else:
             return f"T{h:02d}:{m:02d}:{s:02d}.{ml:03d}"
 
+    DAY_MS = 86400000
     result = []
     current = start_ms
     max_items = 10000
-    # Use strict < for open high (partition start must be strictly inside the
-    # interval); <= for closed high (partition start may equal the closed high).
-    while ((current < end_ms) if not high_closed else (current <= end_ms)) and len(result) < max_items:
-        iv_end = current + step_ms - 1
-        if iv_end > end_ms:
-            iv_end = end_ms
+    # CQL §Expand: "contribute all the intervals of size per that start on or
+    # after the lower boundary and end on or before the upper boundary" (the
+    # comparison exclusive when the boundary is open). Two Time-domain
+    # consequences the corpus pins (cql-tests #210/#211):
+    #  * a Time plus a `per` that leaves the day is null, so a step that would
+    #    cross midnight contributes nothing and the loop stops there;
+    #  * the partition is a whole number of per-units, so its last point is one
+    #    per-unit short of the next start: `Interval[@T20, @T22]` for
+    #    `per 3 hours`, `Interval[@T10, @T10]` for `per hour` (Reference).
+    while len(result) < max_items:
+        next_start = current + step_ms
+        if next_start > DAY_MS:
+            break
+        iv_end = (next_start // unit_ms) * unit_ms - unit_ms
+        if iv_end < current:
+            iv_end = current
+        if iv_end > end_ms or (iv_end == end_ms and not high_closed):
+            break
         result.append({
             "low": _ms_to_time(current, per_rank),
-            "high": _ms_to_time(current, per_rank),
+            "high": _ms_to_time(iv_end, per_rank),
             "lowClosed": True,
             "highClosed": True,
         })
-        current = current + step_ms
+        current = next_start
 
     return result
 

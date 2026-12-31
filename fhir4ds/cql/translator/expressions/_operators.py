@@ -264,6 +264,26 @@ def _static_numeric_value(node: Any) -> Optional[float]:
     return None
 
 
+def _sql_double_power(left_arg: SQLExpression, right_arg: SQLExpression) -> SQLExpression:
+    """CQL §Power ``^(Double, Double) Double`` lowering.
+
+    Used only when the operand types are statically unknown (the result
+    column is DOUBLE): DuckDB's own Double ``pow`` with the Double's
+    range. ``mathPower`` carries the Decimal overload, whose result the
+    §Power table bounds by the Decimal range (NULL past 10^20 - 10^-8),
+    so it must not answer a Double-typed call. A Double power that is
+    NaN or infinite (``(-2.0)^0.5``, ``0.0^-1``) is "a result that cannot
+    be represented": NULL, as ``mathPower`` answers for the same inputs.
+    """
+    power = SQLFunctionCall(name="pow", args=[
+        SQLCast(expression=left_arg, target_type="DOUBLE", try_cast=True),
+        SQLCast(expression=right_arg, target_type="DOUBLE", try_cast=True),
+    ])
+    return SQLCase(
+        when_clauses=[(SQLFunctionCall(name="isfinite", args=[power]), power)],
+    )
+
+
 def _sql_list_type_for_cql_list_specifier(specifier: ListTypeSpecifier) -> str:
     """Return a DuckDB list type for a statically typed empty CQL list."""
     element = specifier.element_type
@@ -2596,10 +2616,12 @@ class OperatorsMixin:
         Returns ``None`` for anything that is not provably a Time value at
         second-or-finer (but no finer than millisecond) precision:
 
-        * Date / DateTime operands — a second-vs-millisecond precision
-          mismatch at a DATE/TIME BOUNDARY is *uncertain* per the official
-          fixture ``CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull``
-          (CQL-16/CQL-03 doctrine), which ``intervalContains`` does not model.
+        * Date / DateTime operands — out of scope here: this helper types
+          Time values only.  (A second-vs-millisecond mismatch at a
+          DATE/TIME BOUNDARY is *determined*, not uncertain: CQL 1.4 combines
+          them as one decimal precision for every interval operator, and
+          ``CqlIntervalOperatorsTest.xml::DateTimeIncludedInNoMillisecondsTrue``
+          supersedes ``DateTimeIncludedInNull``, `versionTo` 1.3.)
         * hour/minute-precision Time operands — the CQL comparison of those is
           *uncertain* (precision mismatch), not a lexicographic verdict; that
           is an orthogonal, still-unpinned gap.
@@ -2672,6 +2694,58 @@ class OperatorsMixin:
             if self._static_time_operand_rank(operand) is None:
                 return False
         return True
+
+    def _is_engine_routed_mixed_precision_interval_membership(self, point_ast, interval_ast) -> bool:
+        """True when ``point in Interval[..]`` compares Date/DateTime spellings of
+        DIFFERENT static precision.
+
+        The literal-``Interval`` branch of ``_translate_in_op`` compares the
+        VARCHAR spellings with SQL ``BETWEEN`` / ``>`` / ``<``.  That is right
+        only when every operand is written to the same precision; otherwise the
+        answer is the point type's three-valued comparison (CQL reference,
+        In: "comparisons of values are performed with the same semantics as
+        specified for the comparison of the point type"; Greater Or Equal:
+        "if one input has a value for the precision and the other does not, the
+        comparison stops and the result is null"), which a string comparison
+        cannot give: ``'2024-01-01T00:00:00'`` sorted below its own closed
+        ``.000`` bound, and a day-precision ``'2024-01-01T'`` was sorted
+        instead of answered null (cql-tests cbba01a,
+        ``DateTimeInSecondPrecisionAtMillisecondStart`` and the
+        ``...DayPrecisionAtMillisecond...`` cells).  ``contains`` / ``during``
+        already reach the interval engine; this hands the point-in-interval
+        form there too, for either bracket.
+
+        Fires only when the point and both bounds are statically Date (or all
+        DateTime, or all Time) operands and their precisions are not all one
+        rank.  Time operands at second-or-finer precision are routed whatever
+        their ranks by ``_is_engine_routed_time_interval_membership`` (the
+        combined seconds/milliseconds rule).  Operands of mixed kinds (a Date
+        point beside DateTime bounds), numeric/String/dynamic operands and
+        Age/Duration uncertainties keep their existing lowering.
+        """
+        if not isinstance(interval_ast, Interval):
+            return False
+        if interval_ast.low is None or interval_ast.high is None:
+            return False
+        infos = [
+            self._static_temporal_precision_info(operand)
+            for operand in (point_ast, interval_ast.low, interval_ast.high)
+        ]
+        if any(info is None for info in infos):
+            return False
+
+        # `_static_temporal_precision_info` reports a day-precision DateTime
+        # literal (``@2024-01-01T``) as date-only; the ``T`` is what makes it
+        # a DateTime. Every other operand takes the flag `infos` already holds.
+        def _is_date(node, info) -> bool:
+            if isinstance(node, DateTimeLiteral):
+                return "T" not in str(node.value)
+            return info[1]
+
+        operands = (point_ast, interval_ast.low, interval_ast.high)
+        if len({_is_date(operand, info) for operand, info in zip(operands, infos)}) != 1:
+            return False
+        return len({info[0] for info in infos}) > 1
 
     def _is_definite_uncertainty_interval_expr(self, node, _depth: int = 0) -> bool:
         """Return true when static duration/difference math is known interval-valued."""
@@ -4559,9 +4633,9 @@ class OperatorsMixin:
             # otherwise Integer/Long stays integral.
             if "Decimal" in operand_types or "Quantity" in operand_types:
                 # CQL §16 Power Decimal overload: result must fit in Decimal
-                # range. Use DECIMAL(38, 8) (the implementation's standard
-                # Decimal width) so TRY_CAST returns NULL on overflow
-                # (e.g. Power(10.0, 100.0) = 1e100 cannot be represented).
+                # range. mathPower answers NULL past the Decimal maximum
+                # (10.0^20.0); DECIMAL(38, 8) is the implementation's
+                # standard Decimal width.
                 target_sql_type = "DECIMAL(38, 8)"
             elif "Long" in operand_types:
                 target_sql_type = "BIGINT"
@@ -4580,7 +4654,10 @@ class OperatorsMixin:
                 else:
                     target_sql_type = "INTEGER"
             else:
-                target_sql_type = "DOUBLE"
+                # Statically unknown operands: the result column is DOUBLE,
+                # so this is the Double overload (§Power ^(Double, Double)
+                # Double) with the Double's range, not the Decimal one.
+                return _sql_double_power(left_arg, right_arg)
             return SQLCast(
                 expression=power_core,
                 target_type=target_sql_type,
@@ -4989,7 +5066,7 @@ class OperatorsMixin:
                 same = (
                     self._interval_same_at_precision(left_interval, right_interval, precision)
                     if right_for_precision_is_interval
-                    else self._point_same_as_interval_boundary_at_precision(left_interval, right_interval, precision)
+                    else self._point_is_unit_interval_at_precision(left_interval, right_interval, precision)
                 )
                 return SQLBinaryOp(operator="AND", left=includes, right=SQLUnaryOp(operator="NOT", operand=same))
             if right_is_interval:
@@ -5094,7 +5171,7 @@ class OperatorsMixin:
                 same = (
                     self._interval_same_at_precision(left_interval, right_interval, precision)
                     if left_for_precision_is_interval
-                    else self._point_same_as_interval_boundary_at_precision(right_interval, left_interval, precision)
+                    else self._point_is_unit_interval_at_precision(right_interval, left_interval, precision)
                 )
                 return SQLBinaryOp(operator="AND", left=included, right=SQLUnaryOp(operator="NOT", operand=same))
             left_is_interval = self._is_fhir_interval_expression(left)
@@ -6473,8 +6550,9 @@ class OperatorsMixin:
                     # Time membership to the same engine path the mirror
                     # operators (contains/during) already use. Every other
                     # operand shape keeps the fast path below.
-                    if self._is_engine_routed_time_interval_membership(
-                        expr.left, expr.right
+                    if (
+                        self._is_engine_routed_time_interval_membership(expr.left, expr.right)
+                        or self._is_engine_routed_mixed_precision_interval_membership(expr.left, expr.right)
                     ):
                         time_interval = SQLFunctionCall(
                             name="intervalFromBounds",
@@ -6497,6 +6575,23 @@ class OperatorsMixin:
                         precedence=PRECEDENCE["BETWEEN"],
                     )
                 else:
+                    # Mixed-precision Date/DateTime spellings at either bracket
+                    # are the interval engine's three-valued comparison, not
+                    # a string ordering (`_is_engine_routed_mixed_precision_interval_membership`).
+                    if self._is_engine_routed_mixed_precision_interval_membership(expr.left, expr.right):
+                        mixed_interval = SQLFunctionCall(
+                            name="intervalFromBounds",
+                            args=[
+                                low_sql,
+                                high_sql,
+                                SQLLiteral(value=interval.low_closed),
+                                SQLLiteral(value=interval.high_closed),
+                            ],
+                        )
+                        return SQLFunctionCall(
+                            name="intervalContains",
+                            args=[mixed_interval, self._ensure_interval_varchar(left)],
+                        )
                     # For open bounds, use comparison operators
                     # (a, b) -> x > a AND x < b
                     # [a, b) -> x >= a AND x < b
@@ -9004,7 +9099,7 @@ class OperatorsMixin:
         return SQLBinaryOp(operator="AND", left=starts_same, right=ends_same)
 
     @staticmethod
-    def _point_same_as_interval_boundary_at_precision(
+    def _point_is_unit_interval_at_precision(
         interval: SQLExpression,
         point_interval: SQLExpression,
         precision: str,
@@ -9013,6 +9108,15 @@ class OperatorsMixin:
             expression=SQLFunctionCall(name="intervalStart", args=[point_interval]),
             target_type="VARCHAR",
         )
+        # CQL §Properly Includes / §Properly Included In (point overload): true
+        # "if the interval contains (i.e. includes) the point, and the interval
+        # is not a unit interval containing only the point".  The excluded
+        # case is the UNIT interval (start AND end are the point at the
+        # precision), not a point on either boundary: a closed boundary point
+        # is properly included, as the no-precision lowering
+        # (``intervalProperlyContains``) and cql-tests afa54db
+        # (``TimeProperContainsPrecisionStart``, the Java strict reading is
+        # clinical_quality_language#1854) both say.
         starts_same = SQLFunctionCall(
             name="cqlSameAsP",
             args=[
@@ -9035,7 +9139,7 @@ class OperatorsMixin:
                 SQLLiteral(value=precision),
             ],
         )
-        return SQLBinaryOp(operator="OR", left=starts_same, right=ends_same)
+        return SQLBinaryOp(operator="AND", left=starts_same, right=ends_same)
 
     def _translate_before_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""

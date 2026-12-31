@@ -228,7 +228,25 @@ _YEAR_ONLY_YOUNGEST = datetime.date(1980, 1, 1)
 
 
 def _check_year_only(interval: object, unit: str, days: tuple[datetime.date, ...], label: str) -> None:
-    """``AgeIn<Unit>()`` of a year-only birth date is a closed interval with those bounds."""
+    """``AgeIn<Unit>()`` of a year-only birth date is a closed interval with those bounds.
+
+    One day a year the interval collapses to a point: on December 31 the oldest bound (a
+    December 31 birthday) and the youngest bound (a January 1 birthday) are the same number
+    of whole years, and an interval whose bounds coincide is that point.
+    """
+    if unit == "Years" and not isinstance(interval, dict):
+        collapsed = {
+            age
+            for day in days
+            for age in (_age_in_years(_YEAR_ONLY_OLDEST, day),)
+            if _age_in_years(_YEAR_ONLY_OLDEST, day) == _age_in_years(_YEAR_ONLY_YOUNGEST, day)
+        }
+        point = int(interval) if isinstance(interval, str) and interval.isdigit() else interval
+        assert point in collapsed, (
+            f"[{label}] AgeInYears(): a year-only birth date must answer an interval, got "
+            f"{interval!r} (a point is only right on the day both bounds coincide)"
+        )
+        return
     assert isinstance(interval, dict), (
         f"[{label}] AgeIn{unit}(): a year-only birth date must answer an interval, got {interval!r}"
     )

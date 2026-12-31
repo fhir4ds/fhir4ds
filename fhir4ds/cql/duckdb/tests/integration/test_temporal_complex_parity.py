@@ -121,7 +121,8 @@ def test_cql_temporal_complex_negative_boundaries_match_spec_and_backend_parity(
         # CQL Time values are transported with the leading T marker (same
         # convention as Time literals/TimeOfDay) so component extraction and
         # precision comparisons parse consistently (CQL-03 EXPLORER QA-006).
-        "SELECT ToTime('T10:00:00Z')": "T10:00:00",
+        # A Time string has no timezone offset (§3.26 ToTime): null.
+        "SELECT ToTime('T10:00:00Z')": None,
         "SELECT ToTime('T10:00:00+14:01')": None,
         "SELECT ConvertsToQuantity('5..5 ''cm''')": False,
         "SELECT ConvertsToQuantity('{\"value\":\"abc\",\"unit\":\"mg\"}')": False,
@@ -443,27 +444,16 @@ def test_cql_quantity_compound_unit_arithmetic_reduces_per_spec() -> None:
         cpp.close()
 
 
-def test_cql_temporal_arithmetic_boundary_overflow_remains_invalid_per_official_conformance() -> None:
-    """CQL official conformance suite (CqlDateTimeOperatorsTest.xml)
-    declares `DateTime(2005, 10, 10) + 8000 years` and
-    `DateTime(2005, 10, 10) - 2005 years` as `invalid="true"` — the
-    expected behavior is a translation/evaluation error, not SQL NULL.
+def test_cql_temporal_arithmetic_in_range_regression() -> None:
+    """In-range temporal arithmetic works on both surfaces.
 
-    This confirms CQL-11 SKEPTIC AGENTS.md note: "translated static
-    temporal boundary underflow/overflow remains invalid for official
-    CQL conformance." Although CQL §Add prose says "If the result cannot
-    be represented, the result is null", the official test suite marks
-    such cases as invalid expressions.
-
-    CQL-03 EXPLORER QA-003 initially proposed returning NULL for runtime
-    boundary overflow, but verification against the official suite showed
-    this regresses DateTimeAddInvalidYears / DateTimeSubtractInvalidYears.
-    The current behavior (Python ValueError that surfaces as a DuckDB
-    InvalidInputException) is therefore INTENDED — it preserves official
-    conformance. Both surfaces (cpp and py) raise consistently.
-
-    Regression: ensure non-overflow arithmetic still works on both surfaces.
+    Until cql-tests a29e1da the corpus marked `DateTime(2005, 10, 10) +
+    8000 years` and `DateTime(2005, 10, 10) - 2005 years` `invalid="true"`
+    (PR #219 changed that to a null result); this test keeps its in-range
+    regression role. The null-on-overflow rule itself is pinned by
+    `test_cql_tests_a29e1da_datetime_parity.py`.
     """
+
     sane_cases = [
         ("@2024-01-15 + 1 year", "2025-01-15"),
         ("@2024-01-15 + 1 month", "2024-02-15"),

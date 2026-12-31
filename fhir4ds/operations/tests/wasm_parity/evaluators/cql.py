@@ -100,15 +100,33 @@ def _translate(run_cql, test, desktop, browser):
             case_id, BOTH_FAIL, "No expression found", "not run", "corpus test has no expression"
         )
     cql_expr = expr[0]
+    # Same two shapes as the gate (run_cql.run_test): a whole <library> is
+    # translated as written and scored on its named define.
+    shape = {"library": test.is_library, "output_name": test.output_name}
     try:
-        sql = run_cql.translate_test_sql(cql_expr, desktop)
+        sql = run_cql.translate_test_sql(cql_expr, desktop, **shape)
         variants = {
-            "browser connection": run_cql.translate_test_sql(cql_expr, browser),
-            "connection=None": run_cql.translate_test_sql(cql_expr, None),
+            "browser connection": run_cql.translate_test_sql(cql_expr, browser, **shape),
+            "connection=None": run_cql.translate_test_sql(cql_expr, None, **shape),
         }
+    except run_cql.HarnessError as exc:
+        # A corpus fixture the reader cannot run (an <output name> naming no
+        # define): a harness finding, lockstep with run_cql.run_test (FAILURE_HARNESS),
+        # never an expected-invalid translation error.
+        return None, CaseOutcome(
+            case_id, TRANSLATE_ERROR, f"corpus harness: {_short(exc)}", "-", "corpus harness"
+        )
     except Exception as exc:  # noqa: BLE001 - translation errors are the finding
         return None, CaseOutcome(
             case_id, TRANSLATE_ERROR, f"translate: {_short(exc)}", "-", "translation-layer"
+        )
+    if sql is None:
+        # A library without <output> asserts only its (in)translatability. That is a
+        # translation-layer fact, engine-independent like a translate error; the
+        # desktop gate (run_cql.run_test) is the one that scores it.
+        return None, CaseOutcome(
+            case_id, TRANSLATE_ERROR, "library translated; no <output> to evaluate", "-",
+            "translation-layer",
         )
     differing = [label for label, text in variants.items() if text != sql]
     if differing:

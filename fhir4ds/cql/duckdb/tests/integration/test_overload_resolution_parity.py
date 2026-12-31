@@ -104,12 +104,15 @@ def _library(body: str, fhir: bool = False) -> str:
 # AMUX-167 Stage 1 resolves a call by argument type ONLY on the direct call
 # path, where the argument types are statically known, and only when the
 # answer is unambiguous (an unknown argument type, a tie, or no callable
-# candidate keeps today's by-name answer). The expectations below need the
-# resolution to also reach INLINED FUNCTION BODIES and fluent/method syntax,
-# and to raise on an ambiguous or unresolvable call — that is Stage 2, and it
-# changes which body a library inlines, so it needs its own DQM gate.
-# ``strict=True``: when Stage 2 lands these flip to XPASS and must be
-# un-marked, which keeps the gap visible instead of silently skipped.
+# candidate keeps today's by-name answer). The expectations marked STAGE2
+# below still need the resolution to reach INLINED FUNCTION BODIES and
+# fluent/method syntax, or to raise on an UNRESOLVABLE call (the translator's
+# static typing is not a call type-checker). A provable AMBIGUOUS call on the
+# direct path is no longer Stage 2: it is a translation error
+# (`overload_call.choose_call_overload(..., strict=True)`), so its tests are
+# un-marked. ``strict=True``: when the rest of Stage 2 lands the remaining
+# marks flip to XPASS and must be un-marked, which keeps the gap visible
+# instead of silently skipped.
 STAGE2 = pytest.mark.xfail(
     strict=True,
     reason=(
@@ -160,7 +163,6 @@ def test_overload_choice_follows_conversion_precedence_not_declaration_order(eng
     assert _evaluate(engine, cql) == expected
 
 
-@STAGE2
 def test_ambiguous_overload_is_a_translation_error(engine):
     """cql-tests #142 AmbiguousOverload: Integer converts to Long and Decimal equally."""
     cql = _library(f"{LONG_OVERLOAD}\n{DEC_OVERLOAD}\ndefine output: A(1)")
@@ -220,9 +222,10 @@ def test_multi_argument_overloads_resolve_per_argument(engine):
     assert _evaluate(engine, _library(MULTI_ARGUMENT_OVERLOADS + "define output: A(1.0, 1)")) == "dec-int"
 
 
-@STAGE2
 def test_ambiguous_multi_argument_overloads(engine):
-    """An evenly converting tie is a translate-time error (Stage 2)."""
+    """An evenly converting tie is a translate-time error (CQL Developer's Guide
+    §Function Resolution): every argument converts the same number of times, so
+    no candidate needs fewer conversions."""
     with pytest.raises(TranslationError, match="Ambiguous call to function 'A'"):
         _evaluate(engine, _library(MULTI_ARGUMENT_OVERLOADS + "define output: A(1, 1)"))
 

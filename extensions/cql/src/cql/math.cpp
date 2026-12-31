@@ -4,6 +4,7 @@
 #include <sstream>
 #include <cstring>
 #include <cfloat>
+#include <cerrno>
 #include <stdexcept>
 
 namespace cql {
@@ -120,9 +121,105 @@ Optional<std::string> math_log(const std::string &x, const std::string &base) {
 // =====================================================================
 // Power
 // =====================================================================
+
+// An integer text (the VARCHAR the translator casts an Integer or Long
+// operand to), parsed as a 64-bit integer. False for any other shape.
+static bool parse_integer_text(const std::string &s, long long &out) {
+	if (s.empty()) return false;
+	size_t p = 0;
+	if (s[0] == '+' || s[0] == '-') p++;
+	if (p >= s.size()) return false;
+	for (size_t i = p; i < s.size(); i++) {
+		if (s[i] < '0' || s[i] > '9') return false;
+	}
+	errno = 0;
+	char *end = NULL;
+	long long parsed = std::strtoll(s.c_str(), &end, 10);
+	if (end != s.c_str() + s.size() || errno == ERANGE) return false;
+	out = parsed;
+	return true;
+}
+
+// The largest integer a CQL Decimal can hold (99999999999999999999.99999999):
+// a Power result is an Integer, Long or Decimal (§Power), so nothing above
+// it is representable in any result type.
+static const unsigned __int128 kCqlDecimalMaxInteger =
+    static_cast<unsigned __int128>(9999999999999999999ULL) * 10ULL + 9ULL;
+
+static std::string int128_to_decimal(unsigned __int128 value) {
+	char buf[48];
+	int pos = static_cast<int>(sizeof(buf)) - 1;
+	buf[pos--] = '\0';
+	if (value == 0) {
+		buf[pos--] = '0';
+	}
+	while (value > 0) {
+		buf[pos--] = static_cast<char>('0' + static_cast<int>(value % 10));
+		value /= 10;
+	}
+	return std::string(buf + pos + 1);
+}
+
+// base ** exponent for two integer operands and a non-negative exponent,
+// computed exactly in 128 bits; NullOpt when the result leaves the CQL
+// Decimal range (and so Integer and Long too), decided from the operand
+// sizes before anything is multiplied. `applicable` is false when the
+// operand texts are not integers; the caller then uses binary64.
+static Optional<std::string> exact_integer_power(const std::string &x, const std::string &exp, bool &applicable) {
+	applicable = false;
+	long long base = 0, exponent = 0;
+	if (!parse_integer_text(x, base) || !parse_integer_text(exp, exponent) || exponent < 0) {
+		return NullOpt<std::string>();
+	}
+	applicable = true;
+	unsigned long long magnitude = base < 0 ? static_cast<unsigned long long>(-(base + 1)) + 1ULL : static_cast<unsigned long long>(base);
+	int bits = 0;
+	for (unsigned long long m = magnitude; m != 0; m >>= 1) {
+		bits++;
+	}
+	if (magnitude == 0) {
+		// 0^0 is 1 (cql-tests Power0To0); every other power of 0 is 0.
+		return Optional<std::string>(exponent == 0 ? "1" : "0");
+	}
+	// magnitude >= 2**(bits - 1), so the result is at least 2**((bits - 1) *
+	// exponent); from 2**67 it is above the Decimal maximum.
+	if (static_cast<unsigned __int128>(bits - 1) * static_cast<unsigned __int128>(exponent) >= 67) {
+		return NullOpt<std::string>();
+	}
+	unsigned __int128 result = 1;
+	unsigned __int128 factor = magnitude;
+	unsigned long long e = static_cast<unsigned long long>(exponent);
+	while (e > 0) {
+		if (e & 1ULL) {
+			if (result != 0 && factor > kCqlDecimalMaxInteger / result) {
+				return NullOpt<std::string>();
+			}
+			result *= factor;
+		}
+		e >>= 1;
+		if (e > 0) {
+			if (factor > kCqlDecimalMaxInteger / factor) {
+				// The square alone is out of range; with e > 0 the final
+				// result is at least factor * factor.
+				return NullOpt<std::string>();
+			}
+			factor *= factor;
+		}
+	}
+	if ((base < 0) && (exponent % 2 == 1)) {
+		return Optional<std::string>("-" + int128_to_decimal(result));
+	}
+	return Optional<std::string>(int128_to_decimal(result));
+}
+
 Optional<std::string> math_power(const std::string &x, const std::string &exp) {
 	double xval, eval;
 	if (!parse_double(x, xval) || !parse_double(exp, eval)) return NullOpt<std::string>();
+	bool applicable = false;
+	auto exact = exact_integer_power(x, exp, applicable);
+	if (applicable) {
+		return exact;
+	}
 	double result = std::pow(xval, eval);
 	if (std::isinf(result) || std::isnan(result)) return NullOpt<std::string>();
 	if (result != 0.0 && std::fabs(result) < 1e-4) {
@@ -134,6 +231,15 @@ Optional<std::string> math_power(const std::string &x, const std::string &exp) {
 		char buf[64];
 		std::snprintf(buf, sizeof(buf), "%.8f", result);
 		return Optional<std::string>(std::string(buf));
+	}
+	// Beyond the CQL Decimal range the result is not representable in the
+	// Decimal result type of Power (§Power ^(Decimal, Decimal) Decimal):
+	// null, not a DOUBLE that the DECIMAL(38,8) narrowing would let through
+	// (Python `mathPower` agrees). Every translator branch through this UDF
+	// has that bound or a tighter one; the Double overload is lowered to
+	// DuckDB's own `pow` and never comes here.
+	if (std::fabs(result) >= 1.0e20) {
+		return NullOpt<std::string>();
 	}
 	return Optional<std::string>(format_result(result));
 }

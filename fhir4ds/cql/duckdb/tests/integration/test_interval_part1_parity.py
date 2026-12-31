@@ -411,14 +411,17 @@ define ExpandPerMinuteEmpty: expand { Interval[@T10, @T10] } per minute
             assert py_result == cpp_result == no_py_result
             assert len(py_result) == 6
 
-            # Per 2 hours: T10, T12, T14
+            # Per 2 hours over [T10, T14]: the partitions are [T10, T11] and
+            # [T12, T13].  The one starting at T14 would run to T16, past the
+            # upper boundary, so it is not contributed (CQL §Expand: "all the
+            # intervals of size per that start on or after the lower boundary
+            # and end on or before the upper boundary"; cql-tests #210/#211).
             sql = f"SELECT {translated['ExpandPer2Hours'].to_sql()}"
             py_result = _load_json(py.execute(sql).fetchone()[0])
             cpp_result = _load_json(cpp.execute(sql).fetchone()[0])
             no_py_result = _load_json(no_py.execute(sql).fetchone()[0])
             assert py_result == cpp_result == no_py_result
-            assert len(py_result) == 3
-            assert [iv["low"] for iv in py_result] == ["T10", "T12", "T14"]
+            assert [(iv["low"], iv["high"]) for iv in py_result] == [("T10", "T11"), ("T12", "T13")]
 
             # Spec example: less-precise boundary + more-precise per = empty
             sql = f"SELECT {translated['ExpandPerMinuteEmpty'].to_sql()}"
@@ -1313,9 +1316,9 @@ def test_cql_interval_part1_dynamic_point_in_literal_interval_keeps_between_fast
     both-bounds-closed branch must keep its existing lowering: dynamic FHIR
     units/values (where ``fhirpath_text`` returns a scalar that the raw
     comparison was introduced for), plain numerics, strings, Age/Duration
-    uncertainty operands, Quantity bounds (already engine-routed), and Time
-    operands at hour/minute precision (whose comparison is *uncertain* per
-    CQL, not lexicographic — an orthogonal gap).
+    uncertainty operands, Quantity bounds (already engine-routed), and
+    temporal operands all at ONE precision.  A temporal point at another
+    precision than its bounds is engine-routed (see the end of this test).
     """
     cql = """library IntervalTimePointInScope version '1.0.0'
 using FHIR version '4.0.1'
@@ -1327,6 +1330,8 @@ define StringLiteral: 'b' in Interval['a', 'c']
 define QuantityLiteral: 120 'mm[Hg]' in Interval[120 'mm[Hg]', 129 'mm[Hg]']
 define AgeUncertain: AgeInYearsAt(@2020-01-01) in Interval[6, 12]
 define HourPrecisionTime: @T12 in Interval[@T00:00:00, @T23:59:59]
+define UniformTime: @T12:00 in Interval[@T10:00, @T13:00]
+define BoundaryHourTime: @T12 in Interval[@T12:00:00, @T13:00:00]
 define DateTimeLiteral: @2012-06-01T12:00:00 in Interval[@2012-01-01T00:00:00, @2012-12-31T00:00:00]
 """
     translated = translate_cql(cql)
@@ -1338,10 +1343,30 @@ define DateTimeLiteral: @2012-06-01T12:00:00 in Interval[@2012-01-01T00:00:00, @
 
     assert "intervalContains" in translated["QuantityLiteral"].to_sql()
     assert "cqlUncertainCompare" in translated["AgeUncertain"].to_sql()
-    # Hour/minute-precision Time operands stay on the raw comparison: CQL
-    # precision-uncertainty for those is a separate, unpinned gap.
-    assert "BETWEEN" in translated["HourPrecisionTime"].to_sql()
-    # Date/DateTime points keep the raw comparison too (interval-boundary
-    # second-vs-millisecond is UNKNOWN for dateTime per the official
-    # DateTimeIncludedInNull fixture, which intervalContains does not model).
+    # A Time point at ANOTHER precision than its bounds is the point type's
+    # three-valued comparison (CQL §In; Greater Or Equal: "if one input has a
+    # value for the precision and the other does not, the comparison stops and
+    # the result is null"), so it is engine-routed like a mixed-precision
+    # Date/DateTime point and answers NULL, not a string ordering
+    # (`_is_engine_routed_mixed_precision_interval_membership`,
+    # cql-tests cbba01a).  What stays on the raw comparison is a Time point
+    # and bounds all at ONE precision.
+    assert "intervalContains" in translated["HourPrecisionTime"].to_sql()
+    py = _python_only_connection()
+    try:
+        sql = f"SELECT {translated['HourPrecisionTime'].to_sql()}"
+        # 12 > 0 and 12 < 23 are decided at the hour; equal to the boundary
+        # at the hour with no minute to show, the comparison is null.
+        assert py.execute(sql).fetchone() == (True,)
+        boundary = f"SELECT {translated['BoundaryHourTime'].to_sql()}"
+        assert "intervalContains" in boundary
+        assert py.execute(boundary).fetchone() == (None,)
+        assert "BETWEEN" in translated["UniformTime"].to_sql()
+    finally:
+        py.close()
+    # A Date/DateTime point at ONE precision with its bounds keeps the raw
+    # comparison. A point at another precision than its bounds, or a mixed
+    # Date/DateTime pair, goes to the interval engine instead
+    # (`_is_engine_routed_mixed_precision_interval_membership`, cql-tests
+    # cbba01a; `test_cql_tests_cbba01a_interval_in_parity.py`).
     assert "BETWEEN" in translated["DateTimeLiteral"].to_sql()

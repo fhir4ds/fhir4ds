@@ -101,6 +101,7 @@ from ...translator.expressions._operators import (
     _ensure_parse_quantity,
     _infer_static_numeric_type,
     _is_patient_id_correlation,
+    _sql_double_power,
     _is_quantity_expression,
     _is_ratio_expression,
     _static_numeric_value,
@@ -2377,7 +2378,9 @@ class FunctionsMixin:
             if self._try_promoted_function_lookup(func_name, func_args[0]) is not None:
                 return (None, None)
 
-        resolved = choose_call_overload(self.context, func_name, func_args)
+        # strict: a provable tie of equal-precedence implicit conversions is the
+        # spec's ambiguous resolution error, not a by-name (last-declared) pick.
+        resolved = choose_call_overload(self.context, func_name, func_args, strict=True)
         expanded = inliner.expand_function(
             func_name,
             None,
@@ -3328,7 +3331,11 @@ class FunctionsMixin:
             # Developer's Guide "Conversion Precedence") — including the
             # Decimal argument that must not reach an Integer overload, Table
             # 9-E defining no Decimal -> Integer conversion at all.
-            resolved = choose_call_overload(self.context, name, func.arguments or [])
+            # 9-E defining no Decimal -> Integer conversion at all.
+            # strict: `A(1)` against A(Long) and A(Decimal) converts equally and
+            # is the ambiguous resolution error of Function Resolution; the
+            # by-name lookup would silently run the last-declared overload.
+            resolved = choose_call_overload(self.context, name, func.arguments or [], strict=True)
             expanded_cql = inliner.expand_function(
                 name,
                 None,
@@ -5824,21 +5831,15 @@ class FunctionsMixin:
         """Translate CQL Power through the parity-aligned math UDF.
 
         Fallback when the pre-translate hook could not determine operand
-        types (e.g. dynamic operands). Uses DOUBLE which is the most
-        permissive numeric type; overflow checks are not applied.
+        types (e.g. dynamic operands): the Double overload (§Power
+        ^(Double, Double) Double) with the Double's range, through
+        ``_sql_double_power``.
         """
         if len(args) != 2:
             return SQLNull()
         left_arg = self._fhirpath_number_projection(args[0]) or args[0]
         right_arg = self._fhirpath_number_projection(args[1]) or args[1]
-        return SQLCast(
-            expression=SQLFunctionCall(name="mathPower", args=[
-                SQLCast(expression=left_arg, target_type="VARCHAR"),
-                SQLCast(expression=right_arg, target_type="VARCHAR"),
-            ]),
-            target_type="DOUBLE",
-            try_cast=True,
-        )
+        return _sql_double_power(left_arg, right_arg)
 
     def _translate_power_pre(self, func: FunctionRef, translator) -> Optional[SQLExpression]:
         """Pre-translate CQL Power(Integer/Long/Decimal, Integer/Long/Decimal).
@@ -5853,10 +5854,9 @@ class FunctionsMixin:
         The infix `^` translator at `_operators.py` already applies
         type-specific casting; this hook brings the function form
         ``Power(left, right)`` to parity. Without this hook, the function
-        form always emits ``TRY_CAST(mathPower(...) AS DOUBLE)``, which
-        silently lets Integer and Decimal overflows through (e.g.
-        ``Power(2, 100) = 1.27e30`` should be NULL because Integer max
-        is 2^31-1).
+        form answered from the Double-ranged fallback (``Power(2, 100)`` =
+        1.27e30 instead of NULL, because the Integer result max is
+        2^31-1 and the Decimal one 10^20 - 10^-8).
 
         Returns None to fall through to the generic rename-based dispatch
         (which calls ``_translate_power``) when operand types cannot be

@@ -110,8 +110,13 @@ def test_cql_interval_part3_translated_sql_matches_cpp_registration() -> None:
         "EndClosedNullInteger": ("2147483647",),
         "StartClosedNullDecimal": ("-99999999999999999999.99999999",),
         "EndClosedNullDecimal": ("99999999999999999999.99999999",),
-        "StartOpenNullInteger": (None,),
-        "EndOpenNullInteger": (None,),
+        # CQL §Start / §End (2.0): an OPEN null boundary is an uncertainty
+        # from the point-type extremum to the other boundary, returned as a
+        # closed interval (cql-tests StartOfOpenNullLowInterval /
+        # EndOfOpenNullHighInterval).  Integer bounds are the quoted point
+        # text, as `intervalFromBounds` serializes them.
+        "StartOpenNullInteger": ('{"low": "-2147483648", "high": "5", "lowClosed": true, "highClosed": true}',),
+        "EndOpenNullInteger": ('{"low": "5", "high": "2147483647", "lowClosed": true, "highClosed": true}',),
         "StartClosedNullDate": ("0001-01-01",),
         "EndClosedNullDate": ("9999-12-31",),
         "StartClosedNullTime": ("T00:00:00.000",),
@@ -214,15 +219,20 @@ def test_cql_interval_part3_direct_udf_surface_matches_cpp_registration() -> Non
             [],
             ("99999999999999999999.99999999",),
         ),
+        # CQL §Start / §End (2.0): an OPEN null boundary is an uncertainty
+        # from the point-type extremum to the other boundary, returned as a
+        # closed interval (cql-tests StartOfOpenNullLowInterval /
+        # EndOfOpenNullHighInterval); Integer bounds are the quoted point
+        # text, as `intervalFromBounds` serializes them.
         (
             "SELECT intervalStart(intervalFromBounds('__null__', '5', false, true))",
             [],
-            (None,),
+            ('{"low": "-2147483648", "high": "5", "lowClosed": true, "highClosed": true}',),
         ),
         (
             "SELECT intervalEnd(intervalFromBounds('5', '__null__', true, false))",
             [],
-            (None,),
+            ('{"low": "5", "high": "2147483647", "lowClosed": true, "highClosed": true}',),
         ),
         (
             "SELECT intervalStart(intervalFromBounds('__null__', '2024-01-01', true, true))",
@@ -586,14 +596,20 @@ def test_cql_interval_part3_explorer_pointfrom_time_returns_time_string_per_spec
 
 
 def test_cql_interval_part3_explorer_long_minmax_width_size_exact_per_spec() -> None:
-    """CQL-17 EXPLORER regression: Width/Size of Long MIN..MAX interval must
-    return exact integer values, not float approximations.
+    """CQL-17 EXPLORER regression: Width/Size of Long MIN..MAX interval are
+    the exact integer values, or null where the point type cannot hold them.
 
     Spec: CQL v1.5.3 §19.25 Width / §19.18 Size on Integer/Long intervals
     return the same type as the point type (Integer/Long). For
     ``Interval[-9223372036854775808L, 9223372036854775807L]``:
-      - Width = ``9223372036854775807 - (-9223372036854775808) = 2^64 - 1``
-      - Size  = ``Width + 1 = 2^64``
+      - Width = ``9223372036854775807 - (-9223372036854775808) = 2^64 - 1``,
+        outside the Long range, so null
+      - Size  = ``Width + 1 = 2^64``, likewise null
+    The §Arithmetic Operators header makes an unrepresentable result null;
+    cql-tests SizeOfIntegerRangeOverflow / SizeToLongMaximum pin Size (it
+    was pinned here as the exact 2^64 until the cql-tests cbba01a pin, upstream
+    #206), and Width, which no cell pins, follows the same rule for its own
+    overflow.
 
     Previously the C++ extension classified Long MIN..MAX bounds as Decimal
     (the cutoff `d <= 9.22e18` was too narrow; INT64_MAX ~ 9.223372036854776e18
@@ -611,10 +627,9 @@ def test_cql_interval_part3_explorer_long_minmax_width_size_exact_per_spec() -> 
                 '{"low":"-9223372036854775808","high":"9223372036854775807",'
                 '"lowClosed":true,"highClosed":true}'
             )
-            # Width = 2^64 - 1
-            expected_width = "18446744073709551615"
-            # Size = 2^64
-            expected_size = "18446744073709551616"
+            # Width = 2^64 - 1 and Size = 2^64 are both above the Long maximum: null
+            expected_width = None
+            expected_size = None
 
             for sql, expected in [
                 ("SELECT intervalWidth(?)", expected_width),
@@ -627,7 +642,7 @@ def test_cql_interval_part3_explorer_long_minmax_width_size_exact_per_spec() -> 
                 assert py_r == cpp_r == no_py_r, (
                     f"divergence on {sql}: py={py_r} cpp={cpp_r} no_py={no_py_r}"
                 )
-                # Result must be the exact expected integer (no .0 suffix).
+                # Result must be the exact expected integer (no .0 suffix) or null.
                 assert py_r[0] == expected, (
                     f"{sql} returned {py_r[0]!r}, expected {expected!r}"
                 )

@@ -375,10 +375,11 @@ def test_cql_converts_to_decimal_and_time_mirror_to_functions_cql06_explorer() -
     """CQL 1.5 Appendix B: ConvertsToX must return true for every value
     ToX accepts. ToDecimal ROUNDS excess fractional scale (CQL-01 doctrine),
     so ConvertsToDecimal must accept any fractional digit count (QA-002).
-    The CQL Time type carries no retained timezone component, but the
-    official cql-tests fixtures (CqlTypeOperatorsTest ToTime2/3/4) accept a
-    trailing timezone marker on input and normalize it away — fixtures
-    outrank spec prose (QA-003 reclassified INTENDED per fixture evidence).
+    A CQL Time string carries no timezone offset (reference §3.26 ToTime:
+    "hh:mm:ss.fff"; "If the input string is not formatted correctly ... the
+    result is null"), so an offset-bearing string is null and ConvertsToTime
+    is false for it (cql-tests a29e1da CqlTypeOperatorsTest ToTime2/3/4, which
+    superseded the earlier normalizing reading).
     """
     cases = [
         ("ConvertsToDecimal('1.123456789')", True),
@@ -386,13 +387,13 @@ def test_cql_converts_to_decimal_and_time_mirror_to_functions_cql06_explorer() -
         ("ConvertsToDecimal('1.')", False),
         ("ConvertsToDecimal('.5')", False),
         ("ConvertsToDecimal('1e2')", False),
-        ("ConvertsToTime('12:00:00Z')", True),
-        ("ConvertsToTime('12:00:00+05:00')", True),
+        ("ConvertsToTime('12:00:00Z')", False),
+        ("ConvertsToTime('12:00:00+05:00')", False),
         ("ConvertsToTime('12:00:00+99:00')", False),
         ("ConvertsToTime('12:00:00')", True),
         ("ConvertsToTime('T12:00:00.123')", True),
-        ("ToTime('12:00:00+05:00')", "T12:00:00"),
-        ("ToTime('T14:30:00.0+05:30')", "T14:30:00.0"),
+        ("ToTime('12:00:00+05:00')", None),
+        ("ToTime('T14:30:00.0+05:30')", None),
         ("ToTime('12:00:00')", "T12:00:00"),
     ]
 

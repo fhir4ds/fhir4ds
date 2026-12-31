@@ -345,12 +345,51 @@ def mathLog(x: str | None, base: str | None = "10") -> str | None:
     return _format_math_result(math.log(value, base_value))
 
 
+#: A CQL Decimal result of Power is an integer at most (§Types/Decimal: 28
+#: digits of precision, 8 of scale), so an exact integer power above this
+#: cannot be represented in Integer, Long or Decimal (§Power: "If the result of
+#: the operation cannot be represented, the result is null").
+_CQL_DECIMAL_MAX_INTEGER = int(_CQL_DECIMAL_MAX)
+_INTEGER_TEXT_RE = re.compile(r"[+-]?\d+")
+
+
+def _exact_integer_power(base_text: str, exponent_text: str) -> str | None:
+    """``base ** exponent`` for two integer texts and a non-negative exponent.
+
+    Integer and Long powers are exact (CQL §Power, the 1.5 ``^(Long, Long)
+    Long`` overload: ``2L^62L`` is ``4611686018427387904L``, not the nearest
+    binary64 value), so they are never computed through ``math.pow``. The
+    magnitude is estimated from the operand sizes BEFORE the power is taken,
+    so an unrepresentable result (``2L^4294967297L``) is null without
+    materialising it. Returns None for any other operand shape and for a
+    result outside the CQL Decimal range.
+    """
+    if not _INTEGER_TEXT_RE.fullmatch(base_text) or not _INTEGER_TEXT_RE.fullmatch(exponent_text):
+        return None
+    if exponent_text.startswith("-"):
+        return None
+    base = int(base_text)
+    exponent = int(exponent_text)
+    # |base| >= 2**(bit_length - 1), so the result is at least
+    # 2**((bit_length - 1) * exponent): once that passes 2**67 (above the
+    # Decimal maximum) the power is never materialised.
+    if (base.bit_length() - 1) * exponent >= 67:
+        return None
+    result = base ** exponent
+    if abs(result) > _CQL_DECIMAL_MAX_INTEGER:
+        return None
+    return str(result)
+
+
 def mathPower(x: str | None, exponent: str | None) -> str | None:
     """CQL Power(x, y)."""
     value = _parse_math_number(x)
     exponent_value = _parse_math_number(exponent)
     if value is None or exponent_value is None:
         return None
+    exact = _exact_integer_power(str(x).strip(), str(exponent).strip())
+    if exact is not None:
+        return exact
     try:
         result = math.pow(value, exponent_value)
     except (OverflowError, ValueError) as e:
@@ -363,6 +402,15 @@ def mathPower(x: str | None, exponent: str | None) -> str | None:
         # VARCHAR->DECIMAL(38,8) cast, so Power(2, -30) returned
         # 0.00000001 instead of the correctly quantized 0.00000000.
         return f"{result:.8f}"
+    if abs(result) >= float(_CQL_DECIMAL_MAX):
+        # Beyond the CQL Decimal range: not representable in the Decimal
+        # result type of Power (§Power ^(Decimal, Decimal) Decimal), so
+        # null rather than a DOUBLE that the DECIMAL(38,8) narrowing would
+        # otherwise let through. Every translator branch through this UDF
+        # (Integer, Long, Decimal) has that bound or a tighter one; the
+        # Double overload ^(Double, Double) Double is lowered to DuckDB's
+        # own `pow` (translator `_sql_double_power`) and never comes here.
+        return None
     return _format_math_result(result)
 
 
@@ -543,6 +591,14 @@ def _step_quantity_json(
         current = Decimal(raw_number)
     except InvalidOperation:
         return None
+    # CQL §Predecessor / §Successor: "If the result of the operation cannot
+    # be represented (i.e. would result in an underflow/overflow), the result
+    # is null" — the Quantity value is a Decimal, so a step past the Decimal
+    # range is null, exactly as it is for a Decimal operand.
+    if (direction < 0 and current <= _CQL_DECIMAL_MIN) or (
+        direction > 0 and current >= _CQL_DECIMAL_MAX
+    ):
+        return None
 
     from .quantity import _format_cql_quantity, _parse_quantity
 
@@ -649,7 +705,7 @@ def predecessorOf(x) -> str | float | int | None:
 
     Integer/Long: x - 1, Decimal: x - 10^-8 [CQL 1.5.3] or x - authored
     precision [CQL 2.0], Date: x - 1 day, DateTime: x - 1 ms, Time: x - 1 ms,
-    Quantity: value - step.
+    Quantity: value - step. A step past the type's range is null.
     """
     try:
         return _step_value(x, -1)

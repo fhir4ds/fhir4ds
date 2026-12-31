@@ -264,15 +264,18 @@ def test_cql_arithmetic_part2_duckdb_surface_matches_cpp_registration() -> None:
                 assert parsed["value"] == expected_value
                 assert parsed["code"] == expected_code
 
+        # CQL §Modulo (FHIR-59659, cql-tests cbba01a Modulo1MBy30CMQuantity):
+        # the operands are converted to the DIVISOR's unit and the remainder
+        # carries it — 10 mg mod 3 g is 0.01 g (it was pinned here as 10 mg,
+        # the left operand unit, before the corpus said otherwise).
         assert_quantity(
             "SELECT quantityModulo('{\"value\":10,\"code\":\"mg\"}', "
             "'{\"value\":3,\"code\":\"g\"}')",
-            10.0,
-            "mg",
+            0.01,
+            "g",
         )
         # Corpus-pinned (TruncatedDivide10By5DQuantity): quantity div cancels
-        # units -> dimensionless '1' (both engines agree); only mod preserves
-        # the left operand unit.
+        # units -> dimensionless '1' (both engines agree).
         assert_quantity(
             "SELECT quantityTruncatedDivide('{\"value\":10,\"code\":\"mg\"}', "
             "'{\"value\":3,\"code\":\"g\"}')",
@@ -282,8 +285,8 @@ def test_cql_arithmetic_part2_duckdb_surface_matches_cpp_registration() -> None:
         assert_quantity(
             "SELECT quantityModulo('{\"value\":10,\"code\":\"g\"}', "
             "'{\"value\":3000,\"code\":\"mg\"}')",
-            1.0,
-            "g",
+            1000.0,
+            "mg",
         )
         assert_quantity(
             "SELECT quantityTruncatedDivide('{\"value\":10,\"code\":\"g\"}', "
@@ -526,9 +529,16 @@ define ScalarQuantityDiv: 10 div 3 'mg'
         "SuccTimeHour": "T13",
         "PredTimeMinute": "T12:29",
         "SuccTimeMinute": "T12:31",
-        "QuantityScalarMod": None,
+        # CQL §Modulo / §TruncatedDivide: a number is implicitly the Quantity
+        # `3 '1'`, which has no dimension to convert, so it divides the left
+        # value in its own unit (cql-tests cbba01a Modulo10GBy3Quantity; both
+        # were pinned null here before the corpus said otherwise). A unitless
+        # LEFT operand against a unit divisor stays null.
+        "QuantityScalarMod": {"value": 1.0, "unit": "mg", "code": "mg",
+                             "system": "http://unitsofmeasure.org"},
         "ScalarQuantityMod": None,
-        "QuantityScalarDiv": None,
+        "QuantityScalarDiv": {"value": 3.0, "unit": "1", "code": "1",
+                              "system": "http://unitsofmeasure.org"},
         "ScalarQuantityDiv": None,
     }
 
@@ -537,8 +547,14 @@ define ScalarQuantityDiv: 10 div 3 'mg'
     try:
         for name, expected_value in expected.items():
             sql = "SELECT " + translated[name].to_sql()
-            assert py.execute(sql).fetchone()[0] == expected_value
-            assert cpp.execute(sql).fetchone()[0] == expected_value
+            py_value = py.execute(sql).fetchone()[0]
+            cpp_value = cpp.execute(sql).fetchone()[0]
+            if isinstance(expected_value, dict):
+                assert json.loads(py_value) == expected_value
+                assert json.loads(cpp_value) == expected_value
+            else:
+                assert py_value == expected_value
+                assert cpp_value == expected_value
     finally:
         py.close()
         cpp.close()

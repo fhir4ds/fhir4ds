@@ -916,6 +916,27 @@ static bool TryClosedTextBound(const string_t &text, bool want_start, Vector &re
 	return found;
 }
 
+// Serialize the closed uncertainty Interval[low, high] that §Start/§End
+// return for an OPEN null boundary.  Every bound is serialized the way
+// `Interval::to_json` (what intervalFromBounds emits) serializes it: an
+// Integer, Long or Decimal bound is the QUOTED point text; a Quantity bound
+// is the canonical Quantity object (value/unit/code/system,
+// `quantity_json_for_bound`), so the point-type extremum carries the same
+// shape as the authored boundary beside it.
+static std::string EscapeJsonString(const std::string &value);
+
+static std::string UncertaintyIntervalJson(const std::string &low_text, const std::string &high_text) {
+	auto bound_json = [](const std::string &text) -> std::string {
+		if (!text.empty() && text.front() == '{') {
+			auto bound = cql::BoundValue::from_string(text);
+			return bound ? bound->raw_str : text;
+		}
+		return "\"" + EscapeJsonString(text) + "\"";
+	};
+	return "{\"low\": " + bound_json(low_text) + ", \"high\": " + bound_json(high_text) +
+	       ", \"lowClosed\": true, \"highClosed\": true}";
+}
+
 static void IntervalBoundFunc(DataChunk &args, ExpressionState &state, Vector &result, bool want_start) {
 	idx_t count = args.size();
 	const bool has_peer = args.ColumnCount() > 1;
@@ -980,8 +1001,47 @@ static void IntervalBoundFunc(DataChunk &args, ExpressionState &state, Vector &r
 		}
 		const bool closed = want_start ? iv->low_closed : iv->high_closed;
 		if (!closed) {
-			// An OPEN null bound is an unknown boundary (§2), never an extremum.
-			result_mask.SetInvalid(i);
+			// CQL §Start / §End: an OPEN null boundary is an UNCERTAINTY from
+			// the point-type extremum to the other boundary (determined with the
+			// other accessor's semantics): `start of Interval(null, 5]` is
+			// Interval[-2147483648, 5], `end of Interval(1, null)` is
+			// Interval[2, 2147483647].  When the other boundary is itself an
+			// open null (a nested uncertainty) or the point type is unknown,
+			// the result stays unknown.  Mirrors Python `_open_null_start_uncertainty`
+			// / `_open_null_end_uncertainty`.
+			const bool other_closed = want_start ? iv->high_closed : iv->low_closed;
+			const bool other_missing = want_start ? !iv->high : !iv->low;
+			if (other_missing && !other_closed) {
+				result_mask.SetInvalid(i);
+				continue;
+			}
+			std::string extremum;
+			std::string other;
+			if (other_missing) {
+				cql::Optional<cql::Interval> peer_only;
+				const cql::Interval *peer_only_ptr = nullptr;
+				if (has_peer) {
+					auto peer_idx = peer_data.sel->get_index(i);
+					if (peer_data.validity.RowIsValid(peer_idx)) {
+						peer_only = cql::Interval::parse(peers[peer_idx].GetString());
+					}
+				}
+				if (peer_only) {
+					peer_only_ptr = &*peer_only;
+				}
+				extremum = SentinelForNullBound(*iv, peer_only_ptr, want_start);
+				other = SentinelForNullBound(*iv, peer_only_ptr, !want_start);
+			} else {
+				extremum = SentinelForNullBound(*iv, nullptr, want_start);
+				other = iv->accessor_string(!want_start);
+			}
+			if (extremum.empty() || other.empty()) {
+				result_mask.SetInvalid(i);
+				continue;
+			}
+			const std::string uncertainty =
+			    want_start ? UncertaintyIntervalJson(extremum, other) : UncertaintyIntervalJson(other, extremum);
+			result_data[i] = StringVector::AddString(result, uncertainty);
 			continue;
 		}
 		cql::Optional<cql::Interval> peer_iv;
@@ -1128,9 +1188,10 @@ enum class CqlTriBool { KnownFalse, KnownTrue, Unknown, NotApplicable };
 // Interval[@2026-01-01, @2026-12-31]` is plainly TRUE, but every point of the
 // left interval could be anywhere in Jan 1, so the range test could never prove
 // it (FHIR4-47). The pairwise test collapses to the authored values at their
-// shared precision, and mixed precision keeps the fixture-pinned uncertainty
-// (CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull) because
-// compare_bounds_nullable returns NULL for it. TIME bounds never reach here
+// shared precision; mixed precision keeps its uncertainty except for a
+// second-precision bound beside a millisecond one, which compare_bounds_nullable
+// reads as one combined precision (CQL 1.4,
+// DateTimeIncludedInNoMillisecondsTrue). TIME bounds never reach here
 // (they are not DateTime bounds) and keep the §Time AMUX-171 semantics in
 // Interval::overlaps.
 static CqlTriBool DateTimeOverlapsTriState(const cql::Interval &left, const cql::Interval &right) {
@@ -1391,7 +1452,6 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalMeetsFunc, {
 		result_data[i] = false;
 		continue;
 	}
-		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
 	auto res = iv1->meets_nullable(*iv2);
 	if (!res) {
 		result_mask.SetInvalid(i);
@@ -1427,8 +1487,8 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalIncludedInFunc, {
 		// Operands outside that path keep the prior behaviour, including
 		// Date-beside-DateTime operands, which are a deliberate non-goal
 		// (Joel 2026-12-18): corresponding bounds that are equal in value but
-		// written to different precisions stay NULL
-		// (CqlIntervalOperatorsTest DateTimeIncludedInNull).
+		// written to different precisions stay NULL (the pre-1.4
+		// DateTimeIncludedInNull rule), except seconds beside milliseconds.
 		if (iv1->low && iv2->low && iv1->low->dt_val && iv2->low->dt_val &&
 		    iv1->low->compare(*iv2->low) == 0 && iv1->low->dt_val->precision != iv2->low->dt_val->precision) {
 			result_mask.SetInvalid(i);
@@ -1589,7 +1649,6 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalMeetsBeforeFunc, {
 		result_data[i] = false;
 		continue;
 	}
-		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
 	auto res = iv1->meets_before_nullable(*iv2);
 	if (!res) {
 		result_mask.SetInvalid(i);
@@ -1605,7 +1664,6 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalMeetsAfterFunc, {
 		result_data[i] = false;
 		continue;
 	}
-		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
 	auto res = iv1->meets_after_nullable(*iv2);
 	if (!res) {
 		result_mask.SetInvalid(i);
@@ -2304,6 +2362,49 @@ ExpandNumericInterval(double low, double high, bool low_closed, bool high_closed
 	return result;
 }
 
+// Integer/Long interval expansion on exact int64 bounds (CQL §Expand, the
+// per-integer range for Integer and Long point types). The bounds never pass
+// through binary64, so a bound at the Long maximum keeps its value. The
+// accumulators are 128-bit, so no addition wraps: an interval end past the
+// last point ends the expansion (a partial last interval is not contributed,
+// ExpandPer5LastIntervalEndsAtIntegerMaximum).
+static cql::Optional<std::vector<ExpandedInterval>>
+ExpandIntegerInterval(int64_t low, int64_t high, bool low_closed, bool high_closed, double step_value) {
+	// Range-check the double BEFORE the cast: a NaN, infinite or ≥ 2^63
+	// step makes the double→int64 conversion undefined behaviour.
+	if (!(step_value >= 1.0 && step_value < 9223372036854775808.0)) {
+		return cql::NullOpt<std::vector<ExpandedInterval>>();
+	}
+	int64_t step = static_cast<int64_t>(step_value);
+	if (static_cast<double>(step) != step_value) {
+		return cql::NullOpt<std::vector<ExpandedInterval>>();
+	}
+	const int64_t int64_max = std::numeric_limits<int64_t>::max();
+	const int64_t int64_min = std::numeric_limits<int64_t>::min();
+	if (!low_closed && low == int64_max) {
+		return std::vector<ExpandedInterval>();
+	}
+	if (!high_closed && high == int64_min) {
+		return std::vector<ExpandedInterval>();
+	}
+	// 128-bit accumulators: `max - current` itself overflows int64 for a
+	// negative current, so the bounds are widened before any addition.
+	__int128 current = low_closed ? static_cast<__int128>(low) : static_cast<__int128>(low) + 1;
+	__int128 last = high_closed ? static_cast<__int128>(high) : static_cast<__int128>(high) - 1;
+	const __int128 width = static_cast<__int128>(step);
+	std::vector<ExpandedInterval> result;
+	while (current <= last && result.size() < MAX_EXPAND_POINTS) {
+		__int128 interval_end = current + width - 1;
+		if (interval_end > last) {
+			break;
+		}
+		result.push_back({std::to_string(static_cast<int64_t>(current)),
+		                  std::to_string(static_cast<int64_t>(interval_end)), false});
+		current += width;
+	}
+	return result;
+}
+
 static cql::Optional<double> QuantityValueInUnit(const std::string &quantity_json, const std::string &target_unit) {
 	auto converted = cql::quantity_convert(quantity_json, target_unit);
 	if (!converted) {
@@ -2698,11 +2799,12 @@ ExpandTimeInterval(const cql::Interval &iv, const ExpandStep &step) {
 	// (official fixture: expand Interval[@T10:00, @T12:30) per hour ->
 	// {T10, T11, T12}).
 	int64_t low_ms_trunc = TimeMillisOfDay(*iv.low->dt_val);
+	// One unit of the per PRECISION (a `3 hours` step is three of these).
+	int64_t unit_ms = TimeStepMillis(1.0, unit);
+	if (unit_ms <= 0) {
+		unit_ms = MS_PER_HOUR;
+	}
 	if (input_rank > per_rank) {
-		int64_t unit_ms = TimeStepMillis(1.0, unit);
-		if (unit_ms <= 0) {
-			unit_ms = MS_PER_HOUR;
-		}
 		low_ms_trunc = (low_ms_trunc / unit_ms) * unit_ms;
 	}
 
@@ -2727,10 +2829,27 @@ ExpandTimeInterval(const cql::Interval &iv, const ExpandStep &step) {
 	if (end < start) {
 		return result;
 	}
-	while (start <= end && result.size() < MAX_EXPAND_POINTS) {
-		std::string point = FormatTimeMillisForRank(start, per_rank);
-		result.push_back({point, point, true});
-		start += step_ms;
+	while (result.size() < MAX_EXPAND_POINTS) {
+		// CQL §Expand: "contribute all the intervals of size per that start on
+		// or after the lower boundary and end on or before the upper boundary".
+		// A Time plus a `per` that leaves the day is null, so a step that would
+		// cross midnight contributes nothing (cql-tests #210/#211); the partition
+		// is a whole number of per-units, so its last point is one per-unit
+		// short of the next start (`Interval[@T20, @T22]` for `per 3 hours`,
+		// `Interval[@T10, @T10]` for `per hour`). Mirrors Python `_expand_time`.
+		const int64_t next_start = start + step_ms;
+		if (next_start > MS_PER_DAY) {
+			break;
+		}
+		int64_t iv_end = (next_start / unit_ms) * unit_ms - unit_ms;
+		if (iv_end < start) {
+			iv_end = start;
+		}
+		if (iv_end > end) {
+			break;
+		}
+		result.push_back({FormatTimeMillisForRank(start, per_rank), FormatTimeMillisForRank(iv_end, per_rank), true});
+		start = next_start;
 	}
 	return result;
 }
@@ -2764,8 +2883,7 @@ ExpandIntervalUnits(const cql::Interval &iv, const ExpandStep &step) {
 			double high = static_cast<double>(*iv.high->int_val) + (iv.high_closed ? 1.0 : 0.0) - 1e-8;
 			return ExpandNumericInterval(low, high, true, true, step_value, false);
 		}
-		return ExpandNumericInterval(static_cast<double>(*iv.low->int_val), static_cast<double>(*iv.high->int_val),
-		                             iv.low_closed, iv.high_closed, step_value, true);
+		return ExpandIntegerInterval(*iv.low->int_val, *iv.high->int_val, iv.low_closed, iv.high_closed, step_value);
 	}
 
 	if (iv.bound_type == cql::BoundType::Decimal && iv.low->dec_val && iv.high->dec_val) {
@@ -3795,11 +3913,18 @@ static cql::Optional<int64_t> ComputeDurationBetweenValue(const cql::DateTimeVal
 		return cql::NullOpt<int64_t>();
 	}
 	int64_t delta = ToEpochMillisForElapsed(end) - ToEpochMillisForElapsed(start);
+	// CQL §Duration: different offsets are normalized to the evaluation-request
+	// offset "only when the comparison precision is hours, minutes, seconds, or
+	// milliseconds". Day and week read the WRITTEN components as wall-clock
+	// periods truncated toward zero (cql-tests c93dd1e: `days between
+	// @2017-03-12T00:00:00-07:00 and @2017-03-13T00:00:00-06:00` is 1). Mirrors
+	// Python `_compute_duration`.
+	int64_t wall_delta = end.to_epoch_millis() - start.to_epoch_millis();
 	if (is_week || u == "week") {
-		return static_cast<int64_t>(static_cast<double>(delta) / static_cast<double>(MS_PER_DAY * 7));
+		return static_cast<int64_t>(static_cast<double>(wall_delta) / static_cast<double>(MS_PER_DAY * 7));
 	}
 	if (u == "day") {
-		return static_cast<int64_t>(static_cast<double>(delta) / static_cast<double>(MS_PER_DAY));
+		return static_cast<int64_t>(static_cast<double>(wall_delta) / static_cast<double>(MS_PER_DAY));
 	}
 	if (u == "hour") {
 		return static_cast<int64_t>(static_cast<double>(delta) / static_cast<double>(MS_PER_HOUR));
@@ -6363,10 +6488,43 @@ static std::string UnitForPrecisionRank(int rank) {
 	}
 }
 
+// CQL 1.5 reference §1.6 Date / §1.7 DateTime: a point outside @0001-01-01..
+// @9999-12-31T23:59:59.999 is not representable. The arithmetic helpers
+// answer with an out-of-range year; ApplyQuantityAtInputPrecision turns that
+// into this typed signal, and the Date/DateTime Add/Subtract scalars convert
+// it to NULL (§6 Arithmetic Operators: overflow "will result in null, rather
+// than a run-time error"), like the Python dateAddQuantity.
+// The one out-of-range signal. It is not a DuckDB exception on purpose: only
+// the four callers of ApplyQuantityAtInputPrecision catch it, each with its own
+// documented answer (NULL for the arithmetic scalars, the range maximum for the
+// Collapse merge window), and an uncaught one must never read as a user error.
+struct CqlDateTimeRangeError : std::exception {
+	const char *what() const noexcept override {
+		return "CQL Date/DateTime arithmetic result is out of range";
+	}
+};
+
 static void ValidateCqlDateTimeRange(const cql::DateTimeValue &dt) {
 	if (dt.year < 1 || dt.year > 9999) {
-		throw InvalidInputException("DateTime arithmetic overflow");
+		throw CqlDateTimeRangeError();
 	}
+}
+
+// The last point of the type `like` belongs to (CQL 1.5 §1.6 Date
+// @9999-12-31, §1.7 DateTime @9999-12-31T23:59:59.999), at the precision and
+// with the timezone offset of `like`.
+static cql::DateTimeValue MaxCqlDateTimeLike(const cql::DateTimeValue &like) {
+	cql::DateTimeValue out = like;
+	out.year = 9999;
+	out.month = 12;
+	out.day = 31;
+	if (PrecisionRank(like.precision) >= PrecisionRank(cql::DateTimeValue::Precision::Hour)) {
+		out.hour = 23;
+		out.minute = 59;
+		out.second = 59;
+		out.millisecond = 999;
+	}
+	return out;
 }
 
 static bool IsDayPrecisionDateTimeMarker(const std::string &value) {
@@ -6535,7 +6693,14 @@ static void DateAddQuantityFunc(DataChunk &args, ExpressionState &state, Vector 
 			continue;
 		}
 
-		cql::DateTimeValue new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
+		cql::DateTimeValue new_dt;
+		try {
+			new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
+		} catch (const CqlDateTimeRangeError &) {
+			// Outside the CQL range -> null, not an error.
+			result_mask.SetInvalid(i);
+			continue;
+		}
 		result_data[i] = StringVector::AddString(result, FormatQuantityDateTimeResult(new_dt, input));
 	}
 }
@@ -6597,7 +6762,14 @@ static void DateSubtractQuantityFunc(DataChunk &args, ExpressionState &state, Ve
 			continue;
 		}
 
-		cql::DateTimeValue new_dt = ApplyQuantityAtInputPrecision(*dt, -value, unit);
+		cql::DateTimeValue new_dt;
+		try {
+			new_dt = ApplyQuantityAtInputPrecision(*dt, -value, unit);
+		} catch (const CqlDateTimeRangeError &) {
+			// Outside the CQL range -> null, not an error.
+			result_mask.SetInvalid(i);
+			continue;
+		}
 		result_data[i] = StringVector::AddString(result, FormatQuantityDateTimeResult(new_dt, input));
 	}
 }
@@ -6660,7 +6832,14 @@ static void CqlDateTimeAddFunc(DataChunk &args, ExpressionState &state, Vector &
 			continue;
 		}
 
-		cql::DateTimeValue new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
+		cql::DateTimeValue new_dt;
+		try {
+			new_dt = ApplyQuantityAtInputPrecision(*dt, value, unit);
+		} catch (const CqlDateTimeRangeError &) {
+			// Outside the CQL range -> null, not an error.
+			result_mask.SetInvalid(i);
+			continue;
+		}
 		if (dt->is_time) {
 			// Python-authority rendering for Time inputs: date components
 			// (0001-01-01) + T + time at the input's precision. The Python
@@ -6951,8 +7130,18 @@ static void CollapseIntervalsPerFunc(DataChunk &args, ExpressionState &state, Ve
 				    !IsSupportedDateQuantityValue(per_value, per_unit)) {
 					return high;
 				}
+				// The merge window is [low, high + per]. An extension that leaves
+				// the Date/DateTime range stops at the range maximum: every point
+				// of the type is within `per` of such a high bound, and an
+				// unextended bound would wrongly keep two intervals apart
+				// (@9999-12-29 + 3 days reaches @9999-12-31). Python
+				// `_extend_bound_by_per` answers the same maximum.
 				cql::BoundValue ext = high;
-				ext.dt_val = ApplyQuantityAtInputPrecision(*high.dt_val, per_value, per_unit);
+				try {
+					ext.dt_val = ApplyQuantityAtInputPrecision(*high.dt_val, per_value, per_unit);
+				} catch (const CqlDateTimeRangeError &) {
+					ext.dt_val = MaxCqlDateTimeLike(*high.dt_val);
+				}
 				return ext;
 			}
 			if (high.type == cql::BoundType::Integer && high.int_val) {
@@ -8233,6 +8422,231 @@ static void SuccessorOfDoubleFunc(DataChunk &args, ExpressionState &state, Vecto
 	}
 }
 
+// --- DECIMAL operands of the ordinal helpers -----------------------------
+//
+// The translator emits `predecessorOf(1.00000000)`, a DECIMAL(9,8) literal
+// (and `HighBoundary(1.00000000, 8)` likewise). The DOUBLE overloads above
+// cannot carry the authored scale: 1.00000000 read as a double is "1", so
+// the step fell back to 0.1 (predecessor 0.9) and the high boundary to
+// 1.99999999. The overloads below take the DECIMAL as it is typed - the
+// declared scale is the authored precision the Python authority reads from
+// `Decimal.as_tuple().exponent` (udf/math.py `_decimal_step`) - and work on
+// the unscaled integer, never on a binary64.
+
+// DuckDB stores DECIMAL(width, scale) as int16 (width <= 4), int32 (<= 9),
+// int64 (<= 18) or hugeint_t (two's complement, layout-compatible with
+// __int128 - see CqlDivideFunc).
+static __int128 decimal_units_at(const UnifiedVectorFormat &data, idx_t index, uint8_t width) {
+	if (width <= 4) {
+		return UnifiedVectorFormat::GetData<int16_t>(data)[index];
+	}
+	if (width <= 9) {
+		return UnifiedVectorFormat::GetData<int32_t>(data)[index];
+	}
+	if (width <= 18) {
+		return UnifiedVectorFormat::GetData<int64_t>(data)[index];
+	}
+	const hugeint_t &value = UnifiedVectorFormat::GetData<hugeint_t>(data)[index];
+	return (static_cast<__int128>(value.upper) << 64) | static_cast<__int128>(value.lower);
+}
+
+static void write_decimal_units(Vector &result, idx_t index, uint8_t width, __int128 units) {
+	if (width <= 4) {
+		fhir4ds_compat::data<int16_t>(result)[index] = static_cast<int16_t>(units);
+	} else if (width <= 9) {
+		fhir4ds_compat::data<int32_t>(result)[index] = static_cast<int32_t>(units);
+	} else if (width <= 18) {
+		fhir4ds_compat::data<int64_t>(result)[index] = static_cast<int64_t>(units);
+	} else {
+		memcpy(&fhir4ds_compat::data<hugeint_t>(result)[index], &units, sizeof(__int128));
+	}
+}
+
+// One integer digit more than the operand, so a step that carries fits
+// (predecessor of DECIMAL(9,8) -9.99999999 is -10.00000000). A scale of 0
+// steps by 10^-8, so the result then carries 8 fractional digits.
+static LogicalType decimal_step_result_type(const LogicalType &operand) {
+	const idx_t width = DecimalType::GetWidth(operand);
+	const int scale = static_cast<int>(DecimalType::GetScale(operand));
+	const int result_scale = scale > 0 ? scale : 8;
+	const idx_t result_width =
+	    MinValue<idx_t>(38, width + static_cast<idx_t>(result_scale - scale) + 1);
+	return LogicalType::DECIMAL(result_width, result_scale);
+}
+
+template <int Direction>
+static void DecimalStepFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+	idx_t count = args.size();
+	const auto &operand_type = args.data[0].GetType();
+	const auto &result_type = result.GetType();
+	const uint8_t operand_width = DecimalType::GetWidth(operand_type);
+	const uint8_t result_width = DecimalType::GetWidth(result_type);
+	const int scale = static_cast<int>(DecimalType::GetScale(operand_type));
+
+	UnifiedVectorFormat a_data;
+	args.data[0].ToUnifiedFormat(count, a_data);
+
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto &result_mask = fhir4ds_compat::validity(result);
+
+	for (idx_t i = 0; i < count; i++) {
+		auto ai = a_data.sel->get_index(i);
+		if (!a_data.validity.RowIsValid(ai)) { result_mask.SetInvalid(i); continue; }
+		cql::DecimalUnits operand = {decimal_units_at(a_data, ai, operand_width), scale};
+		auto stepped = cql::decimal_units_step(operand, Direction);
+		// A step that leaves the CQL Decimal range is null (§6 Arithmetic
+		// Operators header); so is one that no DECIMAL(38, scale) can hold.
+		if (!stepped || !cql::decimal_units_fit(stepped->units, result_width)) {
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		write_decimal_units(result, i, result_width, stepped->units);
+	}
+}
+
+// The overloads are declared with the type family alone (LogicalTypeId::DECIMAL
+// has no width or scale), and the bind-time callback writes the operand's own
+// DECIMAL(w,s) into the bound argument type. The two ABIs need different
+// halves of that:
+//   * 2.0.1 resolves the incomplete parameter itself before `resolve_types`
+//     (function_binder.cpp ResolveIncompleteArgumentTypes); writing it again
+//     is the explicit form of what DuckDB's own decimal functions do
+//     (arithmetic.cpp ResolveDecimalArithmeticTypes).
+//   * 1.5.6 has no such step: after `bind`, CastToFunctionArguments
+//     (function_binder.cpp) casts DECIMAL(w,s) to whatever `arguments[0]`
+//     says. Left incomplete, that cast has no physical type and no scale
+//     info (types.cpp DecimalType::GetScale) and the call fails; so `bind`
+//     must set `arguments[0]` exactly as NopDecimalBind does
+//     (arithmetic.cpp: `bound_function.arguments[0] = arguments[0]->return_type`).
+// No other type reaches these overloads on either bundled tree: a DECIMAL
+// operand scores 0, and every other numeric type scores lower on the BIGINT or
+// DOUBLE overload than on DECIMAL (cast_rules.cpp: HUGEINT 104 vs 105, INTEGER
+// 101 vs 105, FLOAT/DOUBLE not implicit to DECIMAL). The step overload keeps a
+// DOUBLE swap for that unreachable case so a future cast-cost change cannot
+// turn a working call into a binder error; the boundary overloads have no
+// DOUBLE callback to swap to and fail fast.
+#ifdef FHIR4DS_DUCKDB_V2
+template <int Direction>
+static void ResolveDecimalStep(ResolveScalarFunctionTypesInput &input) {
+	auto &bound_function = input.GetBoundFunction();
+	const auto &operand_type = input.GetArgumentType(0);
+	if (operand_type.id() != LogicalTypeId::DECIMAL) {
+		bound_function.GetArguments()[0] = LogicalType::DOUBLE;
+		bound_function.SetReturnType(LogicalType::DOUBLE);
+		bound_function.SetFunctionCallback(Direction > 0 ? SuccessorOfDoubleFunc : PredecessorOfDoubleFunc);
+		return;
+	}
+	bound_function.GetArguments()[0] = operand_type;
+	bound_function.SetReturnType(decimal_step_result_type(operand_type));
+}
+
+static void ResolveDecimalBoundary(ResolveScalarFunctionTypesInput &input) {
+	auto &bound_function = input.GetBoundFunction();
+	const auto &operand_type = input.GetArgumentType(0);
+	if (operand_type.id() != LogicalTypeId::DECIMAL) {
+		throw InternalException("HighBoundary/LowBoundary DECIMAL overload received a %s operand",
+		                        operand_type.ToString());
+	}
+	bound_function.GetArguments()[0] = operand_type;
+}
+#else
+template <int Direction>
+static unique_ptr<FunctionData> BindDecimalStep(ClientContext &context, ScalarFunction &bound_function,
+                                                vector<unique_ptr<Expression>> &arguments) {
+	const auto &operand_type = arguments[0]->return_type;
+	if (operand_type.id() != LogicalTypeId::DECIMAL) {
+		bound_function.arguments[0] = LogicalType::DOUBLE;
+		bound_function.return_type = LogicalType::DOUBLE;
+		bound_function.function = Direction > 0 ? SuccessorOfDoubleFunc : PredecessorOfDoubleFunc;
+		return nullptr;
+	}
+	bound_function.arguments[0] = operand_type;
+	bound_function.return_type = decimal_step_result_type(operand_type);
+	return nullptr;
+}
+
+static unique_ptr<FunctionData> BindDecimalBoundary(ClientContext &context, ScalarFunction &bound_function,
+                                                    vector<unique_ptr<Expression>> &arguments) {
+	const auto &operand_type = arguments[0]->return_type;
+	if (operand_type.id() != LogicalTypeId::DECIMAL) {
+		throw InternalException("HighBoundary/LowBoundary DECIMAL overload received a %s operand",
+		                        operand_type.ToString());
+	}
+	bound_function.arguments[0] = operand_type;
+	return nullptr;
+}
+#endif
+
+
+template <int Direction>
+static void RegisterDecimalStepScalar(ExtensionLoader &loader, const char *name) {
+	auto sf = ScalarFunction(CQL_FN_IDENTIFIER(name), {LogicalTypeId::DECIMAL}, LogicalTypeId::DECIMAL,
+	                         DecimalStepFunc<Direction>);
+	sf.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	sf.SetFallible(); // see RegisterSpecialScalar
+#ifdef FHIR4DS_DUCKDB_V2
+	sf.SetResolveTypesCallback(ResolveDecimalStep<Direction>);
+#else
+	sf.bind = BindDecimalStep<Direction>;
+#endif
+	loader.RegisterFunction(sf);
+}
+
+// HighBoundary / LowBoundary of a DECIMAL: the operand's exact text at its
+// declared scale goes through the string helpers (the same text path Python's
+// str(Decimal) takes), so DECIMAL(9,8) 1.00000000 has scale 8, not the 0 a
+// double would show.
+template <bool High, bool HasPrecision>
+static void DecimalBoundaryFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+	idx_t count = args.size();
+	const auto &operand_type = args.data[0].GetType();
+	const uint8_t operand_width = DecimalType::GetWidth(operand_type);
+	const int scale = static_cast<int>(DecimalType::GetScale(operand_type));
+
+	UnifiedVectorFormat a_data, p_data;
+	args.data[0].ToUnifiedFormat(count, a_data);
+	if (HasPrecision) {
+		args.data[1].ToUnifiedFormat(count, p_data);
+	}
+
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto result_data = fhir4ds_compat::data<string_t>(result);
+	auto &result_mask = fhir4ds_compat::validity(result);
+
+	for (idx_t i = 0; i < count; i++) {
+		auto ai = a_data.sel->get_index(i);
+		const idx_t pi = HasPrecision ? p_data.sel->get_index(i) : 0;
+		if (!a_data.validity.RowIsValid(ai)) { result_mask.SetInvalid(i); continue; }
+		std::string text = cql::decimal_units_text(decimal_units_at(a_data, ai, operand_width), scale);
+		auto prec = HasPrecision ? boundary_precision_or_default(p_data, pi, text)
+		                         : cql::default_boundary_precision(text);
+		if (!prec) { result_mask.SetInvalid(i); continue; }
+		auto out = High ? cql::high_boundary(text, static_cast<int>(*prec)) : cql::low_boundary(text, static_cast<int>(*prec));
+		if (!out) { result_mask.SetInvalid(i); continue; }
+		result_data[i] = StringVector::AddString(result, *out);
+	}
+}
+
+// Registered with a bind callback: see the DECIMAL-family note above RegisterDecimalStepScalar.
+static void RegisterDecimalBoundaryScalar(ExtensionLoader &loader, const char *name, bool high,
+                                          bool has_precision) {
+	vector<LogicalType> args = {LogicalTypeId::DECIMAL};
+	if (has_precision) {
+		args.push_back(LogicalType::BIGINT);
+	}
+	auto sf = ScalarFunction(CQL_FN_IDENTIFIER(name), args, LogicalType::VARCHAR,
+	                         high ? (has_precision ? DecimalBoundaryFunc<true, true> : DecimalBoundaryFunc<true, false>)
+	                              : (has_precision ? DecimalBoundaryFunc<false, true> : DecimalBoundaryFunc<false, false>));
+	sf.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	sf.SetFallible(); // see RegisterSpecialScalar
+#ifdef FHIR4DS_DUCKDB_V2
+	sf.SetResolveTypesCallback(ResolveDecimalBoundary);
+#else
+	sf.bind = BindDecimalBoundary;
+#endif
+	loader.RegisterFunction(sf);
+}
+
 static void CQLPrecisionFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
 	UnifiedVectorFormat a_data;
@@ -8802,8 +9216,31 @@ static bool ToDateValidDatePrefix(const char *s, idx_t len, idx_t &date_len) {
 	return true;
 }
 
-// Validates the CQL datetime suffix after 'T': HH[[:MM[:SS[.fff]]]][tz].
-static bool ToDateValidTimeAndTz(const char *s, idx_t len) {
+// CQL DateTime/Time strings carry ANY number of fractional second digits; a
+// value is "quantized to the millisecond by truncating any additional digits,
+// not by rounding" (CQL 1.5 reference §1.7 DateTime, §1.14 Time; cql-tests
+// 3b2e482 CqlTypeOperatorsTest, PR #224). Applied to a string that
+// ToDateValidTimePrefix / ToDateValidTimeAndTz accepted: the only '.' is the
+// fractional part. Mirrors the Python `_truncated_to_millisecond`.
+static std::string ToDateTruncateFraction(const std::string &text) {
+	auto dot = text.find('.');
+	if (dot == std::string::npos) {
+		return text;
+	}
+	idx_t digits = 0;
+	while (dot + 1 + digits < text.size() && text[dot + 1 + digits] >= '0' && text[dot + 1 + digits] <= '9') {
+		digits++;
+	}
+	// Keep the first three fractional digits and everything AFTER the fractional
+	// run (a timezone offset such as +01:30 or Z): truncation drops digits, not
+	// the suffix that follows them.
+	return text.substr(0, dot + 1 + std::min<idx_t>(digits, 3)) + text.substr(dot + 1 + digits);
+}
+
+// Validates the CQL time-of-day HH[[:MM[:SS[.f+]]]] starting at `s`; on
+// success `pos` receives the length consumed. A Time carries no timezone
+// offset (CQL 1.5 reference §1.14 Time, §3.26 ToTime: "hh:mm:ss.fff").
+static bool ToDateValidTimePrefix(const char *s, idx_t len, idx_t &pos) {
 	if (len < 2) {
 		return false;
 	}
@@ -8811,7 +9248,7 @@ static bool ToDateValidTimeAndTz(const char *s, idx_t len) {
 	if (!ToDateTryParseFixedInt(s, 2, hour) || hour < 0 || hour > 23) {
 		return false;
 	}
-	idx_t pos = 2;
+	pos = 2;
 	if (pos < len && s[pos] == ':') {
 		int minute = 0;
 		if (pos + 3 > len || !ToDateTryParseFixedInt(s + pos + 1, 2, minute) || minute < 0 ||
@@ -8833,11 +9270,20 @@ static bool ToDateValidTimeAndTz(const char *s, idx_t len) {
 					pos++;
 					digits++;
 				}
-				if (digits < 1 || digits > 3) {
+				if (digits < 1) {
 					return false;
 				}
 			}
 		}
+	}
+	return true;
+}
+
+// Validates the CQL datetime suffix after 'T': HH[[:MM[:SS[.f+]]]][tz].
+static bool ToDateValidTimeAndTz(const char *s, idx_t len) {
+	idx_t pos = 0;
+	if (!ToDateValidTimePrefix(s, len, pos)) {
+		return false;
 	}
 	if (pos == len) {
 		return true;
@@ -9045,7 +9491,12 @@ static bool ConvertsValidTimeText(const std::string &text) {
 		chars++;
 		len--;
 	}
-	return ToDateValidTimeAndTz(chars, len);
+	// A Time literal has no timezone offset (§3.26 ToTime: "hh:mm:ss.fff"):
+	// 'T14:30:00.0+05:30' and 'T14:30:00.0Z' are not Time strings -> null
+	// (cql-tests a29e1da ToTime2/3/4, PR #222). Mirrors the Python
+	// `_is_valid_cql_time`.
+	idx_t pos = 0;
+	return ToDateValidTimePrefix(chars, len, pos) && pos == len;
 }
 
 static std::string CompactIntegralQuantityValue(const std::string &json) {
@@ -9232,7 +9683,10 @@ static bool ConvertsStringValue(const std::string &text, ConversionTarget target
 	case ConversionTarget::BOOLEAN:
 		return ConvertsBooleanString(text);
 	case ConversionTarget::DATE:
-		return ConvertsValidDateText(text);
+		// §3.16: ConvertsToDate(String) is "ToDate(String) is not null", and
+		// §3.25 ToDate accepts a datetime formatted string (the time is
+		// ignored), so the date predicate is the DateTime one.
+		return ConvertsValidDateTimeText(text);
 	case ConversionTarget::DATETIME:
 		return ConvertsValidDateTimeText(text);
 	case ConversionTarget::DECIMAL:
@@ -9355,6 +9809,7 @@ static void ToDateTimeFunc(DataChunk &args, ExpressionState &state, Vector &resu
 			result_mask.SetInvalid(i);
 			continue;
 		}
+		text = ToDateTruncateFraction(text);
 		if (!text.empty() && text.back() == 'Z') {
 			text = text.substr(0, text.size() - 1) + "+00:00";
 		}
@@ -9413,23 +9868,10 @@ static void ToTimeFunc(DataChunk &args, ExpressionState &state, Vector &result) 
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		// Drop the timezone suffix and normalize to the CQL T-prefixed form.
-		auto *chars = text.c_str();
-		idx_t len = static_cast<idx_t>(text.size());
-		if (len > 0 && chars[0] == 'T') {
-			chars++;
-			len--;
-		}
-		// Find the tz start: 'Z' or '+'/'-' after the time digits.
-		idx_t tz_pos = len;
-		for (idx_t p = 0; p < len; p++) {
-			if ((chars[p] == 'Z') || ((chars[p] == '+' || chars[p] == '-') && p > 0)) {
-				tz_pos = p;
-				break;
-			}
-		}
+		// Normalize to the CQL T-prefixed form (no offset survives the check),
+		// at millisecond precision.
 		std::string normalized = "T";
-		normalized.append(chars, tz_pos);
+		normalized.append(ToDateTruncateFraction(text).substr(text.front() == 'T' ? 1 : 0));
 		result_data[i] = StringVector::AddString(result, normalized);
 	}
 }
@@ -10420,6 +10862,13 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                      LogicalType::BIGINT, SuccessorOfBigIntFunc);
 	RegisterSpecialScalar(loader, "successorOf", {LogicalType::DOUBLE},
 	                      LogicalType::DOUBLE, SuccessorOfDoubleFunc);
+	// DECIMAL operands: step at the declared scale (see RegisterDecimalStepScalar).
+	RegisterDecimalStepScalar<-1>(loader, "predecessorOf");
+	RegisterDecimalStepScalar<+1>(loader, "successorOf");
+	RegisterDecimalBoundaryScalar(loader, "HighBoundary", true, false);
+	RegisterDecimalBoundaryScalar(loader, "HighBoundary", true, true);
+	RegisterDecimalBoundaryScalar(loader, "LowBoundary", false, false);
+	RegisterDecimalBoundaryScalar(loader, "LowBoundary", false, true);
 	RegisterSpecialScalar(loader, "CQLPrecision", {LogicalType::VARCHAR},
 	                      LogicalType::BIGINT, CQLPrecisionFunc);
 	RegisterSpecialScalar(loader, "cqlTimezoneOffset", {LogicalType::VARCHAR},
