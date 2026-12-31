@@ -76,3 +76,13 @@ name is a 400, an absent type a 404, an unreadable part a 422. Implementation:
 - Still open (LOW, deferred): `transactionTime` is not stable across a restart until the
   first flush (no persisted commit time), and `_history` reports the creating interaction
   as `PUT` (the log does not record the method).
+
+## v0.0.33 (Domain 13 QA)
+
+- R4 `search.html` §3.1.1.2: comma list = OR, repeated parameter = AND; the ANDed
+  comma list let `If-None-Exist` create duplicates although a match existed.
+- R4 `http.html` §3.1.0.1.9: JSON-only negotiation, 406 otherwise; `_format` over `Accept`.
+- R4 `http.html` §3.1.0.11.2: overlapping identities in a transaction fail (batch does not).
+- RFC 8259 §7, RFC 9110 §11.6.1/§15.4.6, R4 `integer` lexical space, vread `Last-Modified`
+  (§3.1.0.3), HEAD on the feed type file (§3.1.0.15).
+
