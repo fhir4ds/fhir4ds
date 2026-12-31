@@ -553,3 +553,54 @@ def test_a_regression_in_a_stopped_run_names_the_measures_not_run(tmp_path, monk
     assert len(verdicts) == 1
     assert verdicts[0].startswith("BASELINE REGRESSION")
     assert "; the run stopped at CMS145 and 1 measure(s) were not run (CMS2)" in verdicts[0]
+
+
+# -- QA-D09-002: --measurement-period-start/--end belong to --bind-check ---------
+
+
+def _exit_code_of(monkeypatch, argv: list[str], capsys) -> tuple[int, str]:
+    monkeypatch.setattr(sys, "argv", ["cli.py", *argv])
+    from fhir4ds.dqm.tests.conformance import cli
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main()
+    return excinfo.value.code, capsys.readouterr().err
+
+
+def test_measurement_period_flags_are_refused_on_the_scored_path(monkeypatch, tmp_path, capsys) -> None:
+    """The scored path takes the period from the test cases; a period given there
+    used to be accepted and silently ignored (default SQL, digest, BASELINE OK)."""
+    code, err = _exit_code_of(
+        monkeypatch,
+        ["--measure", "CMS124", "--measurement-period-start", "2025-01-01",
+         "--measurement-period-end", "2025-12-31", "--output", str(tmp_path)],
+        capsys,
+    )
+    assert code == 2
+    assert "--measurement-period-start/--end apply to --bind-check only" in err
+    assert not (tmp_path / "all_measures_summary.json").exists()
+
+
+def test_measurement_period_flags_are_checked_as_dates(monkeypatch, tmp_path, capsys) -> None:
+    code, err = _exit_code_of(
+        monkeypatch,
+        ["--measure", "CMS124", "--bind-check", "--measurement-period-start", "not-a-date",
+         "--output", str(tmp_path)],
+        capsys,
+    )
+    assert code == 2
+    assert "--measurement-period-start must be YYYY-MM-DD, got 'not-a-date'" in err
+
+
+def test_summary_records_the_measurement_period_the_test_cases_define(monkeypatch, tmp_path, capfd) -> None:
+    from fhir4ds.dqm.tests.conformance import loader
+
+    _install(monkeypatch, tmp_path, measures=["CMS124"], errored=set())
+    period = {"start": "2025-01-01", "end": "2025-12-31"}
+    monkeypatch.setattr(
+        loader, "load_test_suite",
+        lambda _cfg: SimpleNamespace(total_patients=1, measurement_period=period),
+    )
+    code, summary = _run(monkeypatch, tmp_path, [*SUITE_ARGS])
+    assert code == 0
+    assert summary["measures"][0]["measurement_period"] == period

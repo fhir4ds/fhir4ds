@@ -17,6 +17,8 @@ import json
 import sys
 from pathlib import Path
 
+from fhir4ds.cli.exit_codes import report as report_error
+
 __all__ = ["configure_parser", "run"]
 
 
@@ -201,9 +203,10 @@ def run(args: argparse.Namespace) -> int:
             path = build_feed(args.dist_dir, args.base_url, args.out)
             print(f"wrote {path}")
             return 0
-    except ArtifactError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+    except (ArtifactError, OSError, ValueError) as exc:
+        # A lock, a store or a source directory that is not what the option
+        # names is input (exit 2); a refused write is a failure of the run.
+        return report_error("fhir4ds package", exc)
 
     print(f"ERROR: unknown package command {command!r}", file=sys.stderr)
     return 2

@@ -65,6 +65,8 @@ import sys
 import typing as _t
 from pathlib import Path
 
+from fhir4ds.cli.exit_codes import report, run_phase
+
 from .workload import write_json_atomic
 
 if _t.TYPE_CHECKING:  # annotations only: these modules are imported inside the commands
@@ -414,10 +416,11 @@ def _run_capture(args: argparse.Namespace) -> int:
     connection = inputs.pop("connection")
     close = inputs.pop("close", connection.close)
     try:
-        profile = capture_profile(
-            connection, **inputs, repeats=repeats,
-            engine=ENGINES[args.engine], plan=not args.translate_only,
-        )
+        with run_phase():
+            profile = capture_profile(
+                connection, **inputs, repeats=repeats,
+                engine=ENGINES[args.engine], plan=not args.translate_only,
+            )
     finally:
         close()
     _check_paths(args)
@@ -501,9 +504,10 @@ def run(args: argparse.Namespace) -> int:
         if args.profile_command == "compare":
             return _compare(args)
         return _run_report(args)
-    except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError) as exc:
-        print(f"fhir4ds profile: {exc}", file=sys.stderr)
-        return 2
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        # The profile files, the CQL and the options are input (exit 2); the
+        # capture and a refused write are the run (exit 1).
+        return report("fhir4ds profile", exc)
 
 
 def main(argv: list[str] | None = None) -> int:

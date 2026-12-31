@@ -11,7 +11,7 @@ from typing import Any
 
 import duckdb
 
-from fhir4ds.cli.exit_codes import EXIT_RUN_FAILED, exit_code_for
+from fhir4ds.cli.exit_codes import EXIT_RUN_FAILED, InvalidInputError, exit_code_for, run_phase
 
 _RUN_FILES = ("enriched.ndjson", "enrichment_run.json", "conceptmap.json", "findings.json")
 
@@ -23,11 +23,15 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     run.add_argument("--input", required=True, help="FHIR NDJSON or a JSON Bundle")
     run.add_argument("--terminology-db", required=True, help="medterm4ds terminology DuckDB file")
     run.add_argument("--out", required=True, help="output directory")
-    run.add_argument("--paths", help="JSON object: resource type -> [coding locations]")
+    run.add_argument(
+        "--paths",
+        help="Path to a JSON file: resource type -> [coding locations]",
+    )
     run.add_argument(
         "--policy",
-        help="JSON object with the enrichment policy (catalogue, automatic_max_targets, "
-        "resolve_mode); omitted keys take medterm4ds's defaults, unknown keys are refused",
+        help="Path to a JSON file with the enrichment policy (catalogue, "
+        "automatic_max_targets, resolve_mode); omitted keys take medterm4ds's defaults, "
+        "unknown keys are refused",
     )
     run.add_argument(
         "--no-normalize-formats",
@@ -74,6 +78,9 @@ def _dispatch(args: argparse.Namespace) -> int:
                 f"{getattr(args, 'terminology_db', None)} is not a medterm4ds terminology "
                 f"database (a vocabulary table is missing): {detail.splitlines()[0]}"
             )
+        if isinstance(exc, duckdb.CatalogException):
+            # Decided by type, not by phase: the file the user named is the problem.
+            exc = InvalidInputError(detail)
         print(f"enrich: {detail}", file=sys.stderr)
         return _exit_code(exc)
 
@@ -180,29 +187,32 @@ def _run(args: argparse.Namespace) -> int:
     resources = _read_resources(args.input)
     out = Path(args.out)
     refuse_aliases(out, list(_inputs(args.input, args.policy, args.terminology_db, args.paths)))
+    # Opening the terminology file the user named is still input validation
+    # (CR2-P-003: a file that is not a terminology database is exit 2).
     engine = open_terminology_engine(args.terminology_db)
-    enricher = MedtermEnricher(engine, policy=policy)
-    result = enrich_resources(
-        resources,
-        enricher,
-        paths=paths,
-        normalize_formats=not args.no_normalize_formats,
-        policy_data=policy_data,
-        strategy_engine=MedtermStrategyEngine(engine),
-    )
-    publish_files(
-        Path(args.out),
-        {
-            "enriched.ndjson": "".join(json.dumps(r, sort_keys=True) + "\n" for r in resources),
-            "enrichment_run.json": _json(result.to_dict()),
-            "conceptmap.json": _json(build_concept_map(result)),
-            "findings.json": _json({"schema_version": 1, "findings": neutral_findings(result)}),
-        },
-    )
-    print(
-        json.dumps({"out": str(args.out), "files": list(_RUN_FILES), **result.counters()}, indent=2)
-    )
-    return 0
+    with run_phase():
+        enricher = MedtermEnricher(engine, policy=policy)
+        result = enrich_resources(
+            resources,
+            enricher,
+            paths=paths,
+            normalize_formats=not args.no_normalize_formats,
+            policy_data=policy_data,
+            strategy_engine=MedtermStrategyEngine(engine),
+        )
+        publish_files(
+            Path(args.out),
+            {
+                "enriched.ndjson": "".join(json.dumps(r, sort_keys=True) + "\n" for r in resources),
+                "enrichment_run.json": _json(result.to_dict()),
+                "conceptmap.json": _json(build_concept_map(result)),
+                "findings.json": _json({"schema_version": 1, "findings": neutral_findings(result)}),
+            },
+        )
+        print(
+            json.dumps({"out": str(args.out), "files": list(_RUN_FILES), **result.counters()}, indent=2)
+        )
+        return 0
 
 
 def _compare(args: argparse.Namespace) -> int:

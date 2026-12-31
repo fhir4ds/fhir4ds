@@ -90,6 +90,9 @@ import tempfile
 import typing as _t
 from pathlib import Path
 
+from fhir4ds.cql.errors import CQLError
+from fhir4ds.cli.exit_codes import InvalidInputError, report
+
 __all__ = ["OutputPathError", "configure_parser", "main", "validate_output_paths"]
 
 
@@ -253,15 +256,22 @@ def _same_file(left: Path, right: Path) -> bool:
     return False
 
 
-def validate_output_paths(outputs: _t.Sequence[Path], inputs: _t.Sequence[Path]) -> list[Path]:
+def validate_output_paths(
+    outputs: _t.Sequence[Path],
+    inputs: _t.Sequence[Path],
+    label_for: _t.Callable[[Path], str] | None = None,
+) -> list[Path]:
     """Refuse every output that is also an input, or another output; return the outputs.
 
-    Call it before any evaluation so a refused command has written nothing."""
+    Call it before any evaluation so a refused command has written nothing.
+    ``label_for`` names an output's command-line option in the message
+    (``--output`` for every output when omitted)."""
+    label = label_for or (lambda output: "--output")
     for output in outputs:
         for source in inputs:
             if _same_file(output, source):
                 raise OutputPathError(
-                    f"--output {output} is also an input ({source}); the snapshot and the other "
+                    f"{label(output)} {output} is also an input ({source}); the snapshot and the other "
                     "inputs are read-only: write to a different path"
                 )
     for index, output in enumerate(outputs):
@@ -745,9 +755,13 @@ def run(args: argparse.Namespace) -> int:
         if args.workload_command == "candidates":
             return _run_candidates(args)
         return _run_measure(args)
-    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
-        print(f"fhir4ds workload: {exc}", file=sys.stderr)
-        return 2
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError, CQLError) as exc:
+        # QA-D08-001: a CQL parse error is input (exit 2), never a traceback. The
+        # workload package's RuntimeErrors (``ReplayError``, ``ConservationError``)
+        # are typed refusals of what the command was given, so they are input too.
+        if isinstance(exc, RuntimeError) and not isinstance(exc, ValueError):
+            raise InvalidInputError(str(exc)) from exc
+        return report("fhir4ds workload", exc)
 
 
 def main(argv: list[str] | None = None) -> int:

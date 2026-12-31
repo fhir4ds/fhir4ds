@@ -2,17 +2,28 @@
 
 argv -> dataclasses -> fhir4ds.operations -> envelope -> stdout JSON.
 Exit codes: 0 all cases pass; 1 failing cases or run validation errors;
-2 invalid CLI input. stdout is the contract under --format json.
+2 invalid CLI input (``fhir4ds/cli/inputs.py`` reads every input and names the
+argument and file that is wrong; ``fhir4ds/cli/exit_codes.py`` decides the code).
+stdout is the contract under --format json.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
+from fhir4ds.cli.exit_codes import InvalidInputError, report
+from fhir4ds.cli.inputs import (
+    dataset_spec,
+    include_libraries,
+    json_arg,
+    library,
+    output_problem,
+    read_json,
+    refuse_aliasing,
+)
 from fhir4ds.operations import (
     DatasetSpec,
     LibraryText,
@@ -28,11 +39,13 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--library", required=True, help="Path to the main .cql library")
     parser.add_argument(
         "--include-dir", action="append", default=None,
-        help="Directory containing included libraries (repeatable)",
+        help="Directory containing included libraries (repeatable; a path that "
+        "is not a directory is refused)",
     )
     parser.add_argument(
         "--data", action="append", default=None,
-        help="Dataset: NDJSON file, Bundle .json file, or directory (repeatable)",
+        help="Dataset (repeatable): NDJSON files, Bundle .json files, single-resource "
+        ".json files, or a directory of them; one kind per command",
     )
     parser.add_argument(
         "--valueset", action="append", default=None,
@@ -48,7 +61,8 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--evidence", default=None,
         help="Write the evaluation's per-patient evidence JSON artifact to "
-        "this path for later --baseline comparison",
+        "this path for later --baseline comparison (refused when it is also an "
+        "input, or the --baseline)",
     )
     parser.add_argument(
         "--baseline", default=None,
@@ -56,71 +70,51 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         "emits a compare_evidence delta envelope instead of a plain result",
     )
     parser.add_argument("--format", choices=["json", "text"], default="json")
-    parser.add_argument("--timeout-seconds", type=float, default=120.0)
 
 
-def _load_include_libraries(include_dirs: list[str]) -> list[LibraryText]:
-    libs: list[LibraryText] = []
-    for directory in include_dirs or []:
-        for path in sorted(Path(directory).glob("*.cql")):
-            libs.append(LibraryText(name=path.stem, text=path.read_text(encoding="utf-8")))
-    return libs
-
-
-def _dataset_from_args(data: list[str] | None, valuesets: list[str] | None) -> DatasetSpec:
-    ndjson_paths: list[str] = []
-    bundle_paths: list[str] = []
-    for entry in data or []:
-        p = Path(entry)
-        if p.is_dir():
-            ndjson_paths.extend(sorted(str(f) for f in p.glob("*.ndjson")))
-        elif entry.endswith(".ndjson"):
-            ndjson_paths.append(entry)
+def _inputs(args: argparse.Namespace) -> list[Path]:
+    """Every file ``verify`` reads: the library, its includes, the dataset, the value
+    sets, the cases and the baseline (for the output-aliasing check)."""
+    paths = [Path(args.library)]
+    for directory in args.include_dir or []:
+        paths.extend(sorted(Path(directory).glob("*.cql")))
+    for entry in (args.data or []) + (args.valueset or []):
+        path = Path(entry)
+        if path.is_dir():
+            paths.extend(sorted(f for f in path.iterdir() if f.is_file()))
         else:
-            bundle_paths.append(entry)
-    return DatasetSpec(
-        ndjson_paths=ndjson_paths or None,
-        bundle_paths=bundle_paths or None,
-        valueset_paths=valuesets or None,
-    )
+            paths.append(path)
+    for value in (args.tests, args.baseline):
+        if value:
+            paths.append(Path(value))
+    return paths
 
 
-def _parse_json_arg(raw: str | None, name: str) -> dict[str, Any] | None:
-    if raw is None:
-        return None
+def _cases(path_str: str) -> TestsInput:
+    """The declarative cases of ``--tests``: a JSON file shaped for ``tests_input_from_dict``."""
+    path = Path(path_str)
     try:
-        value = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"--{name} is not valid JSON: {exc}") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"--{name} must be a JSON object")
-    return value
+        return tests_input_from_dict(read_json(path, "--tests"))
+    except OSError as exc:
+        raise InvalidInputError(f"--tests {path}: {exc.strerror}") from exc
+    except (TypeError, ValueError, KeyError) as exc:
+        raise InvalidInputError(f"--tests {path}: not a test-case file: {exc}") from exc
 
 
 def run(args: argparse.Namespace) -> int:
-    if not (args.timeout_seconds > 0):
-        print("ERROR: --timeout-seconds must be positive", file=sys.stderr)
-        return 2
-    library_path = Path(args.library)
-    if not library_path.exists():
-        print(f"ERROR: library not found: {args.library}", file=sys.stderr)
-        return 2
     try:
-        main = LibraryText(
-            name=library_path.stem,
-            text=library_path.read_text(encoding="utf-8"),
-        )
-        libraries = [main, *_load_include_libraries(args.include_dir)]
-        dataset = _dataset_from_args(args.data, args.valueset)
-        parameters = _parse_json_arg(args.parameters, "parameters")
-        output_columns = _parse_json_arg(args.output_columns, "output-columns")
-        cases: TestsInput | None = None
-        if args.tests:
-            raw = json.loads(Path(args.tests).read_text(encoding="utf-8"))
-            cases = tests_input_from_dict(raw)
-    except (ValueError, TypeError, FileNotFoundError, json.JSONDecodeError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+        main = library(args.library)
+        libraries = [main, *include_libraries(args.include_dir)]
+        dataset = dataset_spec(args.data, args.valueset)
+        parameters = json_arg(args.parameters, "parameters")
+        output_columns = json_arg(args.output_columns, "output-columns")
+        cases: TestsInput | None = _cases(args.tests) if args.tests else None
+        if args.evidence:
+            # QA-D20-008: an evidence output that is an input, or the baseline it is
+            # compared with, would overwrite what the command reads.
+            refuse_aliasing([("--evidence", Path(args.evidence))], _inputs(args))
+    except (ValueError, OSError) as exc:
+        return report("fhir4ds verify", exc)
 
     from fhir4ds import create_connection
 
@@ -151,7 +145,6 @@ def run(args: argparse.Namespace) -> int:
 
     payload = envelope.to_dict()
     payload["library"] = str(args.library)
-    payload["timeout_seconds"] = args.timeout_seconds
     if "summary" not in payload and "rows" in payload:
         # Derive a population summary from evaluation rows (parity with run_tests).
         payload["summary"] = {
@@ -163,13 +156,17 @@ def run(args: argparse.Namespace) -> int:
         evidence_artifact = _evidence_artifact(libraries, main, dataset, conn, args)
         if isinstance(evidence_artifact, int):
             return evidence_artifact
-        Path(args.evidence).write_text(
-            json.dumps(evidence_artifact, indent=2), encoding="utf-8"
-        )
+        try:
+            Path(args.evidence).write_text(
+                json.dumps(evidence_artifact, indent=2), encoding="utf-8"
+            )
+        except OSError as exc:
+            return report("fhir4ds verify", output_problem("--evidence", Path(args.evidence), exc))
     if args.baseline:
-        baseline_payload = _load_evidence_file(args.baseline)
-        if isinstance(baseline_payload, int):
-            return baseline_payload
+        try:
+            baseline_payload = _load_evidence_file(args.baseline)
+        except InvalidInputError as exc:
+            return report("fhir4ds verify", exc)
         current_payload = _evidence_artifact(libraries, main, dataset, conn, args)
         if isinstance(current_payload, int):
             return current_payload
@@ -213,7 +210,7 @@ def _evidence_artifact(
     """
     from fhir4ds.operations import evaluate_library
 
-    output_columns = _parse_json_arg(args.output_columns, "output-columns")
+    output_columns = json_arg(args.output_columns, "output-columns")
     ev = evaluate_library(
         libraries, main, dataset, conn, output_columns=output_columns
     )
@@ -250,19 +247,14 @@ def _evidence_artifact(
     return {"schema": 1, "ok": True, "patients": patients_map}
 
 
-def _load_evidence_file(path_str: str) -> dict[str, Any] | int:
+def _load_evidence_file(path_str: str) -> dict[str, Any]:
+    """The prior evidence artifact named by ``--baseline`` (a JSON object)."""
     path = Path(path_str)
     if not path.exists():
-        print(f"ERROR: baseline evidence not found: {path_str}", file=sys.stderr)
-        return 2
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        print(f"ERROR: baseline evidence is not valid JSON: {exc}", file=sys.stderr)
-        return 2
+        raise InvalidInputError(f"--baseline {path}: not found")
+    payload = read_json(path, "--baseline")
     if not isinstance(payload, dict):
-        print("ERROR: baseline evidence must be a JSON object", file=sys.stderr)
-        return 2
+        raise InvalidInputError(f"--baseline {path}: must be a JSON object")
     return payload
 
 

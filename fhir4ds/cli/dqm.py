@@ -9,6 +9,9 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import duckdb
+
+from fhir4ds.cli.exit_codes import InvalidInputError, report, run_phase
 from fhir4ds.dqm.config import (
     AuditSpec,
     DefinitionOutputSpec,
@@ -183,7 +186,14 @@ def run(args: argparse.Namespace) -> int:
         if args.dqm_command == "mongo":
             return _run_mongo(args)
 
-        config = _load_config_from_args(args)
+        try:
+            config = _load_config_from_args(args)
+        except OSError as exc:
+            # Input phase: the config, the measures, the sources the user named.
+            named = f"--config {args.config}" if args.config else "--source"
+            return report("fhir4ds dqm", InvalidInputError(f"{named}: {exc.strerror or exc}"))
+        except (DQMConfigError, ValueError) as exc:
+            return report("fhir4ds dqm", exc)
         if args.dqm_command == "validate":
             errors = validate_config(config)
             if errors:
@@ -196,7 +206,15 @@ def run(args: argparse.Namespace) -> int:
             print(json.dumps(inspect_config(config), indent=2, default=str))
             return 0
 
-        result = run_batch(config)
+        try:
+            with run_phase():
+                result = run_batch(config)
+        except DQMConfigError as exc:
+            return report("fhir4ds dqm", exc)
+        except (OSError, ValueError, duckdb.Error) as exc:
+            # Run phase: an unwritable output directory, a database I/O error or
+            # the engine is a failure of the run (exit 1), never a traceback.
+            return report("fhir4ds dqm", exc)
         for record in result.records:
             if record.status == "ok":
                 print(
@@ -210,9 +228,8 @@ def run(args: argparse.Namespace) -> int:
             f"({len(result.records) - len(result.failed)}/{len(result.records)} succeeded)"
         )
         return 1 if result.failed else 0
-    except (DQMConfigError, FileNotFoundError, ValueError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+    except (DQMConfigError, OSError, ValueError, duckdb.Error) as exc:
+        return report("fhir4ds dqm", exc)
 
 
 def _add_hapi_args(parser: argparse.ArgumentParser) -> None:

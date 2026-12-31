@@ -119,6 +119,13 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
     error or any other failure of the run is `1`). `claims`, `enrich` and `testgen`
     call it; a new CLI does the same
     instead of writing its own.
+- Every path, JSON argument and dataset is read through `fhir4ds/cli/inputs.py` before a
+  command evaluates (QA-D08-002): a problem is an `InvalidInputError` that names the argument
+  and file. `exit_code_for` is phase-aware: wrap the evaluating section in
+  `exit_codes.run_phase()` so an engine or code error there is `1`, never `2` (QA-D08-003);
+  `cli/main.py` is the last boundary (a bug keeps its traceback). Never add a per-command
+  `except` with its own tuple: `report(program, exc)`. No `--timeout-seconds`-style option
+  that is parsed and not enforced (QA-D20-010).
 - Print machine-readable details only where the command promises them. `dqm
   inspect` prints JSON; `dqm run` prints concise human status lines.
 - Keep secrets out of rendered command output. Do not echo connection strings,
