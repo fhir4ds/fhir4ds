@@ -46,13 +46,17 @@ from typing import Any, Optional
 
 import duckdb
 
-from ..duckdb.udf.system_resolver import SystemResolver
-from .endpoint import expansion_shape_error
+from .endpoint import (
+    coderef_from_item,
+    expansion_shape_error,
+    expansion_truncation,
+)
 from .errors import TerminologyCapabilityError
 from .system_mappings import (
     CATEGORY_TO_SOURCES,
     SOURCE_MNEMONIC_TO_URL,
     category_to_source_mnemonics,
+    normalize_system_url,
 )
 from .types import CodeRef, SearchResult
 
@@ -453,7 +457,7 @@ class InProcessTerminologyEndpoint:
         self.last_expansion_truncated = reason
         self._truncated_expansions += 1
         _logger.warning(
-            "in-process terminology expansion for %s is INCOMPLETE (%s): membership "
+            "in-process terminology $expand for %s is INCOMPLETE (%s): membership "
             "against it matches a subset of the ValueSet",
             url,
             reason,
@@ -467,50 +471,19 @@ class InProcessTerminologyEndpoint:
     def _normalize_system(system: Any) -> Optional[str]:
         """Normalize a system value to its FHIR canonical URL (INV-5).
 
-        Two-pass normalization:
-        1. If ``system`` is a medterm4ds source mnemonic
-           (``SNOMEDCT_US``, ``RXNORM``, ``LNC``, ...), expand it to its
-           FHIR canonical URL. medterm4ds exposes ``code.source`` as a
-           UMLS mnemonic, not a URL, so without this pass CodeRef.system
-           would silently fail to join against valueset_codes rows that
-           use ``http://snomed.info/sct``.
-        2. Flow the result through ``SystemResolver.normalize`` so OID
-           and SNOMED module URL variants also reduce to canonical form.
-        Unknown mnemonics pass through unchanged with a DEBUG log line.
+        The rule lives in :func:`fhir4ds.cql.terminology.system_mappings.
+        normalize_system_url` so the HTTP adapter reads the same value the
+        same way (v0.0.33 QA-D12-006).
         """
         if system is None:
             return None
-        s = str(system)
-        mapped = _SOURCE_MNEMONIC_TO_URL.get(s)
-        if mapped is None:
-            # Heuristic: medterm4ds source mnemonics are typically ALL-CAPS
-            # with no scheme. If it looks like a mnemonic (ALL-CAPS, no
-            # colon/slash) but isn't in the map, log for visibility.
-            if s.isupper() and "/" not in s and ":" not in s and len(s) > 2:
-                _logger.debug(
-                    "Unknown medterm4ds source mnemonic %r — passing through "
-                    "unchanged; add to _SOURCE_MNEMONIC_TO_URL if a FHIR "
-                    "canonical URL exists.",
-                    s,
-                )
-            mapped = s
-        return SystemResolver.normalize(mapped)
+        return normalize_system_url(str(system))
 
     @classmethod
     def _to_coderef(cls, system: Any, code: Any, display: Any) -> Optional[CodeRef]:
-        # The same tolerance as the HTTP adapter: a non-string system, a
-        # non-string or blank code is a malformed item and is skipped, never
-        # coerced into a CodeRef that would join nothing.
-        if not isinstance(system, str) or not isinstance(code, str) or not code.strip():
-            return None
-        normalized_system = cls._normalize_system(system)
-        if normalized_system is None:
-            return None
-        return CodeRef(
-            system=normalized_system,
-            code=code,
-            display=display if isinstance(display, str) and display else None,
-        )
+        # THE rule for a malformed item, on both transports: the HTTP adapter
+        # converts through the same function (v0.0.33 QA-D12-006).
+        return coderef_from_item(system, code, display)
 
     @classmethod
     def _to_coderefs(cls, items: Any) -> list[CodeRef]:
@@ -578,6 +551,9 @@ class InProcessTerminologyEndpoint:
             return self._expand_locked(valueset_url)
 
     def _expand_locked(self, valueset_url: str) -> list[CodeRef]:
+        # The flag describes the LAST expansion, as on the HTTP adapter and on
+        # the intensional sibling (QA-D12-005).
+        self.last_expansion_truncated = None
         now = time.monotonic()
         if self._is_breaker_open(now):
             _logger.warning(
@@ -616,6 +592,18 @@ class InProcessTerminologyEndpoint:
                     )
                     self._on_call_failure(f"expand body shape: {shape}")
                     return []
+                # QA-D12-001 (v0.0.33): ``expand_url_pattern`` answers the
+                # same ValueSet $expand payload the sidecar serves over HTTP —
+                # ``expansion.total`` above ``len(contains)`` and the
+                # ``valueset-toocostly`` extension (FHIR R4
+                # valueset-operation-expand.html, "Limited Expansion") when
+                # its walk stopped at FHIR_VS_MAX_DEPTH or at the count. Only
+                # the intensional sibling read that; here a depth-limited
+                # answer read as the whole ValueSet. One judgement for both
+                # transports: ``endpoint.expansion_truncation``.
+                reason = expansion_truncation(expanded)
+                if reason is not None:
+                    self._note_truncated(valueset_url, reason)
                 contains = expanded.get("expansion", {}).get("contains") or []
             except ValueError as e:
                 # QA-D12S-001 (v0.0.26 Domain 12 SKEPTIC): medterm4ds's

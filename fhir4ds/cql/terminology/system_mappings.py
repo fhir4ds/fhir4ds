@@ -15,6 +15,12 @@ knowledge (which is why it isn't part of the generic
 
 from __future__ import annotations
 
+import logging
+
+from ..duckdb.udf.system_resolver import SystemResolver
+
+_logger = logging.getLogger(__name__)
+
 #: medterm4ds source-mnemonic -> FHIR canonical URL.
 #:
 #: ``SystemResolver.normalize()`` is a no-op for these mnemonic strings,
@@ -52,6 +58,44 @@ CATEGORY_TO_SOURCES: dict[str, tuple[str, ...]] = {
     "icd10": ("ICD10CM",),
     "icd10cm": ("ICD10CM",),
 }
+
+
+#: Source mnemonics are ALL-CAPS with no scheme.
+_MNEMONIC_MIN_LEN = 3
+
+
+def normalize_system_url(system: str | None) -> str | None:
+    """Normalize a code system to its FHIR canonical URL — ONE rule for both adapters.
+
+    Two passes: a UMLS source mnemonic (``SNOMEDCT_US``, ``RXNORM``, ``LNC``,
+    ...) expands through :data:`SOURCE_MNEMONIC_TO_URL`; the result then flows
+    through ``SystemResolver.normalize`` so OID and SNOMED module URL variants
+    reduce to canonical form. An unknown mnemonic passes through unchanged
+    with a DEBUG log line. ``None`` answers ``None``.
+
+    ``HTTPTerminologyEndpoint`` and ``InProcessTerminologyEndpoint`` both call
+    this (v0.0.33 QA-D12-006): a server answering with a mnemonic system used
+    to read as an un-normalized ``CodeRef.system`` over HTTP and as its URL
+    in-process, and the two could not join the same ``valueset_codes`` rows.
+    """
+    if system is None:
+        return None
+    mapped = SOURCE_MNEMONIC_TO_URL.get(system)
+    if mapped is None:
+        if (
+            system.isupper()
+            and "/" not in system
+            and ":" not in system
+            and len(system) >= _MNEMONIC_MIN_LEN
+        ):
+            _logger.debug(
+                "Unknown medterm4ds source mnemonic %r — passing through "
+                "unchanged; add to SOURCE_MNEMONIC_TO_URL if a FHIR "
+                "canonical URL exists.",
+                system,
+            )
+        mapped = system
+    return SystemResolver.normalize(mapped)
 
 
 def category_to_source_mnemonics(category: str) -> tuple[str, ...] | None:

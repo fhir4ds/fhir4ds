@@ -187,19 +187,102 @@ def test_isolated_tests_run_in_a_child_unless_asked_otherwise(project: Pytester)
     assert project.runpytest_subprocess("--ml-in-process").ret == 1
 
 
-def test_the_ml_module_is_marked_and_this_process_never_imported_it(
+def isolation_verdict(
+    items: list[pytest.Item],
+    runs: dict[Path, tuple[dict[tuple[str, str], ml_isolation.Outcome], str]],
+    modules: dict[str, object],
+    ml_module: Path,
+) -> str | None:
+    """Why ML isolation does NOT hold for ``ml_module`` in the process calling this, or ``None``.
+
+    Isolation is three facts about THIS process, none of them "the module is absent
+    from the session" (the plugin collects every isolated test into the session as an
+    ``MLItem`` proxy whose ``.path`` is the module):
+
+    1. no test of the module would run here: every session item of the module is an
+       ``MLItem``, whose ``runtest`` refuses, and the plugin's protocol hook replays a
+       child's verdict for it;
+    2. where this process ran the child (``ml_isolation._RUNS`` holds the module), the
+       child reported a verdict for every one of the module's tests;
+    3. the ML stack never ran here: ``torch`` is not imported.
+    """
+    proxies = [item for item in items if item.path == ml_module]
+    local = [item for item in proxies if not isinstance(item, ml_isolation.MLItem)]
+    if local:
+        return (
+            f"{ml_module.name}: {len(local)} of its {len(proxies)} test(s) in this session "
+            f"would run in this process ({', '.join(type(item).__name__ for item in local)}); "
+            "isolation is off or the plugin did not claim the module"
+        )
+    outcomes, _reason = runs.get(ml_module, ({}, ""))
+    if outcomes:
+        unreported = sorted(item.suffix for item in proxies if item.suffix not in outcomes)
+        if unreported:
+            return (
+                f"{ml_module.name} ran in a child of this process but the child reported "
+                f"no verdict for: {', '.join(unreported)}"
+            )
+    stack = sorted(name for name in modules if name == "torch" or name.startswith("torch."))
+    if stack:
+        return f"the ML stack ran in this process (sys.modules holds {stack[0]})"
+    return None
+
+
+def test_the_ml_module_is_marked_and_this_process_never_ran_it(
     request: pytest.FixtureRequest,
 ):
-    """The marker is read from the source; the stack is not in this process unless isolation is off."""
+    """The marker is read from the source; the module's tests ran in a child, and the
+    stack never ran here, unless isolation is off."""
     assert ml_isolation.module_is_ml(ML_MODULE)
     assert not ml_isolation.module_is_ml(Path(__file__))
     if request.config.getoption(ml_isolation.OPT_IN_PROCESS):
         pytest.skip("isolation is off for this run")
-    assert "torch" not in sys.modules
-    # ``medterm4ds`` itself may legitimately be in this process: the terminology
-    # package imports it for its in-process adapter, and under xdist any test that
-    # touched terminology earlier in this worker imported it first. What isolation
-    # guarantees is that the ML MODULE never ran here, so assert that directly.
-    assert not any(item.path == ML_MODULE for item in request.session.items), (
-        f"{ML_MODULE.name} was collected into this session: an ML module must run in a child"
+    reason = isolation_verdict(
+        request.session.items, ml_isolation._RUNS, sys.modules, ML_MODULE
     )
+    assert reason is None, reason
+
+
+def test_the_guard_fails_when_isolation_is_off(project: Pytester):
+    """The guard above skips under ``--ml-in-process``; prove it would fire.
+
+    An inner project stands in a lightweight module for the ML stack, so the
+    guard's function runs against a session whose ml module really ran in the
+    parent.
+    """
+    project.makepyfile(fake_stack_fhir4_103="STACK = 'native'\n")
+    project.makepyfile(
+        test_stack="""
+        import fake_stack_fhir4_103
+        import pytest
+
+        pytestmark = pytest.mark.ml
+
+        def test_loads_the_stack():
+            assert fake_stack_fhir4_103.STACK == 'native'
+        """
+    )
+    # Sorts after ``test_stack`` so the stack is loaded (in-process) before it looks.
+    project.makepyfile(
+        test_zz_guard="""
+        import sys
+        from pathlib import Path
+
+        from fhir4ds.cql.tests.integration import ml_isolation
+        from fhir4ds.cql.tests.integration.test_ml_isolation_fhir4_103 import isolation_verdict
+
+        def test_isolation_holds(request):
+            module = Path(__file__).with_name("test_stack.py")
+            assert ml_isolation.module_is_ml(module)
+            reason = isolation_verdict(
+                request.session.items, ml_isolation._RUNS, sys.modules, module
+            )
+            assert reason is None, reason
+        """
+    )
+    isolated = project.runpytest_subprocess()
+    assert isolated.ret == 0, isolated.stdout
+    shared = project.runpytest_subprocess("--ml-in-process")
+    assert shared.ret == 1
+    shared.stdout.fnmatch_lines(["*would run in this process (Function)*"])
+    shared.assert_outcomes(passed=1, failed=1)

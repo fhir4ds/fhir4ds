@@ -29,8 +29,10 @@ the isolation off, one per session on the same commit, gave ``Fatal Python error
 gave 272 passed / 5 skipped.
 
 ``--ml-in-process`` turns the isolation off; the marker is then only a label. One test is
-skipped under it by design — this plugin's own check that the parent never imports an ML module
-(``test_the_parent_never_imports_the_ml_module``) — so a whole-directory run reports 271 passed /
+skipped under it by design — this plugin's own check that the ML module's tests never ran in
+the parent and the ML stack is not imported there
+(``test_the_ml_module_is_marked_and_this_process_never_ran_it``) — so a whole-directory run
+reports 271 passed /
 6 skipped instead of 272 / 5. The 277 tests are the same; do not read the lower pass count as
 lost coverage, or the run as evidence that the stack is safe to share.
 """

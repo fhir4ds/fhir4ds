@@ -32,10 +32,9 @@ import time
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from ..duckdb.udf.system_resolver import SystemResolver
-from .endpoint import expansion_shape_error
-from .system_mappings import category_to_system_param
+from .endpoint import coderef_from_item, expansion_shape_error
 from .errors import TerminologyCapabilityError
+from .system_mappings import category_to_system_param
 from .types import CodeRef, SearchResult
 
 _logger = logging.getLogger(__name__)
@@ -412,21 +411,11 @@ class HTTPTerminologyEndpoint:
             # poison the whole expansion (losing every valid sibling
             # code and counting a phantom breaker failure). FHIR
             # ``system`` is a uri (string); non-string = malformed.
-            if not isinstance(raw_system, str) or code is None or not str(code).strip():
-                # Skip half-formed entries (a non-string system, a missing or
-                # blank code) — they cannot join against any valueset_codes row
-                # downstream. The in-process adapter drops the same items.
-                continue
-            system = SystemResolver.normalize(raw_system)
-            if system is None:
-                continue
-            refs.append(
-                CodeRef(
-                    system=system,
-                    code=str(code),
-                    display=display,
-                )
-            )
+            # QA-D12-006 (v0.0.33): the item rule is the in-process
+            # adapter's (``endpoint.coderef_from_item``) — nothing is coerced.
+            ref = coderef_from_item(raw_system, code, display)
+            if ref is not None:
+                refs.append(ref)
         return refs
 
     @staticmethod
@@ -453,16 +442,20 @@ class HTTPTerminologyEndpoint:
             resource = entry.get("resource", entry) if isinstance(entry, dict) else None
             if not isinstance(resource, dict):
                 continue
-            # QA-D12E-001: same non-string-system guard as expand — a
-            # single hostile entry resource must not crash the query.
-            raw_system = resource.get("system")
-            code = resource.get("code")
-            if not isinstance(raw_system, str) or code is None:
+            # QA-D12E-001: a non-string system must not reach the normalizer.
+            # QA-D12-006 (v0.0.33): the item rule is the in-process adapter's
+            # (``endpoint.coderef_from_item``) — a non-string or blank code is
+            # dropped, a mnemonic system becomes its URL.
+            ref = coderef_from_item(resource.get("system"), resource.get("code"), resource.get("display"))
+            if ref is None:
                 continue
-
-            system = SystemResolver.normalize(raw_system)
-            if system is None:
-                continue
+            system, code = ref.system, ref.code
+            display: Optional[str] = ref.display
+            if display is None:
+                # Some implementations answer the flat legacy ``name``.
+                name = resource.get("name")
+                if isinstance(name, str) and name:
+                    display = name
 
             # Search metadata (score, mode, match-grade) can live in either:
             # (a) Standard FHIR Bundle entry: entry.search.{score, mode, extension}
@@ -485,8 +478,8 @@ class HTTPTerminologyEndpoint:
             results.append(
                 SearchResult(
                     system=system,
-                    code=str(code),
-                    display=resource.get("display") or resource.get("name"),
+                    code=code,
+                    display=display,
                     score=score,
                     match_grade=match_grade,
                     search_mode=search_mode,
@@ -759,6 +752,17 @@ class HTTPTerminologyEndpoint:
             return result
         except TerminologyCapabilityError:
             raise
+        except UnicodeEncodeError as exc:
+            # QA-D12-007 (v0.0.33): text httpx cannot put on the wire (a lone
+            # surrogate) fails in the client's encoder before any request is
+            # sent. It is a refused request FORM, the same text medterm4ds
+            # refuses in-process with a capability error and no breaker count
+            # (``TestRefusedSearchText``); it used to escape as the raw
+            # UnicodeEncodeError and count as a backend fault.
+            raise TerminologyCapabilityError(
+                f"endpoint refused terminology search for {query!r}: the text "
+                f"is not valid Unicode and cannot be sent ({exc.encoding})"
+            ) from exc
         except Exception as exc:
             self._on_call_failure(exc)
             raise
@@ -815,6 +819,14 @@ class HTTPTerminologyEndpoint:
             for future in futures:
                 try:
                     results.append(future.result())
+                except TerminologyCapabilityError:
+                    # QA-D12-003 (v0.0.33): a refused request propagates here
+                    # exactly as it does from a one-query batch, from
+                    # ``search_text`` and from the in-process batch
+                    # (``errors.py``: "do NOT catch this one into a WARNING +
+                    # empty result"; ADR 0007). It used to become ``[]``,
+                    # which reads as "no match".
+                    raise
                 except Exception as exc:  # pragma: no cover - defensive
                     _logger.warning(
                         "search_batch: query raised %s: %s; returning [] for that query.",
