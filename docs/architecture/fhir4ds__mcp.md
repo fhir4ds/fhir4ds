@@ -33,7 +33,7 @@ Tests exercise `build_server` directly (as do `fhir4ds/operations/tests/test_cap
 2. An MCP client calls a tool such as `parse_cql_tool` or `translate_cql_tool`; the closure validates input and delegates to the matching `fhir4ds/operations` function (`parse_cql`, `translate_cql`, …).
 3. Tools that need a dataset go through `_dataset`, which lazily creates the single DuckDB connection, applies `_check_inline_payload` (5 MB cap, `_MAX_INLINE_BYTES`) to inline `resources[]`, and resolves the active handle — there is only ONE active handle; anything else raises not_found (`fhir4ds/mcp/server.py:99-108`).
 4. CQL tools resolve a `main` library and its includes: `_resolve_main` falls back to the LAST library in `libraries[]` when `main` is empty (`fhir4ds/mcp/server.py:94`); the include cache (populated per call at `fhir4ds/mcp/server.py:83`) merges cached libraries under explicit ones so a library loaded once keeps satisfying include references later (`fhir4ds/mcp/server.py:116-121`).
-5. Failures surface as diagnostics: helpers raise `_ToolError` carrying a pre-built diagnostics dict; some tools build error envelopes by hand (`measure_population_map_tool`, schema 1 + diagnostics list, `fhir4ds/mcp/server.py:262`).
+5. Failures surface as diagnostics: helpers raise `_ToolError` carrying a pre-built diagnostics dict, and the `_tool` registration wrapper returns it to the client as `{schema: 1, ok: false, diagnostics: [payload]}` (FastMCP would reduce a raised exception to text); `_forbid_unknown_keys`, run at the end of `build_server`, re-derives every argument model with `extra="forbid"` so a typo in an optional key is a validation error; some tools build error envelopes by hand (`measure_population_map_tool`, schema 1 + diagnostics list, `fhir4ds/mcp/server.py:262`).
 6. Measure tools compose the pipeline: `measure_from_definitions_tool` builds a FHIR Measure from a define→population-code mapping, `measure_report_from_rows_tool` / `rows_from_measure_reports_tool` convert between evaluation rows and per-patient MeasureReports, and `measure_roundtrip_tool` chains build → evaluate → materialize → invert.
 
 ## Dependencies
@@ -68,6 +68,6 @@ None on disk. State is in-memory: the closure `state` dict holds the lazily crea
 
 ## Open questions
 
-- How errors raised as `_ToolError` are converted to MCP protocol errors is not shown in `fhir4ds/mcp/server.py` (presumably FastMCP surfaces the exception); the payload-dict convention between server and client could not be confirmed there — raised in `fhir4ds/mcp/server.py` notes (notes file fhir4ds__mcp/server.py.md).
+- `_ToolError` raised inside a closure is caught by the `_tool` wrapper and returned as an `ok: false` envelope, so the payload dict does reach the client; raised 2026-12-31 (QA-D20-014) in `fhir4ds/mcp/server.py` notes (notes file fhir4ds__mcp/server.py.md).
 - The `fhir4ds-mcp` entry point wiring lives in packaging config, not in `fhir4ds/mcp/server.py`; not verified — raised in `fhir4ds/mcp/server.py` notes (notes file fhir4ds__mcp/server.py.md).
 

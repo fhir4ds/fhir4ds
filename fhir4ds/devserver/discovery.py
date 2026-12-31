@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import DevServerConfig
+from .sandbox import resolve_inside
 
 CQL_SUFFIX = ".cql"
 NDJSON_SUFFIXES = (".ndjson", ".json")
@@ -237,6 +238,16 @@ def _library_version(text: str) -> str | None:
     return None
 
 
+def _contained(d: Path, path: Path) -> bool:
+    """``path`` resolves inside the scanned directory ``d``: a symlink whose
+    target leaves the directory (QA-D20-015) is not workspace content."""
+    try:
+        resolve_inside([d], path)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
 def scan_workspace(cfg: DevServerConfig) -> WorkspaceSnapshot:
     """Scan all configured directories (missing dirs are simply absent)."""
     libraries: list[LibraryFile] = []
@@ -244,6 +255,8 @@ def scan_workspace(cfg: DevServerConfig) -> WorkspaceSnapshot:
         if not d.is_dir():
             continue
         for path in sorted(d.rglob(f"*{CQL_SUFFIX}")):
+            if not _contained(d, path):
+                continue
             try:
                 text = path.read_text(encoding="utf-8-sig")
             except OSError as exc:
@@ -302,6 +315,7 @@ def scan_workspace(cfg: DevServerConfig) -> WorkspaceSnapshot:
                     path.is_file()
                     and path.suffix.lower() in suffixes
                     and not (set(rel_parts[:-1]) & skip_parts)
+                    and _contained(d, path)
                 ):
                     out.append(path)
         return out

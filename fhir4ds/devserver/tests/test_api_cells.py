@@ -77,7 +77,7 @@ class WsClient:
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall(
             (
-                f"GET /api/events HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+                f"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{BOUND_PORT}\r\nUpgrade: websocket\r\n"
                 f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
                 f"Sec-WebSocket-Version: 13\r\n\r\n"
             ).encode()

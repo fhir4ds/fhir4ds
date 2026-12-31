@@ -8,6 +8,7 @@ reference the single active dataset.
 
 from __future__ import annotations
 
+import functools
 import sys
 from typing import Any
 
@@ -44,11 +45,54 @@ def _check_inline_payload(resources: Any) -> None:
 
 
 class _ToolError(Exception):
-    """Carries a pre-built diagnostics payload to the tool wrapper."""
+    """Carries a pre-built diagnostics payload to the tool wrapper.
+
+    FastMCP turns every raised exception into a text-only ``ToolError``,
+    so the wrapper ``_tool`` catches this class and returns the payload
+    as an ``{schema, ok: false, diagnostics}`` envelope (QA-D20-014).
+    """
 
     def __init__(self, payload: dict) -> None:
         super().__init__(payload.get("message", "tool error"))
         self.payload = payload
+
+
+def _error_envelope(payload: dict) -> dict[str, Any]:
+    return {"schema": 1, "ok": False, "diagnostics": [payload]}
+
+
+def _tool(mcp: Any) -> Any:
+    """Register a closure as a tool whose ``_ToolError`` payloads reach the client."""
+
+    def register(fn: Any) -> Any:
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return fn(*args, **kwargs)
+            except _ToolError as exc:
+                return _error_envelope(exc.payload)
+
+        return mcp.tool()(wrapper)
+
+    return register
+
+
+def _forbid_unknown_keys(mcp: Any) -> None:
+    """Unknown argument keys are a validation error, never silently ignored.
+
+    FastMCP's argument models ignore extra keys by default, so a typo in an
+    optional key (``emit_sq``) ran with the default and reported success
+    (QA-D20-013). Each registered tool's argument model is re-derived with
+    ``extra="forbid"``; the published input schema gains
+    ``additionalProperties: false``.
+    """
+    from pydantic import ConfigDict, create_model
+
+    for tool in mcp._tool_manager.list_tools():
+        base = tool.fn_metadata.arg_model
+        strict = create_model(base.__name__, __base__=base, __config__=ConfigDict(extra="forbid"))
+        tool.fn_metadata.arg_model = strict
+        tool.parameters = strict.model_json_schema(by_alias=True)
 
 
 def build_server() -> Any:
@@ -84,12 +128,22 @@ def build_server() -> Any:
         return libs
 
     def _resolve_main(libs: list[LibraryText], main_name: str) -> LibraryText:
+        if not libs:
+            from fhir4ds.operations.errors import input_error
+
+            raise _ToolError(
+                input_error(
+                    "libraries[] is empty: pass at least one {name, text} library"
+                ).to_dict()
+            )
         if main_name:
             for lib in libs:
                 if lib.name == main_name:
                     return lib
+            from fhir4ds.operations.errors import not_found
+
             raise _ToolError(
-                {"code": "not_found", "message": f"main library {main_name!r} not in libraries[]"}
+                not_found(f"main library {main_name!r} not in libraries[]").to_dict()
             )
         return libs[-1]  # last library is the main by convention
 
@@ -99,19 +153,29 @@ def build_server() -> Any:
         if isinstance(raw, dict) and set(raw.keys()) == {"handle"}:
             handle = raw["handle"]
             if handle != state["handle"]:
+                from fhir4ds.operations.errors import not_found
+
                 raise _ToolError(
-                    {
-                        "code": "not_found",
-                        "message": f"unknown dataset handle {handle!r} "
-                        f"(active: {state['handle']!r})",
-                    }
+                    not_found(
+                        f"unknown dataset handle {handle!r} (active: {state['handle']!r})"
+                    ).to_dict()
                 )
             return None  # already loaded on the connection
+        from fhir4ds.operations import dataset_spec_from_dict
+        from fhir4ds.operations.errors import input_error
+
         if isinstance(raw, dict) and "resources" in raw and raw.get("resources") is not None:
             _check_inline_payload(raw["resources"])
-        from fhir4ds.operations import dataset_spec_from_dict
-
-        return dataset_spec_from_dict(raw)
+        spec = dataset_spec_from_dict(raw)
+        if spec is not None and not any(vars(spec).values()):
+            # An empty spec (`{}`, all-null) loads nothing and would report
+            # the previously loaded data as freshly loaded (QA-D20-013).
+            raise _ToolError(
+                input_error(
+                    "dataset is empty: pass resources, ndjson_paths, bundle_paths or a handle"
+                ).to_dict()
+            )
+        return spec
 
     def _maybe_cached(libs: list[LibraryText], main_name: str) -> list[LibraryText]:
         """Merge session include cache under caller-provided libraries."""
@@ -120,19 +184,19 @@ def build_server() -> Any:
             merged[lib.name] = lib  # explicit beats cached
         return list(merged.values())
 
-    @mcp.tool()
+    @_tool(mcp)
     def parse_cql_tool(cql_text: str) -> dict:
         """Parse/validate CQL text; returns declaration metadata + diagnostics."""
         return parse_cql(cql_text).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def translate_cql_tool(libraries: list[dict], main: str = "") -> dict:
         """Translate a CQL library (plus includes) to SQL."""
         libs = _libraries(libraries)
         main_lib = _resolve_main(libs, main)
         return translate_cql(_maybe_cached(libs, main), main_lib).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def evaluate_library_tool(
         libraries: list[dict],
         dataset: dict | None = None,
@@ -151,7 +215,7 @@ def build_server() -> Any:
             emit_sql=emit_sql,
         ).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def run_tests_tool(
         libraries: list[dict],
         dataset: dict | None = None,
@@ -175,18 +239,20 @@ def build_server() -> Any:
             parameters=parameters, output_columns=output_columns,
         ).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def fhirpath_eval_tool(expression: str, resource: dict) -> dict:
         """Evaluate a FHIRPath expression against one FHIR resource."""
         return fhirpath_eval(expression, resource).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def load_dataset_tool(dataset: dict) -> dict:
         """Load a dataset (inline resources, NDJSON/Bundle paths, valuesets)."""
         spec = _dataset(dataset)
         if spec is None:
+            from fhir4ds.operations.errors import input_error
+
             raise _ToolError(
-                {"code": "input_error", "message": "load_dataset requires a dataset spec, not a handle"}
+                input_error("load_dataset requires a dataset spec, not a handle").to_dict()
             )
         result = load_dataset(spec, _conn())
         if result.ok:
@@ -197,7 +263,7 @@ def build_server() -> Any:
             return payload
         return result.to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def explain_patient_tool(
         libraries: list[dict],
         patient_id: str,
@@ -210,12 +276,20 @@ def build_server() -> Any:
         libs = _libraries(libraries)
         main_lib = _resolve_main(libs, main)
         spec = _dataset(dataset)
+        if spec is None and state["handle"] is None:
+            # No spec and nothing ever loaded: ok/empty populations would be
+            # a silent success (QA-D20-013).
+            from fhir4ds.operations.errors import input_error
+
+            raise _ToolError(
+                input_error("no dataset loaded: pass dataset or call load_dataset_tool first").to_dict()
+            )
         return explain_patient(
             _maybe_cached(libs, main), main_lib, spec, patient_id, _conn(),
             parameters=parameters, output_columns=output_columns,
         ).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def compare_evidence_tool(
         baseline: dict,
         current: dict,
@@ -233,7 +307,7 @@ def build_server() -> Any:
             baseline, current, output_columns=output_columns
         ).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def measure_from_definitions_tool(
         libraries: list[dict],
         main: str = "",
@@ -248,10 +322,10 @@ def build_server() -> Any:
         libs = _libraries(libraries)
         main_lib = _resolve_main(libs, main)
         return measure_from_definitions(
-            libs, main_lib, mapping, measure_name=measure_name, group_id=group_id
+            libs, main_lib, mapping=mapping, measure_name=measure_name, group_id=group_id
         ).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def measure_population_map_tool(measure: dict) -> dict:
         """Measure -> [(population code, CQL define)] pairs (DQM
         MeasureParser authority)."""
@@ -266,7 +340,7 @@ def build_server() -> Any:
             "pairs": [{"code": c, "define": d} for c, d in pairs],
         }
 
-    @mcp.tool()
+    @_tool(mcp)
     def measure_report_from_rows_tool(
         measure: dict,
         rows: list[dict],
@@ -283,7 +357,7 @@ def build_server() -> Any:
             period_start=period_start, period_end=period_end,
         ).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def rows_from_measure_reports_tool(
         reports: dict | list,
         population_codes: list[str] | None = None,
@@ -296,7 +370,7 @@ def build_server() -> Any:
             reports, population_codes=population_codes
         ).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def measure_roundtrip_tool(
         libraries: list[dict],
         mapping: list[dict],
@@ -334,7 +408,7 @@ def build_server() -> Any:
             population_codes=[e["code"] for e in mapping],
         ).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def validate_resource_tool(resource: dict) -> dict:
         """Validate a FHIR resource (loader invariants: resourceType, id
         pattern, JSON shape) — the workbench validator capability."""
@@ -342,14 +416,14 @@ def build_server() -> Any:
 
         return validate_resource(resource).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def resource_schema_tool(resource_type: str) -> dict:
         """Column/schema information for a FHIR resource type."""
         from fhir4ds.operations import resource_schema
 
         return resource_schema(resource_type).to_dict()
 
-    @mcp.tool()
+    @_tool(mcp)
     def resource_schema_tree_tool(resource_type: str) -> dict:
         """Recursive schema tree for a FHIR resource type (the workbench
         resource tree capability)."""
@@ -357,6 +431,7 @@ def build_server() -> Any:
 
         return resource_schema_tree(resource_type).to_dict()
 
+    _forbid_unknown_keys(mcp)
     return mcp
 
 
