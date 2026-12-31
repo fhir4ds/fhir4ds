@@ -5,10 +5,11 @@ This directory contains the official CQL (Clinical Quality Language) test suite 
 ## Provenance / Pin
 
 - **Repository**: https://github.com/cqframework/cql-tests
-- **Pinned commit**: `915af70dd23a498433c16e5bb04ca6c06d421855`
-- **Commit date**: 2026-12-29
-- **Subject**: `Merge pull request #210 from bryantaustin13/expand-time-past-midnight`
-- **Previous pin**: `79139fcc69e16dc4e8a4546e608889f4fee61961` (2026-12-09,
+- **Pinned commit**: `3b2e4825d4b1734bdfc19d5e99349471ebfed3ee`
+- **Commit date**: 2026-12-30
+- **Subject**: `Merge pull request #224 from cqframework/add-199-fraction-truncation-te`
+- **Previous pin**: `915af70dd23a498433c16e5bb04ca6c06d421855` (2026-12-29,
+  `#210 … expand-time-past-midnight`); before it `79139fcc69e16dc4e8a4546e608889f4fee61961` (2026-12-09,
   `#166 … fractional-second-literal-tests`)
 
 ### What the FHIR4-135 refresh brought (2026-12-10)
@@ -59,6 +60,23 @@ every mixed-rank DateTime comparison on the offset-aware path where C++ said `Tr
 ledger was holding now pass and the ledger is **empty**. The gate failed on them by design
 (`EXIT_LEDGER_STALE`: "a listed cell that now PASSES") until the entries were deleted.
 
+### What the same-day follow-ups brought (2026-12-30: `3a1baae`, `a29e1da`, `3b2e482`)
+
+Upstream merged three more times within a day. Each pin move was gated before anything
+was changed, and every failing cell was fixed at the root in every engine:
+
+| pin | cells | first run | gaps → rule left behind |
+|---|---|---|---|
+| `3a1baae` | 2,483 | 2483/2483 | none (`ToDateTime('2014-01-01T')` → null already held) |
+| `a29e1da` | 2,502 | 2489/2502 | 13 cells: out-of-range Date/DateTime arithmetic is null, not an error; `ToTime` refuses a timezone offset; `properly includes` at a precision excludes only the unit interval (one token in the lowering, so the browser is corrected too) |
+| `3b2e482` | **2,527** | 2511/2527 | 16 cells: a fractional-seconds part longer than three digits is TRUNCATED to milliseconds, never rounded and never rejected, in every parser |
+
+The browser surface (duckdb-wasm has only the native scalars) then exposed three
+deficits desktop hides, because desktop routes the same calls to Python: `ConvertsToDate`
+of a DateTime string was false, `predecessor of 1.00000000` stepped by 1 (no DECIMAL-typed
+overload), and the first truncation fix dropped the timezone offset after a fraction.
+All three are fixed natively and their known-gaps entries are gone.
+
 ### Why vendored and not a submodule (FHIR4-45, 2026-11-24)
 
 Until this card the `cql-tests` entry was a bare **gitlink** with no
@@ -87,7 +105,7 @@ Submodule was rejected because it would not have fixed the observed failure:
   `tests/data/ecqm-content-qicore-2025`), so CI would still have been empty.
 
 Vendoring makes the corpus present in every checkout by construction, which is
-the property a gate needs. It is affordable: the snapshot is ~596 KB across
+the property a gate needs. It is affordable: the snapshot is ~612 KB across
 18 XML files. The upstream commit pin is recorded in
 [`corpus_manifest.json`](corpus_manifest.json) and in this note.
 
@@ -187,10 +205,10 @@ by editing the XML; the pin is upstream's content.
 Counted at the pinned commit (the CQL gate runs every `<test>` element; the
 `versionTo`-superseded cells are counted too, as skips/superseded passes):
 
-- **Total Test Cases**: 2,479
+- **Total Test Cases**: 2,527
 - **Test Files**: 18 XML files
-- **Groups**: 216
-- **Total Lines**: 13,602
+- **Groups**: 219
+- **Total Lines**: 13,914
 
 ## Test Categories
 
@@ -206,7 +224,7 @@ Counted at the pinned commit (the CQL gate runs every `<test>` element; the
 | **Value Literals & Selectors** | ValueLiteralsAndSelectors.xml | 78 | 14 | 491 |
 | **Type Operators** | CqlTypeOperatorsTest.xml | 77 | 15 | 458 |
 | **Types** | CqlTypesTest.xml | 41 | 11 | 326 |
-| **Logical Operators** | CqlLogicalOperatorsTest.xml | 39 | 5 | 216 |
+| **Logical Operators** | CqlLogicalOperatorsTest.xml | 39 | 5 | 219 |
 | **Nullological Operators** | CqlNullologicalOperatorsTest.xml | 38 | 4 | 220 |
 | **Query Tests** | CqlQueryTests.xml | 20 | 8 | 137 |
 | **Conditional Operators** | CqlConditionalOperatorsTest.xml | 14 | 3 | 145 |
@@ -289,7 +307,7 @@ Operators: `Abs`, `Add`, `Ceiling`, `Divide`, `Floor`, `Exp`, `HighBoundary`, `L
 ### 2. Comparison Operators (345 tests)
 Operators: `Between`, `Equal`, `Greater`, `GreaterOrEqual`, `Less`, `LessOrEqual`, `Equivalent`, `NotEqual`
 
-### 3. Date/Time Operators (357 tests)
+### 3. Date/Time Operators (363 tests)
 Operators: `Add`, `After`, `Before`, `DateTime`, `DateTimeComponentFrom`, `Difference`, `Duration`, `Now`, `SameAs`, `SameOrAfter`, `SameOrBefore`, `Subtract`, `Time`, `TimeOfDay`, `Today`
 
 ### 4. Interval Operators (510 tests)
@@ -298,7 +316,7 @@ Operators: `After`, `Before`, `Collapse`, `Expand`, `Contains`, `End`, `Ends`, `
 ### 5. List Operators (331 tests)
 Operators: `Sort`, `Contains`, `Descendents`, `Distinct`, `Equal`, `Except`, `Exists`, `Flatten`, `First`, `In`, `Includes`, `IncludedIn`, `Indexer`, `IndexOf`, `Intersect`, `Last`, `Length`, `Equivalent`, `NotEqual`, `ProperContains`, `ProperIn`, `ProperlyIncludes`, `ProperlyIncludedIn`, `SingletonFrom`, `Skip`, `Tail`, `Take`, `Union`
 
-### 6. String Operators (143 tests)
+### 6. String Operators (145 tests)
 Operators: `Combine`, `Concatenate`, `EndsWith`, `Indexer`, `LastPositionOf`, `Length`, `Lower`, `Matches`, `PositionOf`, `ReplaceMatches`, `Split`, `StartsWith`, `Substring`, `Upper`, `ToString`
 
 ### 7. Logical Operators (39 tests)
@@ -307,7 +325,7 @@ Operators: `And`, `Implies`, `Not`, `Or`, `Xor`
 ### 8. Nullological Operators (38 tests)
 Operators: `Coalesce`, `IsNull`, `IsFalse`, `IsTrue`
 
-### 9. Type Operators (87 tests)
+### 9. Type Operators (118 tests)
 Operators: `As`, `Convert`, `Is`, `ToBoolean`, `ToConcept`, `ToDateTime`, `ToDecimal`, `ToInteger`, `ToQuantity`, `ToString`, `ToTime`
 
 ### 10. Aggregate Functions (111 tests)

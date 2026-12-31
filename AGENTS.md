@@ -29,9 +29,9 @@ Each rule is the short form; the linked page is authoritative.
   FHIRPath R4, CQL, DQM `qi-core-2025`, DQM `us-core-2025`, OMOP, IPS Patient Summary) plus two DQM
   bind-only sweeps that add no test counts (`FHIR4DS_BIND_CHECK=0` skips them); reports land in
   `conformance/reports/`. ([S007](docs/procedures/S007-official-compliance-testing.md), [S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
-- **Release gate:** ViewDefinition 144 + FHIRPath R4 1038 + CQL 2479 + DQM `qi-core-2025` 47 + DQM
-  `us-core-2025` 74 + OMOP 39 + IPS Patient Summary 48 = 3869/3869 (run 2026-12-30 UTC on
-  `fix/cql-tests-pin-refresh` at the cql-tests `915af70` pin; the upstream-pending ledger is empty). Suite names carry the release year. ([S113](docs/procedures/S113-conformance-suite-names-qi-core-us-core-2026-11-12.md))
+- **Release gate:** ViewDefinition 144 + FHIRPath R4 1038 + CQL 2527 + DQM `qi-core-2025` 47 + DQM
+  `us-core-2025` 74 + OMOP 39 + IPS Patient Summary 48 = 3917/3917 (run 2026-12-31 UTC on
+  `fix/cql-tests-pin-refresh` at the cql-tests `3b2e482` pin; the upstream-pending ledger is empty). Suite names carry the release year. ([S113](docs/procedures/S113-conformance-suite-names-qi-core-us-core-2026-11-12.md))
 - **Pytest:** keep `-p no:benchmark` in `pyproject.toml`; benchmarks have their own scripts. Never use
   `pytest.skip` to hide behavior that should work: use `xfail(raises=...)` for known gaps, and skip
   only for a missing environment or fixture. ([S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))

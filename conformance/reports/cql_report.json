@@ -12608,6 +12608,246 @@
         }
       },
       {
+        "name": "DateTimeAddDaysToMaximumOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "date-and-time-operators.add",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.subtract",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.duration",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-as",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.difference",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            },
+            {
+              "code": "uncertainty-intervals",
+              "value": null
+            },
+            {
+              "code": "timezone-offset",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.date",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.now",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.today",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.timeofday",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeAddMillisecondToMaximumOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "date-and-time-operators.add",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.subtract",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.duration",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-as",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.difference",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            },
+            {
+              "code": "uncertainty-intervals",
+              "value": null
+            },
+            {
+              "code": "timezone-offset",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.date",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.now",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.today",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.timeofday",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateAddDayToMaximumOverflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "date-and-time-operators.add",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.subtract",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.duration",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-as",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.difference",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            },
+            {
+              "code": "uncertainty-intervals",
+              "value": null
+            },
+            {
+              "code": "timezone-offset",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.date",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.now",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.today",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.timeofday",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "DateTimeAdd5Months",
         "result": {
           "passed": true,
@@ -37968,6 +38208,246 @@
         }
       },
       {
+        "name": "DateTimeSubtractDayFromMinimumUnderflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "date-and-time-operators.add",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.subtract",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.duration",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-as",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.difference",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            },
+            {
+              "code": "uncertainty-intervals",
+              "value": null
+            },
+            {
+              "code": "timezone-offset",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.date",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.now",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.today",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.timeofday",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeSubtractMillisecondFromMinimumUnderflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "date-and-time-operators.add",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.subtract",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.duration",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-as",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.difference",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            },
+            {
+              "code": "uncertainty-intervals",
+              "value": null
+            },
+            {
+              "code": "timezone-offset",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.date",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.now",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.today",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.timeofday",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateSubtractDayFromMinimumUnderflow",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "date-and-time-operators.add",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.subtract",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.duration",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-as",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-before",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.same-or-after",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.difference",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            },
+            {
+              "code": "uncertainty-intervals",
+              "value": null
+            },
+            {
+              "code": "timezone-offset",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.date",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.now",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.today",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.timeofday",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "DateTimeSubtract5Months",
         "result": {
           "passed": true,
@@ -45899,7 +46379,7 @@
         }
       },
       {
-        "name": "TimeProperContainsPrecisionFalse",
+        "name": "TimeProperContainsPrecisionStart",
         "result": {
           "passed": true,
           "capabilities": [
@@ -45984,7 +46464,7 @@
         }
       },
       {
-        "name": "TimeProperInPrecisionFalse",
+        "name": "TimeProperInPrecisionStart",
         "result": {
           "passed": true,
           "capabilities": [
@@ -53394,6 +53874,30 @@
         }
       },
       {
+        "name": "MatchesPartialTrue",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "string-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "MatchesPartialAnchoredFalse",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "string-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "MatchesTrue",
         "result": {
           "passed": true,
@@ -54434,6 +54938,38 @@
         }
       },
       {
+        "name": "StringToDateTimeFractionTruncated",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "StringToTimeFractionTruncated",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "ConvertQuantity",
         "result": {
           "passed": true,
@@ -54938,6 +55474,138 @@
         }
       },
       {
+        "name": "ToDateIgnoresTimeExample",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateIgnoresTimeAndOffset",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateInvalidTime",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateInvalidMonth",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateNoTimeAfterT",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToDateString",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToDateIgnoresTime",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToDateInvalidTime",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToDateMalformed",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToDateFromDateTime",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToDateNull",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "ToDateTime1",
         "result": {
           "passed": true,
@@ -55022,6 +55690,54 @@
         }
       },
       {
+        "name": "ToDateTimeHourOnly",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateTimeNoTimeAfterT",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateTimeOffsetNoTimeAfterT",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateTimeZNoTimeAfterT",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "ToDateTimeDate",
         "result": {
           "passed": true,
@@ -55035,6 +55751,122 @@
       },
       {
         "name": "ToDateTimeTimeUnspecified",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateTimeFractionNotNull",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateTimeFractionTruncatedNotRounded",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateTimeFractionTruncatedMillisecond",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateTimeFractionTruncatedKeepsSecond",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateTimeFractionTruncatedKeepsYear",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToDateTimeFractionTruncatedAtMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToDateTimeFraction",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToDateTimeFractionAtMaximum",
         "result": {
           "passed": true,
           "capabilities": [
@@ -55331,6 +56163,90 @@
       },
       {
         "name": "ToTimeMalformed",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToTimeFractionNotNull",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToTimeFractionTruncatedNotRounded",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToTimeFractionTruncatedMillisecond",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ToTimeFractionTruncatedKeepsSecond",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToTimeFraction",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "type-operators",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "ConvertsToTimeFractionAtEndOfDay",
         "result": {
           "passed": true,
           "capabilities": [
@@ -55746,6 +56662,106 @@
         }
       },
       {
+        "name": "DateTimeFractionTruncatedNotRounded",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "system-data-types",
+              "value": null
+            },
+            {
+              "code": "system.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeFractionTruncatedMillisecond",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "system-data-types",
+              "value": null
+            },
+            {
+              "code": "system.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeFractionTruncatedKeepsSecond",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "system-data-types",
+              "value": null
+            },
+            {
+              "code": "system.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeFractionTruncatedKeepsYear",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "system-data-types",
+              "value": null
+            },
+            {
+              "code": "system.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "DateTimeFractionTruncatedAtMaximum",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "system-data-types",
+              "value": null
+            },
+            {
+              "code": "system.datetime",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
         "name": "LongProper",
         "result": {
           "passed": true,
@@ -56028,6 +57044,86 @@
             },
             {
               "code": "system.time",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "TimeFractionTruncatedNotRounded",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "system-data-types",
+              "value": null
+            },
+            {
+              "code": "system.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "TimeFractionTruncatedMillisecond",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "system-data-types",
+              "value": null
+            },
+            {
+              "code": "system.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "TimeFractionTruncatedKeepsSecond",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "system-data-types",
+              "value": null
+            },
+            {
+              "code": "system.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "name": "TimeFractionTruncatedKeepsHour",
+        "result": {
+          "passed": true,
+          "capabilities": [
+            {
+              "code": "system-data-types",
+              "value": null
+            },
+            {
+              "code": "system.time",
+              "value": null
+            },
+            {
+              "code": "date-and-time-operators.from",
               "value": null
             }
           ]
