@@ -462,6 +462,45 @@ def _refuse_constant(token: str) -> Any:
     raise ValueError(f"{token} is not a JSON number (RFC 8259 §6)")
 
 
+class DuplicateJsonKey(ValueError):
+    """A JSON object repeated one of its keys; ``key`` names it."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"duplicate JSON object key {key!r}")
+        self.key = key
+
+
+def _refuse_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``json.loads`` hook: a repeated object key is an error, not last-wins.
+
+    RFC 8259 §7: "The names within an object SHOULD be unique." On a clinical
+    write surface a duplicated field is a client bug the server must not turn
+    into stored data.
+    """
+    decoded: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in decoded:
+            raise DuplicateJsonKey(key)
+        decoded[key] = value
+    return decoded
+
+
+def duplicate_json_key(raw: bytes) -> str | None:
+    """The first duplicated object key of a JSON body, or ``None``.
+
+    Malformed JSON is not this function's concern (the route's own decoder
+    reports it with a position): it answers ``None`` unless a duplicate was
+    found.
+    """
+    try:
+        json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_refuse_duplicate_pairs)
+    except DuplicateJsonKey as exc:
+        return exc.key
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return None
+
+
 def decode_json_body(body: Any, *, label: str = "request body") -> Any:
     """Normalize the request body to a decoded JSON value (or ``None``).
 
@@ -478,7 +517,9 @@ def decode_json_body(body: Any, *, label: str = "request body") -> Any:
         except UnicodeDecodeError:
             raise bad_request(f"{label} is not valid UTF-8", code="structure") from None
         try:
-            return json.loads(text, parse_constant=_refuse_constant)
+            return json.loads(
+                text, parse_constant=_refuse_constant, object_pairs_hook=_refuse_duplicate_pairs
+            )
         except json.JSONDecodeError as exc:
             raise bad_request(
                 f"{label} is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}",
@@ -490,7 +531,9 @@ def decode_json_body(body: Any, *, label: str = "request body") -> Any:
         if not body.strip():
             return None
         try:
-            return json.loads(body, parse_constant=_refuse_constant)
+            return json.loads(
+                body, parse_constant=_refuse_constant, object_pairs_hook=_refuse_duplicate_pairs
+            )
         except json.JSONDecodeError as exc:
             raise bad_request(
                 f"{label} is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}",
@@ -508,4 +551,5 @@ __all__ = [
     "VALUE_FIELDS_BY_TYPE",
     "RESOURCE_VALUED_TYPES",
     "decode_json_body",
+    "duplicate_json_key",
 ]

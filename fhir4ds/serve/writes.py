@@ -339,17 +339,26 @@ class ResourceWriter:
             raise bad_request("Bundle.entry must be an array", expression=["entry"])
 
         results: list[WriteResult] = []
+        # FHIR R4 http.html §3.1.0.11.2: "If any resource identities ...
+        # overlap in steps 1-3, then the transaction SHALL fail." A batch has
+        # no such rule (its entries are independent, applied in order).
+        identities: set[tuple[str, str]] | None = set() if bundle_type == "transaction" else None
         self._connection.execute("BEGIN TRANSACTION")
         try:
             for index, entry in enumerate(entries):
-                results.append(self._apply_entry(index, entry))
+                results.append(self._apply_entry(index, entry, identities))
         except Exception:
             self._connection.execute("ROLLBACK")
             raise
         self._connection.execute("COMMIT")
         return results
 
-    def _apply_entry(self, index: int, entry: Any) -> WriteResult:
+    def _apply_entry(
+        self,
+        index: int,
+        entry: Any,
+        identities: set[tuple[str, str]] | None = None,
+    ) -> WriteResult:
         where = ["entry", f"entry[{index}]"]
         if not isinstance(entry, dict):
             raise bad_request("Bundle.entry entries must be objects", expression=where)
@@ -377,6 +386,8 @@ class ResourceWriter:
             resource = entry.get("resource")
             if not isinstance(resource, dict):
                 raise bad_request("POST entries require a resource", expression=where, code="required")
+            if isinstance(resource.get("id"), str):
+                _claim_identity(identities, resource_type, resource["id"], where)
             return self.create(resource_type, resource)
 
         if method == "PUT":
@@ -388,6 +399,7 @@ class ResourceWriter:
             resource = entry.get("resource")
             if not isinstance(resource, dict):
                 raise bad_request("PUT entries require a resource", expression=where, code="required")
+            _claim_identity(identities, resource_type, resource_id, where)
             raw_if_match = request.get("ifMatch")
             if_match = None
             if raw_if_match is not None:
@@ -409,6 +421,7 @@ class ResourceWriter:
                     f"DELETE entries address '{resource_type}/{{id}}', not '{url}'",
                     expression=where,
                 )
+            _claim_identity(identities, resource_type, resource_id, where)
             return self.delete(resource_type, resource_id)
 
         raise bad_request(
@@ -448,6 +461,26 @@ class ResourceWriter:
 
 
 # -- helpers -----------------------------------------------------------------
+
+
+def _claim_identity(
+    identities: set[tuple[str, str]] | None,
+    resource_type: str,
+    resource_id: str,
+    where: list[str],
+) -> None:
+    """Refuse a second entry for the same ``type/id`` inside one transaction."""
+    if identities is None:
+        return
+    identity = (resource_type, resource_id)
+    if identity in identities:
+        raise bad_request(
+            f"Bundle entry {where[1]} addresses {resource_type}/{resource_id} again: resource "
+            "identities must not overlap in a transaction (FHIR R4 http.html §3.1.0.11.2)",
+            expression=where,
+            code="duplicate",
+        )
+    identities.add(identity)
 
 
 #: FHIR resource type names are UpperCamel ASCII (shape check at writes).
@@ -621,9 +654,105 @@ def _enqueue(request: Request, results: Iterable[WriteResult]) -> None:
         flusher.enqueue(rows)
 
 
+# -- content negotiation -----------------------------------------------------
+
+
+#: Client-acceptable media types and the content type each is answered with.
+#: FHIR R4 http.html §3.1.0.1.9: a generic ``application/json`` SHOULD be
+#: answered as that type; the FHIR-specific type is answered as itself.
+JSON_REPRESENTATIONS: dict[str, str] = {
+    "application/fhir+json": FHIR_JSON,
+    "application/json": "application/json",
+}
+#: Shorthands accepted in ``_format`` (R4 lists ``json``/``xml`` beside the
+#: full mime types).
+_FORMAT_SHORTHANDS: dict[str, str] = {
+    "json": "application/fhir+json",
+    "xml": "application/fhir+xml",
+}
+
+
+def not_acceptable(message: str) -> ServeError:
+    """406 — the client asked for a representation this server cannot produce."""
+    return ServeError(406, [Issue(code="not-supported", diagnostics=message)])
+
+
+def representation_media_type(request: Request) -> str:
+    """The content type to answer a resource response with, or a 406.
+
+    ``_format`` wins when present (R4 http.html §3.1.0.1.9); otherwise the
+    ``Accept`` header is negotiated. This surface produces JSON only: a client
+    that accepts no JSON representation (``application/fhir+xml``,
+    ``application/pdf``, an unknown ``_format``) gets ``406 Not Acceptable``,
+    "the appropriate response when the Accept header requests a format that
+    the server does not support".
+    """
+    requested = request.query_params.get("_format")
+    if requested is not None and requested.strip():
+        wanted = _FORMAT_SHORTHANDS.get(requested.strip().lower(), requested.strip().lower())
+        if wanted in JSON_REPRESENTATIONS:
+            return JSON_REPRESENTATIONS[wanted]
+        raise not_acceptable(
+            f"_format {requested!r} is not supported; this server produces "
+            f"{' or '.join(JSON_REPRESENTATIONS)}"
+        )
+    return _negotiated_media_type(request.headers.get("accept"))
+
+
+def _negotiated_media_type(accept: str | None) -> str:
+    """Server-driven negotiation over ``Accept`` (RFC 9110 §12): the most
+    preferred JSON representation, or 406 when none is acceptable."""
+    if accept is None or not accept.strip():
+        return FHIR_JSON
+    best: tuple[float, int, str] | None = None
+    for position, item in enumerate(accept.split(",")):
+        range_, _, parameters = item.strip().partition(";")
+        media_range = range_.strip().lower()
+        if media_range in JSON_REPRESENTATIONS:
+            representation = media_range
+        elif media_range in ("application/*", "*/*"):
+            representation = "application/fhir+json"
+        else:
+            continue  # not a JSON representation: XML, PDF, HTML, malformed
+        weight = 1.0
+        for parameter in parameters.split(";"):
+            name, _, value = parameter.strip().partition("=")
+            if name.strip().lower() == "q":
+                try:
+                    weight = float(value.strip())
+                except ValueError:
+                    weight = 0.0
+        if weight <= 0:
+            continue  # explicitly refused by the client
+        candidate = (weight, -position, representation)
+        if best is None or candidate > best:
+            best = candidate
+    if best is None:
+        raise not_acceptable(
+            f"No representation in Accept {accept!r} is supported; this server produces "
+            f"{' or '.join(JSON_REPRESENTATIONS)}"
+        )
+    return JSON_REPRESENTATIONS[best[2]]
+
+
 # -- routes ------------------------------------------------------------------
 
 router = APIRouter(tags=["resources"])
+
+
+@router.head(
+    f"{bulk_publish.FILE_ROUTE_PREFIX}/{{resource_type}}{bulk_publish.FILE_SUFFIX}",
+    summary="Headers of one bulk publish feed file",
+)
+def head_bulk_publish_type_file(resource_type: str, request: Request) -> Response:
+    """HEAD is GET without a body (FHIR R4 http.html §3.1.0.15, RFC 9110 §9.3.2).
+
+    Registered for the file route explicitly: FastAPI does not derive HEAD
+    from GET, so without it the request fell through to the generic resource
+    route and answered a false 404.
+    """
+    response = bulk_publish_type_file(resource_type, request)
+    return Response(status_code=response.status_code, headers=dict(response.headers))
 
 
 @router.post("/Bundle", summary="Apply a transaction or batch bundle")
@@ -986,7 +1115,7 @@ def search_resources(resource_type: str, request: Request) -> Response:
     )
     return Response(
         content=json.dumps(searchset_bundle(resources, total, links=links), ensure_ascii=False),
-        media_type=FHIR_JSON,
+        media_type=representation_media_type(request),
     )
 
 
@@ -1057,7 +1186,7 @@ def read_resource(resource_type: str, resource_id: str, request: Request) -> Res
     headers.update(last_modified_header(resource))
     return Response(
         content=json.dumps(resource, ensure_ascii=False),
-        media_type=FHIR_JSON,
+        media_type=representation_media_type(request),
         headers=headers,
     )
 
@@ -1143,7 +1272,10 @@ def resource_history(resource_type: str, resource_id: str, request: Request) -> 
         "total": len(entries),
         "entry": entries,
     }
-    return Response(content=json.dumps(bundle, ensure_ascii=False), media_type=FHIR_JSON)
+    return Response(
+        content=json.dumps(bundle, ensure_ascii=False),
+        media_type=representation_media_type(request),
+    )
 
 
 @router.get("/{resource_type}/{resource_id}/_history/{version_id}", summary="Read one version")
@@ -1161,8 +1293,9 @@ def read_version(
     )
     return Response(
         content=json.dumps(resource, ensure_ascii=False),
-        media_type=FHIR_JSON,
-        headers={"ETag": etag_for(int(version_id))},
+        media_type=representation_media_type(request),
+        # FHIR R4 http.html §3.1.0.3: vread returns ETag and Last-Modified.
+        headers={"ETag": etag_for(int(version_id)), **last_modified_header(resource)},
     )
 
 
@@ -1173,6 +1306,8 @@ __all__ = [
     "etag_for",
     "parse_if_match",
     "precondition_failed",
+    "not_acceptable",
+    "representation_media_type",
     "require_json_content_type",
     "validate_id",
     "FHIR_JSON",

@@ -127,3 +127,20 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 - `HEAD /{type}/{id}` and `HEAD /health` answer with the GET status and headers.
 - `_offset` is bounded to a 64-bit integer (400 beyond).
 - Rehydration restores one `_seq` once per part (`QUALIFY row_number() ... = 1`).
+
+## v0.0.33 rules (Domain 13)
+
+- Search AND/OR is R4 `search.html` §3.1.1.1-3.1.1.2: a repeated parameter
+  ANDs, a comma list inside ONE parameter ORs (`search.py::SearchQuery.identifier_groups`).
+- Resource read/search/history negotiate (`writes.py::representation_media_type`):
+  `_format` wins, then `Accept`; only `application/fhir+json` and `application/json`
+  are produced (the latter answered as that type), anything else is a 406 `not-supported`.
+- A transaction bundle whose entries repeat a `type/id` identity is a 400 and applies
+  nothing (R4 http.html §3.1.0.11.2); a `batch` keeps ordered semantics.
+- A JSON write body with a repeated object key is a 400 `structure` naming the key; the
+  raw bytes are checked in `GuardMiddleware` before the last body chunk (the framework
+  decodes last-wins).
+- `_count`/`_offset` match the FHIR `integer` regex (`resources.py::FHIR_INTEGER_PATTERN`).
+- Every 401 carries `WWW-Authenticate: Bearer realm="fhir4ds"`; every 405 keeps its `Allow`.
+- `HEAD /bulk-publish/{Type}.ndjson` mirrors GET (FastAPI does not derive HEAD from GET).
+

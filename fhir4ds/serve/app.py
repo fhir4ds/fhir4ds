@@ -374,7 +374,8 @@ def _install_error_handlers(app: FastAPI) -> None:
         (invalid UTF-8, a deep-nesting RecursionError) into
         ``HTTPException(400, "There was an error parsing the body")``, which
         its default handler renders as a bare ``{"detail": ...}`` — the one
-        error shape this surface must never emit.
+        error shape this surface must never emit. The exception's own headers
+        are kept: Starlette attaches ``Allow`` to a 405 (RFC 9110 §15.4.6).
         """
         detail = exc.detail if isinstance(exc.detail, str) else "Invalid request"
         outcome = {
@@ -382,7 +383,10 @@ def _install_error_handlers(app: FastAPI) -> None:
             "issue": [Issue(code="structure", diagnostics=detail).to_dict()],
         }
         return JSONResponse(
-            status_code=exc.status_code, content=outcome, media_type=FHIR_JSON
+            status_code=exc.status_code,
+            content=outcome,
+            media_type=FHIR_JSON,
+            headers=dict(exc.headers) if exc.headers else None,
         )
 
     @app.exception_handler(Exception)

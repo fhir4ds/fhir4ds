@@ -157,7 +157,8 @@ class GuardMiddleware:
         # further response messages the app (or a framework error handler)
         # tries to write afterwards — the 413 is the answer.
         received: list[bytes] = []
-        state = {"total": 0, "denied": False}
+        state = {"total": 0, "denied": False, "json": b""}
+        check_duplicate_keys = _is_json_write(method, scope.get("headers", []))
 
         async def capped_receive() -> dict[str, Any]:
             message = await receive()
@@ -171,6 +172,20 @@ class GuardMiddleware:
                         )
                     return {"type": "http.disconnect"}
                 received.append(message)
+                if check_duplicate_keys:
+                    # The framework decodes the body with last-wins for a
+                    # repeated key, so the raw bytes are checked here, before
+                    # the final chunk (the one the route waits for) is passed on.
+                    state["json"] += bytes(message.get("body", b""))
+                    if not message.get("more_body"):
+                        duplicated = _duplicate_json_key(state["json"])
+                        if duplicated is not None:
+                            state["denied"] = True
+                            await self._deny(
+                                send, 400, "structure",
+                                f"request body repeats the JSON object key {duplicated!r}",
+                            )
+                            return {"type": "http.disconnect"}
             return message
 
         async def capped_send(message: dict[str, Any]) -> None:
@@ -187,17 +202,36 @@ class GuardMiddleware:
     @staticmethod
     async def _deny(send: Any, status: int, code: str, message: str) -> None:
         body = _outcome(status, code, message)
+        headers = [
+            (b"content-type", FHIR_JSON.encode("ascii")),
+            (b"content-length", str(len(body)).encode("ascii")),
+        ]
+        if status == 401:
+            # RFC 9110 §11.6.1: a 401 MUST carry a challenge. The keys travel
+            # as a Bearer token or an X-*-Key header; one scheme-level
+            # challenge names no tier, so the 401 stays uniform.
+            headers.append((b"www-authenticate", b'Bearer realm="fhir4ds"'))
         await send(
-            {
-                "type": "http.response.start",
-                "status": status,
-                "headers": [
-                    (b"content-type", FHIR_JSON.encode("ascii")),
-                    (b"content-length", str(len(body)).encode("ascii")),
-                ],
-            }
+            {"type": "http.response.start", "status": status, "headers": headers}
         )
         await send({"type": "http.response.body", "body": body})
+
+
+def _is_json_write(method: str, headers: list[tuple[bytes, bytes]]) -> bool:
+    """A JSON request body on a method that stores what it receives."""
+    if method not in ("POST", "PUT", "PATCH"):
+        return False
+    for name, value in headers:
+        if name == b"content-type":
+            media_type = value.decode("latin-1").split(";", 1)[0].strip().lower()
+            return media_type in ("application/json", "application/fhir+json")
+    return False
+
+
+def _duplicate_json_key(raw: bytes) -> str | None:
+    from .parameters import duplicate_json_key
+
+    return duplicate_json_key(raw)
 
 
 def _key_from_header(header: str | None) -> str | None:

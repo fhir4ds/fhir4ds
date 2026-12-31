@@ -40,6 +40,14 @@ Architecture overview: [docs/architecture/fhir4ds__viewdef.md](../../docs/archit
 - Two quoting doctrines: strict `quote_identifier` for logical sql-names, loose `quote_sql_identifier` for physical relations; caller `source_table` splits on dots, engine relations are quoted whole (`fhir4ds/viewdef/generator.py:102-130`, `utils.py:36-50`).
 - Keep viewdef one-way: no import of the sqlquery package, and the cql package only via relative lazy imports (see ips_summary.py lines 127-137, enforced by `fhir4ds/operations/tests/test_api_surface_contract.py`).
 - Reset per-query generator state at the top of `generate()` (`_pending_chain`, `_base_type_filter_in_from`, `_alias_counter`, `_constant_resolver` — `generator.py:3095-3139`); reused instances must not leak state.
+- A `collection: true` column is a list whatever the path, bare `$this`/`%context` included:
+  the collection branch runs before the `$this` fast path (`generator.py::generate_column_expr`).
+- Iterator aliases must start with an ASCII letter: a Decimal literal in a `forEach`
+  path makes the text after the last `.` start with a digit (`generator.py::_next_alias`).
+- A FHIRPath-to-FHIRPath root-join key is scalar or aborts. The guard is the join KEY
+  (`generator.py::_scalar_join_key`), never a volatile `error()` in a join filter or
+  inside `TRY(...)`: DuckDB re-evaluates a join filter on rows outside the match, and
+  `TRY` rejects volatile functions.
 - Columns must stay projected at their defining chain level (carried `__col_<name>` aliases) — outer-level re-evaluation re-parses parent elements per row, a measured 12.6s → 0.19s regression (`generator.py:2368-2381`).
 - unionAll branch validation is full schema equality (names, types, collection flags, order), and duplicate-name checks use only the first branch's schema (`generator.py:1959-1973`, `parser.py:580-609`).
 - The OMOP contract: views extract, queries map. Mapping fixes go in `fhir4ds/viewdef/resources/omop/manifest.json` and the `sqlqueries/*.json` Libraries; vocabulary priorities live in `fhir4ds/viewdef/resources/omop/vocabulary.json` — never in generated SQL. Enforced by `fhir4ds/viewdef/tests/omop/test_no_vocabulary.py:3`.
