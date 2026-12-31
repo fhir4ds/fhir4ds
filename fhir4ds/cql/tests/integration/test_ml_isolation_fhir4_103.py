@@ -195,5 +195,11 @@ def test_the_ml_module_is_marked_and_this_process_never_imported_it(
     assert not ml_isolation.module_is_ml(Path(__file__))
     if request.config.getoption(ml_isolation.OPT_IN_PROCESS):
         pytest.skip("isolation is off for this run")
-    assert "medterm4ds" not in sys.modules
     assert "torch" not in sys.modules
+    # ``medterm4ds`` itself may legitimately be in this process: the terminology
+    # package imports it for its in-process adapter, and under xdist any test that
+    # touched terminology earlier in this worker imported it first. What isolation
+    # guarantees is that the ML MODULE never ran here, so assert that directly.
+    assert not any(item.path == ML_MODULE for item in request.session.items), (
+        f"{ML_MODULE.name} was collected into this session: an ML module must run in a child"
+    )
