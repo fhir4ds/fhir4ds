@@ -19,7 +19,12 @@ from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .contract import CONTRACT_VERSION, PERIOD_REVERSED_RULE, PERIOD_START_MISSING_RULE
+from .contract import (
+    CONTRACT_VERSION,
+    NPI_INVALID_RULE,
+    PERIOD_REVERSED_RULE,
+    PERIOD_START_MISSING_RULE,
+)
 from .identity import resource_id
 from .lifecycle import (
     ACTIVE,
@@ -35,6 +40,7 @@ from .registry import (
     CBB_PROFILES,
     DEFAULT_CLAIM_TYPE_CODINGS,
     DEFAULT_CODE_SYSTEMS,
+    DEFAULT_DIAGNOSIS_TYPES,
 )
 from .report import ConversionReport, CoverageItem, Finding
 
@@ -55,6 +61,10 @@ ABSENT_REASON_URL = "http://hl7.org/fhir/StructureDefinition/data-absent-reason"
 # configuration always wins over these defaults.
 
 ADJUDICATION_SYSTEM = "http://terminology.hl7.org/CodeSystem/adjudication"
+#: an NPI is ten digits (CMS NPI final rule)
+_NPI = re.compile(r"^[0-9]{10}$")
+
+
 CARETEAM_ROLE_SYSTEM = "http://terminology.hl7.org/CodeSystem/claimcareteamrole"
 CBB_CARETEAM_ROLE_SYSTEM = "http://hl7.org/fhir/us/carin-bb/CodeSystem/C4BBClaimCareTeamRole"
 CBB_ADJUDICATION_SYSTEM = "http://hl7.org/fhir/us/carin-bb/CodeSystem/C4BBAdjudication"
@@ -305,11 +315,25 @@ def convert_tables(
         return org_ids[pid]
 
     def provider_ref(
-        npi: Any, facility: bool = False, record_id: str | None = None
+        npi: Any,
+        facility: bool = False,
+        record_id: str | None = None,
+        path: str = "npi",
     ) -> dict[str, Any] | None:
         npi = str(npi or "")
         if not npi:
             return None
+        # QA-D17-006 (v0.0.33): an NPI is ten digits (CMS NPI final rule). A value
+        # of another shape is still carried (conversion drops nothing) but the
+        # ``us-npi`` identifier it produces cannot be resolved against the NPPES.
+        if _NPI.fullmatch(npi) is None:
+            finding(
+                NPI_INVALID_RULE,
+                str(record_id) if record_id is not None else "provider",
+                path,
+                "MEDIUM",
+                f"NPI {npi!r} is not ten digits",
+            )
         provider = provider_by_npi.get(npi, {})
         kind = str(provider.get("entity_type") or "").strip().lower()
         identifier = {"system": DEFAULT_CODE_SYSTEMS["npi"]["system"], "value": npi}
@@ -555,9 +579,17 @@ def convert_tables(
                     f"{table}:{claim_id}:{version}:{child.get(seq_field)}" for child in child_rows
                 )
 
-        period = _period(row, "from_date", "through_date", finding, ref, start_required=True)
-        if row.get("fill_date"):
-            period = {"start": str(row["fill_date"]), "end": str(row["fill_date"])}
+        if source_kind == "pharmacy_claim":
+            # billablePeriod is the fill date on both ends (CARIN BB pharmacy
+            # profile); without it there is no start to map.
+            if row.get("fill_date"):
+                period = {"start": str(row["fill_date"]), "end": str(row["fill_date"])}
+            else:
+                period = _period({}, "fill_date", None, finding, ref, start_required=True)
+        else:
+            period = _period(
+                row, "from_date", "through_date", finding, ref, start_required=True
+            )
         insurer = org_ref(row.get("payer_id"), source_record)
         primary_provider = next(
             (
@@ -570,7 +602,8 @@ def convert_tables(
                 )
                 if (
                     r := provider_ref(
-                        row.get(field), field == "facility_provider_npi", source_record
+                        row.get(field), field == "facility_provider_npi", source_record,
+                        path=field,
                     )
                 )
             ),
@@ -643,9 +676,9 @@ def convert_tables(
         team_index: dict[tuple[str, str], int] = {}
 
         def add_team(
-            npi: Any, role: str, system: str, record_id: str = source_record
+            npi: Any, role: str, system: str, record_id: str = source_record, path: str = "npi"
         ) -> int | None:
-            provider = provider_ref(npi, record_id=record_id)
+            provider = provider_ref(npi, record_id=record_id, path=path)
             if not provider:
                 return None
             key = (str(npi), role)
@@ -667,7 +700,7 @@ def convert_tables(
             ("rendering_provider_npi", "rendering", CBB_CARETEAM_ROLE_SYSTEM),
             ("prescriber_npi", "prescribing", CBB_CARETEAM_ROLE_SYSTEM),
         ):
-            add_team(row.get(field), role, system)
+            add_team(row.get(field), role, system, path=field)
         # A facility NPI is not a practitioner nor a FHIR Location identifier.
         # Preserve the source value alongside the primary/provider references.
         _preserve_source_fields(eob, row, ("facility_provider_npi",))
@@ -888,16 +921,21 @@ def _period(row, start_field, end_field, finding, ref, *, start_required=False) 
         period["start"] = str(row[start_field])
     if row.get(end_field):
         period["end"] = str(row[end_field])
-    if start_required and "start" not in period and "end" in period:
-        # billablePeriod.start is 1..1 MS (CARIN BB EOB, every profile): an
-        # end without a start cannot be mapped, and inventing one is worse
-        # than reporting it.
+    if start_required and "start" not in period:
+        # billablePeriod.start is 1..1 MS (CARIN BB EOB, every profile): a
+        # period without a start cannot be mapped, and inventing one is worse
+        # than reporting it. QA-D17-001 (v0.0.33): no dates at all used to
+        # produce an EOB with no billablePeriod and no finding at exit 0.
         finding(
             PERIOD_START_MISSING_RULE,
             ref,
             start_field,
             "HIGH",
-            "period has an end but no start; billablePeriod.start is required",
+            (
+                "period has an end but no start; billablePeriod.start is required"
+                if "end" in period
+                else f"{start_field} is empty; billablePeriod.start is required"
+            ),
         )
         return {}
     if "start" in period and "end" in period and period["end"] < period["start"]:
@@ -1085,10 +1123,14 @@ def _diagnoses(diag_rows, finding, claim_ref, mapping) -> list[dict[str, Any]]:
         }
         dtype = str(diag.get("diagnosis_type") or "").lower()
         if dtype:
+            # CARIN BB's Claim Diagnosis Type value set: ``ex-diagnosistype#principal``
+            # and the C4BB codes (``secondary``, ``other``); a value it does not
+            # define stays source text (QA-D17-005).
+            coded = DEFAULT_DIAGNOSIS_TYPES.get(dtype)
             entry["type"] = [
                 (
-                    _coding(dtype, "http://terminology.hl7.org/CodeSystem/ex-diagnosistype")
-                    if dtype == "principal"
+                    _coding(coded["code"], DEFAULT_CODE_SYSTEMS[coded["system"]]["system"])
+                    if coded
                     else {"text": str(diag["diagnosis_type"])}
                 )
             ]

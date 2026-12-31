@@ -8,7 +8,7 @@ import logging
 import re
 import time
 import warnings
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 from html import escape
@@ -282,9 +282,9 @@ class MeasureEvaluator:
             result_df = self._add_narratives(result_df, pop_map, effective_mode)
 
         populations = {
-            self._col_name(p.population_code): p.cql_expression
+            column: p.cql_expression
             for g in pop_map.groups
-            for p in g.populations
+            for column, p in zip(self._population_columns(g.populations), g.populations)
         }
         return MeasureResult(
             dataframe=result_df,
@@ -390,9 +390,9 @@ class MeasureEvaluator:
             for index, group in enumerate(pop_map.groups)
         ]
         populations = {
-            self._col_name(p.population_code): p.cql_expression
+            column: p.cql_expression
             for g in pop_map.groups
-            for p in g.populations
+            for column, p in zip(self._population_columns(g.populations), g.populations)
         }
         compiled = CompiledMeasure(
             groups=groups,
@@ -570,6 +570,17 @@ class MeasureEvaluator:
                 key: int(population_masks[key].sum())
                 for key in _POPULATION_SUMMARY_KEYS
             }
+            # A population code declared more than once has one column per
+            # declaration (QA-D04-003); the summary keys above carry the first.
+            # Every further one is counted under its own column, so the report
+            # can publish it instead of dropping it.
+            declared_groups = (
+                [group] if group is not None else list(getattr(pop_map, "groups", None) or [])
+            )
+            for group_ in declared_groups:
+                for column in self._population_columns(group_.populations):
+                    if column not in counts and column in frame.columns:
+                        counts[column] = int(_population_mask(column).sum())
 
             denom_final = counts["denominator_final"]
             numer_final = counts["numerator_final"]
@@ -804,14 +815,18 @@ class MeasureEvaluator:
         group: GroupMap,
         population_masks: dict[str, pd.Series],
     ) -> dict[str, int]:
-        """Count each configured population inside a stratum."""
+        """Count each configured population inside a stratum.
+
+        Keyed by the population code (the summary's public shape); a code
+        declared more than once is keyed ``<code>`` then ``<code>#2``,
+        ``<code>#3`` ... so no declaration overwrites another (QA-D04-003).
+        """
         counts: dict[str, int] = {}
-        for pop in group.populations:
-            col_name = self._col_name(pop.population_code)
+        for col_name in self._population_columns(group.populations):
             mask = population_masks.get(col_name)
             if mask is None:
                 mask = pd.Series(False, index=stratum_mask.index, dtype=bool)
-            counts[pop.population_code] = int((stratum_mask & mask).sum())
+            counts[self._population_summary_key(col_name)] = int((stratum_mask & mask).sum())
         return counts
 
     @staticmethod
@@ -1023,8 +1038,7 @@ class MeasureEvaluator:
                     else pd.Series(False, index=_gdf.index, dtype=bool),
                     declared_populations=_declared_populations(pop_map, group),
                 )
-                for pop in group.populations:
-                    col_name = self._col_name(pop.population_code)
+                for col_name in self._population_columns(group.populations):
                     mask = masks.get(col_name)
                     if mask is None:
                         continue
@@ -1046,8 +1060,7 @@ class MeasureEvaluator:
             else:
                 group_df = df
             populations = []
-            for pop in group.populations:
-                col_name = self._col_name(pop.population_code)
+            for col_name, pop in zip(self._population_columns(group.populations), group.populations):
                 if col_name in ("denominator_final", "numerator_final"):
                     continue
                 # QA-20-002 (iteration 20): a missing count used to degrade to
@@ -1394,9 +1407,10 @@ class MeasureEvaluator:
     def _measure_report_stratum_populations(
         self, counts: dict[str, int], group: GroupMap
     ) -> list[dict[str, Any]]:
-        """Build population count entries for a MeasureReport stratum."""
+        """Build population count entries for a MeasureReport stratum (one per
+        declared population, read by its own summary key)."""
         populations: list[dict[str, Any]] = []
-        for pop in group.populations:
+        for col_name, pop in zip(self._population_columns(group.populations), group.populations):
             populations.append({
                 "code": {
                     "coding": [{
@@ -1404,7 +1418,7 @@ class MeasureEvaluator:
                         "code": pop.population_code,
                     }]
                 },
-                "count": int(counts.get(pop.population_code, 0)),
+                "count": int(counts.get(self._population_summary_key(col_name), 0)),
             })
         return populations
 
@@ -1644,9 +1658,12 @@ class MeasureEvaluator:
             self._make_library_loader(artifact_resolver, parse_cql)
         )
 
+        # QA-D04-003 (v0.0.33): one column per DECLARED population, so two
+        # populations with one code (CMS1017 / CMS871 declare
+        # `measure-observation` twice) are both evaluated and both reported.
         output_columns = {
-            self._col_name(p.population_code): p.cql_expression
-            for p in group.populations
+            column: p.cql_expression
+            for column, p in zip(self._population_columns(group.populations), group.populations)
         }
         membership_columns = set(output_columns)
         for strat_index, stratifier in enumerate(group.stratifiers):
@@ -1815,8 +1832,7 @@ class MeasureEvaluator:
                 _population_mask, _declared_populations(pop_map, group)
             )
 
-            for pop in group.populations:
-                col_name = self._col_name(pop.population_code)
+            for col_name, pop in zip(self._population_columns(group.populations), group.populations):
                 if col_name not in df.columns:
                     continue
                 effective_mask = None
@@ -1940,8 +1956,7 @@ class MeasureEvaluator:
         just with an additional field.
         """
         for group in pop_map.groups:
-            for pop in group.populations:
-                col_name = self._col_name(pop.population_code)
+            for col_name, pop in zip(self._population_columns(group.populations), group.populations):
                 if col_name not in df.columns:
                     continue
 
@@ -2001,6 +2016,33 @@ class MeasureEvaluator:
     def _col_name(population_code: str) -> str:
         """Convert population code to column name."""
         return population_code.replace("-", "_")
+
+    @classmethod
+    def _population_columns(cls, populations: Sequence[Any]) -> list[str]:
+        """The output column of each declared population, in declaration order.
+
+        The first population declared with a code keeps the code's column
+        name; every later one with the same code gets ``<name>__<n>`` (n = its
+        1-based occurrence). FHIR R4 ``Measure.group.population`` is 0..* with
+        no code-uniqueness rule, and a dict keyed by code alone kept only the
+        last declaration of CMS1017's two ``measure-observation`` populations
+        (QA-D04-003). Callers zip this with ``group.populations``.
+        """
+        seen: dict[str, int] = {}
+        columns: list[str] = []
+        for pop in populations:
+            base = cls._col_name(pop.population_code)
+            seen[base] = seen.get(base, 0) + 1
+            columns.append(base if seen[base] == 1 else f"{base}__{seen[base]}")
+        return columns
+
+    @staticmethod
+    def _population_summary_key(column: str) -> str:
+        """The summary/report key of a population column: the code, with the
+        1-based occurrence appended for a repeated code (``measure-observation#2``)."""
+        base, separator, occurrence = column.partition("__")
+        code = base.replace("_", "-")
+        return f"{code}#{occurrence}" if separator else code
 
     @staticmethod
     def _stratifier_col(index: int) -> str:

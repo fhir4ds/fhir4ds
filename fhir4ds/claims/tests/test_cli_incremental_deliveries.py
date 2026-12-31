@@ -15,9 +15,12 @@ from fhir4ds.cli.main import main
 def _delivery(root: Path, delivery_id: str, rows: list[str], *, source: str = "s") -> Path:
     root.mkdir(parents=True, exist_ok=True)
     csv = root / "header.csv"
+    # Every delivery carries a service period start: ``billablePeriod.start`` is 1..1 MS
+    # in CARIN BB and a header without one is a HIGH finding (QA-D17-001), which is not
+    # what these delivery-boundary tests are about.
     csv.write_text(
-        "claim_id,beneficiary_id,claim_type,claim_version,cancel_flag,payer_id,total\n"
-        + "\n".join(rows)
+        "claim_id,beneficiary_id,claim_type,claim_version,cancel_flag,payer_id,total,from_date\n"
+        + "\n".join(f"{row},2026-01-15" for row in rows)
         + "\n"
     )
     mapping = {
@@ -33,6 +36,7 @@ def _delivery(root: Path, delivery_id: str, rows: list[str], *, source: str = "s
                 "cancel_flag": "cancel_flag",
                 "payer_id": "payer_id",
                 "total_submitted": "total",
+                "from_date": "from_date",
             }
         },
         "source": {"type": "csv", "tables": {"medical_header": str(csv)}},

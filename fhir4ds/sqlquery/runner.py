@@ -954,6 +954,10 @@ class SQLQueryRunner:
     def _rewrite_named_placeholders(sql_body: str, params: Dict[str, Any]) -> str:
         """Rewrite ``:name`` placeholders to DuckDB's ``$name`` form.
 
+        A placeholder is matched to the declared parameters case-insensitively
+        (DuckDB's own rule for named-parameter tokens) and rewritten to the
+        declared spelling.
+
         Scans the SQL body character-wise, skipping regions where a colon
         is not a placeholder: single-quoted string literals (with ``
         '' `` escaping), ``E'...'`` escape strings (backslash escapes),
@@ -965,6 +969,7 @@ class SQLQueryRunner:
         """
         if not params or ":" not in sql_body:
             return sql_body
+        params_by_lower = {declared.lower(): declared for declared in params}
         out: list[str] = []
         i, n = 0, len(sql_body)
         while i < n:
@@ -1023,8 +1028,15 @@ class SQLQueryRunner:
                 while j < n and (sql_body[j].isalnum() or sql_body[j] == "_"):
                     j += 1
                 name = sql_body[i + 1 : j]
-                if name and name in params:
-                    out.append("$" + name)
+                # QA-D18-001 (v0.0.33): DuckDB binds named-parameter tokens
+                # case-insensitively (as `_parameter_names` reads them), so a
+                # `:Name` whose case differs from the declaration IS the
+                # parameter. It is rewritten to the DECLARED spelling, the
+                # key the bound dict carries; unrevised, it reached the engine
+                # as a bare `:` and escaped as a raw ParserException.
+                declared = params_by_lower.get(name.lower()) if name else None
+                if declared is not None:
+                    out.append("$" + declared)
                     i = j
                     continue
             out.append(ch)
@@ -1079,9 +1091,10 @@ class SQLQueryRunner:
         One map per top-level index, in declaration order: every entry's LABEL
         (the plan creates all of them as relations in one flat namespace, and
         seeds the whole level up front) plus the ViewDefinition ``name`` of
-        every entry up to and including that one — names are taught to the map
-        as each dependency resolves (ARCH-027), and an entry's own name is
-        registered before its SQL is generated.
+        EVERY entry of the level (ARCH-027). The full plan registers every
+        name before it generates any SQL (QA-D18-002: a join target declared
+        after the view that names it), so the map a part is generated against
+        is that one, whatever part was requested.
 
         This exists for :func:`plan_sqlquery_parts`, which plans one entry at a
         time but has to generate it against the map the whole plan would have
@@ -1107,7 +1120,6 @@ class SQLQueryRunner:
             fold_sql_identifier(entry.label): _quoted_label(entry.label)
             for entry in related_artifacts
         }
-        snapshots: List[Dict[str, str]] = []
         targets: Dict[str, Tuple[str, ...]] = {}
         for entry in related_artifacts:
             resolved = _resolved_dependency(self._resolver, entry.label, entry.resource)
@@ -1116,8 +1128,8 @@ class SQLQueryRunner:
                 _register_view_name(
                     tables, name, _quoted_label(entry.label), entry.label
                 )
-            snapshots.append(dict(tables))
             targets[entry.label] = _declared_join_targets(resolved)
+        snapshots: List[Dict[str, str]] = [dict(tables) for _ in related_artifacts]
         labels = [entry.label for entry in related_artifacts]
         positions: Dict[str, List[int]] = {}
         for position, label in enumerate(labels):
@@ -1177,12 +1189,27 @@ class SQLQueryRunner:
         )
         for ra in related_artifacts:
             level_tables[fold_sql_identifier(ra.label)] = _quoted_label(ra.label)
-        # Pass 1: declaration order. Checks, resolution and generation happen
-        # exactly as they always did — the relation map is taught each name as
-        # its entry resolves, so an entry's SQL is generated against the same
-        # map it always was — and each entry's block is buffered.
-        prepared: List[Tuple[str, Tuple[str, ...], List[PlannedView], PlannedView]] = []
+        # Pass 0 (QA-D18-002, v0.0.33): teach the relation map every sibling
+        # ViewDefinition NAME before any SQL is generated. A `joins[].view`
+        # names the target by `name` or by label; a target declared LATER than
+        # the view that joins it was not in the map yet when that view's SQL
+        # was rendered, so the generator fell back to `<schema>.<name>` and the
+        # plan — which had computed the right creation order — could not
+        # execute (ADR 0008: both declaration orders answer identical rows).
+        # Resolution happens here, once per entry, in declaration order.
+        resolved_entries: List[Any] = []
         for ra in related_artifacts:
+            resolved = _resolved_dependency(self._resolver, ra.label, ra.resource)
+            resolved_name = _resolved_view_definition_name(resolved)
+            if resolved_name is not None:
+                _register_view_name(
+                    level_tables, resolved_name, _quoted_label(ra.label), ra.label
+                )
+            resolved_entries.append(resolved)
+        # Pass 1: declaration order. The label checks and the generation
+        # happen exactly as they always did; each entry's block is buffered.
+        prepared: List[Tuple[str, Tuple[str, ...], List[PlannedView], PlannedView]] = []
+        for entry_index, ra in enumerate(related_artifacts):
             label = ra.label
             resource = ra.resource
             key = fold_sql_identifier(label)
@@ -1206,13 +1233,8 @@ class SQLQueryRunner:
                     "different label."
                 )
             seen[key] = (resource, owner, label)
-            resolved = _resolved_dependency(self._resolver, label, resource)
-            # Teach the map the name the generator will ASK for, as this
-            # dependency resolves (ARCH-027).
-            relation = _quoted_label(label)
-            resolved_name = _resolved_view_definition_name(resolved)
-            if resolved_name is not None:
-                _register_view_name(level_tables, resolved_name, relation, label)
+            # Resolved and registered by name in pass 0 (ARCH-027).
+            resolved = resolved_entries[entry_index]
             # Every failure path below (kind detection, parsing, dialect
             # selection, SQL generation) is part of materializing the
             # dependency for this label+canonical, so all of it is translated

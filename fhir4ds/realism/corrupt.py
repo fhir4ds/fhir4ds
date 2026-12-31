@@ -193,30 +193,49 @@ def realisticize_names(patients: list[dict],
     return sorted(out, key=lambda p: str(p.get("id", ""))), replaced
 
 
-def rebase_future_birthdates(patients: list[dict]) -> tuple[list[dict], int]:
-    """Shift future birthDates back by whole centuries (2083 -> 1983).
+def _birthdate_is_future(dob: str, today: date) -> bool:
+    """Whether a FHIR ``date``-typed birthDate lies after ``today``.
+
+    A reduced-precision date is compared at its own precision (FHIR R4
+    ``date``: ``YYYY``, ``YYYY-MM`` or ``YYYY-MM-DD``); a full date that does
+    not parse is judged by its year, as the caller already read it.
+    """
+    try:
+        if len(dob) == 10:
+            return date.fromisoformat(dob) > today
+        if len(dob) == 7:
+            return (int(dob[:4]), int(dob[5:7])) > (today.year, today.month)
+    except ValueError:
+        pass
+    return int(dob[:4]) > today.year
+
+
+def rebase_future_birthdates(patients: list[dict], *, today: date | None = None) -> tuple[list[dict], int]:
+    """Shift FUTURE birthDates back by whole centuries (2083 -> 1983).
 
     MIMIC de-identification shifts dates far out (often next century),
     which the matcher's strict date normalization rejects as future —
     making every DOB field vacuous. Subtracting 100-year steps is
-    deterministic, preserves the age structure, and keeps every date in
-    the past. Originals are never mutated. Returns (patients, n shifted).
+    deterministic, preserves the age structure, and keeps every shifted
+    date in the past. Only a birthDate AFTER ``today`` (or ``today`` when
+    given) is shifted: a cohort born 2001-2015 is in the past and stays as
+    authored (QA-D19-001 — a fixed ``year > 2000`` cutoff rebased all of
+    it). Originals are never mutated. Returns (patients, n shifted).
     """
+    today = today or date.today()
     out: list[dict] = []
     shifted = 0
     for patient in sorted(patients, key=lambda p: str(p.get("id", ""))):
         dob = patient.get("birthDate")
-        if isinstance(dob, str) and len(dob) >= 4:
-            try:
-                year = int(dob[:4])
-            except ValueError:
-                year = 0
-            if year > 2000:
+        if isinstance(dob, str) and len(dob) >= 4 and dob[:4].isdigit():
+            if _birthdate_is_future(dob, today):
                 clone = copy.deepcopy(patient)
-                new_year = year
-                while new_year > 2000:
+                new_year = int(dob[:4])
+                rebased = dob
+                while _birthdate_is_future(rebased, today):
                     new_year -= 100
-                clone["birthDate"] = f"{new_year:04d}" + dob[4:]
+                    rebased = f"{new_year:04d}" + dob[4:]
+                clone["birthDate"] = rebased
                 out.append(clone)
                 shifted += 1
                 continue

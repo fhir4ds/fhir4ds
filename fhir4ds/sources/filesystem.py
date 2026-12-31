@@ -293,7 +293,14 @@ class FileSystemSource:
             opts = f", {', '.join(options)}" if options else ""
             return f"read_parquet({path_literal}{opts})"
         elif self._format in ("ndjson", "json"):
-            return f"read_json_auto({path_literal})"
+            # QA-D06-002 (v0.0.33): DuckDB's default sniff sample is 20,480
+            # rows, so a key whose first occurrence lies past it was absent
+            # from the detected STRUCT and every ``to_json(src)`` of the
+            # resource failed at evaluation time with a raw
+            # ``InvalidInputException ... has unknown key``. Raw FHIR lets a
+            # property appear on any row (R4 json §2.6.2), so the schema is
+            # detected over the whole file.
+            return f"read_json_auto({path_literal}, sample_size=-1)"
         elif self._format == "iceberg":
             return f"iceberg_scan({path_literal})"
         else:
@@ -525,7 +532,9 @@ class FileSystemSource:
             scan = f"read_parquet([{paths}])"
         else:
             paths = ", ".join(quote_sql_literal(path) for path in changed_files)
-            scan = f"read_json_auto([{paths}])"
+            # ``sample_size=-1`` for the same reason as the view scan
+            # (QA-D06-002): a late key must not fail the delta scan.
+            scan = f"read_json_auto([{paths}], sample_size=-1)"
 
         scan_columns = self._scan_column_names(self._con, scan)
         if "patient_ref" in scan_columns:

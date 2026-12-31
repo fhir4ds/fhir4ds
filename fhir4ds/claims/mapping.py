@@ -10,6 +10,7 @@ finding A-010). Configs carry no raw SQL; only column names and literals.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal, localcontext
@@ -278,6 +279,9 @@ def load_mapping_file(path: str | Path) -> MappingConfig:
     return mapping_from_dict(data)
 
 
+#: digits with an optional sign and fraction: the decimal lexical form of an authored value
+_NUMBER_TEXT = re.compile(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$")
+
 # Fields the converter/lifecycle derive — they may be left unbound even when
 # the contract marks them required for output shape.
 _DERIVED_FIELDS: dict[str, tuple[str, ...]] = {}
@@ -292,6 +296,15 @@ def _coerce(field_type: str, value: Any) -> Any:
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     if field_type in ("integer", "decimal"):
+        if isinstance(value, str):
+            # QA-D17-004 (v0.0.33): authored text is read with the decimal
+            # lexical form only. ``Decimal`` itself accepts ``1_250`` and
+            # ``1e2``, which a claims feed never writes as a decimal (the FHIR
+            # ``decimal`` lexical form has no exponent and no digit grouping),
+            # and ``1,250.00`` already failed for the same reason. An engine
+            # number (int, float, Decimal) is the engine's own value.
+            if _NUMBER_TEXT.fullmatch(value.strip()) is None:
+                raise ValueError("invalid decimal value")
         number = Decimal(str(value).strip())
         if not number.is_finite():
             raise ValueError("nonfinite number")

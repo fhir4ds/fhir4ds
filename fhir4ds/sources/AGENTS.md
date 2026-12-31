@@ -116,3 +116,10 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
   never spell `[A-Za-z0-9.-]{1,64}` again (`sources/tests/unit/test_r4_id_grammar.py`,
   `cql/tests/unit/test_qa_v0029_d06_ingestion_parity.py`). Interpolate it with `{R4_ID_PATTERN}`;
   doubling braces is only for literal text.
+
+## v0.0.33 rules
+
+- `FileSystemSource` reads raw FHIR with `read_json_auto(..., sample_size=-1)` (the view
+  scan and the `get_changed_patients` scan). DuckDB's default 20,480-row sniff sample made a
+  key that first appears later fail every `to_json(src)` with a raw `InvalidInputException`
+  while `register()` passed (`sources/tests/unit/test_qa_v0033_d06_late_key.py`).
