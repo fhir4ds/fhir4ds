@@ -131,6 +131,9 @@ UDF_CASES = [
     ("T00:00:00.000", "T23:59:59.999", "T12", True),
     ("T00:00:00.000", "T23:59:59.999", "T00:00:00", True),
     ("T00:00:00.000", "T23:59:59.999", "T00:00:00.001", True),
+    # A Date IS promoted to midnight beside a DateTime bound with time
+    # components (CQL 1.5 §Equal); a day-precision DateTime (`...T`) is not.
+    ("2024-01-01T00:00:00.000", "2024-12-31T23:59:59.999", "2024-01-01", True),
 ]
 
 
@@ -139,3 +142,36 @@ UDF_CASES = [
 def test_interval_contains_udf(connection, low, high, point, expected):
     sql = "SELECT intervalContains(intervalFromBounds(?, ?, TRUE, TRUE), ?)"
     assert connection.execute(sql, [low, high, point]).fetchone()[0] == expected
+
+
+# The exact scalar call the translator emits (BUGFIX-305): the bounds as
+# literals, the point as ``CAST(... AS VARCHAR)``. The UDF cases above pass
+# parameters; this pins the literal path of ``IntervalContainsFunc`` itself,
+# independent of lowering. Every cell was answered with a definite value by
+# the native engine: a day-precision DateTime was promoted like a Date
+# (``2024-01-01T`` parses to the Date ``2024-01-01``), and every Time whose
+# precision differed from its bound was read at milliseconds.
+EMITTED_SQL_CASES = [
+    (f"@2024-01-01T in {_MS_YEAR}", None),
+    (f"@2024-12-31T in {_MS_YEAR}", None),
+    (f"@2024-06-15T in Interval[@2024-06-15T00:00:00.000, @2024-12-31T23:59:59.999]", None),
+    (f"@2024-01-01T in Interval(@2024-01-01T00:00:00.000, @2024-12-31T23:59:59.999]", None),
+    ("@T10 in Interval[@T10:30:00.000, @T23:59:59.999]", None),
+    (f"{_MS_YEAR} contains @2024-01-01T", None),
+    (f"{_MS_YEAR} properly includes @2024-01-01T", None),
+    ("Interval[@T00:00:00.000, @T12:30:00.000] contains @T12:30", None),
+    ("Interval[@T12:30:00.000, @T23:59:59.999] contains @T12", None),
+    # Controls: seconds and milliseconds combine; an hour is still a precision.
+    (f"@2024-01-01T00:00:00 in {_MS_YEAR}", True),
+    (f"@2024-01-01T00:00 in {_MS_YEAR}", None),
+]
+
+
+@pytest.mark.parametrize(("expression", "expected"), EMITTED_SQL_CASES,
+                         ids=[f"emitted-{index}" for index in range(len(EMITTED_SQL_CASES))])
+def test_emitted_scalar_call(connection, expression, expected):
+    sql = translate_cql(f"library T\ncontext Patient\ndefine X: {expression}")["X"].to_sql()
+    # `properly includes` lowers to the same scalar with the exclusive flag.
+    assert "Contains(intervalFromBounds(" in sql
+    assert " CAST(" in sql and "?" not in sql
+    assert connection.execute(f"SELECT ({sql})").fetchone()[0] == expected

@@ -65,3 +65,44 @@ where the rule says null).
 - Native: the native-bound ids (C++ only, desktop) stay red until the orchestrator
   rebuilds; `interval.cpp` and `cql_extension.cpp` pass `-fsyntax-only` against the
   duckdb 1.5.6 headers. The native answers are unverified until the rebuild.
+
+## Round 2 — BUGFIX-305: the native change reached the wrong operands (2026-12-30)
+
+After the rebuild both native slots answered a definite value on 11 ids of the parity file
+(C++ only 39/50, same on DuckDB 1.5.6 and 2.0.1). `IntervalContainsFunc` does call
+`contains_point_nullable` and the three-valued AND keeps NULL; `compare_bounds_nullable`
+itself was decisive, for two reasons, both reproduced on the current bundles
+(`cql.duckdb156_extension` 043525f2…):
+
+1. `DateTimeValue::parse("2024-01-01T")` ends the date at the trailing `T`
+   (`extensions/cql/src/cql/datetime.cpp`, `if (*end == 'T' && *(end + 1) == '\0')`) and
+   returns `precision = Day, has_time = false` — the components of the Date `2024-01-01`.
+   `bound_is_date_value` (`interval.cpp`) test exactly those, so the Date-vs-DateTime
+   promotion branch of `compare_bounds_nullable` promoted a day-precision DateTime point to
+   midnight on a millisecond bound: TRUE where the rule says NULL (`@2024-01-01T in
+   Interval[@2024-01-01T00:00:00.000, …]`, 8 ids). Python reads the `T` separator.
+2. The seconds+milliseconds combination was applied to EVERY mixed-precision TIME pair
+   (`left.type == BoundType::Time || …`, AMUX-171, a04ffb61c28), so `@T12` beside
+   `@T12:30:00.000` compared at milliseconds: definite where the rule says NULL (3 ids).
+   The Python authority and the corpus AMUX-171 cells combine that one pair only.
+
+Fix, `extensions/cql/src/cql/interval.cpp` only: `bound_is_date_value` also requires the
+authored text not to be the day-precision DateTime marker (a bound without text is read as
+a Date, as before); the combined-precision branch is entered on `second_vs_millisecond`
+alone. A Date point is still promoted to midnight (a full Date is comparable to a
+DateTime, CQL 1.5 §Equal; Python does the same).
+
+Parity file: new `test_emitted_scalar_call` (11 cases × 3 surfaces) pins the literal
+`intervalContains(intervalFromBounds('l', 'h', TRUE, TRUE), CAST('p' AS VARCHAR))` call the
+translator emits, and one UDF control that a Date IS promoted.
+
+| Surface | python3 3.10 / DuckDB 1.5.6 | v311 / DuckDB 2.0.1 |
+|---|---|---|
+| Python only | 62 / 62 | 62 / 62 |
+| C++ only (pre-fix bundle) | 42 passed, 20 failed (the 11 + the 9 new ids of the same shapes) | 42 passed, 20 failed |
+| desktop (pre-fix bundle) | 44 passed, 18 failed | 44 passed, 18 failed |
+
+No pre-existing native id regressed. `interval.cpp` and `cql_extension.cpp` pass
+`-fsyntax-only` against the build-tree duckdb headers. The new C++ is unverified until
+the orchestrator rebuilds both slots; the corpus has no cell that depends on the two
+removed decisions (every AMUX-171 cell is a second/millisecond pair).

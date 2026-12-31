@@ -484,12 +484,22 @@ static DateTimeValue::Precision interval_precision_from_rank(int rank) {
 }
 
 // A Date value carries no time component, so its precision is Day and
-// has_time is false. DateTime values keep has_time true even at day precision
-// (`DateTime(2012, 1, 5)` renders as "2012-01-05T"), which is what makes the
-// Date-vs-DateTime promotion below distinguishable from a precision mismatch.
+// has_time is false. A DateTime at day precision (`DateTime(2012, 1, 5)`,
+// "2012-01-05T") parses to the same components, so the Date-vs-DateTime
+// promotion below is told apart by the authored text, not by the components.
 static bool bound_is_date_value(const BoundValue &bound) {
-	return bound.dt_val && !bound.dt_val->has_time &&
-	       bound.dt_val->precision == DateTimeValue::Precision::Day;
+	if (!bound.dt_val || bound.dt_val->has_time || bound.dt_val->precision != DateTimeValue::Precision::Day) {
+		return false;
+	}
+	// A DateTime authored at day precision ("2012-01-05T") parses to the same
+	// components as the Date "2012-01-05" (the parser reads a trailing 'T' as
+	// the end of the date: `DateTimeValue::parse`).  Its authored text keeps the
+	// 'T' (`to_string`, `format_day_precision_datetime`), a Date's does not, and
+	// only a Date is promoted to midnight.  A day-precision DateTime on a bound
+	// that has an hour is "one input has a value for the precision and the other
+	// does not": null (cql-tests cbba01a; BUGFIX-305).  A bound built without
+	// text is read as a Date, as before.
+	return bound.raw_str.empty() || !is_day_precision_datetime_marker(bound.raw_str);
 }
 
 // CQL 1.5 gives the DateTime format as hh:mm:ss.fff(Z | +/- hh:mm): 'Z' is an
@@ -602,10 +612,18 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 		// DateTimeIncludedInNoMillisecondsTrue supersedes the pre-1.4
 		// DateTimeIncludedInNull (cql-tests a3cb48b).  Every OTHER
 		// mixed-precision DATE/DATETIME pair stays uncertain.
+		//
+		// The combination is of seconds WITH milliseconds only.  A Time at
+		// hour or minute precision beside a bound that has more is not
+		// combined with anything: the comparison stops where the point runs
+		// out of precisions and is null, for Time exactly as for DateTime
+		// (`_compare_at_min_precision` combines only that one pair; cql-tests
+		// cbba01a, BUGFIX-305).  It used to promote EVERY mixed-precision TIME
+		// pair to milliseconds, which decided `@T12 in Interval[@T12:30, ...]`.
 		const int second_rank = interval_precision_rank(DateTimeValue::Precision::Second);
 		const bool second_vs_millisecond =
 		    std::min(left_rank, right_rank) == second_rank && std::max(left_rank, right_rank) == millisecond_rank;
-		if (left.type == BoundType::Time || (left.type == BoundType::DateTime && second_vs_millisecond)) {
+		if (second_vs_millisecond) {
 			return Optional<int>(
 			    left_value.compare_at_precision(right_value, DateTimeValue::Precision::Millisecond));
 		}
