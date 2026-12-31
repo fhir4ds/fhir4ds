@@ -5,7 +5,7 @@ This directory contains the official CQL (Clinical Quality Language) test suite 
 ## Provenance / Pin
 
 - **Repository**: https://github.com/cqframework/cql-tests
-- **Pinned commit**: `cbba01a276df046c89367add2f263f2e8117d125`
+- **Pinned commit**: `cbba01af744401205dade3fc06f7be93c4bc4b51`
 - **Commit date**: 2026-12-30
 - **Subject**: `Merge pull request #206 from cqframework/overflow-edge-cases`
 - **Previous pin**: `3b2e4825d4b1734bdfc19d5e99349471ebfed3ee` (2026-12-30, `#224 … fraction truncation`);
@@ -155,9 +155,9 @@ stale `dqm_report.json` as 47/47):
    containing **0 tests** is a failure too.
 
 A run where every suite executed and some individual *cells* fail still exits 0
-with an `INCOMPLETE` banner: the pinned corpus carries a handful of cells whose
-upstream fixture PRs are still open (see below), so a rate-based non-zero exit
-would keep the gate permanently red and train readers to ignore it.
+with an `INCOMPLETE` banner: a cell-level failure is reported, never hidden, but it does
+not change the exit code (the upstream-pending ledger below is empty since
+2026-12-29, so a rate-based exit would add nothing).
 
 ### Refreshing the pin
 
@@ -227,22 +227,25 @@ Counted at the pinned commit (the CQL gate runs every `<test>` element; the
 
 | Category | File | Test Cases | Groups | Lines |
 |----------|------|------------|--------|-------|
-| **Interval Operators** | CqlIntervalOperatorsTest.xml | 431 | 35 | 2,298 |
-| **Date/Time Operators** | CqlDateTimeOperatorsTest.xml | 355 | 17 | 2,007 |
-| **Comparison Operators** | CqlComparisonOperatorsTest.xml | 341 | 10 | 1,497 |
-| **List Operators** | CqlListOperatorsTest.xml | 321 | 32 | 1,761 |
-| **Arithmetic Functions** | CqlArithmeticFunctionsTest.xml | 265 | 23 | 1,253 |
-| **String Operators** | CqlStringOperatorsTest.xml | 106 | 17 | 617 |
-| **Aggregate Functions** | CqlAggregateFunctionsTest.xml | 84 | 15 | 473 |
-| **Value Literals & Selectors** | ValueLiteralsAndSelectors.xml | 78 | 14 | 491 |
-| **Type Operators** | CqlTypeOperatorsTest.xml | 77 | 15 | 458 |
-| **Types** | CqlTypesTest.xml | 41 | 11 | 326 |
-| **Logical Operators** | CqlLogicalOperatorsTest.xml | 39 | 5 | 220 |
+| **Interval Operators** | CqlIntervalOperatorsTest.xml | 530 | 35 | 2843 |
+| **Date/Time Operators** | CqlDateTimeOperatorsTest.xml | 363 | 17 | 2054 |
+| **Arithmetic Functions** | CqlArithmeticFunctionsTest.xml | 352 | 23 | 1691 |
+| **Comparison Operators** | CqlComparisonOperatorsTest.xml | 345 | 10 | 1519 |
+| **List Operators** | CqlListOperatorsTest.xml | 331 | 32 | 1847 |
+| **String Operators** | CqlStringOperatorsTest.xml | 145 | 17 | 833 |
+| **Type Operators** | CqlTypeOperatorsTest.xml | 123 | 21 | 750 |
+| **Aggregate Functions** | CqlAggregateFunctionsTest.xml | 103 | 15 | 579 |
+| **Value Literals & Selectors** | ValueLiteralsAndSelectors.xml | 85 | 14 | 526 |
+| **Types** | CqlTypesTest.xml | 53 | 11 | 400 |
+| **Logical Operators** | CqlLogicalOperatorsTest.xml | 39 | 5 | 216 |
 | **Nullological Operators** | CqlNullologicalOperatorsTest.xml | 38 | 4 | 220 |
+| **Time Zone Offset** | CQLTimeZoneOffsetTest.xml | 23 | 2 | 255 |
 | **Query Tests** | CqlQueryTests.xml | 20 | 8 | 137 |
 | **Conditional Operators** | CqlConditionalOperatorsTest.xml | 14 | 3 | 145 |
 | **Aggregate Test** | CqlAggregateTest.xml | 12 | 1 | 127 |
 | **Errors & Messaging** | CqlErrorsAndMessagingOperatorsTest.xml | 8 | 1 | 52 |
+| **Overload Matching** | CqlOverloadMatching.xml | 7 | 1 | 89 |
+| | **Total (18 files)** | **2,591** | **220** | **14,283** |
 
 ## Test Structure
 
