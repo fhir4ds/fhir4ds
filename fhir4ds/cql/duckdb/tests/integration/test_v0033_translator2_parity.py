@@ -340,6 +340,38 @@ def test_uncertain_multiply_with_decimal_operands(connection, left, right, expec
     assert result == expected
 
 
+# cqlUncertainMultiply of two INTERVALS: the four endpoint products are taken
+# in 128 bits and stay there (C++ `cql::uncertain_multiply`; the endpoints are
+# 1e-8 unit counts, so 3e6 x 3e6 is 9e28 in units, far past an int64 — the
+# GCC native build once truncated it silently, the clang WASM build refused).
+# Any product outside the Decimal range (28 digits, i.e. about 1e20) makes the
+# whole result null (§6 Arithmetic header; Python `_uncertain_arithmetic`
+# returns None on the first out-of-range product). (left, right, expected text)
+INTERVAL_MULTIPLY_RANGE_CASES = [
+    ('{"start":3000000,"end":4000000}', '{"start":3000000,"end":4000000}',
+     '{"start":9000000000000,"end":16000000000000,"lowClosed":true,"highClosed":true}'),
+    ('{"start":-3,"end":5}', '{"start":-7,"end":2}', '{"start":-35,"end":21,"lowClosed":true,"highClosed":true}'),
+    ('{"start":-3,"end":5}', '{"start":4,"end":7}', '{"start":-21,"end":35,"lowClosed":true,"highClosed":true}'),
+    # 3e12 x 3e12 = 9e24 and 1e14 x 1e14 = 1e28: every product is past the Decimal maximum
+    ('{"start":3000000000000,"end":4000000000000}', '{"start":3000000000000,"end":4000000000000}', None),
+    ('{"start":100000000000000,"end":200000000000000}', '{"start":100000000000000,"end":200000000000000}',
+     None),
+    # the minimum is in range, the maximum is not: still null
+    ('{"start":-100000000000000,"end":2}', '{"start":1,"end":100000000000000}', None),
+    ('{"start":99999999999999999999.99999999,"end":99999999999999999999.99999999}', '2', None),
+]
+
+
+@pytest.mark.parametrize(("left", "right", "expected"), INTERVAL_MULTIPLY_RANGE_CASES,
+                         ids=["interval-multiply-past-int64", "interval-multiply-signs-low", "interval-multiply-signs-high",
+                              "interval-multiply-past-range", "interval-multiply-past-range-long", "interval-multiply-one-product-past-range",
+                              "interval-multiply-decimal-max-times-two"])
+def test_uncertain_multiply_of_two_intervals_stays_in_128_bits(connection, left, right, expected, request):
+    result = _one(connection, "SELECT cqlUncertainMultiply(?, ?)", [left, right])
+    _pending_native(request, result == expected)
+    assert result == expected
+
+
 @pytest.mark.parametrize(("left", "right", "op", "expected"), DECIMAL_COMPARE_CASES,
                          ids=[f"decimal-compare-{index}" for index in range(len(DECIMAL_COMPARE_CASES))])
 def test_uncertain_compare_with_decimal_operands(connection, left, right, op, expected, request):

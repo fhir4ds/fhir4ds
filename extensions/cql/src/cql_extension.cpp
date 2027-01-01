@@ -4702,9 +4702,34 @@ static void CqlUncertainMultiplyFunc(DataChunk &args, ExpressionState &state, Ve
 		auto a = ParseUncertainRange(a_vals[ai].GetString());
 		auto b = ParseUncertainRange(b_vals[bi].GetString());
 		if (!a || !b) { result_mask.SetInvalid(i); continue; }
-		std::vector<int64_t> products = {a->low * b->low, a->low * b->high, a->high * b->low, a->high * b->high};
-		auto mm = std::minmax_element(products.begin(), products.end());
-		result_data[i] = StringVector::AddString(result, FormatUncertainRange(*mm.first, *mm.second));
+		// Interval[a, b] * Interval[c, d] = [min, max] of the four endpoint
+		// products. The endpoints are counts of 1e-8 units (`__int128`); the
+		// products stay in `__int128` through `cql::uncertain_multiply` (scale
+		// 8, rounded half away from zero, false past the Decimal range), so a
+		// product that cannot be represented is NULL (§6 Arithmetic header),
+		// never a truncated int64. Python `_uncertain_arithmetic` agrees.
+		__int128 products[4] = {0, 0, 0, 0};
+		const __int128 a_ends[2] = {a->low, a->high};
+		const __int128 b_ends[2] = {b->low, b->high};
+		bool valid = true;
+		for (int x = 0; x < 2 && valid; x++) {
+			for (int y = 0; y < 2; y++) {
+				if (!cql::uncertain_multiply(a_ends[x], b_ends[y], products[x * 2 + y])) {
+					valid = false;
+					break;
+				}
+			}
+		}
+		if (!valid) {
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		__int128 low = products[0], high = products[0];
+		for (int p = 1; p < 4; p++) {
+			if (products[p] < low) low = products[p];
+			if (products[p] > high) high = products[p];
+		}
+		result_data[i] = StringVector::AddString(result, FormatUncertainRange(low, high));
 	}
 }
 

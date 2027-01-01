@@ -63,3 +63,14 @@ Tests: `test_v0033_static_list_membership_parity.py`, `test_v0033_expand_limit_p
 `test_qa_v0033_d09_age_arithmetic.py` (python_only surface). Native halves pending the cql bundle
 rebuild: the Decimal uncertainty helpers and the expand refusal (strict claims in the tests).
 Handoff: `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_cql_round2.md`.
+
+## 2027-01-01 — FIX phase, engineer W (wasm_narrowing): the uncertain product never narrows to int64
+
+The emscripten/clang WASM build of the cql extension refused `cql_extension.cpp` (`std::vector<int64_t>
+products = {a->low * b->low, …}` in `CqlUncertainMultiplyFunc`): the §22.21 endpoints became `__int128`
+counts of 1e-8 units in round 2, and a braced initializer may not narrow them. GCC had accepted the same
+line for the native bundles, so the product was silently truncated there. Fix: the four endpoint products
+go through `cql::uncertain_multiply` and stay `__int128` end to end; a product past the Decimal range is
+NULL, as Python `_uncertain_arithmetic`. Pin: the seven `interval-multiply-*` cells of
+`test_v0033_translator2_parity.py` (three surfaces; the native ones are strict claims until the rebuild).
+Handoff: `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_wasm_narrowing.md`.
