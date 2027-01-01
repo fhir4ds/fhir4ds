@@ -89,7 +89,7 @@ from .store import (
     index_patient,
 )
 
-__version__ = "0.0.32"
+__version__ = "0.0.33"
 
 __all__ = [
     "register_matching_macros",
