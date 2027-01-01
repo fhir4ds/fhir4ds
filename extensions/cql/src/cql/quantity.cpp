@@ -1053,7 +1053,9 @@ static Optional<bool> compare_cql_duration_quantities(const ParsedQuantity &q1, 
 
 	// UCUM 'a'/'mo' and the calendar year/month keep their day-based
 	// equivalence (cql-tests TestQuantityYearEquivalentA pins 1 year ~ 1 'a').
-	static const char *variable[] = {"a", "mo", "year", "years", "month", "months", nullptr};
+	// No sentinel entry: a range-for walks the whole array, and comparing a
+	// std::string with the nullptr sentinel is a segfault (POST-REBUILD-001).
+	static const char *variable[] = {"a", "mo", "year", "years", "month", "months"};
 	bool variable_unit = false;
 	for (const char *v : variable) {
 		variable_unit = variable_unit || code1 == v || code2 == v;
