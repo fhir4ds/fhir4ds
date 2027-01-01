@@ -44,8 +44,10 @@ and resource deduplication, a crash and a security hole.
 - **Patient matching no longer merges twins on a weak name match.** Two people
   with the same birth date and address but different given names (distinct
   initials, unrelated short names, mixed-script look-alikes, or "Babyboy" versus
-  "Babygirl") are a contradiction, not a match. Precision on the official
-  corpus stays 1.0.
+  "Babygirl") are a contradiction, not a match; a known nickname of the other
+  name (Leo/Leon, Eve/Evelyn) still links. Precision on the official corpus
+  stays 1.0; recall is 0.9373 against 0.9394 before, because placeholder-name
+  twins such as "Babyboy"/"Babygirl" are now refused.
 - **Resource deduplication keys resources on what they are.** A Quantity is
   compared at full precision with its comparator, a CodeableConcept on its
   (system, code) set, and a survivor id on (resource type, id). An imprecise
@@ -87,6 +89,10 @@ and resource deduplication, a crash and a security hole.
   be reused: rerun dedup from the source resources after clearing that
   table (`fhir4ds.dedup.linkage.delete_linkage(conn)`), or drop it. The run
   refuses with `LegacyLinkageError` until you do.
+- The MCP server reports every tool failure as a JSON envelope
+  `{"schema": …, "ok": false, "diagnostics": […]}` instead of raising, and
+  rejects unknown argument keys; `libraries: []`, a `load_dataset` with no
+  dataset and an unknown optional key are errors, not silent successes.
 
 ### Conformance
 
@@ -101,8 +107,8 @@ on DuckDB 1.5.6 and 2.0.1.
 - `start of Interval[null, 5] + 1` raises; it needs interval arithmetic on
   uncertainty and is tracked as a feature.
 - Mixed `--data` kinds in one `fhir4ds cql evaluate` are refused.
-- Patient matching recalibration for same-first-letter names is pending; the
-  name-variant veto covers the known false-merge shapes.
+- Patient matching's calibrated weights for same-first-letter names predate
+  the name-variant veto; the veto covers the known false-merge shapes.
 
 ### Upgrade
 
