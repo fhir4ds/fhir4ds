@@ -31,6 +31,8 @@ _LOOKUP_FUNCTIONS = frozenset({
     "coalesce", "cqllistcontainseq", "cqldatetimeequal", "fhirpath_text",
     "intervalcontains", "intervalend", "intervalfrombounds", "intervalstart",
     "json_extract_string", "lower", "ltrim", "starts_with",
+    # the static-list IN lowering (`_static_primitive_list_in`): a type test
+    "typeof",
 })
 _LET_LOOKUP_FUNCTIONS = _LOOKUP_FUNCTIONS | {"left", "replace"}
 

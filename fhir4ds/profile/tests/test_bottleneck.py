@@ -95,6 +95,12 @@ def test_the_bottleneck_cte_is_named_sized_and_put_first(heavy, monkeypatch: pyt
     assert after_same.bytes.value < 200_000 and largest.bytes.value > 5 * after_same.bytes.value
     assert before.identity.run.repeats == 0 and after.identity.run.repeats == 0
     assert before.identity.sql.bytes.value > 1_500_000 and after.identity.sql.bytes.value < 200_000
+    # SQL-length pin (v0.0.33): the statement was 127,810 bytes on dev; a lowering that
+    # makes an ordered lookup ineligible for the rank join inlines it per use (one CTE
+    # grew to 524 kB, the statement to 631,461). The rank lookups must be present and the
+    # statement within 10% of its dev size.
+    assert any(c.name.startswith("_ordered_lookup_") for c in after.ctes)
+    assert after.identity.sql.bytes.value < 141_000, after.identity.sql.bytes
     for profile in (before, after):
         assert profile.definitions
         for row in profile.definitions:

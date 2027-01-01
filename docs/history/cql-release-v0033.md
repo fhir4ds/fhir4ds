@@ -146,3 +146,17 @@ halves are strict claims until the cql bundle rebuild). Handoff:
 - Pins: `test_expand_of_a_year_one_interval_in_year_zero_is_null[list]`,
   `test_expand_of_a_year_zero_element_is_null` (both orders) and `test_a_null_bound_element_of_a_list_is_excluded_whatever_the_bracket`
   in `test_v0033_r3_review_parity.py`; the list cells are `_pending_native` until the rebuild.
+
+## SQL inflation of the CMS0334 profile query (Remediation Engineer V, 2027-01-01)
+
+`fhir4ds/profile/tests/test_bottleneck.py` failed on `release/v0.0.33`: the profiler's statement for
+CMS0334 was 631,461 bytes (`origin/dev`: 127,810). Cause: the static-list `IN` lowering (QA-D07-001)
+emits `typeof(x)`, which `ordered_lookups.py::_LOOKUP_FUNCTIONS` did not list, so `_safe_expression`
+refused every lookup whose predicate carried `X.status in {'final', 'amended', 'corrected'}`;
+`rank_repeated_lookups` then promoted none of the five lookups of "Singleton Delivery Encounters At 37
+Plus Weeks Gravida 1 Parity 0, No Previous Births" and they were inlined per use (128 copies of one
+~1 kB subquery; the CTE went from 3,395 to 523,860 bytes). Not the kind-aware interval routing: the
+`intervalContains` count rose only because of that inlining. Fix: `typeof` joins the allowlist (a
+deterministic type test). After: 130,129 bytes (+1.8% on dev, the genuine v0.0.33 lowering changes).
+Pins: `test_ranked_ordered_lookups.py::test_a_lookup_filtered_by_the_static_list_in_shape_is_still_ranked`
+and a `< 141_000` bytes pin with a `_ordered_lookup_` presence check in `test_bottleneck.py`.
