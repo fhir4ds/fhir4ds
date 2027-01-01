@@ -7,7 +7,7 @@
     {
       "extension": "cql",
       "path": "web/cql-cleanroom/public/extensions/cql.duckdb_extension.wasm",
-      "sha256": "bd2d660896547c819c8a8868d088124d692086eab70efab1fc9dd58581a1c7df",
+      "sha256": "003217e86d7979de58c4eddbfcd2e5a022e84826a8f69140f3cbf112dcecaa4b",
       "size": 1162801,
       "install": [
         "web/cql-cleanroom/public/extensions",
@@ -25,19 +25,19 @@
         "web/website/static/bulk-publisher-app/workers"
       ],
       "source": {
-        "commit": "3d0c167a51c8bd3ada7e15a96f78256148d895e5",
+        "commit": "eaef35f6ef0fda9c1bb28fdfc7b676adba6069fd",
         "cql_source": "files-sha256:87ab71532d15f56c90e2c0733a1f87b06e54d8ead8310ceee7adf17b2eb3a801",
         "common_source": "files-sha256:b3b90ce5a8652fb90a47c9fbf4e75e5a35165b20806b47d94598748300e66b77",
         "duckdb_tag": "v2.0.1",
         "emsdk": "emsdk-6.0.9",
-        "built_at": "2027-01-01T09:22:49+00:00"
+        "built_at": "2027-01-01T10:20:10+00:00"
       }
     },
     {
       "extension": "fhirpath",
       "path": "web/cql-cleanroom/public/extensions/fhirpath.duckdb_extension.wasm",
-      "sha256": "ca63ad9755afacd59cbcbcfe65751f174653cf5facd38d8634abb37572aaf57e",
-      "size": 943936,
+      "sha256": "efaad8943d5897686437a62448eec0d88f8c1b0d6a541e3648c79cf92bd088eb",
+      "size": 943962,
       "install": [
         "web/cql-cleanroom/public/extensions",
         "web/cql-clinic/public/extensions",
@@ -57,12 +57,12 @@
         "web/website/static/bulk-publisher-app/workers"
       ],
       "source": {
-        "commit": "7f6d3f9020af1876888e585cbda7e5446d1f8bf6",
-        "fhirpath_source": "files-sha256:f0612478ddbecb6bc71fdd8eb9c4f045b136fa1e81adefa7ad6e842a49065ca3",
+        "commit": "eaef35f6ef0fda9c1bb28fdfc7b676adba6069fd",
+        "fhirpath_source": "files-sha256:3dbda86d818747f1465c1164bddedaf231649b2ee4c56f509b9e521d4dde9fc1",
         "common_source": "files-sha256:b3b90ce5a8652fb90a47c9fbf4e75e5a35165b20806b47d94598748300e66b77",
         "duckdb_tag": "v2.0.1",
         "emsdk": "emsdk-6.0.9",
-        "built_at": "2027-01-01T08:16:48+00:00"
+        "built_at": "2027-01-01T10:20:24+00:00"
       }
     }
   ]
