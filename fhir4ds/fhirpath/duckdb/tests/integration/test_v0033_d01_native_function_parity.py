@@ -175,11 +175,8 @@ TYPE_CASES = [
     (_PATIENT, "name.ofType(HumanName).count()", "[2]"),
 ]
 
-# Spec-correct natively, NOT yet in the Python fallback (fhir4ds-private
-# engineer_handoff_fhirpath_native.md, NEEDS_CONTEXT for Engineer I): the
-# fallback does not walk `Element` for primitives, and its path->type map
-# has no Condition / doseQuantity entry. Move these into TYPE_CASES once it
-# does; they are asserted on the native surface only.
+# The R4 model on both engines (v0.0.33 post-rebuild: Python reads `path2Type.json`
+# since QA-D01-003, so these are parity cases, asserted on both surfaces like TYPE_CASES).
 _CONDITION = json.dumps(
     {"resourceType": "Condition", "id": "c", "severity": {"text": "s"}, "category": [{"text": "c"}]}
 )
@@ -192,7 +189,7 @@ _MEDICATION_REQUEST = json.dumps(
         "dosageInstruction": [{"doseAndRate": [{"doseQuantity": {"value": 1, "unit": "mg"}}]}],
     }
 )
-NATIVE_SPEC_PINS_PENDING_PYTHON = [
+NATIVE_SPEC_PINS = [
     (_PATIENT, "(id|active|birthDate).ofType(Element).count()", "[3]"),  # R4: primitives derive from Element
     (_PATIENT, "name.given.ofType(Element).count()", "[3]"),
     (_CONDITION, "severity.type().name", '["CodeableConcept"]'),
@@ -277,15 +274,18 @@ class TestJoinWithEmptySeparatorDoesNotCrash:
     return code, the signal number)."""
 
     @pytest.mark.parametrize(
-        ("resource", "expression"),
+        ("resource", "expression", "expected_json"),
         [
-            (_EMPTY, "(1|2).join({})"),
-            (_EMPTY, "('A'|'B').join({})"),
-            (_PATIENT, "name[1].given.join(name[1].prefix)"),
-            (_PATIENT, "name.select(given.join(prefix))"),
+            (_EMPTY, "(1|2).join({})", "None"),
+            (_EMPTY, "('A'|'B').join({})", "None"),
+            (_PATIENT, "name[1].given.join(name[1].prefix)", "None"),
+            # §5.3.1 join(separator: String): the separator arrives as a singleton
+            # collection, `name[0]` joins "John"+"Mr."+"Q", `name[1]` has no prefix
+            # (§4.4.2 empty separator -> empty, dropped by select).
+            (_PATIENT, "name.select(given.join(prefix))", '["JohnMr.Q"]'),
         ],
     )
-    def test_child_process_exits_cleanly(self, resource, expression):
+    def test_child_process_exits_cleanly(self, resource, expression, expected_json):
         code = (
             "import duckdb, json\n"
             "from fhir4ds.fhirpath.duckdb import register_fhirpath\n"
@@ -297,7 +297,7 @@ class TestJoinWithEmptySeparatorDoesNotCrash:
         )
         completed = _child_process(code, json.dumps(resource), expression)
         assert completed.returncode == 0, (expression, completed.returncode, completed.stderr[-800:])
-        assert completed.stdout.split() == ["None", "True"], (expression, completed.stdout)
+        assert completed.stdout.split() == [expected_json, "True"], (expression, completed.stdout)
 
     def test_is_valid_does_not_crash(self):
         code = (
@@ -353,7 +353,7 @@ class TestModelElementType:
         native = _connection()
         fallback = _python_fallback_connection(monkeypatch)
         try:
-            for resource, expression, expected in TYPE_CASES:
+            for resource, expression, expected in TYPE_CASES + NATIVE_SPEC_PINS:
                 cpp = _run(native, resource, expression)
                 py = _run(fallback, resource, expression)
                 assert py == expected, (expression, "python", py, expected)
@@ -362,11 +362,3 @@ class TestModelElementType:
             native.close()
             fallback.close()
 
-    def test_native_pins_pending_python_engine(self):
-        native = _connection()
-        try:
-            for resource, expression, expected in NATIVE_SPEC_PINS_PENDING_PYTHON:
-                cpp = _run(native, resource, expression)
-                assert cpp == expected, (expression, "native", cpp, expected)
-        finally:
-            native.close()

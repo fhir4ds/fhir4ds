@@ -53,7 +53,7 @@
   (`X.join(<empty>)` segfaulted the process without it, v0.0.33 QA-D01-001).
 - `ucum_units.hpp` (this copy) is no longer byte-identical to the CQL copy
   (`extensions/cql/src/include/shared/ucum_units.hpp`, which the CQL engine no
-  longer reads): `a` = 365.25 d (31536000 s) and `mo` = a/12 (2629800 s) are the
+  longer reads): `a` = 365.25 d (31557600 s, the Julian year) and `mo` = a/12 (2629800 s) are the
   UCUM definitions, pinned by `fhir4ds/fhirpath/tests/unit/test_v0033_r2_native_parity.py`;
   never multiply by the temperature sentinel factors (-1.0/-2.0).
 - `~` alone carries FHIR R4 §2.9.1.6 (`jsonObjectsEquivalentState`: a datatype

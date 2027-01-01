@@ -7596,12 +7596,14 @@ FPCollection Evaluator::fn_round(const FPCollection &input, const FPCollection *
 	if (input.empty()) {
 		return {};
 	}
-	if (precision_empty) {
-		return {};
-	}
 	auto &val = input[0];
 	FPValue quantity;
-	if (fpValueAsQuantity(val, quantity)) {
+	const bool is_quantity = fpValueAsQuantity(val, quantity);
+	if (precision_empty && (is_quantity || isNumericType(val))) {
+		// well-typed call, empty argument: §4.4.1
+		return {};
+	}
+	if (is_quantity) {
 		FPValue dec_val = FPValue::FromDecimal(quantity.quantity_value);
 		dec_val.source_text = quantity.source_text;
 		FPCollection rounded = fn_round({dec_val}, precision);

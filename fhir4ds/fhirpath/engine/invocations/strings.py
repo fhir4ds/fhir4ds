@@ -291,12 +291,14 @@ def trim(ctx, coll):
 
 
 def encode(ctx, coll, format):
-    if not coll:
+    if util.is_empty(coll):
         return []
 
-    str_to_encode = util.get_data(coll[0]) if isinstance(coll, list) else coll
-    if not str_to_encode or not isinstance(str_to_encode, str):
-        return []
+    # v0.0.33 (R1 ask 1b): §5.6 preamble / §6.3.2 - a String function given a
+    # non-String input signals an error, as `upper`/`split`/`indexOf` do; the
+    # official corpus marks it `invalid="semantic"` (testStartsWithNonString1).
+    # Native agrees; returning [] here made `fhirpath_is_valid` report it valid.
+    str_to_encode = ensure_string_singleton(coll)
 
     if format in ["urlbase64", "base64url"]:
         encoded = base64.b64encode(str_to_encode.encode()).decode()
@@ -312,12 +314,14 @@ def encode(ctx, coll, format):
 
 
 def decode(ctx, coll, format):
-    if not coll:
+    if util.is_empty(coll):
         return []
 
-    str_to_decode = util.get_data(coll[0]) if isinstance(coll, list) else coll
-    if not str_to_decode or not isinstance(str_to_decode, str):
-        return []
+    # v0.0.33 (R1 ask 1b): §5.6 preamble / §6.3.2 - a String function given a
+    # non-String input signals an error, as `upper`/`split`/`indexOf` do; the
+    # official corpus marks it `invalid="semantic"` (testStartsWithNonString1).
+    # Native agrees; returning [] here made `fhirpath_is_valid` report it valid.
+    str_to_decode = ensure_string_singleton(coll)
 
     try:
         if format in ["urlbase64", "base64url"]:

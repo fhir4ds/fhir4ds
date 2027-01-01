@@ -13,7 +13,9 @@ surfaces (``core`` = strict ``fhir4ds.fhirpath.evaluate``, ``python_only`` UDF,
   §4.4.1 an empty argument gives an empty result (``@2014.toDate({})``).
 * QA-D01-003: §6.3.3 ``as`` returns the value for the type "or a subclass thereof";
   R4 primitives derive from Element, so ``id as Element`` is ``id``.
-* QA-D22-010 (UCUM): ``a`` = 365.25 d and ``mo`` = a/12, the UCUM definitions.
+* QA-D22-010 (UCUM): ``a`` = 365.25 d and ``mo`` = a/12, the UCUM definitions. (The table first
+  carried 365 x 86400 s for ``a``; 365.25 d is the Julian year, 31557600 s, and
+  ``mo`` = a/12 = 2629800 s - POST-REBUILD-002.)
 * ``fhirpath_is_valid``: ``'ab'.round({})`` and ``(1|2) + {}`` are invalid (§4.5 and
   the official corpus: a String input to a String/number function is
   ``invalid="semantic"``; a multi-item operand is an error whatever the other
@@ -151,27 +153,16 @@ VALIDITY_CASES: list[tuple[str, bool]] = [
     ("6.decode('hex')", False),
 ]
 
-# The cases the bundled (pre-rebuild) binary gets wrong on the native surface.
-NATIVE_PENDING = {
-    "c1 ~ c2", "cc1 ~ cc2", "cc2 ~ cc1", "cc4 ~ cc4", "e1 ~ e2",
-    "(c1|cc1|e1) ~ (cc2|c2|e2)",
-    "'2015-02-04T10:30'.toDate()", "'2015-02-04T10'.toDate()", "'2015-02-04T'.toDate()",
-    "'2015-02-04T10:30:00.000Z'.convertsToDate()", "dt.toDate()",
-    "(5.5 div 0.7).type().name",
-    "@2014.toDate({})", "@2014.toDateTime({})", "@2014.convertsToDate({})",
-    "id as Element", "active as Element", "id as FHIR.Element",
-    "1 'a' = 365.25 days", "1 'a' = 365.2425 days", "1 'mo' = 30.4375 days",
-    "'ab'.round({})", "(1|2) + {}", "{} + (1|2)", "(1|2) - {}",
-    "1.encode('hex')", "6.decode('hex')",
-}
-# The Python engine is the side to move (NEEDS_CONTEXT, Engineer G): its UCUM
-# table still carries the mean-tropical year (`nodes.py`, 31556952 s) and its
-# encode/decode return empty for a non-String input without signalling. The
-# `core` surface is that engine too.
-PYTHON_PENDING = {"1 'a' = 365.25 days", "1 'a' = 365.2425 days", "1 'mo' = 30.4375 days",
-                  "1.encode('hex')", "6.decode('hex')"}
-NATIVE_PENDING_XFAIL = pytest.mark.xfail(strict=True, reason="native half pending rebuild (round 2)")
-PYTHON_PENDING_XFAIL = pytest.mark.xfail(strict=True, reason="Python engine pending (NEEDS_CONTEXT)")
+# The cases the bundled binary gets wrong on the native surface. After the
+# v0.0.33 rebuild three are left, each fixed in source and pending a further
+# rebuild of the FHIRPath bundle (drop the set once it landed):
+# * POST-REBUILD-002: `ucum_units.hpp` carried 365 x 86400 s for `a`; 365.25 d is
+#   the Julian year, 31557600 s (and `mo` = a/12 = 2629800 s, which it already had).
+# * POST-REBUILD-003: `fn_round` returned {} for an empty precision argument
+#   before judging the input type, so `'ab'.round({})` was a silent empty, not
+#   the non-numeric-input error `'ab'.round(2)` raises.
+NATIVE_PENDING = {"1 'a' = 365.25 days", "1 'a' = 365 days", "'ab'.round({})"}
+NATIVE_PENDING_XFAIL = pytest.mark.xfail(strict=True, reason="native half pending rebuild (POST-REBUILD-002/003)")
 
 
 def _params(cases: list[tuple[str, object]], surfaces: list[str]) -> list[object]:
@@ -181,8 +172,6 @@ def _params(cases: list[tuple[str, object]], surfaces: list[str]) -> list[object
             marks = ()
             if surface == "cpp_only" and expression in NATIVE_PENDING:
                 marks = (NATIVE_PENDING_XFAIL,)
-            elif surface in ("python_only", "core") and expression in PYTHON_PENDING:
-                marks = (PYTHON_PENDING_XFAIL,)
             params.append(pytest.param(surface, expression, id=f"{expression}-{surface}", marks=marks))
     return params
 
@@ -281,4 +270,3 @@ def test_every_pending_entry_names_a_real_case() -> None:
     expressions = {case[0] for case in EQUIVALENCE_CASES + CONVERSION_CASES + TYPE_CASES
                    + UCUM_CASES + VALIDITY_CASES}
     assert NATIVE_PENDING <= expressions
-    assert PYTHON_PENDING <= expressions

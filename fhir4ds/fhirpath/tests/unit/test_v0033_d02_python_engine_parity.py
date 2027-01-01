@@ -295,36 +295,12 @@ def test_join_empty_separator_is_empty(surface, monkeypatch, key, expression, ex
         _assert(run, key, expression, expected)
 
 
-# The native half of QA-D02-002 is not written yet (round 2). Only the cases
-# the old binary gets wrong carry a strict xfail on the native surface: it
-# must FAIL today and turns red the day the native change lands.
-_ROUND2_NATIVE = {
-    "c1 ~ c2", "c1 ~ c5", "cc1 ~ cc2", "cc2 ~ cc1", "e1 ~ e2", "(c1|cc1|e1) ~ (cc2|c5|e2)",
-}
-
-
-def _equivalence_params() -> list[object]:
-    params = []
-    for case in EQUIVALENCE_CASES:
-        for surface in SURFACES:
-            marks = ()
-            if surface == "cpp_only" and case[1] in _ROUND2_NATIVE:
-                marks = (pytest.mark.xfail(
-                    strict=True,
-                    reason="QA-D02-002 native half pending: evaluator.cpp jsonValuesEquivalentState (round 2)",
-                ),)
-            params.append(pytest.param(surface, case, id=f"{case[1]}-{surface}", marks=marks))
-    return params
-
-
-@pytest.mark.parametrize(("surface", "case"), _equivalence_params())
-def test_fhir_r4_2916_equivalence(surface, monkeypatch, case):
-    key, expression, expected = case
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize(("key", "expression", "expected"), EQUIVALENCE_CASES, ids=[c[1] for c in EQUIVALENCE_CASES])
+def test_fhir_r4_2916_equivalence(surface, monkeypatch, key, expression, expected):
+    # QA-D02-002 landed on the native engine in round 2 (rebuilt 2027-01-01): plain parity.
     with _surface(surface, monkeypatch) as run:
         _assert(run, key, expression, expected)
-    with _surface(surface, monkeypatch) as run:
-        _assert(run, key, expression, expected)
-
 
 @pytest.mark.parametrize("surface", SURFACES)
 @pytest.mark.parametrize(("key", "expression", "expected"), TYPE_CASES, ids=[c[1] for c in TYPE_CASES])

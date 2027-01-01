@@ -28,6 +28,7 @@ Working rules for editing the FHIRPath package. Architecture overview: [docs/arc
 - **A primitive SPECIFIER is exact, a datatype specifier is a subtype test.** `gender.ofType(string)` is empty (fixture), `id.ofType(Element)` is `id` (R4 primitives derive from Element), keyed on the specifier in `types.py::as_fn` and `filtering.py::of_type_fn`. Datatypes come from `models/r4/path2Type.json` (`TypeInfo.R4_PATH_TO_TYPE`, `r4_element_type`); an element NAME decides only when every R4 occurrence is a datatype and the object's keys fit it (the table omits backbones).
 - **Mass is one exact UCUM table.** `[lb_av]` = 0.45359237 kg, `[oz_av]` = 0.028349523 kg (`FP_Quantity._g_mg_conversion_factor`); never round a conversion to a whole unit. An invalid unit makes `=` empty on either side (§6.1.1).
 - **Temporal regexes end in `\Z`.** `dateRE`/`dateTimeRE`/`timeRE` in `nodes.py`; `$` also matches before a trailing newline.
+- **UCUM `a` is the Julian year: 365.25 d = 31557600 s, `mo` = a/12 = 2629800 s** (`nodes.py` UCUM table and the native `ucum_units.hpp`, one value in both; 365 × 86400 is not it). The calendar KEYWORD `year` stays 365 d / 31536000 s for unanchored conversion (§5.5.7); never merge the two tables.
 ## Traps
 
 - Temporal constructors (`FP_Date`/`FP_Time`/`FP_DateTime`) return **None** for invalid input instead of raising — always None-check (nodes.py:1707-1729, 1812-1835, 1983-1999); `FP_TimeBase.plus` raises bare `ValueError`, not `FHIRPathError` (nodes.py:1484-1489).
