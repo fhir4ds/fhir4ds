@@ -4,7 +4,7 @@ import copy
 from datetime import datetime, timedelta, timezone
 from dateutil.relativedelta import relativedelta
 from dateutil import parser, tz
-from decimal import ROUND_HALF_UP, ROUND_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal
 import math
 import json
 from pathlib import Path
@@ -38,11 +38,15 @@ timeRE = re.compile(
 timeWithTzRE = re.compile(
     r"^T?([0-9]{2})(?::([0-9]{2}))?(?::([0-9]{2}))?(?:\.([0-9]+))?(Z|(\+|-)[0-9]{2}(:[0-9]{2})?)$"
 )
+# QA-D02-005 (v0.0.33): the temporal regexes end in \Z, never `$`: Python's
+# `$` also matches just before a trailing newline (the FP-06/FP-07 anchor trap), so
+# `'2015-02-04\n'.toDate()` converted and `'2015-02-04T10:30\n'.toDateTime()`
+# did too, against §5.5.4/§5.5.5 (native rejects both).
 # Date regex - matches year, year-month, or full date WITHOUT 'T'
-dateRE = re.compile(r"^(?P<year>[0-9]{4})(?:-(?P<month>[0-9]{2})(?:-(?P<day>[0-9]{2}))?)?$")
+dateRE = re.compile(r"^(?P<year>[0-9]{4})(?:-(?P<month>[0-9]{2})(?:-(?P<day>[0-9]{2}))?)?\Z")
 # DateTime regex - matches date with 'T' (optionally followed by time components and timezone)
 # Key change: T can be followed by optional time, or just T alone (e.g., @2015T)
-dateTimeRE = re.compile(r"^(?P<year>[0-9]{4})(?:-(?P<month>[0-9]{2})(?:-(?P<day>[0-9]{2}))?)?T(?:(?P<hour>[0-9]{2})(?::(?P<minute>[0-9]{2}))?(?::(?P<second>[0-9]{2}))?(?:\.(?P<millisecond>[0-9]+))?(?P<timezone>Z|(\+|-)[0-9]{2}:[0-9]{2})?)?$")
+dateTimeRE = re.compile(r"^(?P<year>[0-9]{4})(?:-(?P<month>[0-9]{2})(?:-(?P<day>[0-9]{2}))?)?T(?:(?P<hour>[0-9]{2})(?::(?P<minute>[0-9]{2}))?(?::(?P<second>[0-9]{2}))?(?:\.(?P<millisecond>[0-9]+))?(?P<timezone>Z|(\+|-)[0-9]{2}:[0-9]{2})?)?\Z")
 
 
 class FP_Type:
@@ -257,11 +261,16 @@ class FP_Quantity(FP_Type):
         "month": 1, "months": 1,
     }
     _m_cm_mm_conversion_factor = {"'m'": Decimal("1"), "'cm'": Decimal("0.01"), "'mm'": Decimal("0.001")}
-    _lbs_kg_conversion_factor = {"'kg'": Decimal("1"), "'[lb_av]'": Decimal("0.453592")}
+    # QA-D02-001 (v0.0.33): one exact UCUM mass table. `[lb_av]` used to sit
+    # in its own 6-digit kg table whose branch rounded the quotient UP to a
+    # whole unit (`1 '[lb_av]'.toQuantity('kg')` -> `1 'kg'`); UCUM defines
+    # [lb_av] = 0.45359237 kg and [oz_av] = 0.028349523 kg exactly (§5.5.7).
     _g_mg_conversion_factor = {
         "'kg'": Decimal("1000"),
         "'g'": Decimal("1"),
         "'mg'": Decimal("0.001"),
+        "'[lb_av]'": Decimal("0.45359237") * Decimal("1000"),
+        "'[oz_av]'": Decimal("0.028349523") * Decimal("1000"),
     }
     _ucum_base_conversion_factor = {
         "ms": ("'s'", Decimal("0.001")),
@@ -878,13 +887,6 @@ class FP_Quantity(FP_Type):
                 ),
                 toUnit,
             )
-
-        from_lbs_kg_magnitude = FP_Quantity._lbs_kg_conversion_factor.get(fromUnit)
-        to_lbs_kg_magnitude = FP_Quantity._lbs_kg_conversion_factor.get(toUnit)
-        if from_lbs_kg_magnitude and to_lbs_kg_magnitude:
-            converted_value = (from_lbs_kg_magnitude * value) / to_lbs_kg_magnitude
-            rounded_value = converted_value.quantize(Decimal("1."), rounding=ROUND_UP)
-            return FP_Quantity(rounded_value, toUnit)
 
         from_g_mg_magnitude = FP_Quantity._g_mg_conversion_factor.get(fromUnit)
         to_g_mg_magnitude = FP_Quantity._g_mg_conversion_factor.get(toUnit)
@@ -2253,6 +2255,25 @@ class ResourceNode:
                     type_name = "BackboneElement"
                 return TypeInfo(namespace=namespace, name=type_name)
 
+        # QA-D01-003 (v0.0.33): the generated R4 table first (the model the
+        # native engine reads), then the curated legacy subset.
+        # Datatypes only: the generated table spells primitives `System.String`
+        # or `code`; the rules below type a primitive from its own metadata.
+        if (
+            self.path in TypeInfo.R4_PATH_TO_TYPE
+            and TypeInfo.R4_PATH_TO_TYPE[self.path] in TypeInfo.R4_TYPE_CHILDREN
+        ):
+            type_name = TypeInfo.R4_PATH_TO_TYPE[self.path]
+            if (
+                type_name == self.path
+                and (
+                    TypeInfo.R4_TYPE_PARENT.get(type_name) == "BackboneElement"
+                    or "." in type_name
+                )
+            ):
+                type_name = "BackboneElement"
+            return TypeInfo(namespace=namespace, name=type_name)
+
         # Try to resolve type from built-in path-to-type mapping
         # First try exact match
         if self.path in TypeInfo.FHIR_PATH_TO_TYPE:
@@ -2310,6 +2331,14 @@ class ResourceNode:
                 and not last_segment[0].isupper()
             ):
                 return TypeInfo(namespace=namespace, name=last_segment)
+
+        # QA-D01-003 (v0.0.33): the R4 model outranks the name heuristics
+        # below. `doseQuantity` is not a `dose[x]` choice arm but a Quantity
+        # element; the model's element table says so before the suffix rule.
+        if isinstance(self.data, abc.Mapping) and "." in self.path:
+            model_type = TypeInfo.r4_element_type(self.path.rsplit(".", 1)[1], self.data)
+            if model_type is not None:
+                return TypeInfo(namespace=namespace, name=model_type)
 
         # Detect FHIR choice type paths (e.g., "DetectedIssue.identifiedDateTime")
         # by checking if the last path segment ends with a known FHIR type suffix.
@@ -2421,6 +2450,14 @@ class TypeInfo:
     # Loaded from models/r4/fhir_path_to_type.json
     FHIR_PATH_TO_TYPE = _load_json("fhir_path_to_type.json")
 
+    # QA-D01-003 (v0.0.33): the generated R4 element tables, the same
+    # authority the native `is`/`ofType`/`type()` inference reads
+    # (kFhirElementNameTypes / kFhirTypeChildren). `fhir_path_to_type.json`
+    # is a curated subset (no Condition, no `doseQuantity`); a caller that
+    # passes no model (the Python UDF) typed those elements `object`.
+    R4_PATH_TO_TYPE = _load_json("path2Type.json")
+    R4_TYPE_PARENT = _load_json("type2Parent.json")
+
     # Loaded from models/r4/type2Parent.json as the CANONICAL hierarchy, with
     # deliberate legacy-primitive conventions layered on top. Canonical must
     # win for primitive subtype chains: type2Parent.json carries uuid->uri /
@@ -2440,6 +2477,61 @@ class TypeInfo:
         "Dosage": "Element",
         "Timing": "Element",
     }
+
+    @staticmethod
+    def _r4_is_resource(type_name):
+        seen = set()
+        while type_name in TypeInfo.R4_TYPE_PARENT and type_name not in seen:
+            seen.add(type_name)
+            type_name = TypeInfo.R4_TYPE_PARENT[type_name]
+            if type_name == "Resource":
+                return True
+        return type_name == "Resource"
+
+    # element name -> the complex datatypes an element of that name has in R4
+    R4_ELEMENT_NAME_TYPES: dict[str, frozenset[str]] = {}
+    # complex datatype -> its element names
+    R4_TYPE_CHILDREN: dict[str, frozenset[str]] = {}
+
+    @classmethod
+    def _build_r4_element_tables(cls):
+        roots: dict[str, set[str]] = {}
+        for path, type_name in cls.R4_PATH_TO_TYPE.items():
+            if path.count(".") == 1:
+                roots.setdefault(path.split(".")[0], set()).add(path.split(".", 1)[1])
+        complex_types = {
+            t for t in roots
+            if not t[0].islower() and "." not in t and not cls._r4_is_resource(t) and t != "Resource"
+        }
+        names: dict[str, set[str]] = {}
+        for path, type_name in cls.R4_PATH_TO_TYPE.items():
+            if "." in path:
+                names.setdefault(path.rsplit(".", 1)[1], set()).add(type_name)
+        # An element name is decided by its name only when the R4 table is
+        # complete for it (every occurrence a datatype; the table leaves
+        # backbone elements out, their type is their own dotted path) AND the
+        # object's own element names confirm the single candidate (see
+        # r4_element_type): `item` is also a backbone, `component` too.
+        cls.R4_ELEMENT_NAME_TYPES = {
+            n: frozenset(t) for n, t in names.items() if t and t <= complex_types
+        }
+        cls.R4_TYPE_CHILDREN = {t: frozenset(roots[t]) for t in complex_types}
+
+    @classmethod
+    def r4_element_type(cls, field_name, data):
+        """The R4 datatype of a `data` object sitting in an element named
+        `field_name`: the element's R4 candidates narrowed to those that have
+        an element in common with the object's keys (a text-only CodeableConcept
+        is a CodeableConcept, not `object`). None when no candidate survives."""
+        candidates = cls.R4_ELEMENT_NAME_TYPES.get(field_name)
+        if not candidates:
+            return None
+        keys = set(data)
+        for candidate in sorted(candidates):
+            allowed = cls.R4_TYPE_CHILDREN.get(candidate, frozenset()) | {"id", "extension"}
+            if keys <= allowed:
+                return candidate
+        return None
 
     def __init__(self, name, namespace):
         self.name = name
@@ -2593,3 +2685,5 @@ class TypeInfo:
         if isinstance(value, abc.Mapping):
             return TypeInfo.create_by_value_in_namespace(TypeInfo.FHIR, value)
         return TypeInfo.create_by_value_in_namespace(TypeInfo.System, value)
+
+TypeInfo._build_r4_element_tables()

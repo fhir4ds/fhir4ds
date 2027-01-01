@@ -701,19 +701,14 @@ def to_date(ctx, coll, fmt=None):
             )
             if dateObject:
                 rtn.append(nodes.FP_Date(dateObject))
-        # Try FP_Date first for date-only strings (e.g., "2015", "2015-02", "2015-02-04")
-        elif (dateObject := nodes.FP_Date(value)):
-            rtn.append(dateObject)
-        else:
-            dateTimeObject = nodes.FP_DateTime(value)
-            if dateTimeObject:
-                date_str = str(dateTimeObject)
-                tpos = date_str.find("T")
-                if tpos != -1:
-                    date_str = date_str[:tpos]
-                dateObject = nodes.FP_Date(date_str)
-                if dateObject:
-                    rtn.append(dateObject)
+        # QA-D02-005 (v0.0.33): §5.5.4 — a String converts to a Date only
+        # "using the format YYYY-MM-DD". The former DateTime fallback
+        # truncated `'2015-02-04T10:30'` to `2015-02-04`; that shape is
+        # `toDateTime()`'s, and a DateTime VALUE (handled above) still truncates.
+        elif isinstance(value, str):
+            dateObject = nodes.FP_Date(value)
+            if dateObject:
+                rtn.append(dateObject)
 
     return util.get_data(rtn[0]) if rtn else []
 
