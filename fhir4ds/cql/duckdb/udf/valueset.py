@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Set, Tuple
 
 import orjson
 
@@ -638,6 +638,33 @@ def createValuesetMembershipUdf(
     assuming any other mutation shape is observed.
     """
     normalized_by_url: Dict[str, tuple[Any, int, Set[tuple]]] = {}
+    # Per URL, memoized on the same (identity, size) key: the SYSTEM-LESS
+    # lookup index, code -> (distinct non-empty systems carrying it, whether an
+    # empty-system entry carries it). Built on first use only, from the
+    # normalized set, so a system-less source code is one dict lookup instead
+    # of a scan of the whole value set (QA-D07-007: 100-120 ms per call at
+    # one million codes).
+    systemless_by_url: Dict[str, tuple[Any, int, Dict[str, tuple[FrozenSet[str], bool]]]] = {}
+
+    def _systemless_index(url: str, entries: Set[tuple], normalized: Set[tuple]) -> Dict[str, tuple[FrozenSet[str], bool]]:
+        cached = systemless_by_url.get(url)
+        if cached is not None and cached[0] is entries and cached[1] == len(entries):
+            return cached[2]
+        systems_by_code: Dict[str, Set[str]] = {}
+        empty_by_code: Set[str] = set()
+        for cached_system, cached_code in normalized:
+            if cached_system:
+                systems_by_code.setdefault(cached_code, set()).add(cached_system)
+            else:
+                empty_by_code.add(cached_code)
+        index = {
+            code: (frozenset(systems), True) if code in empty_by_code else (frozenset(systems), False)
+            for code, systems in systems_by_code.items()
+        }
+        for code in empty_by_code:
+            index.setdefault(code, (frozenset(), True))
+        systemless_by_url[url] = (entries, len(entries), index)
+        return index
 
     def _normalized(url: str) -> Set[tuple] | None:
         """Normalized entries for ``url``, or None when NOT loaded.
@@ -704,20 +731,18 @@ def createValuesetMembershipUdf(
                 # and continue (the function returns None below instead of
                 # silently returning False).
                 if not system:
-                    distinct_systems = {
-                        cached_system
-                        for cached_system, cached_code in vs_codes
-                        if cached_code == code and cached_system
-                    }
-                    if len(distinct_systems) <= 1:
-                        # 0 distinct non-empty systems: still need empty/None
-                        # entry to match (preserves prior behavior for caches
-                        # that store ("", code) entries).
-                        # 1 distinct non-empty system: unambiguous match per spec.
-                        if distinct_systems or ("", code) in vs_codes or (None, code) in vs_codes:
-                            return True
-                    else:
-                        ambiguous = True
+                    hit = _systemless_index(valueset_url, valueset_codes_cache[valueset_url], vs_codes).get(code)
+                    if hit is not None:
+                        distinct_systems, empty_entry = hit
+                        if len(distinct_systems) <= 1:
+                            # 0 distinct non-empty systems: an empty-system
+                            # entry must match (caches that store ("", code)).
+                            # 1 distinct non-empty system: unambiguous match
+                            # per spec.
+                            if distinct_systems or empty_entry:
+                                return True
+                        else:
+                            ambiguous = True
                 # Also match on code alone when valueset entry has no system
                 if ("", code) in vs_codes or (None, code) in vs_codes:
                     return True

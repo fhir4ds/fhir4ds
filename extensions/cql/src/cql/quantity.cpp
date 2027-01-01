@@ -24,6 +24,466 @@ static const std::unordered_map<std::string, fhir::UnitConversion> &GetUnitTable
 	return fhir::GetUcumUnitTable();
 }
 
+static bool shortest_text(double value, char *buffer, size_t size);
+static bool expand_exponent(const char *text, char *out, size_t size);
+static bool is_plain_decimal_token(const std::string &token, bool &neg, std::string &int_part, std::string &frac_part);
+static bool round_digits_increment(std::string &digits);
+
+// =====================================================================
+// UCUM resolution (QA-D22-001/002/003/010/011, QA-D03-003)
+// =====================================================================
+//
+// A unit code resolves to its DIMENSION (the exponents of the UCUM base
+// dimensions meter, gram, second, mole, kelvin) and an exact conversion
+// FACTOR to that dimension's canonical unit. Two units are commensurable iff
+// their dimensions are equal (CQL 1.5 §Add / §Equal: "the dimensions of each
+// quantity must be the same, but not necessarily the unit"), and the factor
+// between them is a ratio of integers times a power of ten, so a conversion is
+// `value * num / den * 10^exp10` in that order in binary64 - the identical
+// expression of the Python authority (`_ucum_scale` in
+// fhir4ds/cql/duckdb/udf/quantity.py), with the same atom table, prefixes and
+// composition grammar. Both engines therefore answer the same double for every
+// pair the table covers (`1 'g' / 1 'ng'` is 1000000000 '1', `1 'g' + 1 'ng'`
+// is 1000000001 'ng'), where the previous flat table answered null for every
+// unit it did not list by name (`ng`, `t`, `cL`, `ks`, `g/L`, ...) and kept a
+// compound unit `g/ng` for a division it could not convert.
+
+// Exponents of the UCUM base dimensions.
+enum UcumBase { kUcumM = 0, kUcumG, kUcumS, kUcumMol, kUcumK, kUcumBaseCount };
+
+struct UcumDimension {
+	int exponent[kUcumBaseCount];
+	bool operator==(const UcumDimension &other) const {
+		for (int i = 0; i < kUcumBaseCount; i++) {
+			if (exponent[i] != other.exponent[i]) {
+				return false;
+			}
+		}
+		return true;
+	}
+};
+
+// `num / den * 10^exp10`: the factor of a unit to its canonical unit, or
+// between two units of one dimension. `num` and `den` are lowest terms with no
+// trailing tens and are exact in binary64.
+struct UcumFactor {
+	long long num;
+	long long den;
+	int exp10;
+};
+
+struct UcumUnit {
+	UcumDimension dim;
+	UcumFactor factor;
+	bool affine; // an offset temperature: convertible only through the affine path
+};
+
+static UcumDimension ucum_dim(std::initializer_list<std::pair<UcumBase, int>> terms) {
+	UcumDimension dim;
+	for (int i = 0; i < kUcumBaseCount; i++) {
+		dim.exponent[i] = 0;
+	}
+	for (const auto &term : terms) {
+		dim.exponent[term.first] = term.second;
+	}
+	return dim;
+}
+
+// The largest numerator or denominator a factor carries: both engines scale in
+// binary64, and an integer count is exact in it only below 2^53.
+static const long long kUcumExactInt = 9007199254740991LL;
+static const int kUcumMaxExponent = 308;
+
+// UCUM case-sensitive symbols (the c/s form CQL §Quantity requires) and the
+// calendar duration keywords: dimension, numerator, power of ten. The values
+// are the UCUM definitions: `a` = 365.25 d and `mo` = a/12, `[in_i]` = 2.54 cm,
+// `[lb_av]` = 453.59237 g, `[oz_av]` = 28.349523125 g, `mm[Hg]` = 133.322 Pa,
+// `cm[H2O]` = 98066.5 Pa, `cal` = 4.184 J, `L` = 1e-3 m3. Mirrors `_UCUM_ATOMS`.
+struct UcumAtom {
+	UcumDimension dim;
+	long long num;
+	int exp10;
+};
+
+static const std::unordered_map<std::string, UcumAtom> &ucum_atoms() {
+	static const std::unordered_map<std::string, UcumAtom> table = {
+	    // dimensionless
+	    {"1", {ucum_dim({}), 1, 0}},
+	    {"%", {ucum_dim({}), 1, -2}},
+	    // time -> second
+	    {"s", {ucum_dim({{kUcumS, 1}}), 1, 0}},
+	    {"second", {ucum_dim({{kUcumS, 1}}), 1, 0}},
+	    {"seconds", {ucum_dim({{kUcumS, 1}}), 1, 0}},
+	    {"ms", {ucum_dim({{kUcumS, 1}}), 1, -3}},
+	    {"millisecond", {ucum_dim({{kUcumS, 1}}), 1, -3}},
+	    {"milliseconds", {ucum_dim({{kUcumS, 1}}), 1, -3}},
+	    {"min", {ucum_dim({{kUcumS, 1}}), 60, 0}},
+	    {"minute", {ucum_dim({{kUcumS, 1}}), 60, 0}},
+	    {"minutes", {ucum_dim({{kUcumS, 1}}), 60, 0}},
+	    {"h", {ucum_dim({{kUcumS, 1}}), 3600, 0}},
+	    {"hour", {ucum_dim({{kUcumS, 1}}), 3600, 0}},
+	    {"hours", {ucum_dim({{kUcumS, 1}}), 3600, 0}},
+	    {"d", {ucum_dim({{kUcumS, 1}}), 86400, 0}},
+	    {"day", {ucum_dim({{kUcumS, 1}}), 86400, 0}},
+	    {"days", {ucum_dim({{kUcumS, 1}}), 86400, 0}},
+	    {"wk", {ucum_dim({{kUcumS, 1}}), 604800, 0}},
+	    {"week", {ucum_dim({{kUcumS, 1}}), 604800, 0}},
+	    {"weeks", {ucum_dim({{kUcumS, 1}}), 604800, 0}},
+	    {"mo", {ucum_dim({{kUcumS, 1}}), 2629800, 0}},
+	    {"a", {ucum_dim({{kUcumS, 1}}), 31557600, 0}},
+	    {"yr", {ucum_dim({{kUcumS, 1}}), 31557600, 0}},
+	    {"year", {ucum_dim({{kUcumS, 1}}), 31557600, 0}},
+	    {"years", {ucum_dim({{kUcumS, 1}}), 31557600, 0}},
+	    {"month", {ucum_dim({{kUcumS, 1}}), 2629800, 0}},
+	    {"months", {ucum_dim({{kUcumS, 1}}), 2629800, 0}},
+	    // length -> meter
+	    {"m", {ucum_dim({{kUcumM, 1}}), 1, 0}},
+	    {"[in_i]", {ucum_dim({{kUcumM, 1}}), 254, -4}},
+	    {"in", {ucum_dim({{kUcumM, 1}}), 254, -4}},
+	    {"[ft_i]", {ucum_dim({{kUcumM, 1}}), 3048, -4}},
+	    {"ft", {ucum_dim({{kUcumM, 1}}), 3048, -4}},
+	    {"[yd_i]", {ucum_dim({{kUcumM, 1}}), 9144, -4}},
+	    {"[mi_i]", {ucum_dim({{kUcumM, 1}}), 1609344, -3}},
+	    // mass -> gram
+	    {"g", {ucum_dim({{kUcumG, 1}}), 1, 0}},
+	    {"mcg", {ucum_dim({{kUcumG, 1}}), 1, -6}},
+	    {"t", {ucum_dim({{kUcumG, 1}}), 1, 6}},
+	    {"[lb_av]", {ucum_dim({{kUcumG, 1}}), 45359237, -8}},
+	    {"lb", {ucum_dim({{kUcumG, 1}}), 45359237, -8}},
+	    {"[oz_av]", {ucum_dim({{kUcumG, 1}}), 28349523125LL, -12}},
+	    {"oz", {ucum_dim({{kUcumG, 1}}), 28349523125LL, -12}},
+	    // volume -> cubic meter (1 L = 1e-3 m3; `cm3` and `m3` come from the exponent grammar)
+	    {"L", {ucum_dim({{kUcumM, 3}}), 1, -3}},
+	    {"l", {ucum_dim({{kUcumM, 3}}), 1, -3}},
+	    // amount -> mole
+	    {"mol", {ucum_dim({{kUcumMol, 1}}), 1, 0}},
+	    // pressure -> gram / meter / second2
+	    {"Pa", {ucum_dim({{kUcumG, 1}, {kUcumM, -1}, {kUcumS, -2}}), 1000, 0}},
+	    {"mm[Hg]", {ucum_dim({{kUcumG, 1}, {kUcumM, -1}, {kUcumS, -2}}), 133322, 0}},
+	    {"mmHg", {ucum_dim({{kUcumG, 1}, {kUcumM, -1}, {kUcumS, -2}}), 133322, 0}},
+	    {"cm[H2O]", {ucum_dim({{kUcumG, 1}, {kUcumM, -1}, {kUcumS, -2}}), 980665, -1}},
+	    {"cmH2O", {ucum_dim({{kUcumG, 1}, {kUcumM, -1}, {kUcumS, -2}}), 980665, -1}},
+	    // energy -> gram . meter2 / second2
+	    {"J", {ucum_dim({{kUcumG, 1}, {kUcumM, 2}, {kUcumS, -2}}), 1000, 0}},
+	    {"cal", {ucum_dim({{kUcumG, 1}, {kUcumM, 2}, {kUcumS, -2}}), 4184, 0}},
+	    // offset temperatures: converted affinely (to_base / from_base), never by a factor
+	    {"Cel", {ucum_dim({{kUcumK, 1}}), 1, 0}},
+	    {"degC", {ucum_dim({{kUcumK, 1}}), 1, 0}},
+	    {"K", {ucum_dim({{kUcumK, 1}}), 1, 0}},
+	    {"[degF]", {ucum_dim({{kUcumK, 1}}), 1, 0}},
+	    {"degF", {ucum_dim({{kUcumK, 1}}), 1, 0}},
+	};
+	return table;
+}
+
+// The offset-temperature atoms.
+static bool ucum_is_affine_atom(const std::string &term) {
+	static const char *atoms[] = {"Cel", "degC", "K", "[degF]", "degF", nullptr};
+	for (int i = 0; atoms[i] != nullptr; i++) {
+		if (term == atoms[i]) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// UCUM metric prefixes (c/s) as a power of ten; the two-character `da` first.
+struct UcumPrefix {
+	const char *symbol;
+	int exponent;
+};
+static const UcumPrefix kUcumPrefixes[] = {{"da", 1},   {"Y", 24}, {"Z", 21}, {"E", 18}, {"P", 15},
+                                           {"T", 12},  {"G", 9},  {"M", 6},  {"k", 3},  {"h", 2},
+                                           {"d", -1},  {"c", -2}, {"m", -3}, {"u", -6}, {"n", -9},
+                                           {"p", -12}, {"f", -15}, {"a", -18}, {"z", -21}, {"y", -24}};
+
+static __int128 ucum_gcd(__int128 a, __int128 b) {
+	while (b != 0) {
+		__int128 t = a % b;
+		a = b;
+		b = t;
+	}
+	return a < 0 ? -a : a;
+}
+
+static bool ucum_mul_checked(__int128 a, __int128 b, __int128 &out) {
+	return !__builtin_mul_overflow(a, b, &out);
+}
+
+// The canonical factor `num / den * 10^exp10` (lowest terms, no trailing tens).
+// False when the integers exceed the exact binary64 range: such a pair is not
+// converted rather than converted inexactly (Python `_ucum_reduce`).
+static Optional<UcumFactor> ucum_reduce(__int128 num, __int128 den, int exp10) {
+	if (num <= 0 || den <= 0) {
+		return NullOpt<UcumFactor>();
+	}
+	__int128 common = ucum_gcd(num, den);
+	num /= common;
+	den /= common;
+	while (num % 10 == 0) {
+		num /= 10;
+		exp10++;
+	}
+	while (den % 10 == 0) {
+		den /= 10;
+		exp10--;
+	}
+	if (num > kUcumExactInt || den > kUcumExactInt || exp10 > kUcumMaxExponent || exp10 < -kUcumMaxExponent) {
+		return NullOpt<UcumFactor>();
+	}
+	UcumFactor factor;
+	factor.num = static_cast<long long>(num);
+	factor.den = static_cast<long long>(den);
+	factor.exp10 = exp10;
+	return Optional<UcumFactor>(factor);
+}
+
+// A separator-free, `{annotation}`-free UCUM term: an atom, a metric prefix
+// and an atom (`ng`, `ks`, `cL`, `kPa`), a power of ten (`10*3`), each with an
+// optional one-digit exponent (`cm2`, `cm3`). An atom is read whole before a
+// prefix is tried, so `min` is the minute and `d` the day.
+static Optional<UcumUnit> resolve_ucum_term(const std::string &term) {
+	std::string stem = term;
+	int exponent = 1;
+	const bool power_of_ten = stem.size() > 3 && stem.compare(0, 2, "10") == 0 && (stem[2] == '*' || stem[2] == '^');
+	if (!power_of_ten && stem.size() > 1) {
+		char last = stem[stem.size() - 1];
+		if (last >= '1' && last <= '9') {
+			exponent = last - '0';
+			stem = stem.substr(0, stem.size() - 1);
+		}
+	}
+	if (power_of_ten) {
+		// a power-of-ten term `10*<n>` / `10^<n>`
+		bool negative = false;
+		size_t i = 3;
+		if (stem[i] == '-' || stem[i] == '+') {
+			negative = stem[i] == '-';
+			i++;
+		}
+		if (i >= stem.size()) {
+			return NullOpt<UcumUnit>();
+		}
+		int power = 0;
+		for (; i < stem.size(); i++) {
+			if (stem[i] < '0' || stem[i] > '9') {
+				return NullOpt<UcumUnit>();
+			}
+			if (power <= kUcumMaxExponent) {
+				power = power * 10 + (stem[i] - '0');
+			}
+		}
+		if (power > kUcumMaxExponent) {
+			return NullOpt<UcumUnit>();
+		}
+		UcumUnit unit;
+		unit.dim = ucum_dim({});
+		unit.factor.num = 1;
+		unit.factor.den = 1;
+		unit.factor.exp10 = negative ? -power : power;
+		unit.affine = false;
+		return Optional<UcumUnit>(unit);
+	}
+	const auto &atoms = ucum_atoms();
+	auto atom = atoms.find(stem);
+	int prefix_exponent = 0;
+	if (atom == atoms.end()) {
+		for (const auto &prefix : kUcumPrefixes) {
+			size_t width = std::strlen(prefix.symbol);
+			if (stem.size() > width && stem.compare(0, width, prefix.symbol) == 0) {
+				auto rest = atoms.find(stem.substr(width));
+				if (rest != atoms.end()) {
+					atom = rest;
+					prefix_exponent = prefix.exponent;
+					break;
+				}
+			}
+		}
+	}
+	if (atom == atoms.end()) {
+		return NullOpt<UcumUnit>();
+	}
+	const bool affine = prefix_exponent == 0 && ucum_is_affine_atom(stem);
+	if (affine && exponent != 1) {
+		return NullOpt<UcumUnit>(); // an offset temperature has no prefix and no exponent
+	}
+	__int128 num = 1;
+	for (int i = 0; i < exponent; i++) {
+		if (!ucum_mul_checked(num, atom->second.num, num)) {
+			return NullOpt<UcumUnit>();
+		}
+	}
+	auto factor = ucum_reduce(num, 1, (atom->second.exp10 + prefix_exponent) * exponent);
+	if (!factor.has_value()) {
+		return NullOpt<UcumUnit>();
+	}
+	UcumUnit unit;
+	unit.dim = atom->second.dim;
+	for (int i = 0; i < kUcumBaseCount; i++) {
+		unit.dim.exponent[i] *= exponent;
+	}
+	unit.factor = factor.value();
+	unit.affine = affine;
+	return Optional<UcumUnit>(unit);
+}
+
+// The resolution of one unit code, for the per-thread cache.
+struct UcumResolved {
+	bool resolved;
+	UcumUnit unit;
+	UcumResolved() : resolved(false), unit() {
+		for (int i = 0; i < kUcumBaseCount; i++) {
+			unit.dim.exponent[i] = 0;
+		}
+		unit.factor.num = 1;
+		unit.factor.den = 1;
+		unit.factor.exp10 = 0;
+		unit.affine = false;
+	}
+};
+
+// Resolve a UCUM unit code to its dimension and exact factor.
+//
+// Grammar: `{annotations}` are removed; `/` separates the numerator from the
+// denominator terms, `.` joins product terms; an empty component is allowed
+// only where an annotation stood or as the numerator of a leading `/`
+// (`{copies}/mL`, `/min`). Parentheses and unknown terms do not resolve (the
+// Python authority then falls through to pint). An offset temperature resolves
+// only as a whole unit; it has no compound form.
+static const UcumResolved &resolve_ucum_unit(const std::string &code) {
+	typedef std::unordered_map<std::string, UcumResolved> UcumCache;
+	static thread_local UcumCache cache;
+	auto cached = cache.find(code);
+	if (cached != cache.end()) {
+		return cached->second;
+	}
+	UcumResolved result;
+	std::string text;
+	bool had_annotation = false;
+	bool bracketed = false;
+	for (size_t i = 0; i < code.size(); i++) {
+		if (code[i] == '{') {
+			size_t close = code.find('}', i + 1);
+			if (close == std::string::npos || code.find('{', i + 1) < close) {
+				// unterminated or nested annotation
+				bracketed = true;
+				break;
+			}
+			had_annotation = true;
+			i = close;
+			continue;
+		}
+		if (code[i] == '}' || code[i] == '(' || code[i] == ')') {
+			bracketed = true;
+			break;
+		}
+		text += code[i];
+	}
+	bool ok = !bracketed;
+	UcumUnit unit;
+	unit.dim = ucum_dim({});
+	unit.factor.num = 1;
+	unit.factor.den = 1;
+	unit.factor.exp10 = 0;
+	unit.affine = false;
+	int components = 0;
+	if (ok) {
+		size_t group_start = 0;
+		int index = 0;
+		while (ok) {
+			size_t slash = text.find('/', group_start);
+			std::string group = text.substr(group_start, slash == std::string::npos ? std::string::npos : slash - group_start);
+			const int sign = index == 0 ? 1 : -1;
+			size_t term_start = 0;
+			while (ok) {
+				size_t dot = group.find('.', term_start);
+				std::string term = group.substr(term_start, dot == std::string::npos ? std::string::npos : dot - term_start);
+				if (term.empty()) {
+					if (!(had_annotation || (term_start == 0 && group.empty() && index == 0 && slash != std::string::npos))) {
+						ok = false; // a doubled or leading separator
+					}
+				} else {
+					auto resolved = resolve_ucum_term(term);
+					if (!resolved.has_value()) {
+						ok = false;
+					} else {
+						__int128 num, den;
+						if (sign > 0) {
+							ok = ucum_mul_checked(unit.factor.num, resolved->factor.num, num) &&
+							     ucum_mul_checked(unit.factor.den, resolved->factor.den, den);
+						} else {
+							ok = ucum_mul_checked(unit.factor.num, resolved->factor.den, num) &&
+							     ucum_mul_checked(unit.factor.den, resolved->factor.num, den);
+						}
+						if (ok) {
+							auto reduced = ucum_reduce(num, den, unit.factor.exp10 + sign * resolved->factor.exp10);
+							ok = reduced.has_value();
+							if (ok) {
+								unit.factor = reduced.value();
+							}
+						}
+						for (int b = 0; b < kUcumBaseCount; b++) {
+							unit.dim.exponent[b] += sign * resolved->dim.exponent[b];
+						}
+						components++;
+						unit.affine = unit.affine || resolved->affine;
+					}
+				}
+				if (dot == std::string::npos) {
+					break;
+				}
+				term_start = dot + 1;
+			}
+			if (slash == std::string::npos) {
+				break;
+			}
+			group_start = slash + 1;
+			index++;
+		}
+	}
+	if (ok && unit.affine && components != 1) {
+		ok = false;
+	}
+	result.resolved = ok;
+	result.unit = unit;
+	if (cache.size() >= 8192) {
+		cache.clear();
+	}
+	return cache.emplace(code, result).first->second;
+}
+
+// Two unit codes both resolved by the UCUM table and not offset temperatures.
+// A resolved pair of different dimensions is NOT filtered out: the caller
+// answers the specified null for it.
+static bool ucum_pair(const std::string &code1, const std::string &code2, UcumUnit &unit1, UcumUnit &unit2) {
+	const UcumResolved &r1 = resolve_ucum_unit(code1);
+	const UcumResolved &r2 = resolve_ucum_unit(code2);
+	if (!r1.resolved || !r2.resolved || r1.unit.affine || r2.unit.affine) {
+		return false;
+	}
+	unit1 = r1.unit;
+	unit2 = r2.unit;
+	return true;
+}
+
+// The factor that converts a value from one unit to another of the same dimension.
+static Optional<UcumFactor> ucum_ratio(const UcumUnit &from, const UcumUnit &to) {
+	return ucum_reduce(static_cast<__int128>(from.factor.num) * to.factor.den,
+	                   static_cast<__int128>(from.factor.den) * to.factor.num, from.factor.exp10 - to.factor.exp10);
+}
+
+// The factor to the canonical unit, as the binary64 both engines compute.
+static double ucum_factor_value(const UcumFactor &factor) {
+	return static_cast<double>(factor.num) / static_cast<double>(factor.den) * std::pow(10.0, static_cast<double>(factor.exp10));
+}
+
+// `value * num / den * 10^exp10`, left to right in binary64: the one
+// expression both engines use for a unit conversion (Python `_ucum_scale`).
+static double ucum_scale(double value, const UcumFactor &factor) {
+	return value * static_cast<double>(factor.num) / static_cast<double>(factor.den) *
+	       std::pow(10.0, static_cast<double>(factor.exp10));
+}
+
 static bool is_cql_calendar_duration_unit(const std::string &unit) {
 	return unit == "year" || unit == "years" ||
 	       unit == "month" || unit == "months" ||
@@ -37,6 +497,9 @@ static bool is_cql_calendar_duration_unit(const std::string &unit) {
 
 bool is_valid_quantity_unit(const std::string &unit) {
 	if (unit == "1" || is_cql_calendar_duration_unit(unit)) {
+		return true;
+	}
+	if (resolve_ucum_unit(unit).resolved) {
 		return true;
 	}
 	const auto &table = GetUnitTable();
@@ -191,10 +654,22 @@ static bool same_code_unit_valid_for_compare(const std::string &unit) {
 	return true;
 }
 
+// `degC` is the pint spelling of UCUM `Cel` (Python `_OFFSET_TEMPERATURE_ALIASES`).
+static std::string canonical_temperature(const std::string &unit) {
+	return unit == "degC" ? "Cel" : unit;
+}
+
+// An offset-temperature unit (Cel, degC, K, [degF], degF).
+static bool unit_is_affine(const std::string &unit) {
+	const std::string canonical = canonical_temperature(unit);
+	return canonical == "Cel" || canonical == "K" || canonical == "[degF]" || canonical == "degF";
+}
+
 // Convert value from source unit to base unit
 static Optional<double> to_base(double value, const std::string &unit) {
+	const std::string canonical = canonical_temperature(unit);
 	const auto &table = GetUnitTable();
-	auto it = table.find(unit);
+	auto it = table.find(canonical);
 	if (it == table.end()) {
 		return NullOpt<double>();
 	}
@@ -212,8 +687,9 @@ static Optional<double> to_base(double value, const std::string &unit) {
 
 // Convert value from base unit to target unit
 static Optional<double> from_base(double base_value, const std::string &target_unit) {
+	const std::string canonical = canonical_temperature(target_unit);
 	const auto &table = GetUnitTable();
-	auto it = table.find(target_unit);
+	auto it = table.find(canonical);
 	if (it == table.end()) {
 		return NullOpt<double>();
 	}
@@ -232,18 +708,78 @@ static Optional<double> from_base(double base_value, const std::string &target_u
 	return base_value / it->second.factor;
 }
 
+// The single UCUM symbol for a dimension (`g`, `m`, `s`, `L`, `Pa`, ...),
+// scaling `value` - a magnitude in the CANONICAL unit of `unit`'s dimension,
+// whatever `unit.factor` says - to that symbol. False when the dimension has
+// no single symbol here (a mass over a volume, say).
+static bool render_ucum_unit(const UcumUnit &unit, double &value, std::string &code, const UcumUnit &divisor,
+                            const std::string &divisor_code) {
+	struct Rendered {
+		UcumDimension dim;
+		const char *code;
+	};
+	static const Rendered rendered[] = {
+	    {ucum_dim({{kUcumM, 1}}), "m"},
+	    {ucum_dim({{kUcumG, 1}}), "g"},
+	    {ucum_dim({{kUcumS, 1}}), "s"},
+	    {ucum_dim({{kUcumMol, 1}}), "mol"},
+	    {ucum_dim({{kUcumM, 3}}), "L"},
+	    {ucum_dim({{kUcumM, 2}}), "m2"},
+	    {ucum_dim({{kUcumG, 1}, {kUcumM, -1}, {kUcumS, -2}}), "Pa"},
+	    {ucum_dim({{kUcumG, 1}, {kUcumM, 2}, {kUcumS, -2}}), "J"},
+	    {ucum_dim({{kUcumS, -1}}), "/s"},
+	};
+	UcumDimension zero = ucum_dim({});
+	if (unit.dim == zero) {
+		code = "1";
+		return true;
+	}
+	if (unit.dim == divisor.dim) {
+		// `12 'cm2' / 3 'cm'` is `4 'cm`' (CQL §Divide): the divisor's own unit
+		// when the quotient has its dimension (Python `_ucum_quotient_unit`).
+		auto ratio = ucum_ratio(unit, divisor);
+		if (!ratio.has_value()) {
+			return false;
+		}
+		value = ucum_scale(value, ratio.value());
+		code = divisor_code;
+		return true;
+	}
+	for (const auto &candidate : rendered) {
+		if (unit.dim == candidate.dim) {
+			const UcumResolved &symbol = resolve_ucum_unit(candidate.code);
+			if (!symbol.resolved) {
+				return false;
+			}
+			auto ratio = ucum_ratio(unit, symbol.unit);
+			if (!ratio.has_value()) {
+				return false;
+			}
+			value = ucum_scale(value, ratio.value());
+			code = candidate.code;
+			return true;
+		}
+	}
+	return false;
+}
+
 // Get the base unit for a given unit code
 static Optional<std::string> get_base_unit(const std::string &unit) {
 	const auto &table = GetUnitTable();
-	auto it = table.find(unit);
+	auto it = table.find(canonical_temperature(unit));
 	if (it == table.end()) {
 		return NullOpt<std::string>();
 	}
 	return it->second.base_unit;
 }
 
-// Check if two units are compatible (same base unit)
+// Check if two units are commensurable: the same UCUM dimension when the table
+// resolves both, else the same legacy base unit (the offset temperatures).
 static bool units_compatible(const std::string &u1, const std::string &u2) {
+	UcumUnit unit1, unit2;
+	if (ucum_pair(u1, u2, unit1, unit2)) {
+		return unit1.dim == unit2.dim;
+	}
 	auto b1 = get_base_unit(u1);
 	auto b2 = get_base_unit(u2);
 	if (!b1.has_value() || !b2.has_value()) {
@@ -324,13 +860,13 @@ static bool is_representable_cql_decimal_text(const std::string &text) {
 	return integer_digits <= CQL_DECIMAL_INTEGER_DIGITS;
 }
 
+// The smaller of two legacy-table units of one base unit (CQL 1.5 §Add: the
+// most granular input unit), for the pairs the UCUM table does not resolve
+// (the offset temperatures). Resolved pairs pick their unit in quantity_add.
 static Optional<std::string> most_granular_compatible_unit(const std::string &u1, const std::string &u2) {
-	if (u1 == u2) {
-		return Optional<std::string>(u1);
-	}
 	const auto &table = GetUnitTable();
-	auto it1 = table.find(u1);
-	auto it2 = table.find(u2);
+	auto it1 = table.find(canonical_temperature(u1));
+	auto it2 = table.find(canonical_temperature(u2));
 	if (it1 == table.end() || it2 == table.end()) {
 		return NullOpt<std::string>();
 	}
@@ -417,12 +953,45 @@ static Optional<bool> apply_quantity_compare(double v1, double v2, const std::st
 	return NullOpt<bool>();
 }
 
-static double round_for_equivalence(double value, int precision) {
-	double scale = std::pow(10.0, static_cast<double>(precision));
-	if (value >= 0.0) {
-		return std::floor(value * scale + 0.5) / scale;
+// Half away from zero rounding of the SHORTEST ROUND-TRIP TEXT of `value` at
+// `precision` fractional digits - the decimal the author wrote, not the
+// binary64 expansion (`1.005` rounds to `1.01`, not to `1.00` the way
+// floor(1.005 * 100 + 0.5) did). This is the Python authority's
+// `Decimal(str(value)).quantize(10^-precision, ROUND_HALF_UP)`.
+static bool round_shortest_text(double value, int precision, double &out) {
+	char text[64], plain[512];
+	if (!std::isfinite(value) || precision < 0) {
+		return false;
 	}
-	return std::ceil(value * scale - 0.5) / scale;
+	if (!shortest_text(value, text, sizeof(text)) || !expand_exponent(text, plain, sizeof(plain))) {
+		return false;
+	}
+	bool neg = false;
+	std::string int_part, frac_part;
+	if (!is_plain_decimal_token(std::string(plain), neg, int_part, frac_part)) {
+		return false;
+	}
+	const size_t keep = frac_part.size() < static_cast<size_t>(precision) ? frac_part.size() : static_cast<size_t>(precision);
+	std::string kept = int_part + frac_part.substr(0, keep);
+	const size_t kept_frac = keep;
+	if (frac_part.size() > static_cast<size_t>(precision) && frac_part[static_cast<size_t>(precision)] >= '5') {
+		round_digits_increment(kept);
+	}
+	std::string rounded;
+	if (kept.size() > static_cast<size_t>(precision)) {
+		rounded = kept.substr(0, kept.size() - static_cast<size_t>(precision));
+	} else {
+		rounded = "0";
+	}
+	if (precision > 0) {
+		std::string fraction = std::string(static_cast<size_t>(precision) - kept_frac, '0') + kept.substr(kept.size() - kept_frac);
+		rounded += "." + fraction;
+	}
+	if (neg) {
+		rounded = "-" + rounded;
+	}
+	out = std::strtod(rounded.c_str(), nullptr);
+	return std::isfinite(out);
 }
 
 static Optional<bool> apply_quantity_compare(const ParsedQuantity &q1, double v1,
@@ -430,7 +999,11 @@ static Optional<bool> apply_quantity_compare(const ParsedQuantity &q1, double v1
                                              const std::string &op) {
 	if (op == "~" || op == "!~") {
 		int precision = q1.precision < q2.precision ? q1.precision : q2.precision;
-		bool equivalent = round_for_equivalence(v1, precision) == round_for_equivalence(v2, precision);
+		double r1 = 0.0, r2 = 0.0;
+		if (!round_shortest_text(v1, precision, r1) || !round_shortest_text(v2, precision, r2)) {
+			return NullOpt<bool>();
+		}
+		bool equivalent = r1 == r2;
 		return op == "~" ? equivalent : !equivalent;
 	}
 	return apply_quantity_compare(v1, v2, op);
@@ -448,6 +1021,19 @@ static Optional<bool> compare_cql_duration_quantities(const ParsedQuantity &q1, 
 		return NullOpt<bool>();
 	}
 	if (!d1 || !d2) {
+		// Exactly one side is a duration keyword. A calendar year/month
+		// against a UCUM unit is not comparable (cql-tests
+		// TestQuantityMonthEqualMo); a DEFINITE duration against a UCUM time
+		// unit the table resolves (`ks`, `yr`) compares in the table like any
+		// other pair (Python `_compare_cql_duration_quantities`).
+		const std::string &known = d1 ? code1 : code2;
+		const std::string &other = d1 ? code2 : code1;
+		double definite_factor = 0.0;
+		const UcumResolved &resolved = resolve_ucum_unit(other);
+		if (definite_duration_day_factor(known, definite_factor) && resolved.resolved && !resolved.unit.affine &&
+		    resolved.unit.dim == ucum_dim({{kUcumS, 1}})) {
+			applicable = false;
+		}
 		return NullOpt<bool>();
 	}
 
@@ -463,6 +1049,27 @@ static Optional<bool> compare_cql_duration_quantities(const ParsedQuantity &q1, 
 	bool c2 = calendar_month_factor(code2, m2);
 	if (c1 && c2) {
 		return apply_quantity_compare(q1, q1.value * m1, q2, q2.value * m2, op);
+	}
+
+	// UCUM 'a'/'mo' and the calendar year/month keep their day-based
+	// equivalence (cql-tests TestQuantityYearEquivalentA pins 1 year ~ 1 'a').
+	static const char *variable[] = {"a", "mo", "year", "years", "month", "months", nullptr};
+	bool variable_unit = false;
+	for (const char *v : variable) {
+		variable_unit = variable_unit || code1 == v || code2 == v;
+	}
+	if ((op == "~" || op == "!~") && !variable_unit) {
+		// CQL 1.5 §Equivalent: "When comparing quantities with different
+		// units, convert to the least granular unit", then decimal
+		// equivalence. In the most granular unit every pair is a tiny
+		// fraction that rounds alike (`60 's' ~ 2 'min'` was 60000 ms ~
+		// 120000 ms, both 0 at precision 0 on the Python side); in `min` it
+		// is 1 ~ 2. The product is the binary64 expression the Python
+		// authority computes too (value * f_other / f_granular).
+		if (f1 >= f2) {
+			return apply_quantity_compare(q1, q1.value, q2, q2.value * (f2 / f1), op);
+		}
+		return apply_quantity_compare(q1, q1.value * (f1 / f2), q2, q2.value, op);
 	}
 
 	if (op == "~" || op == "!~") {
@@ -666,17 +1273,45 @@ Optional<bool> quantity_compare(const std::string &q1_json, const std::string &q
 		v1 = q1->value;
 		v2 = q2->value;
 	} else {
-		// Convert both to base units
-		if (!units_compatible(code1, code2)) {
-			return NullOpt<bool>();
+		// CQL 1.5 §Equal / §Equivalent / §Greater: "the dimensions of each
+		// quantity must be the same, but not necessarily the unit"; for
+		// equivalence "convert to the least granular unit". Both engines
+		// bring the right operand to the left unit through the UCUM table's
+		// exact ratio (Python `quantityCompare`), never a base-unit double.
+		UcumUnit unit1, unit2;
+		if (ucum_pair(code1, code2, unit1, unit2)) {
+			if (!(unit1.dim == unit2.dim)) {
+				return NullOpt<bool>();
+			}
+			Optional<UcumFactor> ratio;
+			if ((op == "~" || op == "!~") && ucum_factor_value(unit2.factor) > ucum_factor_value(unit1.factor)) {
+				// the right unit is the larger (least granular) one: bring the left to it
+				ratio = ucum_ratio(unit1, unit2);
+				if (!ratio.has_value()) {
+					return NullOpt<bool>();
+				}
+				v1 = ucum_scale(q1->value, ratio.value());
+				v2 = q2->value;
+			} else {
+				ratio = ucum_ratio(unit2, unit1);
+				if (!ratio.has_value()) {
+					return NullOpt<bool>();
+				}
+				v1 = q1->value;
+				v2 = ucum_scale(q2->value, ratio.value());
+			}
+		} else {
+			if (!units_compatible(code1, code2)) {
+				return NullOpt<bool>();
+			}
+			auto b1 = to_base(q1->value, code1);
+			auto b2 = to_base(q2->value, code2);
+			if (!b1.has_value() || !b2.has_value()) {
+				return NullOpt<bool>();
+			}
+			v1 = b1.value();
+			v2 = b2.value();
 		}
-		auto b1 = to_base(q1->value, code1);
-		auto b2 = to_base(q2->value, code2);
-		if (!b1.has_value() || !b2.has_value()) {
-			return NullOpt<bool>();
-		}
-		v1 = b1.value();
-		v2 = b2.value();
 	}
 
 	return apply_quantity_compare(*q1, v1, *q2, v2, op);
@@ -765,106 +1400,62 @@ static bool expand_exponent(const char *text, char *out, size_t size) {
 	return true;
 }
 
+// A count of 1e-8 units at the CQL Decimal scale. The whole Decimal range
+// (+/-99999999999999999999.99999999 = 10^28 - 1 units) fits, so every
+// representable Quantity is added exactly. Mirrors the Python int counts of
+// `_cql_scale_units`. (Defined here because the exact-text sum below uses it.)
+typedef __int128 CqlScale8Units;
+static const CqlScale8Units kCqlScale8Max = static_cast<CqlScale8Units>(
+    (static_cast<unsigned __int128>(9999999999999999999ULL) * 10ULL + 9ULL) * 100000000ULL + 99999999ULL);
+static bool decimal_text_to_scale8_units(bool neg, const std::string &int_part, const std::string &frac_part,
+                                         CqlScale8Units &units);
+static std::string scale8_units_text(CqlScale8Units units);
+
+// The sum of two magnitudes already in one unit, on DECIMAL TEXT: each
+// operand is rendered with the shortest round-trip text (the decimal the
+// author wrote), taken as a count of 1e-8 units rounded half away from zero,
+// and the counts are added in 128 bits - the whole CQL Decimal range, with no
+// 64-bit fallback to the binary64 sum (`101 'kg' - 0.3 'oz'` is 100.9999915,
+// not 100.99999149514306). This is the Python authority's `_exact_decimal_sum`
+// (`Decimal(str(a)) + Decimal(str(b))`, quantized at scale 8 ROUND_HALF_UP).
+// Returns false when a value is not finite or its text does not fit the
+// buffers; the caller then falls back to the plain binary64 sum.
 static bool add_at_cql_decimal_scale(double a, double b, double sign, double &out) {
 	if (!std::isfinite(a) || !std::isfinite(b)) {
 		return false;
 	}
-	// Shortest round-trip text (the same search cql_extension.cpp's
-	// shortest_double_text uses): the decimal the author wrote, "0.1", not its
-	// 17-digit binary expansion "0.10000000000000001".
 	char ta[64], tb[64];
 	if (!shortest_text(a, ta, sizeof(ta)) || !shortest_text(b, tb, sizeof(tb))) {
 		return false;
 	}
-	// A 64-bit signed unit count holds up to 9,223,372,036,854,775,807, i.e.
-	// a magnitude of about 9.2e10. A digit step may multiply by 10, so it is
-	// refused once the count passes INT64_MAX / 10 (checked BEFORE the
-	// multiply, never after - a post-multiply check is too late).
-	// Shortest text can use exponent notation ("2.5e-08", "1e+17"). Expand
-	// it to plain decimal first: a small value with an exponent is well
-	// inside the scale-8 domain and MUST still be quantized, so an exponent
-	// is not a reason to skip.
-	char pa[64], pb[64];
+	// Shortest text can use exponent notation ("2.5e-08", "1e+17"). Expand it
+	// to plain decimal first: a small value with an exponent is well inside
+	// the scale-8 domain and MUST still be quantized, so an exponent is not a
+	// reason to skip.
+	char pa[512], pb[512];
 	if (!expand_exponent(ta, pa, sizeof(pa)) || !expand_exponent(tb, pb, sizeof(pb))) {
 		return false;
 	}
-	std::strcpy(ta, pa);
-	std::strcpy(tb, pb);
-	if (std::strlen(ta) >= 20 || std::strlen(tb) >= 20) {
-		// More digits than a 64-bit unit count can hold (about 9.2e10).
-		out = a + sign * b;
-		return true;
-	}
-
-	// Extend each text to exactly 8 fractional digits, as a signed integer
-	// count of 1e-8 units. A 64-bit value holds ~9.2e18 units = 9.2e10, so
-	// magnitudes above that are passed through unquantized.
-	long long ia = 0, ib = 0;
-	for (int k = 0; k < 2; k++) {
-		const char *t = k == 0 ? ta : tb;
-		bool neg = (*t == '-');
-		if (*t == '-' || *t == '+') {
-			t++;
-		}
-		long long units = 0;
-		int digits = 0;
-		bool overflow = false;
-		for (; *t && *t != '.'; t++) {
-			if (units > 922337203685477579LL) { overflow = true; }
-			units = units * 10 + (*t - '0');
-		}
-		bool round_up = false;
-		if (*t == '.') {
-			for (t++; *t; t++) {
-				if (digits < 8) {
-					units = units * 10 + (*t - '0');
-					digits++;
-				} else if (digits == 8) {
-					// First digit beyond scale 8 decides the rounding: >= 5
-					// rounds the magnitude up (half away from zero, the
-					// Python ROUND_HALF_UP rule). A tie is exactly 5.
-					round_up = (*t >= '5');
-					digits++;
-				}
-			}
-		}
-		for (; digits < 8; digits++) {
-			if (units > 922337203685477579LL) { overflow = true; }
-			units *= 10;
-		}
-		if (overflow) {
-			out = a + sign * b;
-			return true;
-		}
-		if (round_up) {
-			units += 1;
-		}
-		if (k == 0) {
-			ia = neg ? -units : units;
-		} else {
-			ib = neg ? -units : units;
-		}
-	}
-	// The term actually added is -ib for a subtraction, so the overflow
-	// check must use THAT sign, not ib's. (Testing ib's sign made every
-	// subtraction look like an overflow and fall back to the binary64 sum.)
-	long long term = (sign < 0 ? -ib : ib);
-	long long sum = ia + term;
-	if ((term > 0 && sum < ia) || (term < 0 && sum > ia)) {
-		out = a + sign * b;
-		return true;
-	}
-	bool neg = sum < 0;
-	unsigned long long mag = neg ? -(unsigned long long)sum : (unsigned long long)sum;
-	unsigned long long whole = mag / 100000000ULL, frac = mag % 100000000ULL;
-	char buffer[64];
-	int written = std::snprintf(buffer, sizeof(buffer), "%s%llu.%08llu", neg ? "-" : "",
-	                            (unsigned long long)whole, (unsigned long long)frac);
-	if (written <= 0 || written >= static_cast<int>(sizeof(buffer))) {
+	bool neg_a = false, neg_b = false;
+	std::string int_a, frac_a, int_b, frac_b;
+	if (!is_plain_decimal_token(std::string(pa), neg_a, int_a, frac_a) ||
+	    !is_plain_decimal_token(std::string(pb), neg_b, int_b, frac_b)) {
 		return false;
 	}
-	out = std::strtod(buffer, nullptr);
-	return true;
+	CqlScale8Units units_a = 0, units_b = 0;
+	if (!decimal_text_to_scale8_units(neg_a, int_a, frac_a, units_a) ||
+	    !decimal_text_to_scale8_units(neg_b, int_b, frac_b, units_b)) {
+		return false; // an operand outside the Decimal range
+	}
+	// The term actually added is -units_b for a subtraction; the range check
+	// covers exactly the value that results.
+	CqlScale8Units sum = sign < 0 ? units_a - units_b : units_a + units_b;
+	if (sum > kCqlScale8Max || sum < -kCqlScale8Max) {
+		out = a + sign * b; // the exact sum is still the best answer (Python `_exact_decimal_sum`)
+		return true;
+	}
+	out = std::strtod(scale8_units_text(sum).c_str(), nullptr);
+	return std::isfinite(out);
 }
 
 static double at_cql_decimal_scale(double a, double b, double sign) {
@@ -884,13 +1475,32 @@ Optional<std::string> quantity_add(const std::string &q1_json, const std::string
 
 	std::string code1 = q1->code.empty() ? "1" : q1->code;
 	std::string code2 = q2->code.empty() ? "1" : q2->code;
+	if (code1 == code2) {
+		return format_quantity_json({at_cql_decimal_scale(q1->value, q2->value, 1.0), code1, q1->system});
+	}
+	// CQL 1.5 §Add: "The unit of the result will be the most granular unit of
+	// either input"; both magnitudes come to it through the UCUM table's
+	// exact ratio (Python `quantityAdd`): `1.0 'g' + 1.0 'ng'` is
+	// `1000000001.0 'ng'`.
+	UcumUnit unit1, unit2;
+	if (ucum_pair(code1, code2, unit1, unit2)) {
+		if (!(unit1.dim == unit2.dim)) {
+			return NullOpt<std::string>();
+		}
+		const bool left_granular = ucum_factor_value(unit1.factor) <= ucum_factor_value(unit2.factor);
+		const UcumUnit &target = left_granular ? unit1 : unit2;
+		auto ratio1 = ucum_ratio(unit1, target);
+		auto ratio2 = ucum_ratio(unit2, target);
+		if (!ratio1.has_value() || !ratio2.has_value()) {
+			return NullOpt<std::string>();
+		}
+		return format_quantity_json({at_cql_decimal_scale(ucum_scale(q1->value, ratio1.value()),
+		                                                  ucum_scale(q2->value, ratio2.value()), 1.0),
+		                             left_granular ? code1 : code2, q1->system});
+	}
 	auto result_code = most_granular_compatible_unit(code1, code2);
 	if (!result_code.has_value()) {
 		return NullOpt<std::string>();
-	}
-	if (code1 == code2) {
-		return format_quantity_json(
-		    {at_cql_decimal_scale(q1->value, q2->value, 1.0), result_code.value(), q1->system});
 	}
 
 	auto b1 = to_base(q1->value, code1);
@@ -904,6 +1514,9 @@ Optional<std::string> quantity_add(const std::string &q1_json, const std::string
 	return format_quantity_json(
 	    {at_cql_decimal_scale(v1.value(), v2.value(), 1.0), result_code.value(), q1->system});
 }
+
+// quantity_subtract keeps the left unit: the right magnitude comes to it
+// through the UCUM table's exact ratio (Python `quantitySubtract`).
 
 Optional<std::string> quantity_subtract(const std::string &q1_json, const std::string &q2_json) {
 	auto q1 = parse_quantity_json(q1_json);
@@ -921,11 +1534,24 @@ Optional<std::string> quantity_subtract(const std::string &q1_json, const std::s
 	}
 
 	// Convert q2 to q1's units
-	if (!units_compatible(code1, code2)) {
-		return NullOpt<std::string>();
+	UcumUnit unit1, unit2;
+	Optional<double> converted = NullOpt<double>();
+	if (ucum_pair(code1, code2, unit1, unit2)) {
+		if (!(unit1.dim == unit2.dim)) {
+			return NullOpt<std::string>();
+		}
+		auto ratio = ucum_ratio(unit2, unit1);
+		if (!ratio.has_value()) {
+			return NullOpt<std::string>();
+		}
+		converted = Optional<double>(ucum_scale(q2->value, ratio.value()));
+	} else {
+		if (!units_compatible(code1, code2)) {
+			return NullOpt<std::string>();
+		}
+		auto b2 = to_base(q2->value, code2);
+		converted = b2.has_value() ? from_base(b2.value(), code1) : NullOpt<double>();
 	}
-	auto b2 = to_base(q2->value, code2);
-	auto converted = b2.has_value() ? from_base(b2.value(), code1) : NullOpt<double>();
 	if (!converted.has_value()) {
 		return NullOpt<std::string>();
 	}
@@ -943,6 +1569,26 @@ Optional<std::string> quantity_convert(const std::string &q_json, const std::str
 	// Same unit: no conversion needed
 	if (q->code == target_unit) {
 		return format_quantity_json(q.value());
+	}
+
+	// CQL 1.5 §ConvertQuantity: "implementations that do support unit
+	// conversion shall do so according to the conversion specified by UCUM".
+	// A pair the UCUM table knows converts through its exact ratio (Python
+	// `quantityConvert`); the offset temperatures keep the affine path.
+	UcumUnit unit, target;
+	if (ucum_pair(q->code, target_unit, unit, target)) {
+		if (!(unit.dim == target.dim)) {
+			return NullOpt<std::string>();
+		}
+		auto ratio = ucum_ratio(unit, target);
+		if (!ratio.has_value()) {
+			return NullOpt<std::string>();
+		}
+		double converted = ucum_scale(q->value, ratio.value());
+		if (!std::isfinite(converted)) {
+			return NullOpt<std::string>();
+		}
+		return format_quantity_json({converted, target_unit, q->system});
 	}
 
 	if (!units_compatible(q->code, target_unit)) {
@@ -1079,26 +1725,82 @@ Optional<std::string> quantity_divide(const std::string &q1_json, const std::str
 		result.code = code1;
 	} else if (code1 == code2) {
 		result.code = "1";
-	} else if (units_compatible(code1, code2)) {
-		// CQL 1.5 §9.4 Divide: the resulting quantity "will have the
-		// appropriate unit". Reference engine (DivideEvaluator.kt) uses
-		// ucumService.divideBy, which applies the unit conversion factor
-		// and cancels commensurable units: 1000 'mg' / 1 'g' -> 1.0 '1',
-		// not 1000 'mg/g'. Divide the base-unit magnitudes so both the
-		// value and the cancelled unit match the reference semantics.
-		auto base1 = to_base(q1->value, code1);
-		auto base2 = to_base(q2->value, code2);
-		if (base1.has_value() && base2.has_value() && base2.value() != 0) {
-			result.value = base1.value() / base2.value();
+	} else {
+		UcumUnit unit1, unit2;
+		const bool resolved = ucum_pair(code1, code2, unit1, unit2);
+		if (resolved && unit1.dim == unit2.dim) {
+			// CQL 1.5 §9.4 Divide: commensurable units cancel and the result
+			// is the dimensionless '1' (1000 'mg' / 1 'g' -> 1.0 '1'), through
+			// the UCUM table's exact ratio (Python `quantityDivide`):
+			// 1.0 'g' / 1.0 'ng' -> 1000000000.0 '1', not 1.0 'g/ng'.
+			auto ratio = ucum_ratio(unit1, unit2);
+			if (!ratio.has_value()) {
+				return NullOpt<std::string>();
+			}
+			result.value = ucum_scale(q1->value / q2->value, ratio.value());
+			if (!std::isfinite(result.value)) {
+				return NullOpt<std::string>();
+			}
 			result.code = "1";
+		} else if (resolved) {
+			// Different dimensions: a product unit. The result dimension is
+			// left / right with the factor ratio of the two (Python
+			// `quantityDivide`, whose pint result cancels what cancels:
+			// `ng / (mg/L)` is a volume, `1e6 ng / (1 mg/L)` is `1 L`).
+			auto ratio = ucum_ratio(unit1, unit2);
+			if (!ratio.has_value()) {
+				return NullOpt<std::string>();
+			}
+			UcumUnit quotient;
+			quotient.dim = unit1.dim;
+			for (int i = 0; i < kUcumBaseCount; i++) {
+				quotient.dim.exponent[i] -= unit2.dim.exponent[i];
+			}
+			quotient.factor = ratio.value();
+			quotient.affine = false;
+			result.value = ucum_scale(q1->value / q2->value, quotient.factor);
+			if (!std::isfinite(result.value)) {
+				return NullOpt<std::string>();
+			}
+			// `result.value` is in the canonical unit of the quotient's
+			// dimension; `render_ucum_unit` scales a canonical magnitude.
+			UcumUnit canonical;
+			canonical.dim = quotient.dim;
+			canonical.factor.num = 1;
+			canonical.factor.den = 1;
+			canonical.factor.exp10 = 0;
+			canonical.affine = false;
+			std::string code;
+			if (!render_ucum_unit(canonical, result.value, code, unit2, code2)) {
+				// no single symbol for the dimension: the quotient as written
+				code = code2.find('/') == std::string::npos ? code1 + "/" + code2 : code1 + "/(" + code2 + ")";
+				result.value = q1->value / q2->value;
+			}
+			result.code = code;
+		} else if (unit_is_affine(code1) || unit_is_affine(code2)) {
+			// An offset temperature has no product form (pint refuses it).
+			return NullOpt<std::string>();
+		} else if (units_compatible(code1, code2)) {
+			// legacy base-unit cancellation
+			auto base1 = to_base(q1->value, code1);
+			auto base2 = to_base(q2->value, code2);
+			if (base1.has_value() && base2.has_value() && base2.value() != 0) {
+				result.value = base1.value() / base2.value();
+				result.code = "1";
+			} else {
+				return NullOpt<std::string>();
+			}
+		} else if (is_valid_quantity_unit(code1) && is_valid_quantity_unit(code2)) {
+			// Compound-unit division of valid units the tables do not
+			// resolve: reduce via exponent arithmetic.
+			// CQL §Divide example: 12 'cm2' / 3 'cm' -> 'cm'.
+			result.code = reduce_dimensional_unit(code1, code2, /*is_divide=*/true);
 		} else {
+			// A unit outside the tables is invalid: CQL §6 "operating on
+			// quantities with invalid ... units will result in a null" (the
+			// Python authority's pint refuses it too).
 			return NullOpt<std::string>();
 		}
-	} else {
-		// Compound-unit division: reduce via exponent arithmetic.
-		// CQL §Divide example: 12 'cm2' / 3 'cm' -> 'cm'.
-		// e.g. cm2 / cm -> cm; m3 / m2 -> m; m3 / m -> m2.
-		result.code = reduce_dimensional_unit(code1, code2, /*is_divide=*/true);
 	}
 	result.system = q1->system;
 	return format_quantity_json(result);
@@ -1370,14 +2072,6 @@ Optional<std::string> quantity_abs(const std::string &q_json) {
 	return format_quantity_json(*q);
 }
 
-// A signed count of 1e-8 units at the CQL Decimal scale. The whole Decimal
-// range (±99999999999999999999.99999999 = 10^28 - 1 units) fits, so every
-// representable Quantity is divided exactly and no magnitude falls back to
-// binary64 arithmetic. Mirrors the Python int counts of `_cql_scale_units`.
-typedef __int128 CqlScale8Units;
-static const CqlScale8Units kCqlScale8Max = static_cast<CqlScale8Units>(
-    (static_cast<unsigned __int128>(9999999999999999999ULL) * 10ULL + 9ULL) * 100000000ULL + 99999999ULL);
-
 // Plain decimal text (integer part, fractional part, sign) as 1e-8 units,
 // rounded half away from zero at the 8th fractional digit. False when the
 // magnitude leaves the CQL Decimal range.
@@ -1500,6 +2194,11 @@ static bool scale_units_times_factor(CqlScale8Units units, double factor, CqlSca
 	}
 	CqlScale8Units high = mantissa / base, low = mantissa % base;
 	CqlScale8Units quotient = 0, remainder = 0;
+	// A factor of 1e21 or more applied to the whole Decimal range would wrap
+	// the 128-bit product; such a product is outside the Decimal range anyway.
+	if (!tiny && units != 0 && (high > kCqlScale8Max / (units < 0 ? -units : units))) {
+		return false;
+	}
 	if (!tiny && high > 0) {
 		quotient = units * high / divisor;
 		remainder = units * high % divisor;
@@ -1511,8 +2210,13 @@ static bool scale_units_times_factor(CqlScale8Units units, double factor, CqlSca
 	if (!tiny) {
 		CqlScale8Units tail = remainder * base + units * low;
 		CqlScale8Units extra = tail / divisor;
+		// The converted operand must lie inside the Decimal range whatever
+		// the size of the factor: a factor below 1e9 leaves `quotient` at 0
+		// and the whole product in `extra` (REV1A-002: `9E+18 'min' mod 7 's'`
+		// returned 1.0 's' where the Python authority nulls the operand).
 		if ((quotient > 0 && extra > kCqlScale8Max - quotient) ||
-		    (quotient < 0 && extra < -kCqlScale8Max - quotient)) {
+		    (quotient < 0 && extra < -kCqlScale8Max - quotient) ||
+		    (quotient == 0 && (extra > kCqlScale8Max || extra < -kCqlScale8Max))) {
 			return false;
 		}
 		quotient += extra;
@@ -1552,15 +2256,30 @@ static Optional<DividedPair> divided_pair(const std::string &q1_json, const Pars
 	if (code1 == code2 || code2 == "1") {
 		if (!authored_scale8_units(q1_json, q1.value, left)) return NullOpt<DividedPair>();
 	} else {
-		if (!units_compatible(code1, code2)) return NullOpt<DividedPair>();
+		UcumUnit unit1, unit2;
+		Optional<double> factor = NullOpt<double>();
+		if (ucum_pair(code1, code2, unit1, unit2)) {
+			// CQL §Modulo / §TruncatedDivide: "If the operands are in different
+			// UCUM units, they are converted to the divisor's unit"; different
+			// dimensions are the specified null. The factor is the UCUM
+			// table's exact ratio as a binary64 (Python `_ucum_factor_text`
+			// reads the same double's shortest text).
+			if (!(unit1.dim == unit2.dim)) return NullOpt<DividedPair>();
+			auto ratio = ucum_ratio(unit1, unit2);
+			if (!ratio.has_value()) return NullOpt<DividedPair>();
+			factor = Optional<double>(ucum_scale(1.0, ratio.value()));
+		} else {
+			if (!units_compatible(code1, code2)) return NullOpt<DividedPair>();
+		}
 		// Offset temperatures convert affinely (to_base shifts by 32 / 273.15),
 		// which a factor cannot carry; the Python twin (pint) refuses them.
-		if (code1 == "[degF]" || code1 == "degF" || code1 == "K" || code2 == "[degF]" || code2 == "degF" ||
-		    code2 == "K") {
+		if (unit_is_affine(code1) || unit_is_affine(code2)) {
 			return NullOpt<DividedPair>();
 		}
-		auto base1 = to_base(1.0, code1);
-		auto factor = base1.has_value() ? from_base(base1.value(), code2) : NullOpt<double>();
+		if (!factor.has_value()) {
+			auto base1 = to_base(1.0, code1);
+			factor = base1.has_value() ? from_base(base1.value(), code2) : NullOpt<double>();
+		}
 		if (!factor.has_value()) return NullOpt<DividedPair>();
 		CqlScale8Units authored = 0;
 		if (!authored_scale8_units(q1_json, q1.value, authored)) return NullOpt<DividedPair>();

@@ -309,9 +309,11 @@ MEETS_CASES = [
 ]
 
 # The native interval engine has no String point type (a non-numeric,
-# non-temporal bound does not parse), so it answers NULL for every String
-# interval relation, the FALSE ones included; these ids clear at the rebuild
-# that models String bounds (REV-001, native half deferred).
+# non-temporal bound does not parse), so it answers NULL for the String
+# interval relations whose answer is FALSE; these ids clear at the rebuild
+# that models String bounds (REV-001, native half deferred). The gap is a
+# STRICT claim (fhir4ds/cql/AGENTS.md Testing): the native run that answers
+# the expected value fails here and asks for its id to be removed.
 NATIVE_STRING_GAP = {"meets-13", "meets-14", "meets-15", "meets-16"}
 
 
@@ -320,6 +322,11 @@ NATIVE_STRING_GAP = {"meets-13", "meets-14", "meets-15", "meets-16"}
 def test_meets_over_open_null_boundaries(connection, left, right, function, expected, request):
     surface, case_id = request.node.nodeid.split("[", 1)[1][:-1].split("-", 1)
     if case_id in NATIVE_STRING_GAP and surface == "cpp_only":
+        if _one(connection, f"SELECT {function}(?, ?)", [left, right]) is expected:
+            pytest.fail(
+                f"native engine answers meets case {case_id} as the corpus expects: the String "
+                "interval gap closed, remove the id from NATIVE_STRING_GAP"
+            )
         pytest.xfail("native engine: no String point type in interval bounds (REV-001 native half)")
     assert _one(connection, f"SELECT {function}(?, ?)", [left, right]) is expected
 

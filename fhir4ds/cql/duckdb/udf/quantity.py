@@ -16,7 +16,9 @@ Quantity format: JSON string {"value": 140, "code": "mm[Hg]", "system": "http://
 from __future__ import annotations
 
 import ast as _ast
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import lru_cache
 import math
 import re
 import threading
@@ -26,12 +28,9 @@ import orjson
 from orjson import JSONDecodeError
 
 try:
-    from pint.errors import DimensionalityError, RedefinitionError, UndefinedUnitError
+    from pint.errors import DimensionalityError, UndefinedUnitError
 except ImportError:
     class DimensionalityError(Exception):
-        """Fallback used when pint is unavailable at import time."""
-
-    class RedefinitionError(Exception):
         """Fallback used when pint is unavailable at import time."""
 
     class UndefinedUnitError(Exception):
@@ -193,6 +192,13 @@ _CQL_DEFINITE_DURATION_DAYS = {
 
 # UCUM year/month codes (distinct from the calendar keywords year/month).
 _UCUM_YEAR_MONTH_UNITS = frozenset({"a", "mo"})
+
+# Duration units whose length depends on the calendar (year, month, 'a', 'mo').
+_CQL_VARIABLE_DURATION_UNITS = frozenset(_CQL_VARIABLE_CALENDAR_UNITS) | _UCUM_YEAR_MONTH_UNITS
+
+# The definite durations as integral milliseconds per unit (`1 h` and `60 min`
+# are the same count): the unit C++ `equivalent_duration_day_factor` compares in.
+_CQL_DURATION_MS = {unit: int(days * 86400000) for unit, days in _CQL_EQUIVALENT_DURATION_DAYS.items()}
 
 _DURATION_NOT_APPLICABLE = object()
 
@@ -379,13 +385,10 @@ def _get_ureg():
             # Use default registry which has all standard units
             _ureg = UnitRegistry()
 
-            # Add UCUM-specific aliases
-            # Pressure units that pint doesn't have by default
-            try:
-                _ureg.define("mmHg = millimeter_Hg = 133.322 * pascal")
-                _ureg.define("cmH2O = centimeter_H2O = 98.0665 * pascal")
-            except RedefinitionError as e:
-                _logger.warning("_get_ureg define unit failed: %s", e)  # Units may already exist
+            # No UCUM aliases are defined here: pint already names `mmHg`
+            # (133.322387415 Pa) and `cmH2O`, and redefining them raised. The
+            # UCUM values (`mm[Hg]` = 133.322 Pa) live in `_UCUM_ATOMS`, which
+            # every pair it knows converts through before pint is asked.
 
         except ImportError:
             _ureg = None
@@ -420,11 +423,391 @@ def _is_bare_number_unit(unit: object) -> bool:
     )
 
 
+# ---------------------------------------------------------------------------
+# UCUM resolution (QA-D22-001/002/003/010/011, QA-D03-003)
+#
+# A unit code resolves to its DIMENSION (exponents of the UCUM base dimensions)
+# and an exact conversion FACTOR to that dimension's canonical unit
+# (meter, gram, second, mole, kelvin). Two units are commensurable iff their
+# dimensions are equal (CQL 1.5 §Add / §Equal: "the dimensions of each quantity
+# must be the same, but not necessarily the unit"); the factor between them is
+# a ratio of integers times a power of ten, so a conversion is the authored
+# value times an exact decimal, never pint's binary64 round trip
+# (`1 'g' / 1 'ng'` is `1000000000 '1'`, not `999999999.9999999`).
+#
+# The mirror is the C++ `resolve_ucum_unit` in extensions/cql/src/cql/quantity.cpp:
+# same atom table, same prefix and composition grammar, and the same binary64
+# expression for a converted value (`_ucum_scale` / `ucum_scale`), so both
+# engines produce the same double for every pair the table covers. A unit the
+# table does not know falls through to pint as before.
+# ---------------------------------------------------------------------------
+
+#: An exponent vector over the UCUM base dimensions, one entry per base.
+_UcumDim = tuple[int, ...]
+
+#: `_UCUM_BASES[i]` is the base dimension of exponent `i`.
+_UCUM_BASES = ("m", "g", "s", "mol", "K")
+
+
+def _ucum_dim(**exponents: int) -> _UcumDim:
+    """A dimension from its non-zero base exponents (`_ucum_dim(g=1, m=-1, s=-2)` is pressure)."""
+    unknown = set(exponents) - set(_UCUM_BASES)
+    if unknown:
+        raise ValueError(f"unknown UCUM base dimension: {sorted(unknown)}")
+    return tuple(exponents.get(base, 0) for base in _UCUM_BASES)
+
+
+_DIMENSIONLESS = _ucum_dim()
+
+
+def _ucum_dim_add(left: _UcumDim, right: _UcumDim, sign: int) -> _UcumDim:
+    return tuple(a + sign * b for a, b in zip(left, right))
+
+
+@dataclass(frozen=True)
+class _UcumUnit:
+    """A resolved unit: dimension, factor `num / den * 10**exp10` to the canonical unit."""
+
+    dim: _UcumDim
+    num: int
+    den: int
+    exp10: int
+    #: An offset temperature (Cel, K, [degF]): convertible only through the affine path.
+    affine: bool
+
+    def factor(self) -> float:
+        """The factor to the canonical unit as the binary64 both engines compute."""
+        return self.num / self.den * math.pow(10.0, self.exp10)
+
+
+@dataclass(frozen=True)
+class _UcumRatio:
+    """`num / den * 10**exp10` converts a value from one unit of a dimension to another."""
+
+    num: int
+    den: int
+    exp10: int
+
+
+#: The largest numerator or denominator a ratio carries: both engines scale in
+#: binary64, and an integer count is exact in it only below 2**53.
+_UCUM_EXACT_INT = 2**53 - 1
+
+_UCUM_MAX_EXPONENT = 308
+
+# UCUM case-sensitive symbols (the c/s form CQL §Quantity requires) and the
+# calendar duration keywords, each as (dimension, numerator, power of ten).
+# Values are the UCUM definitions: `a` = 365.25 d and `mo` = a/12 (§time),
+# `[in_i]` = 2.54 cm, `[lb_av]` = 453.59237 g, `[oz_av]` = 28.349523125 g,
+# `mm[Hg]` = 133.322 Pa, `cm[H2O]` = 98066.5 Pa, `cal` = 4.184 J, `L` = 1e-3 m3.
+# Pint names the same magnitudes (`year`, `month`, `mcg`, `degC`, `yr`), so the
+# pint fallback agrees with the table where both know a unit.
+# fmt: off
+_UCUM_ATOMS: dict[str, tuple[_UcumDim, int, int]] = {
+    # dimensionless
+    "1": (_DIMENSIONLESS, 1, 0),
+    "%": (_DIMENSIONLESS, 1, -2),
+    # time -> second
+    "s": (_ucum_dim(s=1), 1, 0),
+    "second": (_ucum_dim(s=1), 1, 0),
+    "seconds": (_ucum_dim(s=1), 1, 0),
+    "ms": (_ucum_dim(s=1), 1, -3),
+    "millisecond": (_ucum_dim(s=1), 1, -3),
+    "milliseconds": (_ucum_dim(s=1), 1, -3),
+    "min": (_ucum_dim(s=1), 60, 0),
+    "minute": (_ucum_dim(s=1), 60, 0),
+    "minutes": (_ucum_dim(s=1), 60, 0),
+    "h": (_ucum_dim(s=1), 3600, 0),
+    "hour": (_ucum_dim(s=1), 3600, 0),
+    "hours": (_ucum_dim(s=1), 3600, 0),
+    "d": (_ucum_dim(s=1), 86400, 0),
+    "day": (_ucum_dim(s=1), 86400, 0),
+    "days": (_ucum_dim(s=1), 86400, 0),
+    "wk": (_ucum_dim(s=1), 604800, 0),
+    "week": (_ucum_dim(s=1), 604800, 0),
+    "weeks": (_ucum_dim(s=1), 604800, 0),
+    "mo": (_ucum_dim(s=1), 2629800, 0),
+    "a": (_ucum_dim(s=1), 31557600, 0),
+    "yr": (_ucum_dim(s=1), 31557600, 0),
+    "year": (_ucum_dim(s=1), 31557600, 0),
+    "years": (_ucum_dim(s=1), 31557600, 0),
+    "month": (_ucum_dim(s=1), 2629800, 0),
+    "months": (_ucum_dim(s=1), 2629800, 0),
+    # length -> meter
+    "m": (_ucum_dim(m=1), 1, 0),
+    "[in_i]": (_ucum_dim(m=1), 254, -4),
+    "in": (_ucum_dim(m=1), 254, -4),
+    "[ft_i]": (_ucum_dim(m=1), 3048, -4),
+    "ft": (_ucum_dim(m=1), 3048, -4),
+    "[yd_i]": (_ucum_dim(m=1), 9144, -4),
+    "[mi_i]": (_ucum_dim(m=1), 1609344, -3),
+    # mass -> gram
+    "g": (_ucum_dim(g=1), 1, 0),
+    "mcg": (_ucum_dim(g=1), 1, -6),
+    "t": (_ucum_dim(g=1), 1, 6),
+    "[lb_av]": (_ucum_dim(g=1), 45359237, -8),
+    "lb": (_ucum_dim(g=1), 45359237, -8),
+    "[oz_av]": (_ucum_dim(g=1), 28349523125, -12),
+    "oz": (_ucum_dim(g=1), 28349523125, -12),
+    # volume -> cubic meter (1 L = 1e-3 m3; `cm3`, `m3` come from the exponent grammar)
+    "L": (_ucum_dim(m=3), 1, -3),
+    "l": (_ucum_dim(m=3), 1, -3),
+    # amount -> mole
+    "mol": (_ucum_dim(mol=1), 1, 0),
+    # pressure -> gram / meter / second2
+    "Pa": (_ucum_dim(g=1, m=-1, s=-2), 1000, 0),
+    "mm[Hg]": (_ucum_dim(g=1, m=-1, s=-2), 133322, 0),
+    "mmHg": (_ucum_dim(g=1, m=-1, s=-2), 133322, 0),
+    "cm[H2O]": (_ucum_dim(g=1, m=-1, s=-2), 980665, -1),
+    "cmH2O": (_ucum_dim(g=1, m=-1, s=-2), 980665, -1),
+    # energy -> gram . meter2 / second2
+    "J": (_ucum_dim(g=1, m=2, s=-2), 1000, 0),
+    "cal": (_ucum_dim(g=1, m=2, s=-2), 4184, 0),
+    # offset temperatures: factor 1 to the kelvin dimension, converted affinely
+    "Cel": (_ucum_dim(K=1), 1, 0),
+    "degC": (_ucum_dim(K=1), 1, 0),
+    "K": (_ucum_dim(K=1), 1, 0),
+    "[degF]": (_ucum_dim(K=1), 1, 0),
+    "degF": (_ucum_dim(K=1), 1, 0),
+}
+
+#: The offset-temperature atoms of `_UCUM_ATOMS`.
+_UCUM_AFFINE_ATOMS = frozenset({"Cel", "degC", "K", "[degF]", "degF"})
+
+#: UCUM metric prefixes (c/s) as a power of ten.
+_UCUM_PREFIX_EXPONENTS = {
+    "Y": 24, "Z": 21, "E": 18, "P": 15, "T": 12, "G": 9, "M": 6, "k": 3, "h": 2,
+    "da": 1, "d": -1, "c": -2, "m": -3, "u": -6, "n": -9, "p": -12, "f": -15,
+    "a": -18, "z": -21, "y": -24,
+}
+
+#: A `{annotation}`: a unit-free component, valid in any position.
+_UCUM_ANNOTATION_RE = re.compile(r"\{[^{}]*\}")
+
+#: A power-of-ten term (`10*3`, `10^-6`).
+_UCUM_POWER_OF_TEN_RE = re.compile(r"10[*^]([+-]?[0-9]+)")
+
+#: The trailing exponent digit of a term (`cm2`, `m3`): one digit, 1-9 (UCUM grammar).
+_UCUM_TERM_EXPONENT_RE = re.compile(r"(.*?)([1-9])$")
+# fmt: on
+
+
+def _ucum_reduce(num: int, den: int, exp10: int) -> _UcumRatio | None:
+    """The canonical ratio `num / den * 10**exp10` (lowest terms, no trailing tens).
+
+    None when the integers exceed the exact binary64 range: such a pair is not
+    converted rather than converted inexactly (C++ `ucum_reduce`)."""
+    if num == 0:
+        return None
+    common = math.gcd(num, den)
+    num //= common
+    den //= common
+    while num % 10 == 0:
+        num //= 10
+        exp10 += 1
+    while den % 10 == 0:
+        den //= 10
+        exp10 -= 1
+    if num > _UCUM_EXACT_INT or den > _UCUM_EXACT_INT or abs(exp10) > _UCUM_MAX_EXPONENT:
+        return None
+    return _UcumRatio(num, den, exp10)
+
+
+def _resolve_ucum_term(term: str) -> _UcumUnit | None:
+    """A separator-free, `{annotation}`-free UCUM term: an atom, a metric prefix
+    and an atom (`ng`, `ks`, `cL`, `kPa`), a power of ten (`10*3`), each with an
+    optional exponent (`cm2`, `cm3`). An atom is read whole before a prefix is
+    tried, so `min` is the minute and `d` the day, not `m`/`d` prefixes."""
+    power = _UCUM_POWER_OF_TEN_RE.fullmatch(term)
+    if power is not None:
+        exp10 = int(power.group(1))
+        if abs(exp10) > _UCUM_MAX_EXPONENT:
+            return None
+        return _UcumUnit(_DIMENSIONLESS, 1, 1, exp10, False)
+    exponent = 1
+    match = _UCUM_TERM_EXPONENT_RE.fullmatch(term)
+    if match is not None and match.group(1):
+        term = match.group(1)
+        exponent = int(match.group(2))
+    atom = _UCUM_ATOMS.get(term)
+    prefix_exponent = 0
+    if atom is None:
+        for width in (2, 1):
+            prefix, stem = term[:width], term[width:]
+            if len(term) > width and prefix in _UCUM_PREFIX_EXPONENTS and stem in _UCUM_ATOMS:
+                atom = _UCUM_ATOMS[stem]
+                prefix_exponent = _UCUM_PREFIX_EXPONENTS[prefix]
+                break
+    if atom is None:
+        return None
+    affine = term in _UCUM_AFFINE_ATOMS
+    if affine and (exponent != 1 or prefix_exponent != 0):
+        return None  # an offset temperature has no prefix and no exponent
+    dim, num, exp10 = atom
+    factor = _ucum_reduce(num**exponent, 1, (exp10 + prefix_exponent) * exponent)
+    if factor is None:
+        return None
+    return _UcumUnit(
+        dim if exponent == 1 else tuple(e * exponent for e in dim),
+        factor.num,
+        factor.den,
+        factor.exp10,
+        affine,
+    )
+
+
+def _ucum_scale(value: float, ratio: _UcumRatio) -> float:
+    """`value * ratio.num / ratio.den * 10**ratio.exp10`, left to right in
+    binary64: the one expression both engines use for a unit conversion
+    (C++ `ucum_scale`), so a converted value is the same double on both."""
+    return value * ratio.num / ratio.den * math.pow(10.0, ratio.exp10)
+
+
+@lru_cache(maxsize=8192)
+def _resolve_ucum_unit(code: str) -> _UcumUnit | None:
+    """Resolve a UCUM unit code to its dimension and exact factor.
+
+    Grammar: `{annotations}` are removed; `/` separates the numerator from the
+    denominator terms, `.` joins product terms; an empty component is allowed
+    only where an annotation stood or as the numerator of a leading `/`
+    (`{copies}/mL`, `/min`). Parentheses and unknown terms resolve to None, so
+    the caller falls through to pint. An offset temperature is returned with
+    `affine=True` only as a whole unit; it has no compound form."""
+    text = _UCUM_ANNOTATION_RE.sub("", code)
+    had_annotation = text != code
+    if "{" in text or "}" in text or "(" in text or ")" in text:
+        return None
+    groups = text.split("/")
+    dim = _DIMENSIONLESS
+    num, den, exp10 = 1, 1, 0
+    components = 0
+    affine = False
+    for index, group in enumerate(groups):
+        if group == "":
+            if not (had_annotation or (index == 0 and len(groups) > 1)):
+                return None
+            continue
+        for term in group.split("."):
+            if term == "":
+                if not had_annotation:
+                    return None
+                continue
+            resolved = _resolve_ucum_term(term)
+            if resolved is None:
+                return None
+            sign = 1 if index == 0 else -1
+            dim = _ucum_dim_add(dim, resolved.dim, sign)
+            factor = _ucum_reduce(
+                num * resolved.num if sign > 0 else num * resolved.den,
+                den * resolved.den if sign > 0 else den * resolved.num,
+                exp10 + sign * resolved.exp10,
+            )
+            if factor is None:
+                return None
+            num, den, exp10 = factor.num, factor.den, factor.exp10
+            components += 1
+            affine = affine or resolved.affine
+    if affine and components != 1:
+        return None
+    return _UcumUnit(dim, num, den, exp10, affine)
+
+
+def _ucum_ratio(source: _UcumUnit, target: _UcumUnit) -> _UcumRatio | None:
+    """The factor that converts a value in `source` to `target` (one dimension)."""
+    return _ucum_reduce(source.num * target.den, source.den * target.num, source.exp10 - target.exp10)
+
+
+@dataclass(frozen=True)
+class _UcumPair:
+    """Two unit codes the UCUM table both resolved."""
+
+    left: _UcumUnit
+    right: _UcumUnit
+    #: False when the dimensions differ: the specified null for incommensurable units.
+    commensurable: bool
+
+
+def _ucum_pair(code1: str, code2: str) -> _UcumPair | None:
+    """Two unit codes both resolved by the UCUM table.
+
+    None when a code is outside the table or is an offset temperature: the
+    caller then keeps its pint or affine path. A resolved pair of different
+    dimensions comes back with `commensurable=False`."""
+    unit1 = _resolve_ucum_unit(code1)
+    unit2 = _resolve_ucum_unit(code2)
+    if unit1 is None or unit2 is None or unit1.affine or unit2.affine:
+        return None
+    return _UcumPair(unit1, unit2, unit1.dim == unit2.dim)
+
+
+#: The single UCUM symbol of a dimension: the result unit of a division whose
+#: quotient dimension has one (`mm / (mg/L)` is `L`). Mirrors the C++ table
+#: in `render_ucum_unit`.
+_UCUM_DIMENSION_SYMBOLS: dict[_UcumDim, str] = {
+    _DIMENSIONLESS: "1",
+    _ucum_dim(m=1): "m",
+    _ucum_dim(g=1): "g",
+    _ucum_dim(s=1): "s",
+    _ucum_dim(mol=1): "mol",
+    _ucum_dim(m=3): "L",
+    _ucum_dim(m=2): "m2",
+    _ucum_dim(g=1, m=-1, s=-2): "Pa",
+    _ucum_dim(g=1, m=2, s=-2): "J",
+    _ucum_dim(s=-1): "/s",
+}
+
+
+def _ucum_quotient_unit(left: _UcumUnit, right: _UcumUnit, plain_quotient: float, left_code: str, right_code: str) -> tuple[float, str] | None:
+    """The unit of `left / right` for two units of DIFFERENT dimensions, and the
+    value in it: the quotient dimension with the two factors' ratio, written
+    as its single UCUM symbol when it has one (`mm / (mg/L)` is `L`); else the
+    quotient as authored, with the plain quotient value (`ng/mm`, `ng/(mg/L)`).
+    C++ `quantity_divide` and `render_ucum_unit` are this rule."""
+    ratio = _ucum_ratio(left, right)
+    if ratio is None:
+        return None
+    dim = _ucum_dim_add(left.dim, right.dim, -1)
+    canonical = _ucum_scale(plain_quotient, ratio)
+    if not math.isfinite(canonical):
+        return None
+    if dim == right.dim:
+        # `12 'cm2' / 3 'cm'` is `4 'cm`' (CQL §Divide): the divisor's own unit
+        # when the quotient has its dimension.
+        to_right = _ucum_ratio(_UcumUnit(dim, 1, 1, 0, False), right)
+        if to_right is None:
+            return None
+        value = _ucum_scale(canonical, to_right)
+        if not math.isfinite(value):
+            return None
+        return value, right_code
+    code = _UCUM_DIMENSION_SYMBOLS.get(dim)
+    if code is None:
+        separator = "/" if "/" not in right_code else "/("
+        return plain_quotient, f"{left_code}{separator}{right_code}{'' if separator == '/' else ')'}"
+    symbol = _resolve_ucum_unit(code)
+    if symbol is None:
+        return None
+    to_symbol = _ucum_ratio(_UcumUnit(dim, 1, 1, 0, False), symbol)
+    if to_symbol is None:
+        return None
+    value = _ucum_scale(canonical, to_symbol)
+    if not math.isfinite(value):
+        return None
+    return value, code
+
+
 def _ucum_to_pint_unit(ucum_code: str) -> str:
     """Convert UCUM code to Pint-compatible unit name."""
     # Check mapping first
     if ucum_code in UCUM_TO_PINT:
         return UCUM_TO_PINT[ucum_code]
+
+    # A power-of-ten term is an exponent to pint: `10*3` is `10 ** 3` (10^3).
+    # Read literally, `ureg("10*3 / microliter")` is a Quantity (30 / uL),
+    # and a conversion to it raised AttributeError (never a unit).
+    power_of_ten = _UCUM_POWER_OF_TEN_RE.fullmatch(ucum_code)
+    if power_of_ten is not None:
+        return f"10 ** {power_of_ten.group(1)}"
 
     # Handle compound UCUM codes with / (e.g., "mg/dL" not in map)
     if "/" in ucum_code:
@@ -562,6 +945,15 @@ def _compare_cql_duration_quantities(q1_dict: dict, q2_dict: dict, op: str):
     if unit1 not in _CQL_EQUIVALENT_DURATION_DAYS and unit2 not in _CQL_EQUIVALENT_DURATION_DAYS:
         return _DURATION_NOT_APPLICABLE
     if unit1 not in _CQL_EQUIVALENT_DURATION_DAYS or unit2 not in _CQL_EQUIVALENT_DURATION_DAYS:
+        # Exactly one side is a duration keyword. A calendar year/month against
+        # a UCUM unit is not comparable (cql-tests TestQuantityMonthEqualMo);
+        # a DEFINITE duration against a UCUM time unit the table resolves
+        # (`ks`, `yr`) compares in the table like any other pair (C++
+        # compare_cql_duration_quantities).
+        known, other = (unit2, unit1) if unit1 not in _CQL_EQUIVALENT_DURATION_DAYS else (unit1, unit2)
+        resolved = _resolve_ucum_unit(other)
+        if known in _CQL_DEFINITE_DURATION_DAYS and resolved is not None and not resolved.affine and resolved.dim == _ucum_dim(s=1):
+            return _DURATION_NOT_APPLICABLE
         return None
 
     value1 = _decimal_quantity_value(q1_dict)
@@ -616,6 +1008,21 @@ def _compare_cql_duration_quantities(q1_dict: dict, q2_dict: dict, op: str):
         left = _to_decimal(_exact_days(value1, _CQL_VARIABLE_CALENDAR_UNITS, unit1))
         right = _to_decimal(_exact_days(value2, _CQL_VARIABLE_CALENDAR_UNITS, unit2))
         return _apply_quantity_compare(left, right, op, precision1, precision2)
+
+    if op in ("~", "!~") and unit1 not in _CQL_VARIABLE_DURATION_UNITS and unit2 not in _CQL_VARIABLE_DURATION_UNITS:
+        # CQL 1.5 §Equivalent: "When comparing quantities with different
+        # units, convert to the least granular unit", then decimal equivalence.
+        # In the most granular unit every pair is a tiny fraction that rounds
+        # to the same whole number (`60 's' ~ 2 'min'` was 0.0007 d ~ 0.0014 d,
+        # both 0); in `min` it is 1 ~ 2, false. The product is the same
+        # binary64 expression C++ computes (value * f_other / f_granular).
+        f1 = float(_CQL_DURATION_MS[unit1])
+        f2 = float(_CQL_DURATION_MS[unit2])
+        if f1 >= f2:
+            left, right = float(value1), float(value2) * (f2 / f1)
+        else:
+            left, right = float(value1) * (f1 / f2), float(value2)
+        return _apply_quantity_compare(Decimal(str(left)), Decimal(str(right)), op, precision1, precision2)
 
     if op in ("~", "!~"):
         left = _to_decimal(_exact_days(value1, _CQL_EQUIVALENT_DURATION_DAYS, unit1))
@@ -1057,6 +1464,10 @@ def _same_code_unit_valid_for_compare(unit: str | None) -> bool:
     """
     if unit is None or unit == "1" or unit in _CQL_CALENDAR_DURATION_UNITS:
         return True
+    # A unit the UCUM table resolves is valid (`mcg`, `t`, `ng`, `yr`, `ks`):
+    # native `is_valid_quantity_unit` answers the same.
+    if _resolve_ucum_unit(unit) is not None:
+        return True
     # A unit the conversion table lists WHOLE is valid before any component
     # split — native checks is_valid_quantity_unit(unit) first. '/min' (heart
     # rate) is a table unit that begins with a separator; the component walk
@@ -1107,6 +1518,29 @@ def _same_code_unit_valid_for_compare(unit: str | None) -> bool:
     if component:
         return _same_code_unit_valid_for_compare(component)
     return had_annotation
+
+
+def _compare_magnitudes(v1: float, v2: float, op: str, precision1: int, precision2: int) -> bool | None:
+    """Compare two magnitudes already in one unit.
+
+    Equivalence is decimal equivalence at the less precise operand
+    (CQL 1.5 §Equivalent), read from the shortest round-trip text of each
+    magnitude: the same digits C++ `round_shortest_text` rounds."""
+    if op in ("~", "!~"):
+        return _apply_quantity_compare(Decimal(str(v1)), Decimal(str(v2)), op, precision1, precision2)
+    if op == ">":
+        return v1 > v2
+    if op == "<":
+        return v1 < v2
+    if op == ">=":
+        return v1 >= v2
+    if op == "<=":
+        return v1 <= v2
+    if op == "==":
+        return v1 == v2
+    if op == "!=":
+        return v1 != v2
+    return None
 
 
 def quantityCompare(q1_json: str | None, q2_json: str | None, op: str) -> bool | None:
@@ -1189,6 +1623,37 @@ def quantityCompare(q1_json: str | None, q2_json: str | None, op: str) -> bool |
         # native same-code path returns null here.
         return None
 
+    precision1 = _decimal_equivalence_precision(q1_dict)
+    precision2 = _decimal_equivalence_precision(q2_dict)
+    raw_v1 = q1_dict.get("value")
+    raw_v2 = q2_dict.get("value")
+    if raw_v1 is None or raw_v2 is None:
+        return None
+
+    # Both units in the UCUM table (CQL 1.5 §Equal / §Equivalent / §Greater):
+    # "the dimensions of each quantity must be the same, but not necessarily
+    # the unit"; for equivalence "convert to the least granular unit". The
+    # conversion is the table's exact ratio, never pint's binary64 round trip.
+    pair = _ucum_pair(code1, code2)
+    if pair is not None:
+        if not pair.commensurable:
+            return None
+        v1 = float(raw_v1)
+        v2 = float(raw_v2)
+        if op in ("~", "!~") and pair.right.factor() > pair.left.factor():
+            # the right unit is the larger (least granular) one: bring the left to it
+            ratio = _ucum_ratio(pair.left, pair.right)
+            if ratio is None:
+                return None
+            v1 = _ucum_scale(v1, ratio)
+        else:
+            ratio = _ucum_ratio(pair.right, pair.left)
+            if ratio is None:
+                return None
+            v2 = _ucum_scale(v2, ratio)
+        return _compare_magnitudes(v1, v2, op, precision1, precision2)
+
+
     pint_q1 = _quantity_to_pint(q1_dict)
     pint_q2 = _quantity_to_pint(q2_dict)
 
@@ -1202,29 +1667,9 @@ def quantityCompare(q1_json: str | None, q2_json: str | None, op: str) -> bool |
         _logger.warning("UDF quantityCompare unit conversion failed: %s", e)
         return None
 
-    v1 = pint_q1.magnitude
-    v2 = pint_q2_converted.magnitude
-    precision1 = _decimal_equivalence_precision(q1_dict)
-    precision2 = _decimal_equivalence_precision(q2_dict)
-
-    if op == ">":
-        return v1 > v2
-    elif op == "<":
-        return v1 < v2
-    elif op == ">=":
-        return v1 >= v2
-    elif op == "<=":
-        return v1 <= v2
-    elif op == "==":
-        return v1 == v2
-    elif op == "!=":
-        return v1 != v2
-    elif op == "~":
-        return _apply_quantity_compare(Decimal(str(v1)), Decimal(str(v2)), op, precision1, precision2)
-    elif op == "!~":
-        return _apply_quantity_compare(Decimal(str(v1)), Decimal(str(v2)), op, precision1, precision2)
-    else:
-        return None
+    return _compare_magnitudes(
+        float(pint_q1.magnitude), float(pint_q2_converted.magnitude), op, precision1, precision2
+    )
 
 
 #: The CQL Decimal maximum 99999999999999999999.99999999 in 1e-8 units.
@@ -1277,6 +1722,34 @@ def quantityAdd(q1_json: str | None, q2_json: str | None) -> str | None:
     if not q1_dict or not q2_dict:
         return None
 
+    code1 = q1_dict.get("code") or "1"
+    code2 = q2_dict.get("code") or "1"
+
+    # CQL 1.5 §Add: "The unit of the result will be the most granular unit of
+    # either input"; both magnitudes come to it through the UCUM table's exact
+    # ratio (`1.0 'g' + 1.0 'ng'` is `1000000001.0 'ng'`).
+    pair = _ucum_pair(code1, code2)
+    if pair is not None:
+        if not pair.commensurable:
+            return None
+        raw_v1 = q1_dict.get("value")
+        raw_v2 = q2_dict.get("value")
+        if raw_v1 is None or raw_v2 is None:
+            return None
+        left, right, result_code = (
+            (pair.left, pair.right, code1) if pair.left.factor() <= pair.right.factor() else (pair.right, pair.left, code2)
+        )
+        ratio_left = _ucum_ratio(pair.left, left)
+        ratio_right = _ucum_ratio(pair.right, left)
+        if ratio_left is None or ratio_right is None:
+            return None
+        exact = _exact_decimal_sum(
+            _ucum_scale(float(raw_v1), ratio_left), _ucum_scale(float(raw_v2), ratio_right)
+        )
+        if exact is None:
+            return None
+        return _format_quantity_value_with_code(float(exact), result_code)
+
     pint_q1 = _quantity_to_pint(q1_dict)
     pint_q2 = _quantity_to_pint(q2_dict)
 
@@ -1284,8 +1757,6 @@ def quantityAdd(q1_json: str | None, q2_json: str | None) -> str | None:
         return None
 
     try:
-        code1 = q1_dict.get("code") or "1"
-        code2 = q2_dict.get("code") or "1"
         result_code = _most_granular_compatible_unit(code1, code2)
         if result_code is None:
             return None
@@ -1326,6 +1797,25 @@ def quantitySubtract(q1_json: str | None, q2_json: str | None) -> str | None:
     if not q1_dict or not q2_dict:
         return None
 
+    # CQL 1.5 §Subtract keeps the left unit; the right magnitude comes to it
+    # through the UCUM table's exact ratio.
+    lhs_code = q1_dict.get("code") or "1"
+    pair = _ucum_pair(lhs_code, q2_dict.get("code") or "1")
+    if pair is not None:
+        if not pair.commensurable:
+            return None
+        raw_v1 = q1_dict.get("value")
+        raw_v2 = q2_dict.get("value")
+        if raw_v1 is None or raw_v2 is None:
+            return None
+        ratio = _ucum_ratio(pair.right, pair.left)
+        if ratio is None:
+            return None
+        exact = _exact_decimal_sum(float(raw_v1), -_ucum_scale(float(raw_v2), ratio))
+        if exact is None:
+            return None
+        return _format_quantity_value_with_code(float(exact), lhs_code)
+
     pint_q1 = _quantity_to_pint(q1_dict)
     pint_q2 = _quantity_to_pint(q2_dict)
 
@@ -1343,7 +1833,6 @@ def quantitySubtract(q1_json: str | None, q2_json: str | None) -> str | None:
             return None
         # Preserve the original LHS unit code (CQL §09-b Subtract preserves
         # LHS unit; pint round-trip would normalize case).
-        lhs_code = q1_dict.get("code") or "1"
         return _format_quantity_value_with_code(float(exact), lhs_code)
     except (DimensionalityError, UndefinedUnitError, ValueError) as e:
         _logger.warning("UDF quantitySubtract failed: %s", e)
@@ -1375,6 +1864,25 @@ def quantityConvert(q_json: str | None, target_unit: str | None) -> str | None:
     if not q_dict:
         return None
 
+    # CQL 1.5 §ConvertQuantity: "implementations that do support unit
+    # conversion shall do so according to the conversion specified by UCUM".
+    # A pair the UCUM table knows converts through its exact ratio.
+    pair = _ucum_pair(q_dict.get("code") or "1", target_unit)
+    if pair is not None:
+        if not pair.commensurable or q_dict.get("value") is None:
+            return None
+        ratio = _ucum_ratio(pair.left, pair.right)
+        if ratio is None:
+            return None
+        converted = _ucum_scale(float(q_dict["value"]), ratio)
+        if not math.isfinite(converted):
+            return None
+        return _format_quantity_value_with_code(converted, target_unit)
+
+
+    if not q_dict:
+        return None
+
     # Offset temperatures are affine: pint refuses them outright ("Ambiguous
     # operation with offset unit", even same-unit), while the native C++
     # quantity_convert answers them. With the Python UDF as the desktop
@@ -1396,13 +1904,17 @@ def quantityConvert(q_json: str | None, target_unit: str | None) -> str | None:
         # Not a UCUM symbol: the specified "units not comparable" null.
         return None
 
+
     ureg = _get_ureg()
     if ureg is None:
         return None
 
     try:
-        target_pint_unit = _ucum_to_pint_unit(target_unit)
-        result = pint_q.to(ureg(target_pint_unit))
+        target_pint_unit = ureg(_ucum_to_pint_unit(target_unit))
+        if not isinstance(target_pint_unit, ureg.Unit):
+            # pint read the text as a number, not as a unit: not a unit conversion.
+            return None
+        result = pint_q.to(target_pint_unit)
         # Preserve the authored target-unit code verbatim. Routing the result
         # back through _pint_to_ucum_unit would invent a spelling for units
         # the reverse table does not name (pint renders '1/uL' as
@@ -1629,6 +2141,38 @@ def quantityDivide(q1_json: str | None, q2_json: str | None) -> str | None:
     q2_dict = _parse_quantity(q2_json)
     if not q1_dict or not q2_dict:
         return None
+    # CQL 1.5 §Divide: commensurable units cancel and the result is the
+    # dimensionless `'1'` (`1.0 'g' / 1.0 'ng'` is `1000000000.0 '1'`), through
+    # the UCUM table's exact ratio; other resolved pairs are the quotient
+    # dimension with its factor ratio, rendered as the single UCUM symbol of
+    # that dimension when there is one (`1e6 'ng' / (1 'mg/L')` is `1.0 'L'`).
+    # Both are the C++ `quantity_divide` rule (`render_ucum_unit`).
+    pair = _ucum_pair(q1_dict.get("code") or "1", q2_dict.get("code") or "1")
+    if pair is not None:
+        raw_v1 = q1_dict.get("value")
+        raw_v2 = q2_dict.get("value")
+        if raw_v1 is None or raw_v2 is None:
+            return None
+        v1 = float(raw_v1)
+        v2 = float(raw_v2)
+        if v2 == 0:
+            return None  # CQL §16.4: division by zero → null
+        if pair.commensurable:
+            ratio = _ucum_ratio(pair.left, pair.right)
+            if ratio is None:
+                return None
+            quotient = _ucum_scale(v1 / v2, ratio)
+            if not math.isfinite(quotient):
+                return None
+            return _format_quantity_value_with_code(quotient, "1")
+        if q2_dict["code"] == "1":
+            # a unitless divisor scales the value and keeps the left unit (C++ `quantity_divide`)
+            return _format_quantity_value_with_code(v1 / v2, q1_dict["code"])
+        rendered = _ucum_quotient_unit(pair.left, pair.right, v1 / v2, q1_dict["code"], q2_dict["code"])
+        if rendered is None:
+            return None
+        return _format_quantity_value_with_code(*rendered)
+
     pint_q1 = _quantity_to_pint(q1_dict)
     pint_q2 = _quantity_to_pint(q2_dict)
     if pint_q1 is None or pint_q2 is None:
@@ -1636,15 +2180,10 @@ def quantityDivide(q1_json: str | None, q2_json: str | None) -> str | None:
     try:
         if pint_q2.magnitude == 0:
             return None  # CQL §16.4: division by zero → null
+        # The quotient keeps its authored units (CQL §Divide: 12 'cm2' / 3 'cm'
+        # is 4 'cm'): a reduction to base units renamed it 0.04 'm'. The
+        # cancellation of commensurable units is the UCUM table's job above.
         result = pint_q1 / pint_q2
-        # CQL 1.5 §9.4 Divide: "For division operations involving quantities,
-        # the resulting quantity will have the appropriate unit." Reference
-        # engine (DivideEvaluator.kt) uses ucumService.divideBy, which applies
-        # the unit conversion factor and cancels commensurable units, so
-        # 1000 'mg' / 1 'g' is 1.0 '1' — not 1000 'mg/g'. pint only performs
-        # that cancellation for equal-unit exponents, so reduce explicitly.
-        # Incommensurable compound units (e.g. 'mg'/'mL') are unchanged.
-        result = result.to_reduced_units()
         return _format_quantity(result)
     except Exception as e:
         _logger.warning("UDF quantityDivide failed: %s", e)
@@ -1695,6 +2234,15 @@ def _conversion_factor_text(pint_q1, pint_q2) -> str | None:
     return repr(float((1 * pint_q1.units).to(pint_q2.units).magnitude))
 
 
+def _ucum_factor_text(ratio: _UcumRatio) -> str:
+    """The UCUM table's conversion factor as its shortest decimal text.
+
+    `1.0 * num / den * 10**exp10` in binary64 is the double C++ `ucum_scale`
+    computes for the same ratio, so both engines multiply the authored Decimal
+    by the same text."""
+    return repr(_ucum_scale(1.0, ratio))
+
+
 def _converted_scale8_units(q1_json: str, q1_dict: dict, q2_dict: dict) -> int | None:
     """The left operand in the divisor's unit, as 1e-8 units."""
     left = _authored_scale8_units(q1_json)
@@ -1704,20 +2252,32 @@ def _converted_scale8_units(q1_json: str, q1_dict: dict, q2_dict: dict) -> int |
     code2 = q2_dict.get("code") or "1"
     if code1 == code2 or code2 == "1":
         return left
-    try:
-        pint_q1 = _quantity_to_pint(q1_dict)
-        pint_q2 = _quantity_to_pint(q2_dict)
-        if pint_q1 is None or pint_q2 is None:
+    pair = _ucum_pair(code1, code2)
+    if pair is not None:
+        # The UCUM table knows both units. CQL §Modulo / §TruncatedDivide:
+        # "If the operands are in different UCUM units, they are converted to
+        # the divisor's unit"; different dimensions are the specified null.
+        if not pair.commensurable:
             return None
-        factor = _conversion_factor_text(pint_q1, pint_q2)
-    except (DimensionalityError, UndefinedUnitError) as e:
-        # Not convertible: the specified null for incompatible units, not a
-        # failure (same doctrine as quantityConvert).
-        _logger.debug(
-            "quantity modulo/divide: %s and %s are not commensurable: %s",
-            q1_dict.get("code"), q2_dict.get("code"), e,
-        )
-        return None
+        ratio = _ucum_ratio(pair.left, pair.right)
+        if ratio is None:
+            return None
+        factor = _ucum_factor_text(ratio)
+    else:
+        try:
+            pint_q1 = _quantity_to_pint(q1_dict)
+            pint_q2 = _quantity_to_pint(q2_dict)
+            if pint_q1 is None or pint_q2 is None:
+                return None
+            factor = _conversion_factor_text(pint_q1, pint_q2)
+        except (DimensionalityError, UndefinedUnitError) as e:
+            # Not convertible: the specified null for incompatible units, not a
+            # failure (same doctrine as quantityConvert).
+            _logger.debug(
+                "quantity modulo/divide: %s and %s are not commensurable: %s",
+                q1_dict.get("code"), q2_dict.get("code"), e,
+            )
+            return None
     from decimal import localcontext
 
     with localcontext() as ctx:
@@ -1800,7 +2360,10 @@ def quantityTruncatedDivide(q1_json: str | None, q2_json: str | None) -> str | N
     if pair is None:
         return None
     left_units, right_units, _ = pair
-    return _exact_quantity_value(Decimal(_truncated_quotient(left_units, right_units)), "1")
+    quotient = _truncated_quotient(left_units, right_units)
+    if abs(quotient) > _CQL_DECIMAL_MAX_UNITS // 10**8:
+        return None  # more integer digits than a CQL Decimal holds (C++ quantity_truncated_divide)
+    return _exact_quantity_value(Decimal(quotient), "1")
 
 
 def quantityModulo(q1_json: str | None, q2_json: str | None) -> str | None:
