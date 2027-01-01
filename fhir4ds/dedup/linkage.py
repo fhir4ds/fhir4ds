@@ -9,7 +9,7 @@ modifying ``fhir4ds/matching`` is out of scope for AMUX-142. Divergences
 from the matching writer, all structural consequences of N-way clusters:
 
 - storage key is the deterministic ``dedup_id`` (sha256 of sorted member
-  rids — :func:`survivorship.survivor_dedup_id`), not a pair key;
+  ``(resourceType, id)`` pairs — :func:`survivorship.survivor_dedup_id`), not a pair key;
 - ``item[0]`` = survivor (``type: source``); ``item[1..n]`` = every OTHER
   member as ``type: alternate`` (the survivor links the sources to
   itself; linking a resource to itself as its own alternate would be

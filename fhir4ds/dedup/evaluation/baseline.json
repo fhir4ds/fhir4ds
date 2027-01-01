@@ -4,14 +4,14 @@
   "false_negative_count": 0,
   "false_positive_count": 0,
   "labeled_clusters": 150,
-  "labeled_negatives": 60,
-  "note": "Recorded by scripts/gen_dedup_golden.py self-check / gate run; precision target = 1.0 (any false merge is a failure), recall regression tolerance = 0.02, survivorship accuracy target = 1.0.",
-  "positive_pairs": 214,
+  "labeled_negatives": 72,
+  "note": "Recorded by scripts/gen_dedup_golden.py self-check / gate run; precision target = 1.0 (any false merge is a failure), recall regression tolerance = 0.02, survivorship accuracy target = 1.0. Re-recorded 2026-12-31 (v0.0.33, QA-D15-006) after condition_year_subsumption became a 2-member cluster plus 12 condition_year_bridge negatives (72 negative cases, 202 positive pairs); precision/recall/survivorship re-measured 1.0.",
+  "positive_pairs": 202,
   "precision": 1.0,
   "predicted_cluster_count": 150,
   "recall": 1.0,
   "survivorship_accuracy": 1.0,
   "survivorship_correct": 120,
   "survivorship_total": 120,
-  "true_positives": 214
+  "true_positives": 202
 }

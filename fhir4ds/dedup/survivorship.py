@@ -142,13 +142,19 @@ def select_survivor(cluster: list[DedupRecord]) -> DedupRecord:
 
 
 def survivor_dedup_id(cluster: list[DedupRecord]) -> str:
-    """Deterministic survivor id: ``dedup-<sha256(sorted rids)[:16]>``.
+    """Deterministic survivor id: ``dedup-<sha256(sorted identities)[:16]>``.
 
-    Pure function of the SORTED member ids — ingest order and cluster
-    discovery order never affect it (design §5.2).
+    Pure function of the SORTED ``(resourceType, id)`` identities — ingest
+    order and cluster discovery order never affect it (design §5.2). The type
+    is part of the hash input: FHIR ids are unique per resource TYPE only
+    (invariants S117), so hashing bare rids gave ``Patient/1`` and
+    ``Observation/1`` clusters one id and silently REPLACE'd a Linkage row
+    (QA-D15-003, v0.0.33). JSON encoding keeps ids carrying ``,` or `/``
+    unambiguous.
     """
-    rids = sorted(r.rid for r in cluster)
-    digest = hashlib.sha256(",".join(rids).encode("utf-8")).hexdigest()
+    identities = sorted([r.rtype, r.rid] for r in cluster)
+    digest = hashlib.sha256(
+        json.dumps(identities).encode("utf-8")).hexdigest()
     return f"dedup-{digest[:16]}"
 
 

@@ -3,7 +3,7 @@
 ## Where things live
 
 - `fhir4ds/dedup/pipeline.py` — the core: `DedupRecord`, Stage-1 `partition`, Stage-2 `escalate`, end-to-end `dedup_pass`.
-- `fhir4ds/dedup/temporal.py`, `category.py`, `codes.py`, `values.py`, `lexical.py` — leaf normalization modules (pure, deterministic, no intra-package imports except `lexical`→`codes`).
+- `fhir4ds/dedup/temporal.py`, `category.py`, `codes.py`, `values.py`, `lexical.py` — leaf normalization modules (pure, deterministic; the only intra-package imports are `lexical`→`codes` and a lazy `values`→`codes`).
 - `fhir4ds/dedup/concept_index.py`, `medication.py` — tier-2 concept resolution and bounded medication-reference resolution.
 - `fhir4ds/dedup/survivorship.py` — survivor ranking and merged-survivor construction.
 - `fhir4ds/dedup/linkage.py`, `audit.py`, `curation.py` — persistence and the tier-3 queue.
@@ -17,6 +17,10 @@ Architecture overview: [docs/architecture/fhir4ds__dedup.md](../../docs/architec
 
 - Determinism doctrine: no wall clock, no RNG anywhere (`fhir4ds/dedup/runner.py:9-12`). `run_id` is caller-supplied and validated non-empty. Curation lines must stay `json.dumps(..., sort_keys=True)` (`fhir4ds/dedup/curation.py:61-63`).
 - Precision gate is a hard 1.0 — any false merge fails, including on unlabeled pairs (`fhir4ds/dedup/evaluation/__init__.py:281`). Conservative fallback keys must never cause a false merge (`fhir4ds/dedup/values.py:9-11`).
+- A value Quantity key is `<value at scale 8>|<canonical unit>`, the unit chosen by magnitude (closest to 1), never a 2dp rounding: 1 mg and 4 mg are different facts; `comparator` is part of the key (`<5 mg` ≠ `5 mg`) (`fhir4ds/dedup/values.py::_quantity_key`, `_scale8`).
+- A `valueCodeableConcept` keys on the canonical `(system, code)` SET — the same identity rule as resource codes; `display`/`text` are not identity, a systemless coding never bridges with a system-ful one (`fhir4ds/dedup/values.py::_concept_key`, `fhir4ds/dedup/codes.py::concept_keys`).
+- `survivor_dedup_id` hashes the sorted `(resourceType, id)` pairs, not bare rids (`fhir4ds/dedup/survivorship.py::survivor_dedup_id`).
+- Subsumption is not transitive through an imprecise row: a MONTH/YEAR row joins only a cluster whose member spans still share a non-empty interval (`fhir4ds/dedup/pipeline.py::_subsumes`, `_cluster_core`).
 - Category precedence LAB > VITAL is fixed (`fhir4ds/dedup/category.py:98-105`); code comparison is set-based any-intersection, never first-coding (`fhir4ds/dedup/codes.py:88-99`).
 - Source resources are never mutated; survivors are new dicts.
 - External `DedupCodeProposer` implementations may only append queue entries — never affect merge decisions (`fhir4ds/dedup/curation.py:8-12`).
@@ -27,8 +31,8 @@ Architecture overview: [docs/architecture/fhir4ds__dedup.md](../../docs/architec
 ## Traps
 
 - Patient-reference regex is end-anchored (`fhir4ds/dedup/pipeline.py:104`); FHIR ids are unique per resource type only (`fhir4ds/dedup/pipeline.py:833-861`).
-- `_format_instant` must keep exactly 3 fraction digits — lexicographic order equals chronological order (`fhir4ds/dedup/temporal.py:139-145`).
-- Temperatures are excluded from UCUM canonical units on purpose (`fhir4ds/dedup/values.py:27-28`); non-finite floats get distinct sentinels (`fhir4ds/dedup/values.py:104-111`).
+- `_format_instant` must keep a 4-digit year and exactly 3 fraction digits — lexicographic order equals chronological order (`fhir4ds/dedup/temporal.py::_format_instant`); instants beyond years 0001..9999 clamp to the domain sentinels (`_utc_instant`), so a FHIR-valid `9999`/`9999-12-31` never aborts a run.
+- Temperatures are excluded from UCUM canonical units on purpose (`fhir4ds/dedup/values.py::CANONICAL_UNITS`); non-finite floats and unkeyable values get `DAR:malformed:*` sentinels, never `DAR:null` (`fhir4ds/dedup/values.py::normalize_value`).
 - `create_dedup_linkage_table` memoizes per connection in a WeakSet — a dropped table on a live connection is not recreated (`fhir4ds/dedup/linkage.py:160-170`); `delete_linkage(None)` wipes ALL rows (`fhir4ds/dedup/linkage.py:274-278`).
 - `fhir4ds/dedup/linkage.py` mirrors `fhir4ds/matching/linkage.py` without importing it — changes do not propagate (`fhir4ds/dedup/linkage.py:3-8`).
 - Curation proposals are append-only after the sorted main entries; one-pass sorting breaks the format (`fhir4ds/dedup/curation.py:66-69`).
