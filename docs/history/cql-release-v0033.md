@@ -160,3 +160,7 @@ Plus Weeks Gravida 1 Parity 0, No Previous Births" and they were inlined per use
 deterministic type test). After: 130,129 bytes (+1.8% on dev, the genuine v0.0.33 lowering changes).
 Pins: `test_ranked_ordered_lookups.py::test_a_lookup_filtered_by_the_static_list_in_shape_is_still_ranked`
 and a `< 141_000` bytes pin with a `_ordered_lookup_` presence check in `test_bottleneck.py`.
+- 2027-01-01 final markers closed (Engineer Z, bundles from `4bfccc81aeb`): `ExpandIntervalListJson` propagates the NULL of a
+  year-zero evaluation-zone expansion, so the last six `_pending_native` cells of `test_v0033_r3_review_parity.py` are plain
+  assertions (file: 170 passed on each slot). Focused CQL set on 1.5.6: 2855 passed, 0 failed, 28 xfailed (all pre-existing);
+  FHIRPath five files: 595 passed, 0 xfailed. Nothing in the v0.0.33 parity files is pending a rebuild.

@@ -20,10 +20,8 @@ only). The rules, each pinned by its spec text:
   (§1.7): an evaluation-zone spelling outside it is not a value (REV2A-007).
 
 The native halves (REV2B-002/003, REV2A-001/007) are plain assertions on the
-rebuilt bundles (source ``e217f4e2c9f``). The one exception is the LIST form of
-the year-zero expansion (REV2A-007 residual, ``ExpandIntervalListJson``): its
-``[cpp_only-list]`` / ``[desktop-list]`` cells carry ``_pending_native`` until
-the cql bundle is rebuilt; they xfail STRICTLY and name the mark to drop.
+rebuilt bundles (source ``4bfccc81aeb``, after the ``ExpandIntervalListJson``
+NULL propagation of REV2A-007): nothing here is pending a rebuild.
 """
 
 from __future__ import annotations
@@ -41,22 +39,6 @@ from fhir4ds.cql.translator import translate_cql
 from .test_cql_tests_915af70_runtime_parity import connection  # noqa: F401  (three-surface fixture)
 
 LIB = "library T\ncontext Patient\n"
-
-
-class NativePending(Exception):
-    """Raised on a native surface for a half the rebuilt bundle has not landed yet."""
-
-
-def _pending_native(request, issue: str) -> None:
-    """A native surface before the rebuild: a STRICT xfail claim, not a skip.
-
-    Attached at run time to the native-surface node only; after the rebuild the
-    cell passes and `[XPASS(strict)]` fails it, naming the mark to drop.
-    """
-    if str(request.node.callspec.params["connection"]) == "python_only":
-        return
-    request.node.add_marker(pytest.mark.xfail(strict=True, raises=NativePending))
-    raise NativePending(f"{issue}: native half pending rebuild (cql bundle, both slots)")
 
 
 def _sql(expression: str, preamble: str = "") -> str:
@@ -351,20 +333,17 @@ YEAR_ONE_FORMS = [
 
 
 @pytest.mark.parametrize(("form", "build"), YEAR_ONE_FORMS, ids=[form for form, _ in YEAR_ONE_FORMS])
-def test_expand_of_a_year_one_interval_in_year_zero_is_null(connection, request, form, build):
+def test_expand_of_a_year_one_interval_in_year_zero_is_null(connection, form, build):
     # The evaluation-zone spelling of the low bound is @0000-12-31T19:30Z:
     # not a CQL DateTime (§1.7 range), so no point of the expansion is a value
     # — on the list form and the single-interval point form alike. The list
     # form used to `continue` past the NullOpt and answer `[]`.
-    if form == "list":
-        _pending_native(request, "REV2A-007: ExpandIntervalListJson propagates a NULL expansion")
     assert _one(connection, build(_iv(*YEAR_ONE))) is None
 
 
 @pytest.mark.parametrize("year_one_first", [False, True], ids=["last", "first"])
-def test_expand_of_a_list_with_a_year_zero_element_is_null(connection, request, year_one_first):
+def test_expand_of_a_list_with_a_year_zero_element_is_null(connection, year_one_first):
     # A NULL expansion of ONE element is a NULL scalar, never that element dropped.
-    _pending_native(request, "REV2A-007: ExpandIntervalListJson propagates a NULL expansion")
     good = _iv("2024-01-01T00:00:00", "2024-01-01T02:00:00")
     bad = _iv(*YEAR_ONE)
     elements = [bad, good] if year_one_first else [good, bad]
