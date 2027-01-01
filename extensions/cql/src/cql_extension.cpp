@@ -2212,6 +2212,28 @@ struct ExpandedInterval {
 
 static const size_t MAX_EXPAND_POINTS = 10000;
 
+// QA-D07-002: the cap is a REFUSAL, never a truncation (the row-bound rule of
+// ADR 0009: a bounded result names the cap and the remedy). Python
+// `ExpandLimitError` in `udf/interval.py` carries the same sentence.
+static void ThrowExpandLimit(const std::string &what) {
+	throw InvalidInputException(what + " would produce more than " + std::to_string(MAX_EXPAND_POINTS) +
+	                            " points; the result is refused, not truncated (the expand cap is " +
+	                            std::to_string(MAX_EXPAND_POINTS) + " points). Narrow the interval or use a larger per.");
+}
+
+static std::string DescribeExpand(const cql::Interval &iv, const ExpandStep &step) {
+	std::ostringstream what;
+	what << "expand Interval[" << (iv.low.has_value() ? iv.low->raw_str : std::string("null")) << ", "
+	     << (iv.high.has_value() ? iv.high->raw_str : std::string("null")) << "]";
+	if (step.supplied) {
+		what << " per " << step.value;
+		if (!step.unit.empty()) {
+			what << " '" << step.unit << "'";
+		}
+	}
+	return what.str();
+}
+
 static std::string LowerAscii(std::string value) {
 	std::transform(value.begin(), value.end(), value.begin(),
 	               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
@@ -2324,7 +2346,8 @@ static std::string SerializeExpandedIntervals(const std::vector<ExpandedInterval
 }
 
 static cql::Optional<std::vector<ExpandedInterval>>
-ExpandNumericInterval(double low, double high, bool low_closed, bool high_closed, double step_value, bool integer_mode) {
+ExpandNumericInterval(double low, double high, bool low_closed, bool high_closed, double step_value, bool integer_mode,
+                      const std::string &what) {
 	if (step_value <= 0 || std::isnan(step_value) || std::isinf(step_value)) {
 		return cql::NullOpt<std::vector<ExpandedInterval>>();
 	}
@@ -2343,10 +2366,13 @@ ExpandNumericInterval(double low, double high, bool low_closed, bool high_closed
 		if (step <= 0 || static_cast<double>(step) != step_value) {
 			return cql::NullOpt<std::vector<ExpandedInterval>>();
 		}
-		while (current <= last && result.size() < MAX_EXPAND_POINTS) {
+		while (current <= last) {
 			int64_t interval_end = current + step - 1;
 			if (interval_end > last) {
 				break;
+			}
+			if (result.size() >= MAX_EXPAND_POINTS) {
+				ThrowExpandLimit(what);
 			}
 			result.push_back({std::to_string(current), std::to_string(interval_end), false});
 			current += step;
@@ -2355,7 +2381,10 @@ ExpandNumericInterval(double low, double high, bool low_closed, bool high_closed
 	}
 
 	double current = start;
-	while (current <= end + 1e-10 && result.size() < MAX_EXPAND_POINTS) {
+	while (current <= end + 1e-10) {
+		if (result.size() >= MAX_EXPAND_POINTS) {
+			ThrowExpandLimit(what);
+		}
 		std::string point = FormatDecimalForJson(current);
 		result.push_back({point, point, false});
 		current += step_value;
@@ -2370,7 +2399,8 @@ ExpandNumericInterval(double low, double high, bool low_closed, bool high_closed
 // last point ends the expansion (a partial last interval is not contributed,
 // ExpandPer5LastIntervalEndsAtIntegerMaximum).
 static cql::Optional<std::vector<ExpandedInterval>>
-ExpandIntegerInterval(int64_t low, int64_t high, bool low_closed, bool high_closed, double step_value) {
+ExpandIntegerInterval(int64_t low, int64_t high, bool low_closed, bool high_closed, double step_value,
+                      const std::string &what) {
 	// Range-check the double BEFORE the cast: a NaN, infinite or ≥ 2^63
 	// step makes the double→int64 conversion undefined behaviour.
 	if (!(step_value >= 1.0 && step_value < 9223372036854775808.0)) {
@@ -2394,10 +2424,13 @@ ExpandIntegerInterval(int64_t low, int64_t high, bool low_closed, bool high_clos
 	__int128 last = high_closed ? static_cast<__int128>(high) : static_cast<__int128>(high) - 1;
 	const __int128 width = static_cast<__int128>(step);
 	std::vector<ExpandedInterval> result;
-	while (current <= last && result.size() < MAX_EXPAND_POINTS) {
+	while (current <= last) {
 		__int128 interval_end = current + width - 1;
 		if (interval_end > last) {
 			break;
+		}
+		if (result.size() >= MAX_EXPAND_POINTS) {
+			ThrowExpandLimit(what);
 		}
 		result.push_back({std::to_string(static_cast<int64_t>(current)),
 		                  std::to_string(static_cast<int64_t>(interval_end)), false});
@@ -2474,12 +2507,12 @@ ExpandQuantityInterval(const cql::Interval &iv, const ExpandStep &step) {
 	// instead of the clean 1.002 produced by 1 + 2*0.001.
 	int64_t n = 0;
 	while (true) {
-		if (n >= static_cast<int64_t>(MAX_EXPAND_POINTS)) {
-			break;
-		}
 		double current = start + static_cast<double>(n) * step_value;
 		if (current > end + 1e-10) {
 			break;
+		}
+		if (n >= static_cast<int64_t>(MAX_EXPAND_POINTS)) {
+			ThrowExpandLimit(DescribeExpand(iv, step));
 		}
 		auto quantity = FormatExpandQuantity(current, unit);
 		if (!quantity) {
@@ -2734,7 +2767,10 @@ ExpandTemporalInterval(const cql::Interval &iv, const ExpandStep &step) {
 	}
 
 	cql::DateTimeValue current = start;
-	while (current <= end && result.size() < MAX_EXPAND_POINTS) {
+	while (current <= end) {
+		if (result.size() >= MAX_EXPAND_POINTS) {
+			ThrowExpandLimit(DescribeExpand(iv, step));
+		}
 		cql::DateTimeValue next = AddExpandStep(current, step_value, unit);
 		cql::DateTimeValue interval_end = ExpandIntervalEndPredecessor(next, current, unit);
 		if (interval_end > end) {
@@ -2845,7 +2881,10 @@ ExpandTimeInterval(const cql::Interval &iv, const ExpandStep &step) {
 	if (end < start) {
 		return result;
 	}
-	while (result.size() < MAX_EXPAND_POINTS) {
+	while (true) {
+		if (result.size() >= MAX_EXPAND_POINTS) {
+			ThrowExpandLimit(DescribeExpand(iv, step));
+		}
 		// CQL §Expand: "contribute all the intervals of size per that start on
 		// or after the lower boundary and end on or before the upper boundary".
 		// A Time plus a `per` that leaves the day is null, so a step that would
@@ -2897,9 +2936,10 @@ ExpandIntervalUnits(const cql::Interval &iv, const ExpandStep &step) {
 		if (std::fabs(step_value - std::floor(step_value)) > 1e-12) {
 			double low = static_cast<double>(*iv.low->int_val) + (iv.low_closed ? 0.0 : 1.0);
 			double high = static_cast<double>(*iv.high->int_val) + (iv.high_closed ? 1.0 : 0.0) - 1e-8;
-			return ExpandNumericInterval(low, high, true, true, step_value, false);
+			return ExpandNumericInterval(low, high, true, true, step_value, false, DescribeExpand(iv, step));
 		}
-		return ExpandIntegerInterval(*iv.low->int_val, *iv.high->int_val, iv.low_closed, iv.high_closed, step_value);
+		return ExpandIntegerInterval(*iv.low->int_val, *iv.high->int_val, iv.low_closed, iv.high_closed, step_value,
+		                              DescribeExpand(iv, step));
 	}
 
 	if (iv.bound_type == cql::BoundType::Decimal && iv.low->dec_val && iv.high->dec_val) {
@@ -2908,7 +2948,7 @@ ExpandIntervalUnits(const cql::Interval &iv, const ExpandStep &step) {
 		}
 		double step_value = step.supplied ? step.value : 1e-8;
 		return ExpandNumericInterval(*iv.low->dec_val, *iv.high->dec_val, iv.low_closed, iv.high_closed, step_value,
-		                             false);
+		                             false, DescribeExpand(iv, step));
 	}
 
 	if (iv.bound_type == cql::BoundType::Quantity && iv.low->qty_numeric && iv.high->qty_numeric) {
@@ -2960,7 +3000,7 @@ static cql::Optional<std::string> ExpandIntervalListJson(const std::vector<std::
 		}
 		all.insert(all.end(), expanded->begin(), expanded->end());
 		if (all.size() > MAX_EXPAND_POINTS) {
-			return cql::NullOpt<std::string>();
+			ThrowExpandLimit("expand of " + std::to_string(intervals.size()) + " intervals");
 		}
 	}
 	return SerializeExpandedIntervals(all);
@@ -3751,12 +3791,6 @@ DEFINE_CQL_TEMPORAL_THREE_UDF(CqlBeforePFunc, TemporalPredicate::Before)
 DEFINE_CQL_TEMPORAL_THREE_UDF(CqlAfterPFunc, TemporalPredicate::After)
 DEFINE_CQL_TEMPORAL_THREE_UDF(CqlSameAsPFunc, TemporalPredicate::SameAs)
 
-struct UncertainRange {
-	int64_t low;
-	int64_t high;
-	bool is_interval;
-};
-
 static std::string NormalizeUnitName(const std::string &unit) {
 	std::string u = LowerAscii(unit);
 	if (!u.empty() && u.back() == 's') {
@@ -4421,44 +4455,16 @@ static cql::Optional<std::string> CqlDifferenceBetweenString(const std::string &
 	return oss.str();
 }
 
-static cql::Optional<UncertainRange> ParseUncertainRange(const std::string &value) {
-	using namespace duckdb_yyjson; // NOLINT
-	try {
-		size_t pos = 0;
-		int64_t scalar = std::stoll(value, &pos);
-		if (pos == value.size()) {
-			return UncertainRange{scalar, scalar, false};
-		}
-	} catch (const std::exception &) {
-	}
-	yyjson_doc *doc = yyjson_read(value.c_str(), value.size(), 0);
-	if (!doc) return cql::NullOpt<UncertainRange>();
-	yyjson_val *root = yyjson_doc_get_root(doc);
-	if (!root || !yyjson_is_obj(root)) {
-		yyjson_doc_free(doc);
-		return cql::NullOpt<UncertainRange>();
-	}
-	yyjson_val *low = yyjson_obj_get(root, "start");
-	if (!low) low = yyjson_obj_get(root, "low");
-	yyjson_val *high = yyjson_obj_get(root, "end");
-	if (!high) high = yyjson_obj_get(root, "high");
-	if (!low || !high || !yyjson_is_num(low) || !yyjson_is_num(high)) {
-		yyjson_doc_free(doc);
-		return cql::NullOpt<UncertainRange>();
-	}
-	UncertainRange range{static_cast<int64_t>(yyjson_get_num(low)), static_cast<int64_t>(yyjson_get_num(high)), true};
-	yyjson_doc_free(doc);
-	return range;
+// The §22.21 uncertainty transport: integer text, decimal text (CQL 1.5 §6
+// Integer ⊕ Decimal is Decimal) or `{"start":n,"end":n}` JSON, every endpoint
+// a count of 1e-8 units (`cql::uncertain_number_parse`, Python
+// `_uncertain_operand`). Mirrors `udf/datetime.py`.
+static cql::Optional<cql::UncertainNumber> ParseUncertainRange(const std::string &value) {
+	return cql::uncertain_number_parse(value);
 }
 
-static std::string FormatUncertainRange(int64_t low, int64_t high) {
-	if (low == high) {
-		return std::to_string(low);
-	}
-	std::ostringstream oss;
-	oss << "{\"start\":" << low << ",\"end\":" << high
-	    << ",\"lowClosed\":true,\"highClosed\":true}";
-	return oss.str();
+static std::string FormatUncertainRange(__int128 low, __int128 high) {
+	return cql::uncertain_number_text(low, high);
 }
 
 static void CqlDurationBetweenFunc(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -4519,7 +4525,24 @@ static void CqlDifferenceBetweenFunc(DataChunk &args, ExpressionState &state, Ve
 	}
 }
 
-#define DEFINE_UNCERTAIN_ARITH(FuncName, expression_low, expression_high)                                             \
+// Two §22.21 operands, endpoint-wise. `combine` is cql::uncertain_add or
+// cql::uncertain_subtract (scale 8, NULL past the Decimal range) or nullptr
+// for Min / Max (a plain selection, always representable).
+// Two §22.21 operands, endpoint-wise: low = low_fn(low_a, low_b), high =
+// high_fn(high_a, high_b). The endpoint functions are cql::uncertain_add /
+// cql::uncertain_subtract (scale 8, false past the Decimal range → NULL) or
+// the plain selections UncertainMin / UncertainMax (always representable).
+static bool UncertainMin(__int128 a, __int128 b, __int128 &out) {
+	out = a < b ? a : b;
+	return true;
+}
+
+static bool UncertainMax(__int128 a, __int128 b, __int128 &out) {
+	out = a > b ? a : b;
+	return true;
+}
+
+#define DEFINE_UNCERTAIN_ARITH(FuncName, low_fn, high_fn, low_a, low_b, high_a, high_b)                             \
 	static void FuncName(DataChunk &args, ExpressionState &state, Vector &result) {                                   \
 		idx_t count = args.size();                                                                                    \
 		UnifiedVectorFormat a_data, b_data;                                                                           \
@@ -4540,16 +4563,21 @@ static void CqlDifferenceBetweenFunc(DataChunk &args, ExpressionState &state, Ve
 			auto a = ParseUncertainRange(a_vals[ai].GetString());                                                     \
 			auto b = ParseUncertainRange(b_vals[bi].GetString());                                                     \
 			if (!a || !b) { result_mask.SetInvalid(i); continue; }                                                     \
-			int64_t low = (expression_low);                                                                           \
-			int64_t high = (expression_high);                                                                         \
+			__int128 low = 0, high = 0;                                                                               \
+			if (!low_fn(low_a, low_b, low) || !high_fn(high_a, high_b, high)) {                                       \
+				result_mask.SetInvalid(i);                                                                            \
+				continue;                                                                                             \
+			}                                                                                                         \
 			result_data[i] = StringVector::AddString(result, FormatUncertainRange(low, high));                        \
 		}                                                                                                             \
 	}
 
-DEFINE_UNCERTAIN_ARITH(CqlUncertainAddFunc, a->low + b->low, a->high + b->high)
-DEFINE_UNCERTAIN_ARITH(CqlUncertainSubtractFunc, a->low - b->high, a->high - b->low)
-DEFINE_UNCERTAIN_ARITH(CqlUncertainMinFunc, std::min(a->low, b->low), std::min(a->high, b->high))
-DEFINE_UNCERTAIN_ARITH(CqlUncertainMaxFunc, std::max(a->low, b->low), std::max(a->high, b->high))
+/* Interval[a, b] + Interval[c, d] = [a + c, b + d] */
+DEFINE_UNCERTAIN_ARITH(CqlUncertainAddFunc, cql::uncertain_add, cql::uncertain_add, a->low, b->low, a->high, b->high)
+/* Interval[a, b] - Interval[c, d] = [a - d, b - c] */
+DEFINE_UNCERTAIN_ARITH(CqlUncertainSubtractFunc, cql::uncertain_subtract, cql::uncertain_subtract, a->low, b->high, a->high, b->low)
+DEFINE_UNCERTAIN_ARITH(CqlUncertainMinFunc, UncertainMin, UncertainMin, a->low, b->low, a->high, b->high)
+DEFINE_UNCERTAIN_ARITH(CqlUncertainMaxFunc, UncertainMax, UncertainMax, a->low, b->low, a->high, b->high)
 
 // CQL Min/Max list aggregates over uncertainty-capable (§22.21 VARCHAR)
 // elements. Null elements are ignored per CQL aggregate null handling;
@@ -4568,8 +4596,8 @@ DEFINE_UNCERTAIN_ARITH(CqlUncertainMaxFunc, std::max(a->low, b->low), std::max(a
 				continue;                                                                                             \
 			}                                                                                                         \
 			bool any = false;                                                                                         \
-			int64_t low = 0;                                                                                          \
-			int64_t high = 0;                                                                                         \
+			__int128 low = 0;                                                                                          \
+			__int128 high = 0;                                                                                         \
 			bool valid = true;                                                                                        \
 			for (const auto &child : ListValue::GetChildren(list_val)) {                                              \
 				if (child.IsNull()) {                                                                                 \
@@ -4597,8 +4625,15 @@ DEFINE_UNCERTAIN_ARITH(CqlUncertainMaxFunc, std::max(a->low, b->low), std::max(a
 		}                                                                                                             \
 	}
 
-DEFINE_UNCERTAIN_LIST_MINMAX(CqlUncertainListMinFunc, std::min<int64_t>)
-DEFINE_UNCERTAIN_LIST_MINMAX(CqlUncertainListMaxFunc, std::max<int64_t>)
+struct UncertainListMin {
+	__int128 operator()(__int128 a, __int128 b) const { return a < b ? a : b; }
+};
+struct UncertainListMax {
+	__int128 operator()(__int128 a, __int128 b) const { return a > b ? a : b; }
+};
+
+DEFINE_UNCERTAIN_LIST_MINMAX(CqlUncertainListMinFunc, UncertainListMin())
+DEFINE_UNCERTAIN_LIST_MINMAX(CqlUncertainListMaxFunc, UncertainListMax())
 
 // CQL-21 EXPLORER QA-002: Sum list aggregate over uncertainty-capable
 // (§22.21 VARCHAR) elements. Null elements are ignored per CQL aggregate
@@ -4617,8 +4652,8 @@ static void CqlUncertainListSumFunc(DataChunk &args, ExpressionState &state, Vec
 			continue;
 		}
 		bool any = false;
-		int64_t low = 0;
-		int64_t high = 0;
+		__int128 low = 0;
+		__int128 high = 0;
 		bool valid = true;
 		for (const auto &child : ListValue::GetChildren(list_val)) {
 			if (child.IsNull()) {
@@ -4633,9 +4668,10 @@ static void CqlUncertainListSumFunc(DataChunk &args, ExpressionState &state, Vec
 				low = range->low;
 				high = range->high;
 				any = true;
-			} else {
-				low += range->low;
-				high += range->high;
+			} else if (!cql::uncertain_add(low, range->low, low) || !cql::uncertain_add(high, range->high, high)) {
+				// a sum past the Decimal range is NULL (§6 Arithmetic header)
+				valid = false;
+				break;
 			}
 		}
 		if (!valid || !any) {

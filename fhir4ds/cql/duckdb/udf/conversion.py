@@ -143,10 +143,9 @@ def _is_valid_cql_date(text: str) -> bool:
     return _valid_date_parts(match.group("year"), match.group("month"), match.group("day"))
 
 
-def _is_valid_cql_datetime(text: str) -> bool:
-    match = _DATETIME_RE.fullmatch(text)
-    if match is None:
-        return False
+def _datetime_match_is_valid(match: "re.Match[str]") -> bool:
+    """The calendar and offset ranges of an already-matched DateTime string (REV1B-007:
+    the caller's `fullmatch` is reused, the text is not parsed a second time)."""
     groups = match.groupdict()
     if groups["tz"] is not None and groups["hour"] is None:
         return False
@@ -157,6 +156,11 @@ def _is_valid_cql_datetime(text: str) -> bool:
     )
 
 
+def _is_valid_cql_datetime(text: str) -> bool:
+    match = _DATETIME_RE.fullmatch(text)
+    return match is not None and _datetime_match_is_valid(match)
+
+
 def _is_valid_cql_time(text: str) -> bool:
     # hh:mm:ss.fff (any precision). CQL 1.5 reference §1.14 Time and §3.26
     # ToTime: the string is "formatted using ISO-8601 time representation
@@ -164,8 +168,10 @@ def _is_valid_cql_time(text: str) -> bool:
     # +hh:mm) is "not formatted correctly" and the result is null
     # (cql-tests a29e1da CqlTypeOperatorsTest ToTime2/3/4, PR #222).
     match = _TIME_RE.fullmatch(text)
-    if match is None:
-        return False
+    return match is not None and _time_match_is_valid(match)
+
+
+def _time_match_is_valid(match: "re.Match[str]") -> bool:
     groups = match.groupdict()
     return groups["tz"] is None and (
         _valid_time_parts(groups["hour"], groups["minute"], groups["second"])
@@ -383,7 +389,7 @@ def ToDateTime(value) -> str | None:
         return None
     text = value
     match = _DATETIME_RE.fullmatch(text)
-    if match is None or not _is_valid_cql_datetime(text):
+    if match is None or not _datetime_match_is_valid(match):
         return None
     text = _truncated_to_millisecond(text, match)
     return text[:-1] + "+00:00" if text.endswith("Z") else text
@@ -398,7 +404,7 @@ def ToTime(value) -> str | None:
         return None
     text = value
     match = _TIME_RE.fullmatch(text)
-    if match is None or not _is_valid_cql_time(text):
+    if match is None or not _time_match_is_valid(match):
         return None
     text = _truncated_to_millisecond(text, match)
     # CQL Time values are transported as T-prefixed strings (same convention

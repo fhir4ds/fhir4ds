@@ -36,6 +36,34 @@ import logging
 _logger = logging.getLogger(__name__)
 _DECIMAL_STEP = Decimal("0.00000001")
 
+# `expand` materializes at most this many points (C++ `MAX_EXPAND_POINTS`).
+EXPAND_MAX_POINTS = 10000
+
+
+class ExpandLimitError(RuntimeError):
+    """`expand` was asked for more points than the engine materializes (QA-D07-002).
+
+    The cap is a REFUSAL, never a truncation (the row-bound rule of ADR 0009: a
+    bounded result names the cap and the remedy). It is a ``RuntimeError`` on
+    purpose: the expand callers list-catch ``ValueError`` for malformed input,
+    and a refusal must not be swallowed as "no points". Both engines raise;
+    C++ throws ``InvalidInputException`` with the same sentence.
+    """
+
+
+def _expand_what(low: object, high: object, step_value: object, step_unit: object) -> str:
+    """The refused request in the author's words: `expand Interval[a, b] per v 'u'`."""
+    per = "" if step_value is None else f" per {step_value}" + (f" '{step_unit}'" if step_unit else "")
+    return f"expand Interval[{low}, {high}]{per}"
+
+
+def _expand_limit_message(what: str) -> str:
+    return (
+        f"{what} would produce more than {EXPAND_MAX_POINTS} points; the result is refused, "
+        f"not truncated (the expand cap is {EXPAND_MAX_POINTS} points). "
+        "Narrow the interval or use a larger per."
+    )
+
 
 def _decimal_step(value: float, direction: int) -> float:
     return float(Decimal(str(value)) + (_DECIMAL_STEP * direction))
@@ -3908,11 +3936,26 @@ _SUB_DAY_PER_IN_DAYS = {
 def _extend_bound_by_per(iv: dict, per_ext: tuple) -> tuple | str | None:
     """Extend an interval's high bound by the Collapse per quantity.
 
-    Returns (extended_value, extended_raw) for the merge-window decision,
-    None when no extension applies (incompatible units → treated upstream),
-    or the sentinel "PRECISION_MEETS" for a temporal per of exactly 0 or 1
-    unit: per reference CollapseEvaluator, the interval is NOT extended but
-    the overlaps/meets decision runs at the per-unit precision.
+    Returns ``(extended_value, extended_raw)`` for the merge-window decision,
+    the sentinel ``"PRECISION_MEETS"`` for a temporal per of exactly 0 or 1
+    unit (per reference CollapseEvaluator, the interval is NOT extended but the
+    overlaps/meets decision runs at the per-unit precision), or ``None`` when no
+    extension applies:
+
+    * a per whose unit is not the bound's kind (a temporal per on a Quantity or
+      numeric bound, a non-temporal per on a Date/DateTime bound, the unitless
+      ``'1'`` on a Quantity bound);
+    * a temporal per VALUE the date engine does not support (the zero probe
+      answers None too);
+    * a sub-day per on a Date bound that is shorter than a day (48 hours is
+      restated as 2 days; 6 hours as none);
+    * a per of value 0 on a numeric bound, or a numeric bound that is not a
+      whole number beside an integral per.
+
+    An extension past the type maximum (year 0001..9999, CQL 1.5 §1.6/§1.7) is
+    CLAMPED to it: the window is ``[low, high + per]`` (§9.1 Collapse) and every
+    point of the type lies within ``per`` of such a high bound. The native
+    ``extend_high`` (``MaxCqlDateTimeLike``) answers the same point.
     """
     per_value, per_unit = per_ext
     high = iv["high"]
@@ -4610,8 +4653,9 @@ def _expand_quantity(
 
         result = []
         current = start
-        max_points = 10000
-        while current <= end and len(result) < max_points:
+        while current <= end:
+            if len(result) >= EXPAND_MAX_POINTS:
+                raise ExpandLimitError(_expand_limit_message(_expand_what(start, end, step, target_unit)))
             value = float(current)
             quantity = {
                 "value": value,
@@ -4670,6 +4714,9 @@ def _expand_impl(interval_or_list, per) -> str | None:
                     )
                     if expanded:
                         result.extend(expanded)
+                        if len(result) > EXPAND_MAX_POINTS:
+                            raise ExpandLimitError(_expand_limit_message(
+                                f"expand of {len(items)} intervals"))
                 except (JSONDecodeError, TypeError, ValueError):
                     pass
         return orjson.dumps(result).decode("utf-8") if result else "[]"
@@ -4767,6 +4814,8 @@ def _expand_impl(interval_or_list, per) -> str | None:
             low_closed, high_closed, step_value, step_unit
         )
         result.extend(expanded)
+        if len(result) > EXPAND_MAX_POINTS:
+            raise ExpandLimitError(_expand_limit_message(f"expand of {len(intervals)} intervals"))
 
     return orjson.dumps(result).decode("utf-8")
 
@@ -4862,12 +4911,14 @@ def _expand_numeric(low, high, low_closed, high_closed, step_value, is_int=True)
 
     result = []
     current = start
-    max_items = 10000
-    while current <= end and len(result) < max_items:
+    what = _expand_what(low, high, step_value, None)
+    while current <= end:
         if is_int:
             iv_end = int(current + step - 1)
             if iv_end > int(end):
                 break  # Drop partial interval at end per CQL §19.25
+            if len(result) >= EXPAND_MAX_POINTS:
+                raise ExpandLimitError(_expand_limit_message(what))
             result.append({
                 "low": int(current),
                 "high": int(iv_end),
@@ -4875,6 +4926,8 @@ def _expand_numeric(low, high, low_closed, high_closed, step_value, is_int=True)
                 "highClosed": True,
             })
         else:
+            if len(result) >= EXPAND_MAX_POINTS:
+                raise ExpandLimitError(_expand_limit_message(what))
             # Decimal: unit (point) intervals
             result.append({
                 "low": float(current),
@@ -5135,8 +5188,10 @@ def _expand_temporal(low_raw, high_raw, low_parsed, high_parsed,
 
     result = []
     current = start
-    max_items = 10000
-    while current <= end and len(result) < max_items:
+    what = _expand_what(low_raw, high_raw, step_value, step_unit)
+    while current <= end:
+        if len(result) >= EXPAND_MAX_POINTS:
+            raise ExpandLimitError(_expand_limit_message(what))
         iv_end = _add_step(current)
         # The unit interval ends just before the next step
         # For dates: predecessor is -1 day, for datetime: -1 ms
@@ -5256,7 +5311,7 @@ def _expand_time(low_raw, high_raw, low_parsed_millis, high_parsed_millis,
     DAY_MS = 86400000
     result = []
     current = start_ms
-    max_items = 10000
+    what = _expand_what(low_raw, high_raw, step_value, step_unit)
     # CQL §Expand: "contribute all the intervals of size per that start on or
     # after the lower boundary and end on or before the upper boundary" (the
     # comparison exclusive when the boundary is open). Two Time-domain
@@ -5266,7 +5321,9 @@ def _expand_time(low_raw, high_raw, low_parsed_millis, high_parsed_millis,
     #  * the partition is a whole number of per-units, so its last point is one
     #    per-unit short of the next start: `Interval[@T20, @T22]` for
     #    `per 3 hours`, `Interval[@T10, @T10]` for `per hour` (Reference).
-    while len(result) < max_items:
+    while True:
+        if len(result) >= EXPAND_MAX_POINTS:
+            raise ExpandLimitError(_expand_limit_message(what))
         next_start = current + step_ms
         if next_start > DAY_MS:
             break

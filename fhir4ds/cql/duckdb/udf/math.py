@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 
 
+import functools
 import logging
 
 _logger = logging.getLogger(__name__)
@@ -381,6 +382,18 @@ def _exact_integer_power(base_text: str, exponent_text: str) -> str | None:
     return str(result)
 
 
+@functools.lru_cache(maxsize=None)
+def _warn_math_power_unrepresentable(message: str) -> None:
+    """Log an unrepresentable power ONCE per distinct message and process (QA-D07-008).
+
+    CQL 1.5 §6.15 Power: "If the result cannot be represented, the result is
+    null" — a specified null, so it is logged, never raised; a per-row WARNING
+    produced 52,096 stderr lines for four 13,404-row runs. The cache is the
+    only dedupe: the first occurrence is a WARNING on every later call's path.
+    """
+    _logger.warning("UDF mathPower: %s; the result is null (CQL Power: not representable)", message)
+
+
 def mathPower(x: str | None, exponent: str | None) -> str | None:
     """CQL Power(x, y)."""
     value = _parse_math_number(x)
@@ -393,7 +406,7 @@ def mathPower(x: str | None, exponent: str | None) -> str | None:
     try:
         result = math.pow(value, exponent_value)
     except (OverflowError, ValueError) as e:
-        _logger.warning("UDF mathPower failed: %s", e)
+        _warn_math_power_unrepresentable(str(e))
         return None
     if result != 0 and abs(result) < 1e-4:
         # Sub-scale magnitudes must be emitted in fixed notation at the

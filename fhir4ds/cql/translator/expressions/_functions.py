@@ -3622,6 +3622,19 @@ class FunctionsMixin:
         # function". AMUX-275 #3: such a name used to pass through too and fail at
         # execution with an opaque `Catalog Error: Scalar Function with name … does
         # not exist`.
+        # A library-qualified name cannot be a connection-provided function: CQL 1.5
+        # (Author's Guide, Includes) resolves `Alias.F` in the INCLUDED library, and an
+        # include no loader resolved has no source at all (context.is_include_unresolved,
+        # QA8-001). It used to pass through as raw SQL and fail at execution with
+        # `Binder Error: Referenced column "FHIRHelpers" was not found` (v0.0.33 round 2).
+        qualifier = name.split(".", 1)[0] if "." in name else ""
+        if qualifier and self.context.is_include_unresolved(qualifier):
+            raise TranslationError(
+                f"Function '{name}' is declared by the included library '{qualifier}', whose "
+                "source was not loaded: no library loader was given to the translator. Pass "
+                "include_paths=[<directory holding FHIRHelpers.cql>] to evaluate_measure, call "
+                "set_library_loader(...) on CQLToSQLTranslator, or use a PackageLibraryLoader."
+            )
         if not self._connection_knows_function(name):
             raise TranslationError(
                 f"Unknown CQL function '{name}'. CQL 1.5 (Developer's Guide 2.3, Function "

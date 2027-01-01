@@ -70,6 +70,11 @@ Working rules for anyone editing the CQL engine under `fhir4ds/cql`. Full map wi
 - `point in Interval[l, h]` with temporal bounds lowers to `intervalContains` unless the point is a static temporal value of the bounds' kind AND precision: mixed Date/DateTime kinds, parameters, alias columns and function results are the point type's three-valued comparison, never VARCHAR `BETWEEN` (`_is_engine_routed_mixed_precision_interval_membership`, QA-D03-001/005, QA-D04-002).
 - `expand({Interval[…]})` without `per` follows the point type (Integer/Long: exact `generate_series`; temporal: the engine's default unit) and a static width past 10,000 points is a `TranslationError`, never a truncated list; a numeric function-form `per` lowers like the `per` keyword (`_expand_without_per_lowering`, `_translate_expand_per`, QA-D07-002/003).
 - A `System.Quantity { value: <expr>, unit: <expr> }` instance types `value` as DECIMAL and keeps a dynamic `unit` (`_translate_instance_expression`, QA-D04-004).
+- `x in { <static primitive literals> }` (and `contains` / `includes` / `included in`) is a constant `IN` list guarded by `x IS NULL` and a `typeof` clause: a null literal answers only the null question and never enters the `IN` list (SQL `IN` is three-valued, CQL §9.11 In is not); Quantity, Code, Interval, temporal, `~in`, named/dynamic lists and the age family keep the macro (`_static_primitive_list_in`, QA-D07-001).
+- The §22.21 uncertainty helpers take Decimal operands at scale 8 on both engines and answer null past the Decimal range (`_uncertain_operand`, C++ `cql::uncertain_number_parse` in `cql/math.cpp`) (QA-D09-001).
+- A run-time `expand` past 10,000 points is a typed refusal on both engines (`ExpandLimitError`, C++ `ThrowExpandLimit`), never a truncated list; the transport never writes an exponent, `NaN` or `Infinity` (QA-D07-002).
+- `mathPower` logs an unrepresentable result once per distinct message and process (`_warn_math_power_unrepresentable`), never per row and never silently (QA-D07-008).
+- A library-qualified call whose include is unresolved (no library loader) is a `TranslationError` naming `include_paths` / `set_library_loader` / a package loader; the connection-less pass-through never applies to `Alias.F` (`_translate_function_ref`).
 
 ## Traps
 

@@ -83,7 +83,9 @@ def test_cql_list_part1_expressions_parse_and_translate() -> None:
         assert isinstance(parse_expression(expression), BinaryExpression)
 
     translated = translate_cql(_cql_list_part1_library())
-    assert "CQLListContainsEq" in str(translated["ContainsList"])
+    # QA-D07-001: a static literal list of primitives is a constant IN list
+    assert " IN [" in translated["ContainsList"].to_sql()
+    assert "CQLListContainsEq" not in translated["ContainsList"].to_sql()
     assert "Distinct" in str(translated["DistinctList"])
     assert "CQLListEqualEq" in translated["EqualList"].to_sql()
     assert "CASE" in translated["EquivalentList"].to_sql()
@@ -91,9 +93,15 @@ def test_cql_list_part1_expressions_parse_and_translate() -> None:
     assert "list_count" in str(translated["ExistsList"])
     assert "flatten" in str(translated["FlattenList"])
     assert "LIST_EXTRACT" in translated["FirstList"].to_sql()
-    assert "CQLListContainsEq" in str(translated["InList"])
-    assert "CQLListContainsEq" in str(translated["IncludesList"])
-    assert "CQLListContainsEq" in str(translated["IncludedInList"])
+    # QA-D07-001: a static literal list of primitives is a constant IN list
+    assert " IN [" in translated["InList"].to_sql()
+    assert "CQLListContainsEq" not in translated["InList"].to_sql()
+    # QA-D07-001: a static literal list of primitives is a constant IN list
+    assert " IN [" in translated["IncludesList"].to_sql()
+    assert "CQLListContainsEq" not in translated["IncludesList"].to_sql()
+    # QA-D07-001: a static literal list of primitives is a constant IN list
+    assert " IN [" in translated["IncludedInList"].to_sql()
+    assert "CQLListContainsEq" not in translated["IncludedInList"].to_sql()
     assert "CQLIndexOf" in str(translated["IndexOfList"])
     assert "CQLListIntersectEq" in str(translated["IntersectList"])
 

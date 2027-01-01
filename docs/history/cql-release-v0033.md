@@ -48,3 +48,18 @@ precedence), REV1B-005/008. Three-surface pins: `test_v0033_translator2_parity.p
 `test_qa_v0033_d09_age_arithmetic.py`. Runtime nulls for a coarser point wait on J2's native
 `intervalContains` rebuild (strict guards in `PENDING_INTERVAL_KIND`). Handoff:
 `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_translator2.md`.
+
+## 2026-12-31 — FIX phase, round 2, engineer R2 (cql_round2)
+
+QA-D07-001 (static literal list -> constant `IN` list), QA-D09-001 engine half (Decimal operands in the
+uncertainty helpers, both engines), QA-D07-002 engine side (run-time expand overflow refused), QA-D07-008
+(`mathPower` logs once per distinct message and process), REV1B-004/007 (hygiene), K's observation
+(an included library's function without a loader is now a typed `TranslationError`; the documented
+include paths were already fine). Bench (2,000 observation rows, `O.status in {N literals}`, native
+desktop, real translator): N=10 0.232 s / 263 MB -> 0.010 s / 201 MB; N=100 1.758 s / 559 MB -> 0.008 s /
+201 MB; N=300 4.783 s / 1153 MB -> 0.014 s / 209 MB; N=1000 1547.8 s / 7333 MB -> 0.011 s / 204 MB.
+Tests: `test_v0033_static_list_membership_parity.py`, `test_v0033_expand_limit_parity.py` (new),
+`test_v0033_translator2_parity.py` (its four duplicated blocks removed, Decimal cells added),
+`test_qa_v0033_d09_age_arithmetic.py` (python_only surface). Native halves pending the cql bundle
+rebuild: the Decimal uncertainty helpers and the expand refusal (strict claims in the tests).
+Handoff: `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_cql_round2.md`.

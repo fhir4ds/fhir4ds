@@ -11,7 +11,8 @@ Implements all CQL date/time difference functions:
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import TYPE_CHECKING
+from decimal import Decimal, InvalidOperation, localcontext, ROUND_HALF_UP
+from typing import TYPE_CHECKING, Union
 
 from fhir4ds.evaluation import current_evaluation_request
 
@@ -879,95 +880,180 @@ def cqlDifferenceBetween(start_str: str | None, end_str: str | None, unit: str |
         return None
 
 
-def _parse_int_or_interval(val: str) -> int | dict:
-    """Parse a Between result: integer string → int, JSON interval → dict."""
+UncertainNumber = Union[int, Decimal]
+UncertainBounds = tuple[UncertainNumber, UncertainNumber]
+
+# CQL Decimal: 28 digits, scale 8 (§1.3). The §22.21 transport carries an
+# Integer as integer text, a Decimal as decimal text and an uncertainty as
+# `{"start": n, "end": n, ...}`; arithmetic on it is Integer-or-Decimal on both
+# endpoints (CQL 1.5 §6 Arithmetic Operators header: Integer ⊕ Decimal promotes
+# to Decimal; a result outside the Decimal range is null).
+_UNCERTAIN_SCALE = Decimal("1E-8")
+_PLAIN_DECIMAL = frozenset("0123456789+-.")
+_UNCERTAIN_DECIMAL_MAX = Decimal(10**28 - 1).scaleb(-8)
+
+
+def _parse_int_or_interval(val: str) -> Union[int, Decimal, dict]:
+    """Parse a Between result: integer text → int, decimal text → Decimal, JSON interval → dict."""
+    text = str(val)
     try:
-        return int(val)
-    except (ValueError, TypeError):
-        return orjson.loads(val)
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        parsed = orjson.loads(text)
+    except orjson.JSONDecodeError:
+        raise ValueError(f"not an uncertainty value: {text!r}") from None
+    if isinstance(parsed, dict):
+        return parsed
+    if isinstance(parsed, float) and _PLAIN_DECIMAL.issuperset(text):
+        # orjson read `5.0` as a float; the AUTHORED text is the Decimal. An
+        # exponent, `NaN` or `Infinity` is not written by either engine
+        # (`cql::uncertain_number_parse` takes plain decimal text only).
+        scalar = _uncertain_decimal(text)
+        if scalar is not None:
+            return scalar
+    raise ValueError(f"not an uncertainty value: {text!r}")
+
+
+def _uncertain_decimal(text: str) -> Union[Decimal, None]:
+    """A Decimal ENDPOINT at scale 8 (the type's scale, §1.3: an operand is rounded half away
+    from zero on entry, as `cql::uncertain_decimal_to_units` does); None outside the range."""
+    return _uncertain_decimal_result(Decimal(text))
+
+
+def _uncertain_number(value: object, text: str) -> Union[UncertainNumber, None]:
+    """One endpoint as int or Decimal; anything else is not an uncertainty value."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        return _uncertain_decimal(repr(value))
+    return None
+
+
+def _uncertain_operand(val: str) -> UncertainBounds:
+    """(low, high) of one operand; a scalar is a degenerate interval."""
+    text = str(val)
+    parsed = _parse_int_or_interval(text)
+    if not isinstance(parsed, dict):
+        return parsed, parsed
+    for key in ('start', 'end'):
+        if key not in parsed:
+            raise ValueError(f"uncertainty without {key!r}: {text!r}")
+    low = _uncertain_number(parsed['start'], text)
+    high = _uncertain_number(parsed['end'], text)
+    if low is None or high is None:
+        raise ValueError(f"endpoint outside the Decimal range: {text!r}")
+    return low, high
+
+
+def _uncertain_decimal_result(value: Decimal) -> Union[Decimal, None]:
+    """A Decimal endpoint at scale 8 inside the CQL range, else None (§6 header)."""
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            rounded = value.quantize(_UNCERTAIN_SCALE, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
+    if abs(rounded) > _UNCERTAIN_DECIMAL_MAX:
+        return None
+    return rounded
+
+
+def _uncertain_integer_result(value: int) -> Union[int, None]:
+    """An Integer endpoint result; None past the Decimal range (28 digits), the native rule."""
+    return value if abs(value) * 10**8 <= 10**28 - 1 else None
+
+
+def _uncertain_product(left: UncertainNumber, right: UncertainNumber) -> Union[UncertainNumber, None]:
+    """Product of two endpoints at scale 8 (rounded half away from zero)."""
+    if isinstance(left, int) and isinstance(right, int):
+        return _uncertain_integer_result(left * right)
+    with localcontext() as ctx:
+        ctx.prec = 60
+        product = Decimal(left) * Decimal(right)
+    return _uncertain_decimal_result(product)
+
+
+def _uncertain_text(value: UncertainNumber) -> str:
+    """Integer text for an Integer, the shortest scale-≤8 decimal text for a Decimal."""
+    if isinstance(value, int):
+        return str(value)
+    text = format(value, 'f')
+    return text.rstrip('0').rstrip('.') if '.' in text else text
+
+
+def _format_int_or_interval(low: UncertainNumber, high: UncertainNumber) -> str:
+    """A crisp value as its text; an uncertainty as the §22.21 interval JSON."""
+    if low == high:
+        return _uncertain_text(low)
+    return (
+        '{"start":' + _uncertain_text(low) + ',"end":' + _uncertain_text(high)
+        + ',"lowClosed":true,"highClosed":true}'
+    )
+
+
+def _uncertain_arithmetic(a: str | None, b: str | None, low, high, multiply: bool = False) -> str | None:
+    """Interval arithmetic over (low, high) endpoint pairs; null operand or endpoint → null."""
+    if a is None or b is None:
+        return None
+    try:
+        a_low, a_high = _uncertain_operand(str(a))
+        b_low, b_high = _uncertain_operand(str(b))
+        if multiply:
+            # Products of all endpoint combinations, min and max.
+            products: list[UncertainNumber] = []
+            for x in (a_low, a_high):
+                for y in (b_low, b_high):
+                    product = _uncertain_product(x, y)
+                    if product is None:
+                        return None
+                    products.append(product)
+            result: list[UncertainNumber] = [min(products), max(products)]
+        else:
+            ends: list[UncertainNumber] = [
+                low(a_low, a_high, b_low, b_high), high(a_low, a_high, b_low, b_high)
+            ]
+            checked: list[UncertainNumber] = []
+            for end in ends:
+                # Integer ⊕ Decimal is Decimal: at scale 8, null outside the range.
+                scaled = (_uncertain_integer_result(end) if isinstance(end, int)
+                          else _uncertain_decimal_result(end))
+                if scaled is None:
+                    return None
+                checked.append(scaled)
+            result = checked
+    except (ValueError, TypeError, ArithmeticError, orjson.JSONDecodeError):
+        return None
+    return _format_int_or_interval(result[0], result[1])
 
 
 def cqlUncertainAdd(a: str | None, b: str | None) -> str | None:
-    """Add two values that may be integers or uncertainty intervals.
+    """Add two values that may be numbers or uncertainty intervals.
 
     CQL uncertainty arithmetic: Interval[a,b] + Interval[c,d] = Interval[a+c, b+d]
     """
-    if a is None or b is None:
-        return None
-    try:
-        av = _parse_int_or_interval(str(a))
-        bv = _parse_int_or_interval(str(b))
-    except (ValueError, TypeError, orjson.JSONDecodeError):
-        return None
-    a_is_int = isinstance(av, int)
-    b_is_int = isinstance(bv, int)
-    if a_is_int and b_is_int:
-        return str(av + bv)
-    a_low = av if a_is_int else av.get('start', 0)
-    a_high = av if a_is_int else av.get('end', 0)
-    b_low = bv if b_is_int else bv.get('start', 0)
-    b_high = bv if b_is_int else bv.get('end', 0)
-    return orjson.dumps({
-        "start": a_low + b_low, "end": a_high + b_high,
-        "lowClosed": True, "highClosed": True
-    }).decode('utf-8')
+    return _uncertain_arithmetic(a, b, lambda al, ah, bl, bh: al + bl, lambda al, ah, bl, bh: ah + bh)
 
 
 def cqlUncertainSubtract(a: str | None, b: str | None) -> str | None:
-    """Subtract two values that may be integers or uncertainty intervals.
+    """Subtract two values that may be numbers or uncertainty intervals.
 
     CQL: Interval[a,b] - Interval[c,d] = Interval[a-d, b-c]
     """
-    if a is None or b is None:
-        return None
-    try:
-        av = _parse_int_or_interval(str(a))
-        bv = _parse_int_or_interval(str(b))
-    except (ValueError, TypeError, orjson.JSONDecodeError):
-        return None
-    a_is_int = isinstance(av, int)
-    b_is_int = isinstance(bv, int)
-    if a_is_int and b_is_int:
-        return str(av - bv)
-    a_low = av if a_is_int else av.get('start', 0)
-    a_high = av if a_is_int else av.get('end', 0)
-    b_low = bv if b_is_int else bv.get('start', 0)
-    b_high = bv if b_is_int else bv.get('end', 0)
-    return orjson.dumps({
-        "start": a_low - b_high, "end": a_high - b_low,
-        "lowClosed": True, "highClosed": True
-    }).decode('utf-8')
+    return _uncertain_arithmetic(a, b, lambda al, ah, bl, bh: al - bh, lambda al, ah, bl, bh: ah - bl)
 
 
 def cqlUncertainMultiply(a: str | None, b: str | None) -> str | None:
-    """Multiply two values that may be integers or uncertainty intervals.
+    """Multiply two values that may be numbers or uncertainty intervals.
 
     CQL: Products of all endpoint combinations, take min/max.
     """
-    if a is None or b is None:
-        return None
-    try:
-        av = _parse_int_or_interval(str(a))
-        bv = _parse_int_or_interval(str(b))
-    except (ValueError, TypeError, orjson.JSONDecodeError):
-        return None
-    a_is_int = isinstance(av, int)
-    b_is_int = isinstance(bv, int)
-    if a_is_int and b_is_int:
-        return str(av * bv)
-    a_low = av if a_is_int else av.get('start', 0)
-    a_high = av if a_is_int else av.get('end', 0)
-    b_low = bv if b_is_int else bv.get('start', 0)
-    b_high = bv if b_is_int else bv.get('end', 0)
-    products = [a_low * b_low, a_low * b_high, a_high * b_low, a_high * b_high]
-    return orjson.dumps({
-        "start": min(products), "end": max(products),
-        "lowClosed": True, "highClosed": True
-    }).decode('utf-8')
+    return _uncertain_arithmetic(a, b, None, None, multiply=True)
 
 
 def cqlUncertainCompare(a: str | None, b: str | None, op: str | None) -> bool | None:
-    """Compare integer-or-interval with integer-or-interval.
+    """Compare number-or-interval with number-or-interval.
 
     CQL three-valued logic: If ranges overlap for the comparison, return null.
     E.g., Interval[4,16] > 5 → null (could be 4 which is not > 5, or 16 which is).
@@ -975,16 +1061,10 @@ def cqlUncertainCompare(a: str | None, b: str | None, op: str | None) -> bool | 
     if a is None or b is None:
         return None
     try:
-        av = _parse_int_or_interval(str(a))
-        bv = _parse_int_or_interval(str(b))
-    except (ValueError, TypeError, orjson.JSONDecodeError):
+        a_low, a_high = _uncertain_operand(str(a))
+        b_low, b_high = _uncertain_operand(str(b))
+    except (ValueError, TypeError, ArithmeticError, orjson.JSONDecodeError):
         return None
-    a_is_int = isinstance(av, int)
-    b_is_int = isinstance(bv, int)
-    a_low = av if a_is_int else av.get('start', 0)
-    a_high = av if a_is_int else av.get('end', 0)
-    b_low = bv if b_is_int else bv.get('start', 0)
-    b_high = bv if b_is_int else bv.get('end', 0)
     op_str = str(op) if op else '>'
     if op_str == '>':
         if a_low > b_high:
@@ -1019,20 +1099,12 @@ def cqlUncertainCompare(a: str | None, b: str | None, op: str | None) -> bool | 
     return None
 
 
-def _uncertain_bounds(val: str) -> tuple[int, int]:
-    """Parse an int-or-interval VARCHAR into (low, high)."""
+def _uncertain_bounds(val: str) -> UncertainBounds:
+    """Parse a number-or-interval VARCHAR into (low, high)."""
     parsed = _parse_int_or_interval(val)
-    if isinstance(parsed, int):
+    if not isinstance(parsed, dict):
         return parsed, parsed
-    return int(parsed.get('start', 0)), int(parsed.get('end', 0))
-
-
-def _format_int_or_interval(low: int, high: int) -> str:
-    if low == high:
-        return str(low)
-    return orjson.dumps({
-        "start": low, "end": high, "lowClosed": True, "highClosed": True
-    }).decode('utf-8')
+    return _uncertain_operand(val)
 
 
 def cqlUncertainMin(a: str | None, b: str | None) -> str | None:
@@ -1138,6 +1210,11 @@ def cqlUncertainListSum(values) -> str | None:
         high = v_high if high is None else high + v_high
     if low is None or high is None:
         return None
+    if isinstance(low, Decimal) or isinstance(high, Decimal):
+        low = _uncertain_decimal_result(Decimal(low))
+        high = _uncertain_decimal_result(Decimal(high))
+        if low is None or high is None:
+            return None
     return _format_int_or_interval(low, high)
 
 

@@ -88,8 +88,12 @@ def test_cql_list_part2_expressions_parse_and_translate() -> None:
     not_equiv_sql = translated["NotEquivalentList"].to_sql()
     assert "NOT" in not_equiv_sql
     assert "CASE" in not_equiv_sql
-    assert "CQLListContainsEq" in str(translated["ProperIncludesList"])
-    assert "CQLListContainsEq" in str(translated["ProperIncludedInList"])
+    # QA-D07-001: a static literal list of primitives is a constant IN list
+    assert " IN [" in translated["ProperIncludesList"].to_sql()
+    assert "CQLListContainsEq" not in translated["ProperIncludesList"].to_sql()
+    # QA-D07-001: a static literal list of primitives is a constant IN list
+    assert " IN [" in translated["ProperIncludedInList"].to_sql()
+    assert "CQLListContainsEq" not in translated["ProperIncludedInList"].to_sql()
     assert "LIST_EXTRACT" in translated["SingletonList"].to_sql()
     assert "Skip" in str(translated["SkipList"])
     assert "Tail" in str(translated["TailList"])

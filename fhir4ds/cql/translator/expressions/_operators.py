@@ -1436,6 +1436,28 @@ def _literal_is_null(node: object) -> bool:
 _CSE_HOIST_MIN_NODES = 300
 
 
+def _sql_type_is(
+    element_type: SQLExpression, names: list, prefix: bool = False
+) -> SQLExpression:
+    """``typeof(x)`` belongs to a set of SQL type names (``prefix``: any INT /
+    DECIMAL spelling, the rest exact)."""
+    tests: list = []
+    for name in names:
+        if prefix and name.value in ("INT", "DECIMAL"):
+            tests.append(
+                SQLFunctionCall(
+                    name="system.contains" if name.value == "INT" else "starts_with",
+                    args=[element_type, name],
+                )
+            )
+        else:
+            tests.append(SQLBinaryOp(operator="=", left=element_type, right=name))
+    result = tests[0]
+    for test in tests[1:]:
+        result = SQLBinaryOp(operator="OR", left=result, right=test)
+    return result
+
+
 class OperatorsMixin:
     """Mixin providing binary and unary operator translations."""
 
@@ -1657,6 +1679,118 @@ class OperatorsMixin:
             or _is_list_returning_sql(sql_expr)
         )
 
+    @staticmethod
+    def _static_primitive_list_in(
+        list_sql: SQLExpression,
+        list_ast: object,
+        element_sql: SQLExpression,
+    ) -> Optional[SQLExpression]:
+        """Lower ``x in { <static primitive literals> }`` (and ``{…} contains x``,
+        ``includes`` / ``included in`` with the same operands) to a constant
+        ``IN`` list (QA-D07-001).
+
+        ``CQLListContainsEq`` cannot know its list argument is a constant: it
+        UNNESTs per row and runs ``CQLListElementEqual`` on every element, so a
+        retrieve filtered by ``O.status in {1000 literals}`` cost ~1000 s on
+        2,000 rows. For a list whose every element is a plain ``Literal`` of
+        String / Integer / Decimal / Boolean (no Quantity, Code, Interval or
+        temporal element — those keep the macro) the membership is the spec
+        sentence itself (CQL 1.5 §9.11 In, §9.2 Contains: "using equality
+        semantics, with the exception that null elements are considered equal";
+        "If the first argument is null, the result is true if the list contains
+        any null elements, and false otherwise"):
+
+        * ``x IS NULL``  -> TRUE when the list holds a null literal, else FALSE;
+        * a non-null ``x`` -> ``x IN (<non-null literals>)``: a null element
+          is never equal to a non-null value (§5.2 Equal), so it contributes
+          nothing to the IN list and makes the answer FALSE, not NULL.
+
+        The null literal is dropped from the IN list on purpose: SQL ``IN`` is
+        three-valued (``2 IN (1, NULL)`` is NULL) and CQL ``in`` is not.
+        """
+        if not isinstance(list_ast, ListExpression):
+            return None
+        # The age/duration family (§22.21 VARCHAR uncertainties) is answered by
+        # the ``cqlUncertainCompare`` chain below, never by a typed comparison.
+        if _is_uncertain_between_sql(element_sql):
+            return None
+        array = _unwrap_cast(list_sql)
+        if not isinstance(array, SQLArray) or len(array.elements) != len(list_ast.elements):
+            return None
+        # A temporal element is a ``DateTimeLiteral`` / ``TimeLiteral`` (or a
+        # ``Date(..)`` call), never a ``Literal``: its list keeps the
+        # precision-aware ``CQLListContainsTemporalEq`` macro.
+        if not all(isinstance(element, Literal) for element in list_ast.elements):
+            return None
+        kinds: set = set()
+        values: list = []
+        has_null = False
+        for item in _unwrap_cast(list_sql).elements:
+            item = _unwrap_cast(item)
+            if isinstance(item, SQLNull):
+                has_null = True
+                continue
+            if not isinstance(item, SQLLiteral) or item.raw_sql not in (None, str(item.value)):
+                return None
+            value = item.value
+            if value is None:
+                has_null = True
+                continue
+            if isinstance(value, bool):
+                kinds.add("bool")
+            elif isinstance(value, int):
+                kinds.add("number")
+            elif isinstance(value, float):
+                # ``str(float)`` renders an exponent as a DOUBLE literal; keep
+                # the macro for a value the DECIMAL transport cannot carry.
+                if "e" in str(value).lower():
+                    return None
+                kinds.add("number")
+            elif isinstance(value, str):
+                kinds.add("string")
+            else:
+                return None
+            values.append(item)
+        if len(kinds) > 1:
+            return None
+        if not values:
+            # `{}` / `{null}`: only the null question is left (§9.11 In).
+            if has_null:
+                return SQLUnaryOp(operator="IS NULL", operand=element_sql, prefix=False)
+            return SQLLiteral(value=False)
+        # The compared value is cast to the literals' class type so the IN
+        # binds whatever the run-time typeof of ``x``; the typeof clause before
+        # it already answers FALSE for another class, and an unrepresentable
+        # numeric cast is FALSE as in the macro (``COALESCE(TRY_CAST(..), FALSE)``).
+        # The ``IS NULL`` clause is always written: SQL ``NULL IN (...)`` is
+        # NULL and the spec answers FALSE unless the list holds a null.
+        element_type = SQLFunctionCall(name="typeof", args=[element_sql])
+        if kinds == {"string"}:
+            same_type = _sql_type_is(element_type, [SQLLiteral(value="VARCHAR")])
+            compared = SQLCast(expression=element_sql, target_type="VARCHAR")
+        elif kinds == {"bool"}:
+            same_type = _sql_type_is(element_type, [SQLLiteral(value="BOOLEAN")])
+            compared = SQLCast(expression=element_sql, target_type="BOOLEAN")
+        else:
+            # Mixed numeric SQL types compare at DECIMAL(38,8) (``CQLListElementEqual``).
+            same_type = _sql_type_is(element_type, [
+                SQLLiteral(value="INT"), SQLLiteral(value="DECIMAL"),
+                SQLLiteral(value="FLOAT"), SQLLiteral(value="DOUBLE"),
+            ], prefix=True)
+            compared = SQLCast(expression=element_sql, target_type="DECIMAL(38,8)", try_cast=True)
+        membership: SQLExpression = SQLBinaryOp(
+            operator="IN", left=compared, right=SQLArray(elements=values)
+        )
+        if kinds == {"number"}:
+            membership = SQLFunctionCall(name="COALESCE", args=[membership, SQLLiteral(value=False)])
+        return SQLCase(
+            when_clauses=[
+                (SQLUnaryOp(operator="IS NULL", operand=element_sql, prefix=False), SQLLiteral(value=has_null)),
+                (SQLUnaryOp(operator="NOT", operand=same_type), SQLLiteral(value=False)),
+            ],
+            else_clause=membership,
+        )
+
     def _list_contains_call(
         self,
         list_sql: SQLExpression,
@@ -1664,7 +1798,7 @@ class OperatorsMixin:
         list_ast: object,
         element_ast: object,
         equivalent: bool = False,
-    ) -> SQLFunctionCall:
+    ) -> SQLExpression:
         # In audit_mode='full' (audit_mode + audit_expressions), the
         # `CQLListContainsEq` / `CQLListContainsTemporalEq` SQL macros trigger
         # a DuckDB binder bug ("Need named argument for struct pack") when
@@ -1712,6 +1846,10 @@ class OperatorsMixin:
                 else "CQLListContainsEquivalent"
             )
             return SQLFunctionCall(name=name, args=[list_sql, element_sql])
+        # QA-D07-001: a static literal list of primitives is a constant IN list.
+        static_in = self._static_primitive_list_in(list_sql, list_ast, element_sql)
+        if static_in is not None:
+            return static_in
         name = (
             "CQLListContainsTemporalEq"
             if self._use_temporal_list_contains(list_ast, element_ast)
