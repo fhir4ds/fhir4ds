@@ -175,17 +175,22 @@ def test_temporal_membership_values(connection, expression, expected):
 
 # QA-D03-008 / QA-D04-005 — the parameter interval bound is CQL DateTime text
 def test_parameter_interval_bound_is_cql_datetime_text():
+    # CQL 1.5 §1.7: a DateTime is written `YYYY-MM-DDThh:mm:ss.fff`. The bound
+    # is the authored text carried verbatim (REV2B-004), so no SQL rewrite touches it.
     sql = _sql('@2024-01-01 in "MP"', MP_PARAMETER)
-    assert "'2024-01-01T00:00:00.000'" in sql or "2024-01-01T00:00:00.000" in sql
-    assert "'2024-01-01 00:00:00" not in sql
-    assert "replace(" in sql
+    assert "'2024-01-01T00:00:00.000'" in sql and "'2024-01-02T00:00:00.000'" in sql
+    assert "'2024-01-01 00:00:00" not in sql and "2024-01-01 00:00:00" not in sql
 
 
 def test_parameter_interval_bound_adds_hours(connection):
     # CQL 1.5 §6.2 Add (DateTime, Quantity): the bound is CQL text the fixed-unit
-    # arithmetic accepts (was `2024-01-01 00:00:00.000` → NULL, QA-D04-005).
+    # arithmetic accepts (was `2024-01-01 00:00:00.000` → NULL, QA-D04-005), and
+    # the result carries the OPERAND's precision: "the result is a DateTime with
+    # the same precision as the DateTime operand" — `@2024-01-01T00:00:00.000 +
+    # 5 hours` is `@2024-01-01T05:00:00.000` (the literal path answers exactly that;
+    # the TIMESTAMP normalisation REV2B-004 removed used to strip the `.000`).
     sql = _sql('start of "MP" + 5 hours', MP_PARAMETER)
-    assert _one(connection, sql) == "2024-01-01T05:00:00"
+    assert _one(connection, sql) == "2024-01-01T05:00:00.000"
 
 
 # --------------------------------------------------------------------------

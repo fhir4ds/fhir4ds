@@ -120,3 +120,29 @@ type (Integer promotes), so the Decimal rule applies on both engines instead of 
 Pins: `fhir4ds/cql/duckdb/tests/integration/test_v0033_r3_review_parity.py` (three surfaces; native
 halves are strict claims until the cql bundle rebuild). Handoff:
 `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_cql_r3.md`.
+
+- 2027-01-01 final markers (Engineer Z, bundles from `e217f4e2c9f`): the 40 strict `_pending_native` cells of
+  `test_v0033_r3_review_parity.py` are plain assertions (38 pass natively on both slots); the four REV2B-004 cells of
+  `test_v0033_translator2_parity.py` are re-pinned (`start of "MP" + 5 hours` = `2024-01-01T05:00:00.000`, §6.2 Add keeps
+  the operand precision). ONE residual, left red: native `expand1([Interval[@0001-01-01T00:30:00+05:00,
+  @0001-01-01T01:00:00Z]])` answers `[]` where Python and native `expand_points` answer NULL — `ExpandIntervalListJson`
+  (`cql_extension.cpp:3045-3048`) swallows the REV2A-007 NullOpt. Pending a C++ fix and rebuild.
+
+## 2027-01-01 — FIX phase, engineer Y ("expand_list_null"): a NULL expansion is never a skipped element
+
+- REV2A-007 residual (list form): `ExpandIntervalListJson` (`extensions/cql/src/cql_extension.cpp`) hit `continue` on
+  every NullOpt from `ExpandIntervalUnits`, so `expand1([Interval[@0001-01-01T00:30:00+05:00, @0001-01-01T01:00:00Z]])`
+  answered `[]` (and a multi-element list dropped that element) where Python and the native point form answer NULL.
+  Reproduced on both slots (1.5.6 and 2.0.1 bundles from `e217f4e2c9f`).
+- Fix: a null-bound ELEMENT is skipped before any expansion (CQL 1.5 §9 Expand "If the list of intervals contains
+  nulls, they will be excluded", the order of Python `_expand_impl`); every other NullOpt (the §1.7 range check, a
+  non-positive or non-finite step, a bound not of the point type) is a NULL scalar, the contract of
+  `ExpandIntervalPointsJson`. The empty `std::vector` branches (per of another point type, low past high, open null
+  bound on the point path) are the legitimately EMPTY expansions and still contribute nothing.
+- Audit of the neighbouring scalars: `ExpandPoints1Func` / `ExpandPointsFunc` / `ExpandListInternal` turn a NullOpt
+  into NULL (clean); `CollapseIntervalsFunc` / `CollapseIntervalsPerFunc` consume each NullOpt as a decision (no
+  successor → the high bound decides; empty input → `[]`), nothing is swallowed (clean). No other caller of
+  `ExpandIntervalUnits`.
+- Pins: `test_expand_of_a_year_one_interval_in_year_zero_is_null[list]`,
+  `test_expand_of_a_year_zero_element_is_null` (both orders) and `test_a_null_bound_element_of_a_list_is_excluded_whatever_the_bracket`
+  in `test_v0033_r3_review_parity.py`; the list cells are `_pending_native` until the rebuild.

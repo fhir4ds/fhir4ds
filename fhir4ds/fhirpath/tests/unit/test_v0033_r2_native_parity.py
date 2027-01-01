@@ -21,9 +21,8 @@ surfaces (``core`` = strict ``fhir4ds.fhirpath.evaluate``, ``python_only`` UDF,
   ``invalid="semantic"``; a multi-item operand is an error whatever the other
   operand holds).
 
-The bundled binaries are rebuilt by the orchestrator, not here: every case the
-old binary gets wrong carries a STRICT xfail on the native surface, so it is
-red today and turns red again the day a rebuilt engine regresses.
+Every case is a plain assertion on all three surfaces: the bundled binaries
+(source ``e217f4e2c9f``) answer each one, and nothing is pending a rebuild.
 """
 from __future__ import annotations
 
@@ -155,20 +154,9 @@ VALIDITY_CASES: list[tuple[str, bool]] = [
 
 # The bundled binary answers every case on every surface (v0.0.33 post-rebuild,
 # 2027-01-01: POST-REBUILD-002 the UCUM Julian year, POST-REBUILD-003 `round({})` on a String).
-# A case the native engine gets wrong again goes here as a STRICT xfail on `cpp_only`.
-NATIVE_PENDING: set[str] = set()
-NATIVE_PENDING_XFAIL = pytest.mark.xfail(strict=True, reason="native half pending rebuild")
-
-
 def _params(cases: list[tuple[str, object]], surfaces: list[str]) -> list[object]:
-    params = []
-    for expression, _ in cases:
-        for surface in surfaces:
-            marks = ()
-            if surface == "cpp_only" and expression in NATIVE_PENDING:
-                marks = (NATIVE_PENDING_XFAIL,)
-            params.append(pytest.param(surface, expression, id=f"{expression}-{surface}", marks=marks))
-    return params
+    return [pytest.param(surface, expression, id=f"{expression}-{surface}")
+            for expression, _ in cases for surface in surfaces]
 
 
 def _core(resource: dict, expression: str) -> list[object]:
@@ -258,10 +246,3 @@ def test_ucum_year_and_month_are_365_25_days(surface, expression, monkeypatch):
 @pytest.mark.parametrize(("surface", "expression"), _params(VALIDITY_CASES, SURFACES[1:]))
 def test_is_valid_agrees_across_engines(surface, expression, monkeypatch):
     _assert_valid(surface, monkeypatch, expression, dict(VALIDITY_CASES)[expression])
-
-
-def test_every_pending_entry_names_a_real_case() -> None:
-    """A typo in a pending set would silently xfail nothing; a stale entry would hide a case."""
-    expressions = {case[0] for case in EQUIVALENCE_CASES + CONVERSION_CASES + TYPE_CASES
-                   + UCUM_CASES + VALIDITY_CASES}
-    assert NATIVE_PENDING <= expressions

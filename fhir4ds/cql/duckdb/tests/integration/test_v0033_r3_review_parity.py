@@ -19,10 +19,11 @@ only). The rules, each pinned by its spec text:
 * The CQL DateTime range is @0001-01-01T00:00:00.0 .. @9999-12-31T23:59:59.999
   (§1.7): an evaluation-zone spelling outside it is not a value (REV2A-007).
 
-Native halves of the C++ changes are **pending the orchestrator's rebuild**:
-the cells that call ``_pending_native`` xfail STRICTLY on the two native
-surfaces and fail loudly (``[XPASS(strict)]``) once the rebuilt bundle answers, which
-is the signal to drop the mark. They are strict claims, never hides.
+The native halves (REV2B-002/003, REV2A-001/007) are plain assertions on the
+rebuilt bundles (source ``e217f4e2c9f``). The one exception is the LIST form of
+the year-zero expansion (REV2A-007 residual, ``ExpandIntervalListJson``): its
+``[cpp_only-list]`` / ``[desktop-list]`` cells carry ``_pending_native`` until
+the cql bundle is rebuilt; they xfail STRICTLY and name the mark to drop.
 """
 
 from __future__ import annotations
@@ -46,18 +47,13 @@ class NativePending(Exception):
     """Raised on a native surface for a half the rebuilt bundle has not landed yet."""
 
 
-def _surface(request) -> str:
-    return str(request.node.callspec.params["connection"])
-
-
 def _pending_native(request, issue: str) -> None:
     """A native surface before the rebuild: a STRICT xfail claim, not a skip.
 
-    The mark is attached at run time to the native-surface node only (the
-    Python half is live and must pass). After the rebuild the cell passes
-    and `[XPASS(strict)]` fails it, naming the mark to drop.
+    Attached at run time to the native-surface node only; after the rebuild the
+    cell passes and `[XPASS(strict)]` fails it, naming the mark to drop.
     """
-    if _surface(request) == "python_only":
+    if str(request.node.callspec.params["connection"]) == "python_only":
         return
     request.node.add_marker(pytest.mark.xfail(strict=True, raises=NativePending))
     raise NativePending(f"{issue}: native half pending rebuild (cql bundle, both slots)")
@@ -186,23 +182,16 @@ DEFAULT_PER_CASES = [
 ]
 DEFAULT_PER_IDS = ["time-hour", "time-minute", "time-hour-high-minute-low", "time-second",
                    "time-millisecond", "date-day", "datetime-second", "datetime-millisecond"]
-# The Time cells other than the hour are the native halves pending rebuild.
-TIME_DEFAULT_NATIVE_PENDING = {"time-minute", "time-hour-high-minute-low", "time-second", "time-millisecond"}
-
-
 @pytest.mark.parametrize(("case_id", "expression", "expected"),
                          [(i, e, x) for i, (e, x) in zip(DEFAULT_PER_IDS, DEFAULT_PER_CASES)],
                          ids=DEFAULT_PER_IDS)
-def test_expand_without_per_steps_by_the_coarsest_boundary_precision(connection, request, case_id, expression,
-                                                                     expected):
-    if case_id in TIME_DEFAULT_NATIVE_PENDING:
-        _pending_native(request, "REV2B-002: ExpandTimeInterval derived unit")
+def test_expand_without_per_steps_by_the_coarsest_boundary_precision(connection, case_id, expression,
+                                                                      expected):
     got = _value(connection, _sql(expression))
     assert [[iv["low"], iv["high"]] for iv in got] == expected
 
 
-def test_a_millisecond_time_interval_spans_its_whole_range(connection, request):
-    _pending_native(request, "REV2B-002: ExpandTimeInterval derived unit")
+def test_a_millisecond_time_interval_spans_its_whole_range(connection):
     got = _value(connection, _sql("expand({Interval[@T00:00:00.000, @T00:00:02.000]})"))
     assert len(got) == 2001
     assert (got[0]["low"], got[-1]["high"]) == ("T00:00:00.000", "T00:00:02.000")
@@ -223,14 +212,12 @@ def test_a_mixed_decimal_integer_interval_has_the_decimal_point_type(expression)
     f"expand1([{_iv('1.0', '3')}])",
     f"expand1([{_iv('1', '3.0')}])",
 ], ids=["decimal-low", "decimal-high"])
-def test_the_engines_refuse_a_mixed_decimal_integer_pair_at_run_time(connection, request, sql):
-    _pending_native(request, "REV2B-003: ExpandIntervalUnits numeric-pair branch")
+def test_the_engines_refuse_a_mixed_decimal_integer_pair_at_run_time(connection, sql):
     _assert_refused(connection, sql)
 
 
 @pytest.mark.parametrize("low", ["1.0", "1"], ids=["decimal-low", "integer-low"])
-def test_a_mixed_pair_with_a_per_answers_decimal_points(connection, request, low):
-    _pending_native(request, "REV2B-003: ExpandIntervalUnits numeric-pair branch")
+def test_a_mixed_pair_with_a_per_answers_decimal_points(connection, low):
     per = "parse_quantity('{\"value\": 0.00001, \"unit\": \"\"}')"
     got = _value(connection, f"expand([{_iv(low, '1.00002')}], {per})")
     assert [iv["low"] for iv in got] == [1.0, 1.00001, 1.00002]
@@ -306,8 +293,7 @@ LEAST_GRANULAR_EQUIVALENT = [
 
 @pytest.mark.parametrize(("v1", "u1", "v2", "u2", "expected"), LEAST_GRANULAR_EQUIVALENT,
                          ids=[f"{v1}-{u1}-{v2}-{u2}" for v1, u1, v2, u2, _ in LEAST_GRANULAR_EQUIVALENT])
-def test_year_month_equivalence_compares_in_days(connection, request, v1, u1, v2, u2, expected):
-    _pending_native(request, "REV2A-001: compare_cql_duration_quantities day-based `~`")
+def test_year_month_equivalence_compares_in_days(connection, v1, u1, v2, u2, expected):
     assert _one(connection, f"quantityCompare({_q(v1, u1)}, {_q(v2, u2)}, '~')") is expected
 
 
@@ -356,15 +342,47 @@ def test_duration_between_year_one_bounds_with_offsets_is_the_elapsed_time(conne
     assert int(_one(connection, f"cqlDifferenceBetween('{YEAR_ONE[0]}', '{YEAR_ONE[1]}', 'minutes')")) == 330
 
 
-def test_expand_of_a_year_one_interval_in_year_zero_is_null(connection, request):
+YEAR_ONE_PER = "parse_quantity('{\"value\": 1.0, \"unit\": \"minute\"}')"
+# (form, sql builder)
+YEAR_ONE_FORMS = [
+    ("list", lambda iv: f"expand1([{iv}])"),
+    ("points", lambda iv: f"expand_points({iv}, {YEAR_ONE_PER})"),
+]
+
+
+@pytest.mark.parametrize(("form", "build"), YEAR_ONE_FORMS, ids=[form for form, _ in YEAR_ONE_FORMS])
+def test_expand_of_a_year_one_interval_in_year_zero_is_null(connection, request, form, build):
     # The evaluation-zone spelling of the low bound is @0000-12-31T19:30Z:
-    # not a CQL DateTime (§1.7 range), so no point of the expansion is a value.
-    _pending_native(request, "REV2A-007: ExpandTemporalInterval range check")
-    assert _one(connection, f"expand1([{_iv(*YEAR_ONE)}])") is None
-    assert _one(
-        connection,
-        f"expand_points({_iv(*YEAR_ONE)}, parse_quantity('{{\"value\": 1.0, \"unit\": \"minute\"}}'))",
-    ) is None
+    # not a CQL DateTime (§1.7 range), so no point of the expansion is a value
+    # — on the list form and the single-interval point form alike. The list
+    # form used to `continue` past the NullOpt and answer `[]`.
+    if form == "list":
+        _pending_native(request, "REV2A-007: ExpandIntervalListJson propagates a NULL expansion")
+    assert _one(connection, build(_iv(*YEAR_ONE))) is None
+
+
+@pytest.mark.parametrize("year_one_first", [False, True], ids=["last", "first"])
+def test_expand_of_a_list_with_a_year_zero_element_is_null(connection, request, year_one_first):
+    # A NULL expansion of ONE element is a NULL scalar, never that element dropped.
+    _pending_native(request, "REV2A-007: ExpandIntervalListJson propagates a NULL expansion")
+    good = _iv("2024-01-01T00:00:00", "2024-01-01T02:00:00")
+    bad = _iv(*YEAR_ONE)
+    elements = [bad, good] if year_one_first else [good, bad]
+    assert _one(connection, f"expand1([{', '.join(elements)}])") is None
+
+
+NULL_BOUND_FORMS = [
+    ("closed", "intervalFromBounds('2024-01-01T00', NULL, TRUE, TRUE)"),
+    ("open", "intervalFromBounds('2024-01-01T00', NULL, TRUE, FALSE)"),
+]
+
+
+@pytest.mark.parametrize(("bracket", "null_bound"), NULL_BOUND_FORMS, ids=[b for b, _ in NULL_BOUND_FORMS])
+def test_a_null_bound_element_of_a_list_is_excluded_whatever_the_bracket(connection, bracket, null_bound):
+    # CQL 1.5 §9 Expand: "If the list of intervals contains nulls, they will be
+    # excluded" — the skip of a null-bound ELEMENT is not the NULL propagation.
+    got = _value(connection, f"expand1([{null_bound}, {_iv('2024-01-01T00', '2024-01-01T02')}])")
+    assert [iv["low"] for iv in got] == ["2024-01-01T00", "2024-01-01T01", "2024-01-01T02"]
 
 
 @pytest.mark.parametrize("bound", ["0001-01-01", "0001-01-01T00:30"], ids=["date", "datetime"])

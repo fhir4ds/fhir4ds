@@ -3038,13 +3038,36 @@ static cql::Optional<std::string> ExpandIntervalListJson(const std::vector<std::
 	}
 	std::vector<ExpandedInterval> all;
 	for (const auto &item : intervals) {
+		// An element that is not an interval contributes nothing (Python
+		// `_expand_impl` passes a JSONDecodeError / ValueError element).
 		auto iv = cql::Interval::parse(item);
 		if (!iv) {
 			continue;
 		}
+		// CQL 1.5 §9 Expand: "If the list of intervals contains nulls, they
+		// will be excluded" — a null-bound ELEMENT of a list is skipped
+		// whatever its bracket, BEFORE any expansion, exactly as Python
+		// `_expand_impl` skips it before `_expand_single_interval`. (The
+		// single-interval point path keeps the bracket rule in
+		// `ExpandIntervalUnits`.)
+		if (!iv->low || !iv->high) {
+			continue;
+		}
+		// Any other NullOpt is a NULL expansion of that element — the
+		// evaluation-zone bound outside years 1..9999 (REV2A-007), a
+		// non-positive or non-finite step, a bound that is not of the
+		// interval's point type — and the whole scalar is NULL, the contract
+		// of `ExpandIntervalPointsJson` / `ExpandPoints1Func` and of Python
+		// (`if expanded is None: return None`). It used to `continue`, so
+		// `expand1([Interval[@0001-01-01T00:30+05:00, @0001-01-01T01:00Z]])`
+		// answered `[]` where the point form and Python answer NULL, and a
+		// multi-element list silently dropped the element. A legitimately
+		// EMPTY expansion is the `std::vector<ExpandedInterval>()` the
+		// branches return (per of another point type, low past high, an
+		// open null bound) and still contributes nothing.
 		auto expanded = ExpandIntervalUnits(*iv, step);
 		if (!expanded) {
-			continue;
+			return cql::NullOpt<std::string>();
 		}
 		all.insert(all.end(), expanded->begin(), expanded->end());
 		if (all.size() > MAX_EXPAND_POINTS) {
