@@ -1,9 +1,11 @@
 """Function reference translation: built-in CQL functions and aggregation."""
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import re as _re
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 from ...parser.ast_nodes import (
@@ -101,6 +103,7 @@ from ...translator.expressions._operators import (
     _ensure_parse_quantity,
     _infer_static_numeric_type,
     _is_patient_id_correlation,
+    _power_target_sql_type,
     _sql_double_power,
     _is_quantity_expression,
     _is_ratio_expression,
@@ -112,6 +115,92 @@ from ...errors import TranslationError
 #: The UDF whose presence marks a connection that went through `fhir4ds.register`
 #: (the unknown-function check applies only there).
 _REGISTERED_CONNECTION_MARKER = "fhirpath_text"
+
+#: An ``expand`` past this many points is refused at translation (CQL §9.10
+#: Expand): it is the engines' documented cap (``max_items`` in
+#: ``duckdb/udf/interval.py``, ``MAX_EXPAND_POINTS`` in the C++ extension).
+EXPAND_MAX_POINTS = 10_000
+
+#: Seconds in the LARGEST calendar unit of each temporal precision rank
+#: (year, month, day, hour, minute, second, millisecond): dividing a span by
+#: it gives a LOWER bound on the number of default-unit points in the span.
+_UNIT_MAX_SECONDS = {
+    1: 366 * 86400, 2: 31 * 86400, 3: 86400, 4: 3600, 5: 60, 6: 1, 7: 0.001,
+}
+
+_TEMPORAL_OFFSET_SUFFIX_RE = _re.compile(r"(?:Z|[+-]\d{2}:\d{2})$")
+
+
+def _temporal_text_moment(text: str) -> Optional[tuple[datetime.datetime, bool]]:
+    """``(moment, is_time)`` for a CQL Date/DateTime/Time literal TEXT: the first
+    instant of the value at its written precision (the missing finer components
+    are zero) and whether it is a Time; None when the text is neither."""
+    is_time = text.startswith("T")
+    body = _TEMPORAL_OFFSET_SUFFIX_RE.sub("", text[1:] if is_time else text)
+    if is_time:
+        date_fields: list[str] = []
+        time_fields = body.split(":")
+    else:
+        date_text, _, time_text = body.partition("T")
+        date_fields = date_text.split("-")
+        time_fields = time_text.split(":") if time_text else []
+    if not (1 <= len(date_fields) <= (0 if is_time else 3)) or len(time_fields) > 3:
+        return None
+    try:
+        seconds_text = time_fields[2] if len(time_fields) == 3 else "0"
+        whole_seconds, _, fraction = seconds_text.partition(".")
+        moment = datetime.datetime(
+            int(date_fields[0]) if date_fields else 1,
+            int(date_fields[1]) if len(date_fields) > 1 else 1,
+            int(date_fields[2]) if len(date_fields) > 2 else 1,
+            int(time_fields[0]) if time_fields else 0,
+            int(time_fields[1]) if len(time_fields) > 1 else 0,
+            int(whole_seconds),
+            int(fraction[:6].ljust(6, "0")) if fraction else 0,
+        )
+    except ValueError:
+        return None
+    return moment, is_time
+
+
+def _static_temporal_point_count(low_text: str, high_text: str, unit_rank: int) -> Optional[int]:
+    """A LOWER bound on the points of a temporal interval at ``unit_rank``, or None."""
+    low = _temporal_text_moment(low_text)
+    high = _temporal_text_moment(high_text)
+    if low is None or high is None or low[1] != high[1]:
+        return None
+    span = (high[0] - low[0]).total_seconds()
+    if span < 0:
+        return 0
+    return int(span // _UNIT_MAX_SECONDS[unit_rank]) + 1
+
+
+def _static_decimal_point_count(low_text: str, high_text: str) -> Optional[int]:
+    """The points of a Decimal interval at the type's step (10^-8), or None."""
+    try:
+        low = Decimal(low_text)
+        high = Decimal(high_text)
+    except InvalidOperation:
+        return None
+    return int((high - low) * Decimal(10) ** 8) + 1
+
+
+def _expand_cap_error(interval_text: str, count: int) -> str:
+    return (
+        f"expand of {interval_text} without `per` would produce about {count} points at "
+        f"the point type's default unit, past the engine cap of {EXPAND_MAX_POINTS} "
+        "points; an expansion is refused, never truncated. Pass a `per` "
+        "(e.g. `per 1 year`, `per 100`) or narrow the interval."
+    )
+
+
+def _interval_cql_text(interval_ast: Any) -> str:
+    low = getattr(interval_ast.low, "value", "?")
+    high = getattr(interval_ast.high, "value", "?")
+    low_bracket = "[" if interval_ast.low_closed else "("
+    high_bracket = "]" if interval_ast.high_closed else ")"
+    return f"Interval{low_bracket}{low}, {high}{high_bracket}"
+
 
 if TYPE_CHECKING:
     from ...translator.context import SQLTranslationContext
@@ -5879,27 +5968,13 @@ class FunctionsMixin:
             SQLCast(expression=left_arg, target_type="VARCHAR"),
             SQLCast(expression=right_arg, target_type="VARCHAR"),
         ])
-        # Decimal takes precedence per spec implicit conversion rules;
-        # otherwise Integer/Long stays integral. Same logic as infix `^`.
-        if "Decimal" in operand_types or "Quantity" in operand_types:
-            target_sql_type = "DECIMAL(38, 8)"
-        elif "Long" in operand_types:
-            target_sql_type = "BIGINT"
-        elif operand_types == {"Integer"}:
-            # Per official HL7 CQL conformance suite
-            # (CqlArithmeticFunctionsTest.xml::Power2ToNeg2),
-            # Power(2, -2) = 0.25 — Integer operand signature but the
-            # reference implementation promotes to Decimal when the
-            # exponent is negative (result is fractional). Statically
-            # detect negative exponents and use DECIMAL so the result is
-            # not truncated to 0 by TRY_CAST(AS INTEGER).
-            right_value = _static_numeric_value(func.arguments[1])
-            if right_value is not None and right_value < 0:
-                target_sql_type = "DECIMAL(38, 8)"
-            else:
-                target_sql_type = "INTEGER"
-        else:
-            target_sql_type = "DOUBLE"
+        # Same result-type rule as the infix `^` (`_power_target_sql_type`).
+        target_sql_type = _power_target_sql_type(
+            func.arguments[0], func.arguments[1], partial_unknown_is_double=True,
+        )
+        if target_sql_type is None:
+            # Both operand types unknown — the Double overload.
+            return _sql_double_power(left_arg, right_arg)
         return SQLCast(
             expression=power_core,
             target_type=target_sql_type,
@@ -6784,40 +6859,17 @@ class FunctionsMixin:
             result.json_list_element_type = element_type
             return result
 
-        # List-of-intervals: check for integer interval optimization.
-        # { Interval[low, high] } with no per → generate_series for DuckDB list.
+        # { Interval[low, high] } with no per: the point type and the
+        # documented cap decide (`_expand_without_per_lowering`).
         if (
             isinstance(ast_arg, ListExpression)
             and len(ast_arg.elements) == 1
             and isinstance(ast_arg.elements[0], CQLInterval)
             and len(func.arguments) == 1
         ):
-            interval_elem = ast_arg.elements[0]
-            low_sql = self.translate(interval_elem.low, usage=ExprUsage.SCALAR)
-            high_sql = self.translate(interval_elem.high, usage=ExprUsage.SCALAR)
-            # Adjust for open bounds: integer [1, 10) → generate_series(1, 9)
-            if not interval_elem.low_closed:
-                low_sql = SQLBinaryOp(operator="+", left=low_sql, right=SQLLiteral(value=1))
-            if not interval_elem.high_closed:
-                high_sql = SQLBinaryOp(operator="-", left=high_sql, right=SQLLiteral(value=1))
-            # Ensure integer type for generate_series (cqlDurationBetween returns VARCHAR)
-            low_sql = SQLCast(expression=low_sql, target_type="INTEGER", try_cast=True)
-            high_sql = SQLCast(expression=high_sql, target_type="INTEGER", try_cast=True)
-            series = SQLFunctionCall(name="generate_series", args=[low_sql, high_sql])
-            lambda_param = SQLIdentifier(name="x")
-            lambda_body = SQLFunctionCall(
-                name="intervalFromBounds",
-                args=[
-                    SQLCast(expression=lambda_param, target_type="VARCHAR"),
-                    SQLCast(expression=SQLIdentifier(name="x"), target_type="VARCHAR"),
-                    SQLLiteral(value=True),
-                    SQLLiteral(value=True),
-                ],
-            )
-            return SQLFunctionCall(
-                name="list_transform",
-                args=[series, SQLLambda(param="x", body=lambda_body)],
-            )
+            lowered = self._expand_without_per_lowering(ast_arg.elements[0])
+            if lowered is not None:
+                return lowered
 
         # General list-of-intervals → expand UDF (accepts VARCHAR[])
         from ...translator.types import SQLArray
@@ -6830,9 +6882,160 @@ class FunctionsMixin:
         fn_name = "expand" if len(func.arguments) > 1 else "expand1"
 
         if len(func.arguments) > 1:
-            per_arg = self.translate(func.arguments[1], usage=ExprUsage.SCALAR)
+            per_arg = self._translate_expand_per(func.arguments[1])
             return SQLFunctionCall(name=fn_name, args=[first_arg, per_arg])
         return SQLFunctionCall(name=fn_name, args=[first_arg])
+
+    def _translate_expand_per(self, per_ast: Any) -> SQLExpression:
+        """The ``per`` of ``expand``, typed for the engines.
+
+        The engines take the interval point type's Quantity (a JSON object),
+        never a bare SQL number. The ``per`` KEYWORD form already lowers a
+        number to the unitless Quantity (``Quantity(value=2.0, unit="")``,
+        parser ``_parse_per_value``); the function form ``expand(list, 2)``
+        reached them as ``expand(VARCHAR[], INTEGER_LITERAL)`` and did not
+        bind on either engine (QA-D07-003). A number in the function form is
+        therefore lowered exactly as the keyword form lowers it.
+        """
+        per_sql = self.translate(per_ast, usage=ExprUsage.SCALAR)
+        if isinstance(per_ast, Quantity) or _infer_static_numeric_type(per_ast) is None:
+            return per_sql
+        per_value = _static_numeric_value(per_ast)
+        if per_value is None:
+            return per_sql
+        return self._translate_quantity(Quantity(value=per_value, unit=""), boolean_context=False)
+
+    def _expand_without_per_lowering(self, interval_ast: Any) -> Optional[SQLExpression]:
+        """``expand { Interval[low, high] }`` with no ``per``.
+
+        CQL 1.5 §9.10 Expand has only the ``per`` overload ("the set of
+        intervals of size per"); the one-argument form is the later shorthand
+        (cql-tests cbba01a ``ExpandInterval``: Integer unit intervals) that
+        steps by the point type's default unit. This lowering owns the case:
+
+        * Integer or Long bounds keep the exact-integer ``generate_series``
+          path (``ExpandIntegerInterval``); bounds only typed at run time
+          keep it too.
+        * Any other TEMPORAL bound (Date/DateTime/Time) goes to the engine's
+          ``expand1``, whose default step is the coarsest boundary precision:
+          the old path cast the bound texts to INTEGER, answered NULL and
+          never looked at the point type (QA-D07-002).
+        * The documented 10,000-point cap is a REFUSAL, never a truncation:
+          a static width past ``EXPAND_MAX_POINTS`` is a typed
+          ``TranslationError`` naming the cap and the remedy (``Interval[0,
+          19999999]`` once returned 20,000,000 elements in 28 s, +4.3 GB).
+          A width only known at run time is left to the engines' own cap.
+
+        Returns None for a static Decimal or Quantity interval (the general
+        ``expand1`` path, which owns those point types).
+        """
+        if interval_ast.low is None or interval_ast.high is None:
+            return None
+        bounds = (interval_ast.low, interval_ast.high)
+        numeric_types = [_infer_static_numeric_type(bound) for bound in bounds]
+        temporal_infos = [self._static_temporal_precision_info(bound) for bound in bounds]
+        from ...translator.type_map import infer_cql_type_compat
+
+        is_integer_interval = (
+            all(bound_type in ("Integer", "Long") for bound_type in numeric_types)
+            or (
+                numeric_types == [None, None]
+                and all(
+                    self._bare_cql_type_name(infer_cql_type_compat(self.context, bound))
+                    in ("Integer", "Long")
+                    for bound in bounds
+                )
+            )
+        )
+        if is_integer_interval:
+            low_value = _static_numeric_value(interval_ast.low)
+            high_value = _static_numeric_value(interval_ast.high)
+            if low_value is None or high_value is None:
+                return self._expand_integer_series(interval_ast)
+            if not interval_ast.low_closed:
+                low_value += 1
+            if not interval_ast.high_closed:
+                high_value -= 1
+            width = int(high_value - low_value + 1)
+            if width > EXPAND_MAX_POINTS:
+                raise TranslationError(_expand_cap_error(_interval_cql_text(interval_ast), width))
+            return self._expand_integer_series(interval_ast)
+        if all(info is not None for info in temporal_infos):
+            # `_static_temporal_precision_info` reports a day-precision
+            # DateTime literal (`@2024-01-01T`) as date-only; the `T` is what
+            # makes it a DateTime.
+            is_time = [
+                isinstance(bound, TimeLiteral)
+                or (isinstance(bound, DateTimeLiteral) and str(bound.value).startswith("T"))
+                for bound in bounds
+            ]
+            if is_time[0] != is_time[1]:
+                return None
+            coarsest_rank = min(info[0] for info in temporal_infos if info is not None)
+            count = _static_temporal_point_count(
+                str(interval_ast.low.value), str(interval_ast.high.value), coarsest_rank,
+            )
+            if count is not None and count > EXPAND_MAX_POINTS:
+                raise TranslationError(_expand_cap_error(_interval_cql_text(interval_ast), count))
+            return self._expand_engine_default(interval_ast)
+        if numeric_types == ["Decimal", "Decimal"]:
+            # The engines' default Decimal unit is the type's step, 10^-8.
+            low_text = getattr(interval_ast.low, "raw_str", None) or str(interval_ast.low.value)
+            high_text = getattr(interval_ast.high, "raw_str", None) or str(interval_ast.high.value)
+            count = _static_decimal_point_count(low_text, high_text)
+            if count is not None and count > EXPAND_MAX_POINTS:
+                raise TranslationError(_expand_cap_error(_interval_cql_text(interval_ast), count))
+            return self._expand_engine_default(interval_ast)
+        return None
+
+    def _expand_interval_list_sql(self, interval_ast: Any) -> SQLFunctionCall:
+        """``[intervalFromBounds(low, high, lowClosed, highClosed)]`` for a literal interval."""
+        low_sql = self.translate(interval_ast.low, usage=ExprUsage.SCALAR)
+        high_sql = self.translate(interval_ast.high, usage=ExprUsage.SCALAR)
+        return SQLFunctionCall(
+            name="list_value",
+            args=[SQLFunctionCall(
+                name="intervalFromBounds",
+                args=[
+                    SQLCast(expression=low_sql, target_type="VARCHAR"),
+                    SQLCast(expression=high_sql, target_type="VARCHAR"),
+                    SQLLiteral(value=interval_ast.low_closed),
+                    SQLLiteral(value=interval_ast.high_closed),
+                ],
+            )],
+        )
+
+    def _expand_engine_default(self, interval_ast: Any) -> SQLFunctionCall:
+        """The engines' one-argument ``expand``: the point type's default unit."""
+        return SQLFunctionCall(name="expand1", args=[self._expand_interval_list_sql(interval_ast)])
+
+    def _expand_integer_series(self, interval_ast: Any) -> SQLFunctionCall:
+        """Exact Integer expansion through ``generate_series`` (no binary64 step)."""
+        low_sql = self.translate(interval_ast.low, usage=ExprUsage.SCALAR)
+        high_sql = self.translate(interval_ast.high, usage=ExprUsage.SCALAR)
+        # Adjust for open bounds: integer [1, 10) → generate_series(1, 9)
+        if not interval_ast.low_closed:
+            low_sql = SQLBinaryOp(operator="+", left=low_sql, right=SQLLiteral(value=1))
+        if not interval_ast.high_closed:
+            high_sql = SQLBinaryOp(operator="-", left=high_sql, right=SQLLiteral(value=1))
+        # Ensure integer type for generate_series (cqlDurationBetween returns VARCHAR)
+        low_sql = SQLCast(expression=low_sql, target_type="INTEGER", try_cast=True)
+        high_sql = SQLCast(expression=high_sql, target_type="INTEGER", try_cast=True)
+        series = SQLFunctionCall(name="generate_series", args=[low_sql, high_sql])
+        lambda_param = SQLIdentifier(name="x")
+        lambda_body = SQLFunctionCall(
+            name="intervalFromBounds",
+            args=[
+                SQLCast(expression=lambda_param, target_type="VARCHAR"),
+                SQLCast(expression=SQLIdentifier(name="x"), target_type="VARCHAR"),
+                SQLLiteral(value=True),
+                SQLLiteral(value=True),
+            ],
+        )
+        return SQLFunctionCall(
+            name="list_transform",
+            args=[series, SQLLambda(param="x", body=lambda_body)],
+        )
 
     def _translate_type_conversion(self, name: str, args: List[SQLExpression]) -> SQLExpression:
         """Translate a CQL type conversion function."""

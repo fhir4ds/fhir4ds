@@ -1815,9 +1815,26 @@ class CQLParser:
 
         return left
 
+    def parse_as_expression(self) -> Expression:
+        """Parse an operand with the non-``cast`` ``as`` type specifier.
+
+        CQL 1.5 grammar: ``expression 'as' typeSpecifier`` is a
+        castExpressionTerm, which binds TIGHTER than the arithmetic operators
+        (``*``, ``/``, ``div``, ``mod``, ``+``, ``-``) and looser than an
+        expressionTerm. So ``O.value as Quantity mod 1 'g/L'`` is
+        ``(O.value as Quantity) mod 1 'g/L'`` (QA-D03-007: the ``as`` was
+        taken at the comparison level and ``mod`` did not parse). The ``is``
+        forms keep their comparison-level parse.
+        """
+        expr = self.parse_unary_expression()
+        while self.match_and_advance(TokenType.AS):
+            type_spec = self.parse_type_specifier()
+            expr = BinaryExpression(operator="as", left=expr, right=type_spec)
+        return expr
+
     def parse_power_expression(self) -> Expression:
         """Parse power expression (^). Right-associative."""
-        left = self.parse_unary_expression()
+        left = self.parse_as_expression()
 
         if self.match_and_advance(TokenType.CARET):
             right = self.parse_power_expression()  # Right-associative: recurse

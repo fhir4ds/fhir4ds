@@ -356,9 +356,14 @@ class CoreMixin:
     ) -> SQLExpression:
         """Interval parameter bound as a typed SQL expression.
 
-        Returns the TIMESTAMP/DATE-normalized cast for naive texts (historical
-        behavior) and the verbatim literal for offset-bearing datetime texts
-        (QA-D4E-001: naive TIMESTAMP casts strip timezone offsets).
+        A naive DateTime bound is normalized through TIMESTAMP (historical
+        behavior) and written back as CQL DateTime text (§1.7
+        ``YYYY-MM-DDThh:mm:ss.fff``): DuckDB's own TIMESTAMP-to-VARCHAR
+        spelling uses a space (``2024-01-01 00:00:00.000``), which every UDF
+        tolerates but is not CQL text (QA-D03-008) and which the fixed-unit
+        date arithmetic rejects (QA-D04-005). A Date bound keeps the DATE cast.
+        An offset-bearing datetime text flows verbatim (QA-D4E-001: naive
+        TIMESTAMP casts strip timezone offsets).
         """
         literal = cls._interval_parameter_bound_sql(
             value, is_datetime=is_datetime, is_high=is_high
@@ -370,9 +375,15 @@ class CoreMixin:
             and cls._TZ_BOUND_SUFFIX_RE.search(literal.value.strip())
         ):
             return literal
-        return SQLCast(
+        normalized = SQLCast(
             expression=literal,
             target_type="TIMESTAMP" if is_datetime else "DATE",
+        )
+        if not is_datetime:
+            return normalized
+        return SQLFunctionCall(
+            name="replace",
+            args=[SQLCast(expression=normalized, target_type="VARCHAR"), SQLLiteral(value=" "), SQLLiteral(value="T")],
         )
 
     def _parameter_reference_expression(self, name: str, cql_type: Optional[str]) -> SQLExpression:
