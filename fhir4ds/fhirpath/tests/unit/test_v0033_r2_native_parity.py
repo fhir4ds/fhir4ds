@@ -153,16 +153,11 @@ VALIDITY_CASES: list[tuple[str, bool]] = [
     ("6.decode('hex')", False),
 ]
 
-# The cases the bundled binary gets wrong on the native surface. After the
-# v0.0.33 rebuild three are left, each fixed in source and pending a further
-# rebuild of the FHIRPath bundle (drop the set once it landed):
-# * POST-REBUILD-002: `ucum_units.hpp` carried 365 x 86400 s for `a`; 365.25 d is
-#   the Julian year, 31557600 s (and `mo` = a/12 = 2629800 s, which it already had).
-# * POST-REBUILD-003: `fn_round` returned {} for an empty precision argument
-#   before judging the input type, so `'ab'.round({})` was a silent empty, not
-#   the non-numeric-input error `'ab'.round(2)` raises.
-NATIVE_PENDING = {"1 'a' = 365.25 days", "1 'a' = 365 days", "'ab'.round({})"}
-NATIVE_PENDING_XFAIL = pytest.mark.xfail(strict=True, reason="native half pending rebuild (POST-REBUILD-002/003)")
+# The bundled binary answers every case on every surface (v0.0.33 post-rebuild,
+# 2027-01-01: POST-REBUILD-002 the UCUM Julian year, POST-REBUILD-003 `round({})` on a String).
+# A case the native engine gets wrong again goes here as a STRICT xfail on `cpp_only`.
+NATIVE_PENDING: set[str] = set()
+NATIVE_PENDING_XFAIL = pytest.mark.xfail(strict=True, reason="native half pending rebuild")
 
 
 def _params(cases: list[tuple[str, object]], surfaces: list[str]) -> list[object]:

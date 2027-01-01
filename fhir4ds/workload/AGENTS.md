@@ -231,7 +231,7 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
   a value set are not evaluated.
 - A predicate or element of a profiled retrieve counts every row of the base
   type; the profile is its own requirement. `matching_patients` is what the
-  report's relevance projection reads.
+  report's relevance projection reads. A setting value in a size unit the assessment does not list is `SettingUnitError` naming the setting (`assess.setting_to_bytes`), never a `KeyError`.
 
 ## Replay (`replay.py`)
 

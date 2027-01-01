@@ -56,6 +56,9 @@
   longer reads): `a` = 365.25 d (31557600 s, the Julian year) and `mo` = a/12 (2629800 s) are the
   UCUM definitions, pinned by `fhir4ds/fhirpath/tests/unit/test_v0033_r2_native_parity.py`;
   never multiply by the temperature sentinel factors (-1.0/-2.0).
+- `fn_round` judges the input type BEFORE an empty precision argument returns
+  empty (§4.4.1 applies to a well-typed call only): `'ab'.round({})` is the
+  non-numeric-input error `'ab'.round(2)` raises, so `fhirpath_is_valid` is false.
 - `~` alone carries FHIR R4 §2.9.1.6 (`jsonObjectsEquivalentState`: a datatype
   ignores `id`, a Coding is `system`+`code`, a CodeableConcept is a non-empty
   coding intersection); `=` (`jsonValuesEqualState`) compares every child.

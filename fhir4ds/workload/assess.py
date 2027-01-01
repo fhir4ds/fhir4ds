@@ -100,6 +100,28 @@ ASSESS_MAX_THREADS = 4
 ASSESS_ALLOCATOR_FLUSH_THRESHOLD = "8MB"
 
 
+class SettingUnitError(ValueError):
+    """A DuckDB setting value in a form the assessment does not read; the
+    message names the setting and the value (REV2C-018)."""
+
+
+_SETTING_FACTORS = {"B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9,
+                    "KIB": 1 << 10, "MIB": 1 << 20, "GIB": 1 << 30}
+
+
+def setting_to_bytes(text: str, setting: str) -> int:
+    """Bytes of a DuckDB size setting (``'7.6 MiB'``, ``'134217728B'``)."""
+    rendered = text.strip()
+    digits = "".join(ch for ch in rendered if ch.isdigit() or ch == ".")
+    unit = rendered[len(digits):].strip().upper()
+    factor = _SETTING_FACTORS.get(unit)
+    if not digits or factor is None:
+        raise SettingUnitError(
+            f"setting {setting} has the value {text!r}, whose size unit is not one of "
+            f"{sorted(_SETTING_FACTORS)}")
+    return int(float(digits) * factor)
+
+
 @contextlib.contextmanager
 def _bounded_address_space(connection: _t.Any) -> _t.Iterator[None]:
     """Run the grouped statements with ``threads`` and the allocator flush
@@ -114,18 +136,12 @@ def _bounded_address_space(connection: _t.Any) -> _t.Iterator[None]:
             literal = value if name == "threads" and value.isdigit() else quote_sql_literal(value)
             connection.execute(f"SET {name} = {literal}")
 
-    def to_bytes(text: str) -> int:
-        digits = "".join(ch for ch in text if ch.isdigit() or ch == ".")
-        unit = text[len(digits):].strip().upper()
-        factor = {"B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9,
-                  "KIB": 1 << 10, "MIB": 1 << 20, "GIB": 1 << 30}[unit]
-        return int(float(digits) * factor)
-
     previous = {name: setting(name) for name in ("threads", "allocator_flush_threshold")}
     try:
         threads = min(int(float(previous["threads"])), ASSESS_MAX_THREADS)
         connection.execute(f"SET threads = {threads}")
-        if to_bytes(previous["allocator_flush_threshold"]) > to_bytes(ASSESS_ALLOCATOR_FLUSH_THRESHOLD):
+        if (setting_to_bytes(previous["allocator_flush_threshold"], "allocator_flush_threshold")
+                > setting_to_bytes(ASSESS_ALLOCATOR_FLUSH_THRESHOLD, "allocator_flush_threshold")):
             connection.execute(
                 f"SET allocator_flush_threshold = '{ASSESS_ALLOCATOR_FLUSH_THRESHOLD}'")
     except BaseException:

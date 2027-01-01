@@ -16,3 +16,17 @@
   same-anchor household-twin negatives (residual: Mary/Myra-class pairs still band).
 
 Measurements: `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_matching.md`.
+
+## Round 3 (2027-01-01, engineer Q4 "matching_r3") — REV2C-008
+
+- The round-1 variant veto refused every non-prefix diminutive the ONC corpus labels
+  `given_nickname` (Leo/Leon, Eve/Evelyn, Mat/Martha, Karla/Carly, Hannah/Nanny,
+  Philadelphia/Delphia) and every nickname pair with another first letter (Bob/Rob).
+  `name_variant_band` now asks the nickname table first; the table gained the six
+  missing entries, each a row of the PyPI `nicknames` list the corpus generator itself
+  uses. A short name or a different first letter with no table relation is still refused.
+- The twin fixture had labelled Leo/Leon, Evelyn/Eve and Martha/Mat as twins (negatives);
+  the generator now lists them as `nickname_positive` and the three negatives are
+  same-letter short names with no relation (Eve/Eva, Leo/Lex, Mat/Mia).
+- Open: `BAND_U_VALUES` recalibration with same-household negatives (Mary/Myra still
+  bands `mid`); the calibration script is outside the matching file area.
