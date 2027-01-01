@@ -190,9 +190,9 @@ def save_expected_report(
     target_dir = expected_patients_dir(expected_root, measure)
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / f"{pid}.json"
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(target)
+    from .sandbox import atomic_write_text
+
+    atomic_write_text(target, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     return target
 
 

@@ -138,6 +138,6 @@ def write_section(
         lines.extend(rendered)
 
     out = "".join(lines)
-    tmp = toml_path.with_suffix(toml_path.suffix + ".tmp")
-    tmp.write_text(out, encoding="utf-8")
-    tmp.replace(toml_path)
+    from .sandbox import atomic_write_text
+
+    atomic_write_text(toml_path, out)

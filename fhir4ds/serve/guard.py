@@ -21,6 +21,8 @@ import json
 from typing import Any
 
 from .auth import ROLE_ADMIN, ROLE_WRITE
+from .errors import ServeError
+from .parameters import JSON_BODY_SCOPE_KEY, is_json_content_type, parse_json_body
 
 FHIR_JSON = "application/fhir+json"
 
@@ -156,9 +158,13 @@ class GuardMiddleware:
         # after the deny (never ``None``), and ``capped_send`` drops any
         # further response messages the app (or a framework error handler)
         # tries to write afterwards — the 413 is the answer.
-        received: list[bytes] = []
-        state = {"total": 0, "denied": False, "json": b""}
-        check_duplicate_keys = _is_json_write(method, scope.get("headers", []))
+        # REV2C-012: chunks are collected and joined once (linear); the
+        # parse below is the ONLY parse of a JSON write body — its result
+        # is published under ``scope["state"]`` for ``parsed_json_body``,
+        # the dependency every body-taking route consumes.
+        state: dict[str, Any] = {"total": 0, "denied": False}
+        chunks: list[bytes] = []
+        check_json_body = _is_json_write(method, scope.get("headers", []))
 
         async def capped_receive() -> dict[str, Any]:
             message = await receive()
@@ -171,21 +177,21 @@ class GuardMiddleware:
                             send, 413, "too-costly", "request body exceeds the server limit"
                         )
                     return {"type": "http.disconnect"}
-                received.append(message)
-                if check_duplicate_keys:
-                    # The framework decodes the body with last-wins for a
-                    # repeated key, so the raw bytes are checked here, before
-                    # the final chunk (the one the route waits for) is passed on.
-                    state["json"] += bytes(message.get("body", b""))
+                if check_json_body:
+                    # The raw bytes are checked here, before the last chunk
+                    # (the one the route waits for) is passed on: decoded per
+                    # the JSON encoding detection (UTF-8/16/32), duplicate
+                    # keys and non-finite numbers refused.
+                    chunks.append(bytes(message.get("body", b"")))
                     if not message.get("more_body"):
-                        duplicated = _duplicate_json_key(state["json"])
-                        if duplicated is not None:
+                        try:
+                            document = parse_json_body(b"".join(chunks))
+                        except ServeError as exc:
                             state["denied"] = True
-                            await self._deny(
-                                send, 400, "structure",
-                                f"request body repeats the JSON object key {duplicated!r}",
-                            )
+                            issue = exc.issues[0]
+                            await self._deny(send, exc.status_code, issue.code, issue.diagnostics)
                             return {"type": "http.disconnect"}
+                        scope.setdefault("state", {})[JSON_BODY_SCOPE_KEY] = document
             return message
 
         async def capped_send(message: dict[str, Any]) -> None:
@@ -223,15 +229,8 @@ def _is_json_write(method: str, headers: list[tuple[bytes, bytes]]) -> bool:
         return False
     for name, value in headers:
         if name == b"content-type":
-            media_type = value.decode("latin-1").split(";", 1)[0].strip().lower()
-            return media_type in ("application/json", "application/fhir+json")
+            return is_json_content_type(value.decode("latin-1"))
     return False
-
-
-def _duplicate_json_key(raw: bytes) -> str | None:
-    from .parameters import duplicate_json_key
-
-    return duplicate_json_key(raw)
 
 
 def _key_from_header(header: str | None) -> str | None:

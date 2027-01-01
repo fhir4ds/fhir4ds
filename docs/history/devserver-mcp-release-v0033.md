@@ -16,3 +16,14 @@ No native half; `conformance/scripts/run_cql.py` not needed. Tests: `fhir4ds/dev
 | QA-D20-014 (LOW, mcp) | FastMCP converts a raised exception to text, dropping `payload` | tools register through `_tool(mcp)`, which returns `{schema: 1, ok: false, diagnostics: [payload]}` |
 
 Decision for QA-D20-015: the devserver contract states only "dependency dirs are read-only" and never documents symlink following; `/api/fs/list` already refused symlinked directories, so refusing outside-root targets (over following them) makes the route families agree.
+
+## Round 3 (code review 2C, 2027-01-01)
+
+| id | root cause | fix |
+|---|---|---|
+| REV2C-001 (MEDIUM) | a NUL byte reached `Path.resolve` and raised a raw `ValueError` (`_strict` converted only `RuntimeError`) | `sandbox.resolve_inside` / `resolve_write_target` refuse a NUL or non-str component with `PathEscapeError` before any resolve |
+| REV2C-002 (MEDIUM) | containment was on reads/deletes only: `/api/package/save` joined the client filename, patient/resource save built `Patient/<id>/…` from an unvalidated id, and five writes used plain `open()` | new `sandbox.resolve_write_target` (existing file → `resolve_inside`; new file → its parent must resolve inside the root); `api._is_fhir_id` (FHIR R4 `id`, minus `.`/`..`) on every id that becomes a path component; every write through `atomic_write_text`/`atomic_write_bytes`, appends = read + atomic rewrite under `file_lock`; `expected_store`, `madie_import`, `toml_writer`, `workspace_types.write_resource` use the atomic helper. Found on the way: `_route_resource_replace` wrote INSIDE its line loop and truncated the ndjson monolith after the first replaced line — the write now lands after the loop |
+| REV2C-011 (LOW) | the `Host` allow-list was a hard-coded loopback set | `_Handler._host_is_trusted`: loopback names + the bound address (`server_address[0]`); any IP literal on a wildcard bind; `run_dev_server` prints one line on a non-loopback bind |
+| REV2C-015 (LOW) | mkstemp's `0600` on every atomic write; no directory fsync | an existing file keeps its mode, a new one gets `0666 & ~umask`; the parent directory is fsynced after `os.replace` |
+
+Tests: `fhir4ds/devserver/tests/test_write_containment_r3.py` (14). Threat-model note: a containment root that is replaced by a symlink after config load is a filesystem write, not an HTTP request; roots resolve through symlinks by design.

@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Depends, Request
 from starlette.responses import Response
 
 from fhir4ds.cql.fhir_server.parameters import dumps_fhir_json
@@ -39,7 +39,7 @@ from ..config import context_for
 from ..errors import Issue, ServeError, bad_request, not_found, unprocessable
 from ..execution import _query_watchdog
 from ..metadata import cap_operation
-from ..parameters import ParametersBag, ParameterSpec
+from ..parameters import ParameterSpec, ParametersBag, parsed_json_body
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +81,7 @@ def _text(bag: ParametersBag, spec: ParameterSpec) -> str | None:
 
 
 def patient_summary(
-    patient_id: str, request: Request, body: Any | None = Body(default=None)
+    patient_id: str, request: Request, body: Any = Depends(parsed_json_body)
 ) -> Response:
     """Compose the summary for the patient named in the path."""
     context = context_for(request)

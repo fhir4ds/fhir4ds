@@ -34,6 +34,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from .sandbox import atomic_write_text
+
 IS_TEST_CASES_URL = (
     "http://hl7.org/fhir/us/cqf-measures/StructureDefinition/"
     "cqfm-isTestCases"
@@ -76,10 +78,9 @@ def _safe_stem(name: str) -> str:
 
 
 def _write_json_file(path: Path, payload: Any) -> None:
+    """Atomic write of one JSON file under the workspace root."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_text(path, json.dumps(payload, indent=2) + "\n")
 
 
 def _publish_changed(server: Any, paths: list[str]) -> None:
@@ -187,7 +188,7 @@ def import_package_zip(
     for stem, text in sorted(cql_texts.items()):
         dest = root / "cql" / f"{stem}.cql"
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8")
+        atomic_write_text(dest, text)
         written["cql"].append(str(dest.relative_to(root)))
         changed.append(str(dest))
     merged_vs = {**valuesets, **bundle_valuesets}

@@ -25,16 +25,27 @@
   _route_evaluate); do not add a new engine path.
 - The server is zero-write: dependency dirs are read-only; the edit loop is in-memory
   buffers + Apply (inline LibraryText).
-- Every file a route serves, reads or deletes goes through `sandbox.resolve_inside`
-  against its allowed root(s): static root for `/`, `/assets/*`, `/cleanroom/*`;
-  workspace root + configured dirs (`_workspace_member`) for dataset/valueset/view
-  files; `_baseline_dir()` for baseline raw/delete. Never `root / rel` on a
-  request-supplied string: pathlib discards the root for an absolute right operand
-  (`/cleanroom//etc/x`).
-- Every request passes `_Handler._reject_untrusted_request`: `Host` must be a loopback
-  name (`127.0.0.1`, `localhost`, `::1`) and a present `Origin` must be
-  `http://<Host>`; anything else is 403 and mutates nothing. Raw-socket tests send
-  `Host: 127.0.0.1:<port>`.
+- Every file a route serves, reads, writes or deletes goes through
+  `sandbox.resolve_inside` (reads, deletes, rewrites of an existing file) or
+  `sandbox.resolve_write_target` (a file a route creates: its parent must
+  resolve inside the root) against its allowed root(s): static root for `/`,
+  `/assets/*`, `/cleanroom/*`; workspace root + configured dirs
+  (`_workspace_member`) for dataset/valueset/view files; `_baseline_dir()` for
+  baseline raw/delete/save; the chosen folder for `/api/package/save`. Never
+  `root / rel` on a request-supplied string: pathlib discards the root for an
+  absolute right operand (`/cleanroom//etc/x`). A NUL byte in a path is a
+  `PathEscapeError`, never a raw `ValueError`. An id that becomes a path
+  component must be a FHIR id (`api._is_fhir_id`, which also refuses `.` and
+  `..`). A containment root that is itself replaced by a symlink after config
+  load is outside the HTTP threat model: roots resolve through symlinks.
+- Every file write a route makes lands through `sandbox.atomic_write_text` /
+  `atomic_write_bytes` (temp file, `fsync`, `os.replace`, directory `fsync`;
+  an existing file keeps its mode, a new one gets `open()`'s `0666 & ~umask`).
+  An append is read + atomic rewrite under `sandbox.file_lock`.
+- Every request passes `_Handler._reject_untrusted_request`: `Host` must be a
+  loopback name or the address the server is bound to (any IP literal on a
+  wildcard bind) and a present `Origin` must be `http://<Host>`; anything else
+  is 403 and mutates nothing. Raw-socket tests send `Host: 127.0.0.1:<port>`.
 - A workspace read-modify-write runs under `sandbox.file_lock(path)` and lands through
   `sandbox.atomic_write_text` (temp file + `os.replace` in the same directory).
 - Discovery (`discovery._contained`) skips a symlink whose target leaves the scanned

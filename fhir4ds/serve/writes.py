@@ -25,13 +25,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Depends, Request
 from starlette.responses import Response, StreamingResponse
 
 from . import bulk_publish, search, versioning
 from .config import context_for
 from .errors import Issue, ServeError, bad_request, not_found, unprocessable, unsupported
-from .parameters import decode_json_body
+from .parameters import JSON_CONTENT_TYPES, decode_json_body, parsed_json_body
 from .resources import (
     paging_links,
     require_object_meta,
@@ -40,7 +40,6 @@ from .resources import (
 )
 
 FHIR_JSON = "application/fhir+json"
-JSON_CONTENT_TYPES = ("application/fhir+json", "application/json")
 
 #: FHIR ``id`` lexical space, same rule the definition registry enforces.
 ID_PATTERN = re.compile(r"^[A-Za-z0-9\-.]{1,64}$")
@@ -718,10 +717,14 @@ def _negotiated_media_type(accept: str | None) -> str:
         for parameter in parameters.split(";"):
             name, _, value = parameter.strip().partition("=")
             if name.strip().lower() == "q":
+                # RFC 9110 §12.4.2: qvalue = "0"["."0*3DIGIT] / "1"["."0*3"0"].
+                # Anything else (nan, inf, 2, text) is not a weight; the
+                # range is treated as "not acceptable" (weight 0).
                 try:
-                    weight = float(value.strip())
+                    parsed = float(value.strip())
                 except ValueError:
-                    weight = 0.0
+                    parsed = -1.0
+                weight = parsed if 0.0 <= parsed <= 1.0 else 0.0
         if weight <= 0:
             continue  # explicitly refused by the client
         candidate = (weight, -position, representation)
@@ -756,7 +759,7 @@ def head_bulk_publish_type_file(resource_type: str, request: Request) -> Respons
 
 
 @router.post("/Bundle", summary="Apply a transaction or batch bundle")
-def apply_bundle(request: Request, body: Any | None = Body(default=None)) -> Response:
+def apply_bundle(request: Request, body: Any = Depends(parsed_json_body)) -> Response:
     """Apply a Bundle's entries in order, one flush, per-entry response statuses."""
     require_json_content_type(request)
     bundle = _decode(request, body)
@@ -927,7 +930,7 @@ def bulk_publish_type_file(resource_type: str, request: Request) -> Response:
 
 
 @router.post("/admin/key", summary="Manage write keys (admin tier)")
-def manage_keys(request: Request, body: Any | None = Body(default=None)) -> Response:
+def manage_keys(request: Request, body: Any = Depends(parsed_json_body)) -> Response:
     """Add or revoke a labeled write key. Admin key required (guard-enforced).
 
     Body: ``{"action": "add"|"revoke", "label": "...", "key": "..." (add only),
@@ -1021,7 +1024,7 @@ def force_flush(request: Request) -> Response:
 
 @router.post("/{resource_type}", status_code=201, summary="Create a resource")
 def create_resource(
-    resource_type: str, request: Request, body: Any | None = Body(default=None)
+    resource_type: str, request: Request, body: Any = Depends(parsed_json_body)
 ) -> Response:
     """Create a resource; the server assigns an id when the body omits one."""
     require_json_content_type(request)
@@ -1121,7 +1124,7 @@ def search_resources(resource_type: str, request: Request) -> Response:
 
 @router.put("/{resource_type}", summary="Conditional update")
 def conditional_update(
-    resource_type: str, request: Request, body: Any | None = Body(default=None)
+    resource_type: str, request: Request, body: Any = Depends(parsed_json_body)
 ) -> Response:
     """``PUT /{type}?<filter>``: zero matches create, one updates, many are 412."""
     require_json_content_type(request)
@@ -1203,7 +1206,7 @@ def update_resource(
     resource_type: str,
     resource_id: str,
     request: Request,
-    body: Any | None = Body(default=None),
+    body: Any = Depends(parsed_json_body),
 ) -> Response:
     """Create-or-update, honouring ``If-Match`` (a mismatch is 412)."""
     require_json_content_type(request)

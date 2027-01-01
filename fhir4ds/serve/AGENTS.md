@@ -135,11 +135,19 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 - Resource read/search/history negotiate (`writes.py::representation_media_type`):
   `_format` wins, then `Accept`; only `application/fhir+json` and `application/json`
   are produced (the latter answered as that type), anything else is a 406 `not-supported`.
+  A `q` that is not a qvalue (RFC 9110 §12.4.2: `nan`, `inf`, `2`, text) weighs 0.
 - A transaction bundle whose entries repeat a `type/id` identity is a 400 and applies
   nothing (R4 http.html §3.1.0.11.2); a `batch` keeps ordered semantics.
-- A JSON write body with a repeated object key is a 400 `structure` naming the key; the
-  raw bytes are checked in `GuardMiddleware` before the last body chunk (the framework
-  decodes last-wins).
+- A JSON write body is decoded and validated ONCE, from the raw bytes:
+  `GuardMiddleware` joins the chunks, runs `parameters.parse_json_body`
+  (encoding detected per RFC 8259 §8.1 through `json.detect_encoding` — UTF-8,
+  UTF-16, UTF-32 — `parse_constant` refusing `NaN`/`Infinity` per §6,
+  `object_pairs_hook` refusing a repeated key per §7 → 400 `structure` naming
+  it) and publishes the document under `scope["state"]`; every body-taking
+  route consumes it through `body: Any = Depends(parsed_json_body)`, never
+  `Body(default=None)` (the framework's decode is last-wins and UTF-8-only).
+  Without a JSON content type the guard does not read the body and the same
+  dependency parses it (generic writes answer 415 first).
 - `_count`/`_offset` match the FHIR `integer` regex (`resources.py::FHIR_INTEGER_PATTERN`).
 - Every 401 carries `WWW-Authenticate: Bearer realm="fhir4ds"`; every 405 keeps its `Allow`.
 - `HEAD /bulk-publish/{Type}.ndjson` mirrors GET (FastAPI does not derive HEAD from GET).

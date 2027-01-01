@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Depends, Request
 from starlette.responses import Response
 
 from ..config import ServeContext, context_for
@@ -28,7 +28,7 @@ from ..execution import (
     viewdefinition_operation,
 )
 from ..metadata import VIEWDEFINITION_RUN_DEFINITION, cap_interaction, cap_operation
-from ..parameters import ParametersBag
+from ..parameters import ParametersBag, parsed_json_body
 from ..resources import (
     parse_resource_body,
     require_resource,
@@ -91,7 +91,7 @@ def _resolve_type_level_view(context: ServeContext, bag: ParametersBag) -> dict:
 )
 @cap_interaction(resource=RESOURCE, interaction="create")
 def create_view_definition(
-    request: Request, body: Any | None = Body(default=None)
+    request: Request, body: Any = Depends(parsed_json_body)
 ) -> Response:
     """Store a ViewDefinition (create, or replace when the id already exists)."""
     context = context_for(request)
@@ -134,7 +134,7 @@ def read_view_definition(view_id: str, request: Request) -> Response:
     documentation=_OPERATION_DOC,
 )
 def type_level_view_run(
-    request: Request, body: Any | None = Body(default=None)
+    request: Request, body: Any = Depends(parsed_json_body)
 ) -> Response:
     """Evaluate a ViewDefinition supplied by reference or inline."""
     context = context_for(request)
@@ -158,7 +158,7 @@ def type_level_view_run(
     documentation=_OPERATION_DOC,
 )
 def instance_view_run(
-    view_id: str, request: Request, body: Any | None = Body(default=None)
+    view_id: str, request: Request, body: Any = Depends(parsed_json_body)
 ) -> Response:
     """Evaluate the ViewDefinition identified by the request path."""
     context = context_for(request)
