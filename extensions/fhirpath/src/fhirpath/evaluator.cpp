@@ -2182,6 +2182,123 @@ static int jsonValuesEqualState(yyjson_val *left, yyjson_val *right) {
 	return yyjson_equals(left, right) ? 1 : 0;
 }
 
+// v0.0.33 QA-D02-002: FHIR R4 §2.9.1.6 "Changes to operators" (equivalence
+// `~` only; `=` keeps comparing every child, `id` included): "for complex
+// types, equality requires all child properties to be equal, except for
+// 'id' elements"; "for Coding values, equivalence is defined based on the
+// code and system elements only"; "for CodeableConcept values, equivalence
+// is defined as a non-empty intersection of Coding elements". The model
+// does not type every JSON object, so the two datatypes are recognised by
+// their element names (as the Python engine's `_coding_shape` /
+// `_codeable_concept_shape` do).
+static int jsonValuesEquivalentState(yyjson_val *left, yyjson_val *right);
+
+static int jsonObjectsEquivalentState(yyjson_val *left, yyjson_val *right);
+
+static bool jsonKeysWithin(yyjson_val *obj, const char *const *allowed, size_t allowed_count) {
+	yyjson_val *key;
+	yyjson_obj_iter iter;
+	yyjson_obj_iter_init(obj, &iter);
+	while ((key = yyjson_obj_iter_next(&iter))) {
+		const char *key_str = yyjson_get_str(key);
+		bool found = false;
+		for (size_t i = 0; i < allowed_count; i++) {
+			if (std::string(key_str) == allowed[i]) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) return false;
+	}
+	return true;
+}
+
+static yyjson_val *jsonObjectPresentMember(yyjson_val *obj, const char *key) {
+	yyjson_val *value = yyjson_obj_get(obj, key);
+	// A JSON null member is "not present" (the Python engine's Mapping.get).
+	return (value && yyjson_is_null(value)) ? nullptr : value;
+}
+
+static bool jsonCodingShape(yyjson_val *obj) {
+	static const char *const elements[] = {"system", "version", "code", "display", "userSelected", "id", "extension"};
+	if (!jsonKeysWithin(obj, elements, 7)) return false;
+	return jsonObjectPresentMember(obj, "system") || jsonObjectPresentMember(obj, "code");
+}
+
+static bool jsonCodeableConceptShape(yyjson_val *obj) {
+	static const char *const elements[] = {"coding", "text", "id", "extension"};
+	return jsonKeysWithin(obj, elements, 4) && jsonObjectPresentMember(obj, "coding");
+}
+
+static bool jsonCodingsEquivalent(yyjson_val *left, yyjson_val *right) {
+	static const char *const compared[] = {"system", "code"};
+	for (size_t i = 0; i < 2; i++) {
+		yyjson_val *left_value = jsonObjectPresentMember(left, compared[i]);
+		yyjson_val *right_value = jsonObjectPresentMember(right, compared[i]);
+		if ((left_value != nullptr) != (right_value != nullptr)) return false;
+		if (left_value && jsonValuesEquivalentState(left_value, right_value) != 1) return false;
+	}
+	return true;
+}
+
+static int jsonCodeableConceptsEquivalentState(yyjson_val *left, yyjson_val *right) {
+	yyjson_val *left_coding = jsonObjectPresentMember(left, "coding");
+	yyjson_val *right_coding = jsonObjectPresentMember(right, "coding");
+	// A `coding` that is not an array has no Coding elements.
+	if (!yyjson_is_arr(left_coding) || !yyjson_is_arr(right_coding)) return 0;
+	size_t li, lmax, ri, rmax;
+	yyjson_val *lval, *rval;
+	// A non-empty intersection needs at least one Coding element on each side.
+	bool intersect = false;
+	yyjson_arr_foreach(left_coding, li, lmax, lval) {
+		if (!yyjson_is_obj(lval)) continue;
+		yyjson_arr_foreach(right_coding, ri, rmax, rval) {
+			if (yyjson_is_obj(rval) && jsonObjectsEquivalentState(lval, rval) == 1) {
+				intersect = true;
+			}
+		}
+	}
+	return intersect ? 1 : 0;
+}
+
+static int jsonObjectsEquivalentState(yyjson_val *left, yyjson_val *right) {
+	if (jsonCodeableConceptShape(left) && jsonCodeableConceptShape(right)) {
+		return jsonCodeableConceptsEquivalentState(left, right);
+	}
+	if (jsonCodingShape(left) && jsonCodingShape(right)) {
+		return jsonCodingsEquivalent(left, right) ? 1 : 0;
+	}
+	// A datatype ignores its `id`; a resource (it has `resourceType`) keeps it.
+	bool left_is_resource = yyjson_obj_get(left, "resourceType") != nullptr;
+	size_t left_count = 0, right_count = 0;
+	{
+		yyjson_val *key;
+		yyjson_obj_iter iter;
+		yyjson_obj_iter_init(left, &iter);
+		while ((key = yyjson_obj_iter_next(&iter))) {
+			if (std::string(yyjson_get_str(key)) != "id" || left_is_resource) left_count++;
+		}
+		yyjson_obj_iter_init(right, &iter);
+		while ((key = yyjson_obj_iter_next(&iter))) {
+			if (std::string(yyjson_get_str(key)) != "id" || left_is_resource) right_count++;
+		}
+	}
+	if (left_count != right_count) return 0;
+	yyjson_obj_iter iter;
+	yyjson_obj_iter_init(left, &iter);
+	yyjson_val *key;
+	while ((key = yyjson_obj_iter_next(&iter))) {
+		const char *key_str = yyjson_get_str(key);
+		if (std::string(key_str) == "id" && !left_is_resource) continue;
+		yyjson_val *left_value = yyjson_obj_iter_get_val(key);
+		yyjson_val *right_value = yyjson_obj_get(right, key_str);
+		if (!right_value) return 0;
+		int state = jsonValuesEquivalentState(left_value, right_value);
+		if (state != 1) return state;
+	}
+	return 1;
+}
+
 static int jsonValuesEquivalentState(yyjson_val *left, yyjson_val *right) {
 	if (!left || !right) return left == right ? 1 : 0;
 
@@ -2249,23 +2366,8 @@ static int jsonValuesEquivalentState(yyjson_val *left, yyjson_val *right) {
 	}
 	if (yyjson_is_obj(left) || yyjson_is_obj(right)) {
 		if (!(yyjson_is_obj(left) && yyjson_is_obj(right))) return 0;
-		if (yyjson_obj_size(left) != yyjson_obj_size(right)) return 0;
-		yyjson_obj_iter iter;
-		yyjson_obj_iter_init(left, &iter);
-		yyjson_val *key;
-		while ((key = yyjson_obj_iter_next(&iter))) {
-			const char *key_str = yyjson_get_str(key);
-			yyjson_val *left_value = yyjson_obj_iter_get_val(key);
-			yyjson_val *right_value = yyjson_obj_get(right, key_str);
-			if (!right_value) {
-				return 0;
-			}
-			int state = jsonValuesEquivalentState(left_value, right_value);
-			if (state != 1) {
-				return state;
-			}
-		}
-		return 1;
+		// FHIR R4 §2.9.1.6 (QA-D02-002): see jsonObjectsEquivalentState.
+		return jsonObjectsEquivalentState(left, right);
 	}
 	return yyjson_equals(left, right) ? 1 : 0;
 }
@@ -4949,31 +5051,25 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 	if (name == "toString") {
 		return fn_toString(input);
 	}
-	if (name == "toDate") {
+	if (name == "toDate" || name == "toDateTime") {
 		std::string format;
-		if (!node.children.empty() && !input.empty() && effectiveType(input[0]) == FPValue::Type::String) {
+		if (!node.children.empty()) {
+			// v0.0.33 round 2 (QA-D01-005): §4.4.1 "If a single-input
+			// operator or function is passed an empty collection as an
+			// argument, the result is an empty collection" — whatever the
+			// input type. The format itself is only read for a String input
+			// (the Python engine's `_format_argument`, QA-14-002).
 			FPCollection arg_ctx = outer_input ? *outer_input : input;
 			auto arg = evalArgIsolated(*node.children[0], arg_ctx, doc);
 			if (arg.empty()) return {};
-			if (arg.size() > 1 || effectiveType(arg[0]) != FPValue::Type::String) {
-				throw FHIRPathSpecError("toDate() format argument must be a single String");
+			if (!input.empty() && effectiveType(input[0]) == FPValue::Type::String) {
+				if (arg.size() > 1 || effectiveType(arg[0]) != FPValue::Type::String) {
+					throw FHIRPathSpecError(name + "() format argument must be a single String");
+				}
+				format = toString(arg[0]);
 			}
-			format = toString(arg[0]);
 		}
-		return fn_toDate(input, format);
-	}
-	if (name == "toDateTime") {
-		std::string format;
-		if (!node.children.empty() && !input.empty() && effectiveType(input[0]) == FPValue::Type::String) {
-			FPCollection arg_ctx = outer_input ? *outer_input : input;
-			auto arg = evalArgIsolated(*node.children[0], arg_ctx, doc);
-			if (arg.empty()) return {};
-			if (arg.size() > 1 || effectiveType(arg[0]) != FPValue::Type::String) {
-				throw FHIRPathSpecError("toDateTime() format argument must be a single String");
-			}
-			format = toString(arg[0]);
-		}
-		return fn_toDateTime(input, format);
+		return name == "toDate" ? fn_toDate(input, format) : fn_toDateTime(input, format);
 	}
 	if (name == "toBoolean") {
 		return fn_toBoolean(input);
@@ -5073,31 +5169,22 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 	if (name == "convertsToString") {
 		return fn_convertsToString(input);
 	}
-	if (name == "convertsToDate") {
+	if (name == "convertsToDate" || name == "convertsToDateTime") {
 		std::string format;
-		if (!node.children.empty() && !input.empty() && effectiveType(input[0]) == FPValue::Type::String) {
+		if (!node.children.empty()) {
+			// §4.4.1: an empty argument gives an empty result (as toDate/toDateTime).
 			FPCollection arg_ctx = outer_input ? *outer_input : input;
 			auto arg = evalArgIsolated(*node.children[0], arg_ctx, doc);
 			if (arg.empty()) return {};
-			if (arg.size() > 1 || effectiveType(arg[0]) != FPValue::Type::String) {
-				throw FHIRPathSpecError("convertsToDate() format argument must be a single String");
+			if (!input.empty() && effectiveType(input[0]) == FPValue::Type::String) {
+				if (arg.size() > 1 || effectiveType(arg[0]) != FPValue::Type::String) {
+					throw FHIRPathSpecError(name + "() format argument must be a single String");
+				}
+				format = toString(arg[0]);
 			}
-			format = toString(arg[0]);
 		}
-		return fn_convertsToDate(input, format);
-	}
-	if (name == "convertsToDateTime") {
-		std::string format;
-		if (!node.children.empty() && !input.empty() && effectiveType(input[0]) == FPValue::Type::String) {
-			FPCollection arg_ctx = outer_input ? *outer_input : input;
-			auto arg = evalArgIsolated(*node.children[0], arg_ctx, doc);
-			if (arg.empty()) return {};
-			if (arg.size() > 1 || effectiveType(arg[0]) != FPValue::Type::String) {
-				throw FHIRPathSpecError("convertsToDateTime() format argument must be a single String");
-			}
-			format = toString(arg[0]);
-		}
-		return fn_convertsToDateTime(input, format);
+		return name == "convertsToDate" ? fn_convertsToDate(input, format)
+		                                : fn_convertsToDateTime(input, format);
 	}
 	if (name == "convertsToTime") {
 		return fn_convertsToTime(input);
@@ -7001,6 +7088,30 @@ FPCollection Evaluator::fn_toString(const FPCollection &input) {
 	return {FPValue::FromString(toString(input[0]))};
 }
 
+// v0.0.33 QA-D02-005 (§5.5.4 "using the format YYYY-MM-DD"): the lexical
+// shape of a String that converts to a Date — YYYY, YYYY-MM or YYYY-MM-DD,
+// nothing else (no time part, no trailing 'T', no surrounding text). Range
+// validity stays with parseDateTimeParts.
+static bool isDateOnlyString(const std::string &s) {
+	auto digits = [&s](size_t pos, size_t count) {
+		if (pos + count > s.size()) return false;
+		for (size_t i = pos; i < pos + count; i++) {
+			if (!std::isdigit(static_cast<unsigned char>(s[i]))) return false;
+		}
+		return true;
+	};
+	if (!digits(0, 4)) return false;
+	size_t pos = 4;
+	for (int part = 0; part < 2; part++) {
+		if (pos == s.size()) break;
+		if (s[pos] != '-' || !digits(pos + 1, 2)) return false;
+		pos += 3;
+	}
+	if (pos != s.size()) return false;
+	DateTimeParts dp = parseDateTimeParts(s);
+	return dp.valid && dp.precision >= 1;
+}
+
 FPCollection Evaluator::fn_toDate(const FPCollection &input, const std::string &format) {
 	if (input.empty()) {
 		return {};
@@ -7028,11 +7139,12 @@ FPCollection Evaluator::fn_toDate(const FPCollection &input, const std::string &
 		}
 		return {};
 	}
-	DateTimeParts dp = parseDateTimeParts(s);
-	if (dp.valid && dp.precision >= 1) {
-		auto tpos = s.find('T');
-		std::string date_part = (tpos != std::string::npos) ? s.substr(0, tpos) : s;
-		FPValue v; v.type = FPValue::Type::Date; v.string_val = date_part;
+	// v0.0.33 QA-D02-005: §5.5.4 "If the item is a String, but the string is
+	// not convertible to a Date (using the format YYYY-MM-DD), the result is
+	// empty." Only a date-shaped String converts; a DateTime-shaped one
+	// (`2015-02-04T10:30`) is not truncated (a DateTime VALUE still is).
+	if (isDateOnlyString(s)) {
+		FPValue v; v.type = FPValue::Type::Date; v.string_val = s;
 		return {v};
 	}
 	return {};
@@ -7462,21 +7574,29 @@ static std::string roundDecimalSourceText(const std::string &source_text, int64_
 
 FPCollection Evaluator::fn_round(const FPCollection &input, const FPCollection *precision) {
 	int64_t prec = 0;
+	// v0.0.33 round 2 (QA-D01-005): §4.4.1 "an empty collection as an
+	// argument -> an empty result" applies to a well-typed call only. The
+	// input type is judged first, as the Python engine does: `'ab'.round(2)`
+	// and `'ab'.round({})` are the same non-numeric-input error (the official
+	// corpus marks a String input to a String/number function
+	// `invalid="semantic"`, e.g. testStartsWithNonString1), so
+	// `fhirpath_is_valid` says false for both.
+	bool precision_empty = false;
 	if (precision) {
 		if (precision->empty()) {
-			return {};
-		}
-		if (precision->size() > 1) {
+			precision_empty = true;
+		} else if (precision->size() > 1) {
 			throw FHIRPathSpecError("round() precision argument requires a single item collection");
-		}
-		if (!extractStrictInteger((*precision)[0], prec)) {
+		} else if (!extractStrictInteger((*precision)[0], prec)) {
 			throw FHIRPathSpecError("round() precision argument must be an Integer");
-		}
-		if (prec < 0) {
+		} else if (prec < 0) {
 			throw FHIRPathSpecError("round() precision argument must be >= 0");
 		}
 	}
 	if (input.empty()) {
+		return {};
+	}
+	if (precision_empty) {
 		return {};
 	}
 	auto &val = input[0];
@@ -10099,6 +10219,15 @@ FPCollection Evaluator::evalBinaryOp(const ASTNode &node, const FPCollection &in
 		if (op == "!~") {
 			return {FPValue::FromBoolean(!(left.empty() && right.empty()))};
 		}
+		// v0.0.33 round 2 (QA-D01-005): §4.5 — a multi-item operand to a
+		// single-input arithmetic operator is an error whatever the other
+		// operand holds (`(1|2) + {}` is as invalid as `(1|2) + 2`); the
+		// empty operand must not short-circuit past the cardinality check.
+		if (op == "+" || op == "-" || op == "*" || op == "/" || op == "div" || op == "mod") {
+			if (left.size() > 1 || right.size() > 1) {
+				throw FHIRPathSpecError(std::string("Operator '") + op + "' requires a single item input collection");
+			}
+		}
 		return {};
 	}
 
@@ -10974,20 +11103,25 @@ FPCollection Evaluator::evalBinaryOp(const ASTNode &node, const FPCollection &in
 		if (op == "/" || op == "div" || op == "mod" || !(l_is_int_type && r_is_int_type)) {
 			std::string exact_text;
 			if (tryDecimalArithmeticText(lv, rv, op, exact_text)) {
-				if ((op == "div" || op == "mod") && l_is_int_type && r_is_int_type) {
-					// v0.0.26 Domain 1 HISTORIAN (QA-D1H-001): 6.6.5/6.6.6
-					// truncated division/remainder over Integer operands
-					// returns Integer (spec signatures div(Integer,Integer)
-					// : Integer / mod(Integer,Integer) : Integer; FP-18
-					// SKEPTIC doctrine: exact int64 div/mod must return
-					// FromInteger so 64-bit quotients never render
-					// scientific notation). Routing these through
-					// FromDecimal here lost the Integer result TYPE: bare
-					// `7 div 2` still displayed '3' via source_text, but
-					// composed arithmetic rendered '(7 div 2) * 3' as
-					// '9.0' and type().name said Decimal. int64 truncated-
-					// division overflow (LLONG_MIN div -1) stays empty,
-					// mirroring the Python fallback's explicit guard.
+				// v0.0.26 Domain 1 HISTORIAN (QA-D1H-001): 6.6.5/6.6.6
+				// truncated division/remainder over Integer operands
+				// returns Integer (spec signatures div(Integer,Integer)
+				// : Integer / mod(Integer,Integer) : Integer; FP-18
+				// SKEPTIC doctrine: exact int64 div/mod must return
+				// FromInteger so 64-bit quotients never render
+				// scientific notation). Routing these through
+				// FromDecimal here lost the Integer result TYPE: bare
+				// `7 div 2` still displayed '3' via source_text, but
+				// composed arithmetic rendered '(7 div 2) * 3' as
+				// '9.0' and type().name said Decimal. int64 truncated-
+				// division overflow (LLONG_MIN div -1) stays empty,
+				// mirroring the Python fallback's explicit guard.
+				// v0.0.33 round 2 (QA-D01-005): §6.6.5 `div` yields an
+				// Integer for Decimal operands too (`5.5 div 0.7 // 7`,
+				// `5 div 0 // empty`); only `mod` keeps the operand type.
+				// The digit-string quotient is always integral, so any
+				// div that fits int64 is an Integer.
+				if (op == "div" || (l_is_int_type && r_is_int_type)) {
 					errno = 0;
 					char *end = nullptr;
 					long long q = std::strtoll(exact_text.c_str(), &end, 10);
@@ -11747,13 +11881,9 @@ FPCollection Evaluator::fn_convertsToDate(const FPCollection &input, const std::
 			std::string parsed;
 			return {FPValue::FromBoolean(parseTemporalWithFormat(s, format, false, parsed))};
 		}
-		// Check if it looks like a date or datetime (any precision with valid date part)
-		if (s.size() >= 4 && std::isdigit(static_cast<unsigned char>(s[0]))) {
-			DateTimeParts p = parseDateTimeParts(s);
-			// Date or DateTime strings are convertible to Date (date portion extracted)
-			if (p.valid && p.precision >= 1) return {FPValue::FromBoolean(true)};
-		}
-		return {FPValue::FromBoolean(false)};
+		// v0.0.33 QA-D02-005 (§5.5.4): a String converts to a Date only in the
+		// YYYY-MM-DD family; a DateTime-shaped String does not.
+		return {FPValue::FromBoolean(isDateOnlyString(s))};
 	}
 	return {FPValue::FromBoolean(false)};
 }
@@ -11956,12 +12086,9 @@ FPCollection Evaluator::fn_isType(const FPCollection &input, const std::string &
 			// string, date, dateTime, time, code, id, uri, etc.) inherits from
 			// Element. `<primitive> is Element` must return true.
 			// See https://hl7.org/fhir/R4/datatypes.html and FHIRPath §6.3.1.
-			// Gate on !exact to preserve `as Element` parity with the Python
-			// fallback (which currently returns empty for `as Element` on a
-			// FHIR primitive even though `is Element` returns true). When exact
-			// is true (the `as`/`ofType` path), fall through to the specific
-			// primitive branches below so `as Element` keeps returning empty
-			// in C++.
+			// v0.0.33 round 2: `as`/`ofType` reach here with exact=false for the
+			// datatype specifier `Element` (QA-D01-003), so `id as Element` is
+			// the value on both engines; only a primitive specifier stays exact.
 			// Scope: only fire when the effective type is a System primitive
 			// (Boolean/Integer/Decimal/String/Date/DateTime/Time). Resource
 			// objects (JsonVal with resourceType) inherit from DomainResource
@@ -12128,14 +12255,18 @@ FPCollection Evaluator::fn_asType(const FPCollection &input, const std::string &
 		throw FHIRPathSpecError("as() requires a singleton input collection");
 	}
 
-	bool exact = false;
+	// v0.0.33 round 2 (QA-D01-003): the exactness is a property of the
+	// SPECIFIER, as for ofType() and the Python engine (`types.py::as_fn`):
+	// a primitive specifier (string, code, id, …) matches exactly, a datatype
+	// specifier is the §5.2.4/§6.3.1 subclass test — R4 primitives derive
+	// from Element, so `id as Element` is `id` (it used to be empty although
+	// `id is Element` was already true). A System literal keeps the exact rule
+	// (`'x' as Element` stays empty, as native `is` does for literals).
+	bool exact;
 	if (input[0].type != FPValue::Type::JsonVal) {
 		exact = true;
-	} else if (ns == "System" || isFHIRPrimitiveTypeName(target)) {
-		exact = true;
 	} else {
-		auto t = effectiveType(input[0]);
-		exact = (t != FPValue::Type::JsonVal);
+		exact = (ns == "System" || isFHIRPrimitiveTypeName(target));
 	}
 
 	auto is_result = fn_isType(input, type_name, exact);

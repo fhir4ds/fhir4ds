@@ -51,9 +51,17 @@
   never hand-edit them; the generator belongs in `scripts/`.
 - Every `arg[n]` read in `evalFunction` follows an `arg.empty()` check
   (`X.join(<empty>)` segfaulted the process without it, v0.0.33 QA-D01-001).
-- `ucum_units.hpp` is a duplicated copy (canonical source in
-  duckdb-fhirpath-cpp); keep the copies in sync, and never multiply by the
-  temperature sentinel factors (-1.0/-2.0).
+- `ucum_units.hpp` (this copy) is no longer byte-identical to the CQL copy
+  (`extensions/cql/src/include/shared/ucum_units.hpp`, which the CQL engine no
+  longer reads): `a` = 365.25 d (31536000 s) and `mo` = a/12 (2629800 s) are the
+  UCUM definitions, pinned by `fhir4ds/fhirpath/tests/unit/test_v0033_r2_native_parity.py`;
+  never multiply by the temperature sentinel factors (-1.0/-2.0).
+- `~` alone carries FHIR R4 §2.9.1.6 (`jsonObjectsEquivalentState`: a datatype
+  ignores `id`, a Coding is `system`+`code`, a CodeableConcept is a non-empty
+  coding intersection); `=` (`jsonValuesEqualState`) compares every child.
+- `fhirpath_is_valid` judges types before emptiness: an operand's type and
+  cardinality are checked before an empty argument or operand short-circuits
+  (`'ab'.round({})` and `(1|2) + {}` are invalid, as the Python engine says).
 - Equal-error-policy asymmetries are deliberate: `=`/`!=` return empty for
   incomparable operands while `~`/`!~` return false; `length`/`upper`/`lower`
   throw on non-String while `trim` returns empty. Do not "normalize" them.

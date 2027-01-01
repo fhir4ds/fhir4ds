@@ -226,6 +226,16 @@ def test_fp06_explorer_iif_conversion_edges_match_forced_fallback(monkeypatch) -
 
 
 def test_date_datetime_and_decimal_conversion_match_cpp() -> None:
+    """The conversion functions agree on both engines, at the spec's values.
+
+    v0.0.33 round 2 (QA-D01-005 / QA-D02-005): `dt` is a String field, and
+    FHIRPath §5.5.4 says "If the item is a String, but the string is not
+    convertible to a Date (using the format YYYY-MM-DD), the result is empty"
+    — a DateTime-shaped String is NOT truncated (a DateTime VALUE still is).
+    This supersedes the K057 "shared-convention pin" that expected
+    `2015-02-04`. §5.5.5: a Date converts to a DateTime "with the time
+    components empty"; §5.5.6: Boolean `true` converts to `1.0`.
+    """
     resource = json.dumps(
         {
             "resourceType": "Patient",
@@ -236,11 +246,17 @@ def test_date_datetime_and_decimal_conversion_match_cpp() -> None:
             "i": 1,
         }
     )
-    expressions = ["dt.toDate()", "d.toDateTime()", "ym.toDateTime()", "bool.toDecimal()", "i.toDecimal()"]
+    expected_text = {
+        "dt.toDate()": None,
+        "d.toDateTime()": "2015-02-04T",
+        "ym.toDateTime()": "2015-02T",
+        "bool.toDecimal()": "1.0",
+        "i.toDecimal()": "1.0",
+    }
 
     con = _connection()
     try:
-        for expression in expressions:
+        for expression, expected in expected_text.items():
             cpp = con.execute(
                 "SELECT fhirpath(?::JSON, ?), fhirpath_text(?::JSON, ?), fhirpath_json(?::JSON, ?), fhirpath_number(?::JSON, ?)",
                 [resource, expression, resource, expression, resource, expression, resource, expression],
@@ -251,7 +267,8 @@ def test_date_datetime_and_decimal_conversion_match_cpp() -> None:
                 fhirpath_json_udf(resource, expression),
                 fhirpath_number_udf(resource, expression),
             )
-            assert cpp == py
+            assert cpp == py, f"{expression}: cpp={cpp} py={py}"
+            assert py[1] == expected, f"{expression}: expected {expected!r}, got {py[1]!r}"
     finally:
         con.close()
 

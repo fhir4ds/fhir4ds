@@ -1,7 +1,10 @@
 #pragma once
 // Shared UCUM unit conversion table for FHIRPath and CQL quantity operations.
 // Canonical source: duckdb-fhirpath-cpp/src/include/shared/ucum_units.hpp
-// Used by: duckdb-fhirpath-cpp (evaluator.cpp) and duckdb-cql-cpp (quantity.cpp)
+// Used by the FHIRPath evaluator (evaluator.cpp). v0.0.33: this copy is no longer
+// byte-identical to extensions/cql/src/include/shared/ucum_units.hpp — the CQL
+// extension reads its own atom table (cql/quantity.cpp); keep the FHIRPath copy in
+// step with the Python engine's UCUM table (fhir4ds/fhirpath/engine/nodes.py).
 
 #include <string>
 #include <unordered_map>
@@ -42,12 +45,17 @@ inline const std::unordered_map<std::string, UnitConversion> &GetUcumUnitTable()
 	    {"'wk'", {"s", 604800.0}},
 	    {"week", {"s", 604800.0}},
 	    {"weeks", {"s", 604800.0}},
-	    {"mo", {"s", 2629746.0}},      // avg month: 365.2425/12 * 86400
-	    {"month", {"s", 2629746.0}},
-	    {"months", {"s", 2629746.0}},
-	    {"a", {"s", 31556952.0}},       // avg year: 365.2425 * 86400
-	    {"year", {"s", 31556952.0}},
-	    {"years", {"s", 31556952.0}},
+	    // v0.0.33 round 2 (QA-D22-010 pin): the UCUM definitions, `a` = 365.25 d
+	    // (31536000 s) and `mo` = a/12 = 30.4375 d (2629800 s), as the CQL
+	    // extension's atom table (`extensions/cql/src/cql/quantity.cpp`) and the
+	    // test `test_v0033_r2_native_parity.py::test_ucum_year_and_month_are_365_25_days`.
+	    // The former mean-tropical-year values (365.2425 d) are gone.
+	    {"mo", {"s", 2629800.0}},
+	    {"month", {"s", 2629800.0}},
+	    {"months", {"s", 2629800.0}},
+	    {"a", {"s", 31536000.0}},
+	    {"year", {"s", 31536000.0}},
+	    {"years", {"s", 31536000.0}},
 
 	    // ---- Length -> base: meters ----
 	    {"mm", {"m", 0.001}},
