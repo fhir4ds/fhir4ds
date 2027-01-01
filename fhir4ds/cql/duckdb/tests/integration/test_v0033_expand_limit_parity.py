@@ -75,16 +75,13 @@ def test_python_engine_raises_a_typed_error_naming_the_cap_and_the_remedy():
 
 
 @pytest.mark.parametrize(("sql", "fragment"), REFUSED, ids=[f"refused-{index}" for index in range(len(REFUSED))])
-def test_run_time_expand_past_the_cap_is_refused(connection, sql, fragment, request):
+def test_run_time_expand_past_the_cap_is_refused(connection, sql, fragment):
     try:
         connection.execute(sql).fetchone()
     except duckdb.Error as exc:
         assert MESSAGE.search(str(exc)), str(exc)
         assert fragment in str(exc)
         return
-    surface = request.node.nodeid.split("[", 1)[1].split("-", 1)[0]
-    if surface != "python_only":
-        pytest.xfail("engine: the bundled cql bundle truncates at 10000 points (QA-D07-002, pending rebuild)")
     pytest.fail("answered a truncated list past the cap")
 
 
@@ -93,8 +90,6 @@ def test_expand_at_the_cap_still_answers_the_whole_list(connection, sql, count):
     import orjson
 
     result = connection.execute(sql).fetchone()[0]
-    if result is None:  # the stale native bundle: no Decimal `per` for a Decimal interval
-        pytest.xfail("engine: the bundled cql bundle answers NULL (QA-D07-002, pending rebuild)")
     assert len(orjson.loads(result)) == count
 
 

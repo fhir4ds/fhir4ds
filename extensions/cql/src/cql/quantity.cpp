@@ -178,9 +178,12 @@ static const std::unordered_map<std::string, UcumAtom> &ucum_atoms() {
 
 // The offset-temperature atoms.
 static bool ucum_is_affine_atom(const std::string &term) {
-	static const char *atoms[] = {"Cel", "degC", "K", "[degF]", "degF", nullptr};
-	for (int i = 0; atoms[i] != nullptr; i++) {
-		if (term == atoms[i]) {
+	// No sentinel entry: a range-for walks the whole array, and comparing a
+	// std::string with the nullptr sentinel is a segfault (POST-REBUILD-001,
+	// REV2A-010: the two index loops beside it were the same trap).
+	static const char *const atoms[] = {"Cel", "degC", "K", "[degF]", "degF"};
+	for (const char *atom : atoms) {
+		if (term == atom) {
 			return true;
 		}
 	}
@@ -350,7 +353,14 @@ struct UcumResolved {
 // (`{copies}/mL`, `/min`). Parentheses and unknown terms do not resolve (the
 // Python authority then falls through to pint). An offset temperature resolves
 // only as a whole unit; it has no compound form.
-static const UcumResolved &resolve_ucum_unit(const std::string &code) {
+//
+// The resolution is returned BY VALUE (REV2A-003): the per-thread cache is
+// cleared at 8192 entries, and a reference into it (`ucum_pair` holds `r1`
+// across the second lookup, `render_ucum_unit` holds `symbol` while it
+// scales) dangled once that second lookup was the clear. Unit codes come
+// from data, so the path is reachable in a vectorised loop. A copy is a
+// plain small struct, so no caller can observe the cache being cleared.
+static UcumResolved resolve_ucum_unit(const std::string &code) {
 	typedef std::unordered_map<std::string, UcumResolved> UcumCache;
 	static thread_local UcumCache cache;
 	auto cached = cache.find(code);
@@ -456,8 +466,8 @@ static const UcumResolved &resolve_ucum_unit(const std::string &code) {
 // A resolved pair of different dimensions is NOT filtered out: the caller
 // answers the specified null for it.
 static bool ucum_pair(const std::string &code1, const std::string &code2, UcumUnit &unit1, UcumUnit &unit2) {
-	const UcumResolved &r1 = resolve_ucum_unit(code1);
-	const UcumResolved &r2 = resolve_ucum_unit(code2);
+	const UcumResolved r1 = resolve_ucum_unit(code1);
+	const UcumResolved r2 = resolve_ucum_unit(code2);
 	if (!r1.resolved || !r2.resolved || r1.unit.affine || r2.unit.affine) {
 		return false;
 	}
@@ -523,13 +533,14 @@ static bool is_ucum_metric_prefix(char c) {
 // UCUM base/known symbols beyond the conversion table that are valid units
 // without a local conversion factor ('l' liter, 'G' gauss).
 static bool is_known_ucum_symbol(const std::string &atom) {
-	static const char *extra[] = {"l", "G", nullptr};
+	// Sentinel-free like `ucum_is_affine_atom` (REV2A-010).
+	static const char *const extra[] = {"l", "G"};
 	const auto &table = GetUnitTable();
 	if (table.find(atom) != table.end()) {
 		return true;
 	}
-	for (int i = 0; extra[i] != nullptr; ++i) {
-		if (atom == extra[i]) {
+	for (const char *symbol : extra) {
+		if (atom == symbol) {
 			return true;
 		}
 	}
@@ -747,7 +758,7 @@ static bool render_ucum_unit(const UcumUnit &unit, double &value, std::string &c
 	}
 	for (const auto &candidate : rendered) {
 		if (unit.dim == candidate.dim) {
-			const UcumResolved &symbol = resolve_ucum_unit(candidate.code);
+			const UcumResolved symbol = resolve_ucum_unit(candidate.code);
 			if (!symbol.resolved) {
 				return false;
 			}
@@ -1029,7 +1040,7 @@ static Optional<bool> compare_cql_duration_quantities(const ParsedQuantity &q1, 
 		const std::string &known = d1 ? code1 : code2;
 		const std::string &other = d1 ? code2 : code1;
 		double definite_factor = 0.0;
-		const UcumResolved &resolved = resolve_ucum_unit(other);
+		const UcumResolved resolved = resolve_ucum_unit(other);
 		if (definite_duration_day_factor(known, definite_factor) && resolved.resolved && !resolved.unit.affine &&
 		    resolved.unit.dim == ucum_dim({{kUcumS, 1}})) {
 			applicable = false;
@@ -1075,7 +1086,15 @@ static Optional<bool> compare_cql_duration_quantities(const ParsedQuantity &q1, 
 	}
 
 	if (op == "~" || op == "!~") {
-		return apply_quantity_compare(q1, q1.value * f1, q2, q2.value * f2, op);
+		// REV2A-001: the day-based table of the Python authority
+		// (`_CQL_EQUIVALENT_DURATION_DAYS`, `_to_decimal(_exact_days(..))`),
+		// not integral milliseconds: the decimal equivalence rounds at the
+		// less precise operand, and the UNIT decides what that rounding
+		// keeps. `1 'mo' ~ 30.4375 'd'` is 30 ~ 30.4375 days (precision 0:
+		// true), where 2592000000 ~ 2629800000 ms answered false. CQL 1.5
+		// §Equivalent: "convert to the least granular unit and then compare
+		// the resulting decimal values using decimal semantics".
+		return apply_quantity_compare(q1, q1.value * f1 / DUR_MS_PER_DAY, q2, q2.value * f2 / DUR_MS_PER_DAY, op);
 	}
 
 	if (c1 || c2) {

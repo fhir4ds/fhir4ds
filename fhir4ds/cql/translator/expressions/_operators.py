@@ -1437,11 +1437,11 @@ _CSE_HOIST_MIN_NODES = 300
 
 
 def _sql_type_is(
-    element_type: SQLExpression, names: list, prefix: bool = False
+    element_type: SQLExpression, names: list[SQLLiteral], prefix: bool = False
 ) -> SQLExpression:
     """``typeof(x)`` belongs to a set of SQL type names (``prefix``: any INT /
     DECIMAL spelling, the rest exact)."""
-    tests: list = []
+    tests: list[SQLExpression] = []
     for name in names:
         if prefix and name.value in ("INT", "DECIMAL"):
             tests.append(
@@ -1695,10 +1695,11 @@ class OperatorsMixin:
         2,000 rows. For a list whose every element is a plain ``Literal`` of
         String / Integer / Decimal / Boolean (no Quantity, Code, Interval or
         temporal element — those keep the macro) the membership is the spec
-        sentence itself (CQL 1.5 §9.11 In, §9.2 Contains: "using equality
+        sentence itself (CQL 1.5 §9.2 Contains, which `x in L` invokes as
+        `L contains x`, so `x` is its SECOND argument: "using equality
         semantics, with the exception that null elements are considered equal";
-        "If the first argument is null, the result is true if the list contains
-        any null elements, and false otherwise"):
+        "If the second argument is null, the result is true if the list
+        contains any null elements"):
 
         * ``x IS NULL``  -> TRUE when the list holds a null literal, else FALSE;
         * a non-null ``x`` -> ``x IN (<non-null literals>)``: a null element

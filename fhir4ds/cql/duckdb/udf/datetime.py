@@ -438,9 +438,11 @@ def _elapsed_seconds(s: datetime, e: datetime) -> float | None:
     compare as instants; day/week callers strip both to the wall clock first.
     """
     s, e = _assume_request_offset(s), _assume_request_offset(e)
-    if s.tzinfo is not None and e.tzinfo is not None:
-        s = s.astimezone(timezone.utc)
-        e = e.astimezone(timezone.utc)
+    # Aware datetimes subtract as instants by themselves: no UTC
+    # conversion, so a bound whose UTC spelling leaves the calendar
+    # (`@0001-01-01T00:30:00+05:00` is New Year's Eve of year 0) raises
+    # no OverflowError out of the UDF (REV2A-007; native
+    # `ToEpochMillisForElapsed` on int64 millis answered 330 all along).
     return (e - s).total_seconds()
 
 
@@ -502,10 +504,12 @@ def _subday_boundary_difference(s: datetime, e: datetime, unit_ms: int) -> int |
     §8.8 Duration semantics).
     """
     s, e = _assume_request_offset(s), _assume_request_offset(e)
-    epoch = _dt_class(1970, 1, 1)
     if s.tzinfo is not None:
-        s = s.astimezone(timezone.utc).replace(tzinfo=None)
-        e = e.astimezone(timezone.utc).replace(tzinfo=None)
+        # The UTC-normalized boundary index is the elapsed offset from the UTC
+        # epoch. Subtracting the AWARE value from an aware epoch gives it
+        # without building the UTC spelling, which can leave the calendar
+        # (`@0001-01-01T00:30:00+05:00`, REV2A-007).
+        epoch = _dt_class(1970, 1, 1, tzinfo=timezone.utc)
     s_ms = round((s - epoch).total_seconds() * 1000)
     e_ms = round((e - epoch).total_seconds() * 1000)
     return (e_ms // unit_ms) - (s_ms // unit_ms)
@@ -955,6 +959,10 @@ def _uncertain_decimal_result(value: Decimal) -> Union[Decimal, None]:
             rounded = value.quantize(_UNCERTAIN_SCALE, rounding=ROUND_HALF_UP)
     except InvalidOperation:
         return None
+    if rounded == 0:
+        # Decimal keeps the sign of a zero product (`0 * -2.5` is `-0.00`):
+        # the transport writes `0`, the native integer text (REV2A-006).
+        rounded = Decimal(0).quantize(_UNCERTAIN_SCALE)
     if abs(rounded) > _UNCERTAIN_DECIMAL_MAX:
         return None
     return rounded

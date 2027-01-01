@@ -153,16 +153,6 @@ def test_age_membership_keeps_its_uncertainty_compare():
     assert "cqlUncertainCompare(" in sql and "intervalContains(" not in sql
 
 
-# The engines still compare a coarser point at the bound precision (QA-D04-001,
-# J2's kind/precision-correct `intervalContains`; the native half then needs a
-# rebuild). Strict: a surface that answers the expected value fails and asks
-# for its entry to be removed.
-#: case id -> the surfaces still answering the promoted (pre-fix) value.
-PENDING_INTERVAL_KIND = {
-    "runtime-0": {"cpp_only", "desktop"},  # native half pending rebuild
-    "runtime-4": {"cpp_only", "desktop"},  # native half pending rebuild
-}
-
 # (expression, expected): CQL §Greater Or Equal — a value with no component for
 # the bound's precision is null; a value definitely outside one bound is false.
 MEMBERSHIP_VALUES = [
@@ -178,14 +168,8 @@ MEMBERSHIP_VALUES = [
 
 @pytest.mark.parametrize(("expression", "expected"), MEMBERSHIP_VALUES,
                          ids=[f"runtime-{index}" for index in range(len(MEMBERSHIP_VALUES))])
-def test_temporal_membership_values(connection, expression, expected, request):
-    surface, case_id = request.node.nodeid.split("[", 1)[1][:-1].split("-", 1)
+def test_temporal_membership_values(connection, expression, expected):
     result = _one(connection, _sql(expression))
-    if surface in PENDING_INTERVAL_KIND.get(case_id, ()):
-        if result is expected:
-            pytest.fail(f"{surface} answers {case_id} as the spec expects: the interval "
-                        f"precision rule landed, remove the surface from PENDING_INTERVAL_KIND")
-        pytest.xfail("engine: the point is compared at the bound precision (QA-D04-001 / J2)")
     assert result is expected
 
 
@@ -307,36 +291,24 @@ def _uncertain_list_call(connection, function, values):
     return _one(connection, f"SELECT {function}([{literals}])")
 
 
-# The native half (`cql::uncertain_number_parse`) is in the tree; the bundled
-# cql binaries predate it. Strict: a native surface that answers the spec value
-# fails and asks for the bundle rebuild; the Python surface must pass now.
-def _pending_native(request, answered: bool) -> None:
-    surface = request.node.nodeid.split("[", 1)[1].split("-", 1)[0]
-    if surface != "python_only" and not answered:
-        pytest.xfail("engine: the bundled cql bundle parses integers only (QA-D09-001, pending rebuild)")
-
-
 @pytest.mark.parametrize(("left", "right", "expected"), DECIMAL_SUBTRACT_CASES,
                          ids=[f"decimal-subtract-{index}" for index in range(len(DECIMAL_SUBTRACT_CASES))])
-def test_age_arithmetic_decimal_operands(connection, left, right, expected, request):
+def test_age_arithmetic_decimal_operands(connection, left, right, expected):
     result = _one(connection, "SELECT cqlUncertainSubtract(?, ?)", [left, right])
-    _pending_native(request, result == expected)
     assert result == expected
 
 
 @pytest.mark.parametrize(("left", "right", "expected"), DECIMAL_ADD_CASES,
                          ids=[f"decimal-add-{index}" for index in range(len(DECIMAL_ADD_CASES))])
-def test_uncertain_add_with_decimal_operands(connection, left, right, expected, request):
+def test_uncertain_add_with_decimal_operands(connection, left, right, expected):
     result = _one(connection, "SELECT cqlUncertainAdd(?, ?)", [left, right])
-    _pending_native(request, result == expected)
     assert result == expected
 
 
 @pytest.mark.parametrize(("left", "right", "expected"), DECIMAL_MULTIPLY_CASES,
                          ids=[f"decimal-multiply-{index}" for index in range(len(DECIMAL_MULTIPLY_CASES))])
-def test_uncertain_multiply_with_decimal_operands(connection, left, right, expected, request):
+def test_uncertain_multiply_with_decimal_operands(connection, left, right, expected):
     result = _one(connection, "SELECT cqlUncertainMultiply(?, ?)", [left, right])
-    _pending_native(request, result == expected)
     assert result == expected
 
 
@@ -366,28 +338,25 @@ INTERVAL_MULTIPLY_RANGE_CASES = [
                          ids=["interval-multiply-past-int64", "interval-multiply-signs-low", "interval-multiply-signs-high",
                               "interval-multiply-past-range", "interval-multiply-past-range-long", "interval-multiply-one-product-past-range",
                               "interval-multiply-decimal-max-times-two"])
-def test_uncertain_multiply_of_two_intervals_stays_in_128_bits(connection, left, right, expected, request):
+def test_uncertain_multiply_of_two_intervals_stays_in_128_bits(connection, left, right, expected):
     result = _one(connection, "SELECT cqlUncertainMultiply(?, ?)", [left, right])
-    _pending_native(request, result == expected)
     assert result == expected
 
 
 @pytest.mark.parametrize(("left", "right", "op", "expected"), DECIMAL_COMPARE_CASES,
                          ids=[f"decimal-compare-{index}" for index in range(len(DECIMAL_COMPARE_CASES))])
-def test_uncertain_compare_with_decimal_operands(connection, left, right, op, expected, request):
+def test_uncertain_compare_with_decimal_operands(connection, left, right, op, expected):
     result = _one(connection, "SELECT cqlUncertainCompare(?, ?, ?)", [left, right, op])
-    _pending_native(request, result is expected)
     assert result is expected
 
 
 @pytest.mark.parametrize(("function", "left", "right", "expected"), DECIMAL_MINMAX_CASES,
                          ids=[f"decimal-{index}" for index in range(len(DECIMAL_MINMAX_CASES))])
-def test_uncertain_min_max_sum_with_decimal_operands(connection, function, left, right, expected, request):
+def test_uncertain_min_max_sum_with_decimal_operands(connection, function, left, right, expected):
     if isinstance(left, list):
         result = _uncertain_list_call(connection, function, left)
     else:
         result = _uncertain_call(connection, function, left, right)
-    _pending_native(request, result == expected)
     assert result == expected
 
 

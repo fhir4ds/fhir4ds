@@ -1318,7 +1318,8 @@ def test_cql_interval_part1_dynamic_point_in_literal_interval_keeps_between_fast
     comparison was introduced for), plain numerics, strings, Age/Duration
     uncertainty operands, Quantity bounds (already engine-routed), and
     temporal operands all at ONE precision.  A temporal point at another
-    precision than its bounds is engine-routed (see the end of this test).
+    precision than its bounds, or one whose precision is only known at run
+    time, is engine-routed (see the end of this test).
     """
     cql = """library IntervalTimePointInScope version '1.0.0'
 using FHIR version '4.0.1'
@@ -1336,10 +1337,20 @@ define DateTimeLiteral: @2012-06-01T12:00:00 in Interval[@2012-01-01T00:00:00, @
 """
     translated = translate_cql(cql)
 
-    for name in ("DynamicDate", "DynamicValue", "IntegerLiteral", "StringLiteral"):
+    for name in ("DynamicValue", "IntegerLiteral", "StringLiteral"):
         sql_text = translated[name].to_sql()
         assert "BETWEEN" in sql_text, (name, sql_text)
         assert "intervalContains" not in sql_text, (name, sql_text)
+    # v0.0.33 (QA-D03-001 / QA-D04-002): a NON-STATIC temporal point (a FHIR
+    # choice such as Observation.effective, a parameter, a function result) has
+    # a run-time precision, and `In(T, Interval<T>)` takes the interval's point
+    # type, so it goes to `intervalContains` exactly like a literal at another
+    # precision (CQL 1.5 §9.11 In, §5.6 Greater Or Equal: "if one input has a
+    # value for the precision and the other does not, the comparison stops and
+    # the result is null"). VARCHAR BETWEEN on a date-only column against
+    # millisecond bounds decided what must be null (`test_v0033_translator2_parity.py`).
+    assert "intervalContains" in translated["DynamicDate"].to_sql()
+    assert "BETWEEN" not in translated["DynamicDate"].to_sql()
 
     assert "intervalContains" in translated["QuantityLiteral"].to_sql()
     assert "cqlUncertainCompare" in translated["AgeUncertain"].to_sql()

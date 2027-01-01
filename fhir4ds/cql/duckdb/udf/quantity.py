@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import ast as _ast
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from functools import lru_cache
 import math
 import re
@@ -887,7 +887,13 @@ def _decimal_equivalence_precision(q_dict: dict) -> int:
 
 def _round_decimal_for_equivalence(value: Decimal, precision: int) -> Decimal:
     quant = Decimal(1).scaleb(-precision)
-    return value.quantize(quant, rounding=ROUND_HALF_UP)
+    # The authored digits can exceed the default 28-digit context
+    # (`1e30 'g' ~ 1e30 'g'` raised InvalidOperation out of the UDF where the
+    # text-based native `round_shortest_text` answers, REV2A-005): quantize in
+    # a context wide enough for every CQL Decimal plus the rounding digit.
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return value.quantize(quant, rounding=ROUND_HALF_UP)
 
 
 def _apply_quantity_compare(
@@ -1706,6 +1712,38 @@ def _exact_decimal_sum(first: float, second: float) -> Decimal | None:
         return exact
 
 
+def _canonical_temperature_unit(code: str) -> str:
+    """``degC`` is the pint spelling of UCUM ``Cel`` (C++ ``canonical_temperature``)."""
+    return "Cel" if code == "degC" else code
+
+
+def _same_affine_unit_sum(q1_dict: dict, q2_dict: dict, *, subtract: bool) -> tuple[bool, str | None]:
+    """Add / subtract two offset-temperature quantities of ONE canonical unit.
+
+    CQL 1.5 §Add / §Subtract: "the dimensions of each quantity must be the
+    same"; two Celsius spellings are one unit, so the magnitudes sum in the
+    left unit with no conversion (`5 'Cel' + 5 'degC'` is `10.0 'Cel'`, C++
+    `quantity_add` through the `degC` -> `Cel` alias, REV2A-002). pint
+    refuses to build `5 * degC` at all ("Ambiguous operation with offset
+    unit"), so the pint step answered null for `5 'Cel' + 5 'Cel'` too.
+    Returns ``(applicable, result)``.
+    """
+    code1 = q1_dict.get("code") or "1"
+    code2 = q2_dict.get("code") or "1"
+    if _canonical_temperature_unit(code1) != _canonical_temperature_unit(code2):
+        return False, None
+    if _canonical_temperature_unit(code1) not in _UCUM_AFFINE_ATOMS:
+        return False, None
+    raw_v1 = q1_dict.get("value")
+    raw_v2 = q2_dict.get("value")
+    if raw_v1 is None or raw_v2 is None:
+        return True, None
+    exact = _exact_decimal_sum(float(raw_v1), -float(raw_v2) if subtract else float(raw_v2))
+    if exact is None:
+        return True, None
+    return True, _format_quantity_value_with_code(float(exact), code1)
+
+
 def quantityAdd(q1_json: str | None, q2_json: str | None) -> str | None:
     """Add two quantities with unit conversion.
 
@@ -1750,6 +1788,9 @@ def quantityAdd(q1_json: str | None, q2_json: str | None) -> str | None:
             return None
         return _format_quantity_value_with_code(float(exact), result_code)
 
+    applicable, affine_result = _same_affine_unit_sum(q1_dict, q2_dict, subtract=False)
+    if applicable:
+        return affine_result
     pint_q1 = _quantity_to_pint(q1_dict)
     pint_q2 = _quantity_to_pint(q2_dict)
 
@@ -1816,6 +1857,9 @@ def quantitySubtract(q1_json: str | None, q2_json: str | None) -> str | None:
             return None
         return _format_quantity_value_with_code(float(exact), lhs_code)
 
+    applicable, affine_result = _same_affine_unit_sum(q1_dict, q2_dict, subtract=True)
+    if applicable:
+        return affine_result
     pint_q1 = _quantity_to_pint(q1_dict)
     pint_q2 = _quantity_to_pint(q2_dict)
 
@@ -2016,7 +2060,7 @@ def roundQuantity(q_json: str | None, precision: str | int | None = None) -> str
     unit/code/system fields verbatim (no pint round-trip, which would
     rewrite calendar-duration keywords).
     """
-    from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+    from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
     if not q_json:
         return None

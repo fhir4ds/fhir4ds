@@ -1269,22 +1269,30 @@ def test_cql_list_element_time_ms_combined_precision_fhir434() -> None:
             "{ @T15:59:59.999 } = { @T15:59:59.999 }",
             (True,),
         ),
-        # --- DateTime/DATE elements: uncertainty is KEPT (referees) ---
+        # --- DateTime elements: seconds and milliseconds are ONE precision ---
+        # CQL 1.5 §Equal (DateTime): "seconds and milliseconds are combined as a
+        # single precision", so @2017-09-01T00:00:00.000 = @2017-09-01T00:00:00 is
+        # true (round 1 aligned the point `=` on both engines); §Contains (List)
+        # "uses equality semantics", hence true (was None: the pre-v0.0.33 control).
         (
             "DateTime contains precision mismatch (control)",
             "{ @2017-09-01T00:00:00.000 } contains @2017-09-01T00:00:00",
-            (None,),
+            (True,),
         ),
         (
+            # §Properly Included In (List): the point is included (it equals the
+            # first element) and the list has an element that is not the point,
+            # so true (was None).
             "DateTime properly included in precision mismatch (control)",
             "@2017-09-01T00:00:00 properly included in"
             " { @2017-09-01T00:00:00.000, @2017-12-30T23:59:59.999 }",
-            (None,),
+            (True,),
         ),
+        # §Equal (List): same count, every element equal at the combined precision
         (
             "DateTime list equality precision mismatch (control)",
             "{ @2017-09-01T00:00:00.000 } = { @2017-09-01T00:00:00 }",
-            (None,),
+            (True,),
         ),
         (
             "DateTime contains same precision (control)",
@@ -1299,9 +1307,10 @@ def test_cql_list_element_time_ms_combined_precision_fhir434() -> None:
             (True,),
         ),
         (
+            # §Equivalent (DateTime): "the same as equality" - combined precision
             "equivalent contains DateTime precision mismatch (control)",
             "{ @2017-09-01T00:00:00.000 } ~contains @2017-09-01T00:00:00",
-            (False,),
+            (True,),
         ),
     ]
 

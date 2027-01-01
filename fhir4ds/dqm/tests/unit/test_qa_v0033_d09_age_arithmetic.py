@@ -104,6 +104,4 @@ def test_decimal_operand_on_an_age_is_uncertainty_aware(evaluated, index):
     surface, _, result = evaluated
     first = [c for c in result.dataframe.columns if c.startswith("measure_observation")]
     truth = _truth(result, first[index])
-    if surface == "desktop" and truth != [True]:
-        pytest.xfail("engine: the bundled cql bundle parses integers only (QA-D09-001, pending rebuild)")
     assert truth == [True]

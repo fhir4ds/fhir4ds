@@ -4712,6 +4712,8 @@ def _expand_impl(interval_or_list, per) -> str | None:
                         low_raw, high_raw, low_parsed, high_parsed,
                         low_closed, high_closed, step_value, step_unit
                     )
+                    if expanded is None:
+                        return None
                     if expanded:
                         result.extend(expanded)
                         if len(result) > EXPAND_MAX_POINTS:
@@ -4813,6 +4815,8 @@ def _expand_impl(interval_or_list, per) -> str | None:
             low_raw, high_raw, low_parsed, high_parsed,
             low_closed, high_closed, step_value, step_unit
         )
+        if expanded is None:
+            return None
         result.extend(expanded)
         if len(result) > EXPAND_MAX_POINTS:
             raise ExpandLimitError(_expand_limit_message(f"expand of {len(intervals)} intervals"))
@@ -4824,8 +4828,8 @@ def _expand_single_interval(
     low_raw, high_raw, low_parsed, high_parsed,
     low_closed: bool, high_closed: bool,
     step_value, step_unit: str | None
-) -> list:
-    """Expand a single interval into unit intervals."""
+) -> list | None:
+    """Expand a single interval into unit intervals (None: a specified null)."""
     from decimal import Decimal
 
     # Determine type category
@@ -4852,6 +4856,13 @@ def _expand_single_interval(
     elif isinstance(low_parsed, int) and not isinstance(low_parsed, bool):
         if not _is_default_expand_unit(step_unit):
             return []
+        # REV2B-003: a Decimal bound promotes the point type to Decimal
+        # (CQL 1.5 §Arithmetic Operators header), so a mixed pair follows the
+        # Decimal rule whatever the order of the bounds (the native
+        # `ExpandIntervalUnits` numeric-pair branch).
+        if isinstance(high_parsed, float):
+            return _expand_numeric(low_parsed, high_parsed, low_closed, high_closed,
+                                   step_value, is_int=False)
         # If step_value is fractional, promote integer to decimal.
         # Integer Interval[10, 10] spans [10.0, 10.99999999] in decimal space.
         if step_value is not None and float(step_value) != int(float(step_value)):
@@ -5063,8 +5074,19 @@ def _expand_temporal(low_raw, high_raw, low_parsed, high_parsed,
         low_parsed = _assume_request_offset(low_parsed)
         high_parsed = _assume_request_offset(high_parsed)
         if low_parsed.utcoffset() != high_parsed.utcoffset():
-            low_parsed = low_parsed.astimezone(_request_tzinfo())
-            high_parsed = high_parsed.astimezone(_request_tzinfo())
+            from .datetime import _CQL_MAX_YEAR, _CQL_MIN_YEAR
+            try:
+                low_parsed = low_parsed.astimezone(_request_tzinfo())
+                high_parsed = high_parsed.astimezone(_request_tzinfo())
+            except OverflowError:
+                # The evaluation-zone spelling leaves the calendar
+                # (`@0001-01-01T00:30:00+05:00` in UTC is year 0): not a CQL
+                # DateTime (§1.7 range @0001..@9999), so the expansion is
+                # null, like the native range check (REV2A-007).
+                return None
+            if not (_CQL_MIN_YEAR <= low_parsed.year <= _CQL_MAX_YEAR
+                    and _CQL_MIN_YEAR <= high_parsed.year <= _CQL_MAX_YEAR):
+                return None
 
     # CQL §9 Expand: "If the interval boundaries are more precise than the
     # per quantity, the more precise values will be truncated to the
@@ -5152,20 +5174,25 @@ def _expand_temporal(low_raw, high_raw, low_parsed, high_parsed,
         # to the precision specified by the per quantity." Format the
         # resulting point at the per-precision, not the input precision.
         if isinstance(dt, datetime):
+            # The year is written with four digits (`%Y` prints `1` for
+            # year 1 on glibc; native `DateTimeValue::to_string` writes
+            # `0001`, CQL 1.5 §1.7 `YYYY`, REV2A-007).
+            year = f"{dt.year:04d}"
             if td_unit == "years":
-                text = dt.strftime("%Y")
+                text = year
             elif td_unit == "months":
-                text = dt.strftime("%Y-%m")
+                text = f"{year}-{dt.month:02d}"
             elif td_unit == "days":
-                text = dt.strftime("%Y-%m-%d")
+                text = f"{year}-{dt.month:02d}-{dt.day:02d}"
             elif td_unit == "hours":
-                text = dt.strftime("%Y-%m-%dT%H")
+                text = f"{year}-{dt.month:02d}-{dt.day:02d}T{dt.hour:02d}"
             elif td_unit == "minutes":
-                text = dt.strftime("%Y-%m-%dT%H:%M")
+                text = f"{year}-{dt.month:02d}-{dt.day:02d}T{dt.hour:02d}:{dt.minute:02d}"
             elif td_unit == "seconds":
-                text = dt.strftime("%Y-%m-%dT%H:%M:%S")
+                text = f"{year}-{dt.month:02d}-{dt.day:02d}T{dt.hour:02d}:{dt.minute:02d}:{dt.second:02d}"
             else:  # milliseconds
-                text = dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}"
+                text = (f"{year}-{dt.month:02d}-{dt.day:02d}T{dt.hour:02d}:{dt.minute:02d}:"
+                        f"{dt.second:02d}.{dt.microsecond // 1000:03d}")
             if td_unit not in ("years", "months", "days") and with_offset and dt.tzinfo is not None:
                 # A contributed boundary written in a zone keeps its offset
                 # (CQL 1.5 §1.7 DateTime representation; native
@@ -5178,12 +5205,13 @@ def _expand_temporal(low_raw, high_raw, low_parsed, high_parsed,
                 return f"{text}{sign}{total // 60:02d}:{total % 60:02d}"
             return text
         if isinstance(dt, date):
+            year = f"{dt.year:04d}"
             if td_unit == "years":
-                return dt.strftime("%Y")
-            elif td_unit == "months":
-                return dt.strftime("%Y-%m")
+                return year
+            if td_unit == "months":
+                return f"{year}-{dt.month:02d}"
             # weeks/days for date-typed input
-            return dt.strftime("%Y-%m-%d")
+            return f"{year}-{dt.month:02d}-{dt.day:02d}"
         return str(dt)
 
     result = []
@@ -5219,6 +5247,16 @@ def _expand_temporal(low_raw, high_raw, low_parsed, high_parsed,
     return result
 
 
+def _time_raw_rank(raw: object) -> int:
+    """The written precision rank of a Time bound: 0 hour, 1 minute, 2 second, 3 millisecond."""
+    parts = str(raw).strip().lstrip("T").split(":")
+    if len(parts) == 1:
+        return 0
+    if len(parts) == 2:
+        return 1
+    return 3 if "." in parts[-1] else 2
+
+
 def _expand_time(low_raw, high_raw, low_parsed_millis, high_parsed_millis,
                  low_closed, high_closed, step_value, step_unit):
     """Expand a time interval into unit intervals.
@@ -5227,9 +5265,19 @@ def _expand_time(low_raw, high_raw, low_parsed_millis, high_parsed_millis,
     empty; a step that would cross midnight is null and contributes nothing;
     each contributed interval is a whole number of per-units.  Output times
     are formatted at the per unit's precision.
+
+    With no ``per``: "If the per argument is null, a per value will be
+    constructed based on the coarsest precision of the boundaries of the
+    intervals in the input set" (CQL 1.5 §9.10) — one unit of the COARSEST
+    written precision of the two bounds (``Interval[@T00:00:00.000,
+    @T00:00:02.000]`` steps by a millisecond, ``Interval[@T00:30, @T02]`` by
+    an hour). It was the hour at every precision (REV2B-002); the native
+    ``ExpandTimeInterval`` derives the same unit.
     """
     if step_unit is None:
-        step_unit = "hour"
+        step_unit = {0: "hour", 1: "minute", 2: "second", 3: "millisecond"}[
+            min(_time_raw_rank(low_raw), _time_raw_rank(high_raw))
+        ]
         step_value = 1.0
     elif not _is_temporal_expand_unit(step_unit):
         return []
@@ -5247,16 +5295,7 @@ def _expand_time(low_raw, high_raw, low_parsed_millis, high_parsed_millis,
                       "second": 2, "seconds": 2, "millisecond": 3, "milliseconds": 3}
 
     # Determine input precision from raw time string
-    raw_str = str(low_raw).strip().lstrip('T')
-    parts = raw_str.split(':')
-    if len(parts) == 1:
-        input_rank = 0  # hour only
-    elif len(parts) == 2:
-        input_rank = 1  # HH:MM
-    elif '.' in parts[-1]:
-        input_rank = 3  # HH:MM:SS.mmm
-    else:
-        input_rank = 2  # HH:MM:SS
+    input_rank = _time_raw_rank(low_raw)
 
     per_rank = precision_rank.get(step_unit.lower(), 0)
 

@@ -1753,9 +1753,6 @@ class CQLParser:
                     # Type check
                     type_spec = self.parse_type_specifier()
                     left = BinaryExpression(operator="is", left=left, right=type_spec)
-            elif self.match_and_advance(TokenType.AS):
-                type_spec = self.parse_type_specifier()
-                left = BinaryExpression(operator="as", left=left, right=type_spec)
             else:
                 break
 
@@ -1824,7 +1821,9 @@ class CQLParser:
         expressionTerm. So ``O.value as Quantity mod 1 'g/L'`` is
         ``(O.value as Quantity) mod 1 'g/L'`` (QA-D03-007: the ``as`` was
         taken at the comparison level and ``mod`` did not parse). The ``is``
-        forms keep their comparison-level parse.
+        forms keep their comparison-level parse, and ``parse_type_expression``
+        has no ``as`` arm any more (one production, one precedence;
+        REV2B-005).
         """
         expr = self.parse_unary_expression()
         while self.match_and_advance(TokenType.AS):

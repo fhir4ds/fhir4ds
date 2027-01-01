@@ -345,6 +345,15 @@ class CoreMixin:
     # temporal UDFs (intervalFromBounds/intervalContainsPrecise/...) parse
     # ISO-8601 offsets natively.
     _TZ_BOUND_SUFFIX_RE = _re.compile(r"(?:Z|[+-]\d{2}:\d{2})$", _re.IGNORECASE)
+    #: A DateTime value written as CQL text (§1.7 ``YYYY-MM-DD`` with every
+    #: time component optional down to the millisecond, the bare ``T`` included): its written
+    #: precision is part of the value, so it is never cast through a type
+    #: that completes the missing components (or rejects the text).
+    _CQL_DATETIME_TEXT_RE = _re.compile(
+        r"\d{4}(?:-\d{2}(?:-\d{2}(?:T(?:\d{2}(?::\d{2}(?::\d{2}(?:\.\d{1,3})?)?)?)?)?)?)?"
+        r"(?:Z|[+-]\d{2}:\d{2})?",
+        _re.IGNORECASE,
+    )
 
     @classmethod
     def _interval_parameter_bound_expr(
@@ -356,14 +365,20 @@ class CoreMixin:
     ) -> SQLExpression:
         """Interval parameter bound as a typed SQL expression.
 
-        A naive DateTime bound is normalized through TIMESTAMP (historical
-        behavior) and written back as CQL DateTime text (§1.7
-        ``YYYY-MM-DDThh:mm:ss.fff``): DuckDB's own TIMESTAMP-to-VARCHAR
+        A DateTime bound written as CQL DateTime text (§1.7
+        ``YYYY-MM-DD[Thh[:mm[:ss[.fff]]]]`` at any precision) flows VERBATIM,
+        like a literal bound: the written precision IS the value (§1.5 "CQL
+        also supports partial datetime values"), and a day-precision
+        ``Interval<DateTime>`` default such as ``@2024-01-01T`` cannot be
+        cast through TIMESTAMP at all (``ConversionException`` at run time,
+        REV2B-004). Any other spelling is normalized through TIMESTAMP
+        (historical behavior: a space-separated or full stamp) and written
+        back as CQL DateTime text: DuckDB's own TIMESTAMP-to-VARCHAR
         spelling uses a space (``2024-01-01 00:00:00.000``), which every UDF
         tolerates but is not CQL text (QA-D03-008) and which the fixed-unit
-        date arithmetic rejects (QA-D04-005). A Date bound keeps the DATE cast.
-        An offset-bearing datetime text flows verbatim (QA-D4E-001: naive
-        TIMESTAMP casts strip timezone offsets).
+        date arithmetic rejects (QA-D04-005). A Date bound keeps the DATE
+        cast. An offset-bearing datetime text flows verbatim (QA-D4E-001:
+        naive TIMESTAMP casts strip timezone offsets).
         """
         literal = cls._interval_parameter_bound_sql(
             value, is_datetime=is_datetime, is_high=is_high
@@ -372,7 +387,10 @@ class CoreMixin:
             is_datetime
             and isinstance(literal, SQLLiteral)
             and isinstance(literal.value, str)
-            and cls._TZ_BOUND_SUFFIX_RE.search(literal.value.strip())
+            and (
+                cls._TZ_BOUND_SUFFIX_RE.search(literal.value.strip())
+                or cls._CQL_DATETIME_TEXT_RE.fullmatch(literal.value.strip())
+            )
         ):
             return literal
         normalized = SQLCast(

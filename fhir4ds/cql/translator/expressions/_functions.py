@@ -144,7 +144,8 @@ def _temporal_text_moment(text: str) -> Optional[tuple[datetime.datetime, bool]]
         date_text, _, time_text = body.partition("T")
         date_fields = date_text.split("-")
         time_fields = time_text.split(":") if time_text else []
-    if not (1 <= len(date_fields) <= (0 if is_time else 3)) or len(time_fields) > 3:
+    # A Time has no date fields at all (its moment is on 0001-01-01).
+    if len(date_fields) > (0 if is_time else 3) or len(time_fields) > 3:
         return None
     try:
         seconds_text = time_fields[2] if len(time_fields) == 3 else "0"
@@ -172,7 +173,10 @@ def _static_temporal_point_count(low_text: str, high_text: str, unit_rank: int) 
     span = (high[0] - low[0]).total_seconds()
     if span < 0:
         return 0
-    return int(span // _UNIT_MAX_SECONDS[unit_rank]) + 1
+    # `//` on binary64 loses one unit to float drift (10 s // 0.001 s is
+    # 9999.999...): the tolerance keeps the count a LOWER bound that does not
+    # under-count a boundary case (10001 points must be past the cap).
+    return int(span / _UNIT_MAX_SECONDS[unit_rank] + 1e-9) + 1
 
 
 def _static_decimal_point_count(low_text: str, high_text: str) -> Optional[int]:
@@ -194,12 +198,42 @@ def _expand_cap_error(interval_text: str, count: int) -> str:
     )
 
 
+def _bound_decimal_text(bound: Any) -> str:
+    """The AUTHORED text of a static Integer / Long / Decimal bound."""
+    return str(getattr(bound, "raw_str", None) or bound.value)
+
+
+def _is_decimal_point_interval(numeric_types: list) -> bool:
+    """Both bounds are static numbers and at least one is a Decimal: the
+    interval's point type is Decimal (CQL 1.5 §Interval constructor, Integer
+    promotes to Decimal)."""
+    return all(bound_type in ("Integer", "Long", "Decimal") for bound_type in numeric_types) and (
+        "Decimal" in numeric_types
+    )
+
+
 def _interval_cql_text(interval_ast: Any) -> str:
-    low = getattr(interval_ast.low, "value", "?")
-    high = getattr(interval_ast.high, "value", "?")
+    low = _bound_cql_text(interval_ast.low)
+    high = _bound_cql_text(interval_ast.high)
     low_bracket = "[" if interval_ast.low_closed else "("
     high_bracket = "]" if interval_ast.high_closed else ")"
     return f"Interval{low_bracket}{low}, {high}{high_bracket}"
+
+
+def _bound_cql_text(bound: Any) -> str:
+    """A bound of the refusal message: the authored text of a literal, a
+    negated literal (``FunctionCall`` ``negate``) or a ``Decimal`` literal
+    that prints through a float; ``?`` for anything else."""
+    if isinstance(bound, UnaryExpression) and bound.operator in {"+", "-"} and _static_numeric_value(bound) is not None:
+        inner = _bound_cql_text(bound.operand)
+        return f"{bound.operator}{inner}"
+    value = _static_numeric_value(bound)
+    if value is None:
+        return "?"
+    raw = getattr(bound, "raw_str", None)
+    if raw:
+        return str(raw)
+    return str(int(value)) if float(value).is_integer() else str(value)
 
 
 if TYPE_CHECKING:
@@ -6916,7 +6950,20 @@ class FunctionsMixin:
         per_value = _static_numeric_value(per_ast)
         if per_value is None:
             return per_sql
-        return self._translate_quantity(Quantity(value=per_value, unit=""), boolean_context=False)
+        # The value travels as the AUTHORED fixed-point text, never through
+        # the float (`1e+20` in the JSON, REV2B-006): a JSON number token
+        # may carry any number of digits and both engines read it as a
+        # real, so no exponent is ever written (GLOBAL_RULES).
+        try:
+            per_text = format(Decimal(_bound_decimal_text(per_ast)), "f")
+        except InvalidOperation:
+            return per_sql
+        return SQLFunctionCall(
+            name="parse_quantity",
+            args=[SQLLiteral(value=(
+                '{"value": ' + per_text + ', "unit": "", "system": "http://unitsofmeasure.org"}'
+            ))],
+        )
 
     def _expand_without_per_lowering(self, interval_ast: Any) -> Optional[SQLExpression]:
         """``expand { Interval[low, high] }`` with no ``per``.
@@ -6926,21 +6973,30 @@ class FunctionsMixin:
         (cql-tests cbba01a ``ExpandInterval``: Integer unit intervals) that
         steps by the point type's default unit. This lowering owns the case:
 
-        * Integer or Long bounds keep the exact-integer ``generate_series``
-          path (``ExpandIntegerInterval``); bounds only typed at run time
-          keep it too.
+        * Integer or Long bounds with STATIC values keep the exact-integer
+          ``generate_series`` path (``ExpandIntegerInterval``).
+        * Integer or Long bounds whose VALUE is only known at run time
+          (``Coalesce(1, 2)``, a parameter, a function call) go to the
+          engines' bounded ``expand1``: ``generate_series`` has no cap and
+          materialised 2,000,000 intervals for ``Interval[Coalesce(1, 2),
+          2000000]`` where ``Interval[1 + 1, 2000000]`` was refused
+          (REV2B-001). The engines refuse past ``EXPAND_MAX_POINTS`` with
+          their typed error (``ExpandLimitError`` / ``ThrowExpandLimit``).
         * Any other TEMPORAL bound (Date/DateTime/Time) goes to the engine's
-          ``expand1``, whose default step is the coarsest boundary precision:
-          the old path cast the bound texts to INTEGER, answered NULL and
-          never looked at the point type (QA-D07-002).
+          ``expand1``, whose default step is the coarsest boundary precision
+          (CQL 1.5 §9.10 Expand: "If the per argument is null, a per value
+          will be constructed based on the coarsest precision of the
+          boundaries of the intervals in the input set"): the old path cast
+          the bound texts to INTEGER, answered NULL and never looked at the
+          point type (QA-D07-002).
         * The documented 10,000-point cap is a REFUSAL, never a truncation:
           a static width past ``EXPAND_MAX_POINTS`` is a typed
           ``TranslationError`` naming the cap and the remedy (``Interval[0,
           19999999]`` once returned 20,000,000 elements in 28 s, +4.3 GB).
           A width only known at run time is left to the engines' own cap.
 
-        Returns None for a static Decimal or Quantity interval (the general
-        ``expand1`` path, which owns those point types).
+        Returns None for a static Quantity interval (the general ``expand1``
+        path, which owns that point type).
         """
         if interval_ast.low is None or interval_ast.high is None:
             return None
@@ -6964,7 +7020,10 @@ class FunctionsMixin:
             low_value = _static_numeric_value(interval_ast.low)
             high_value = _static_numeric_value(interval_ast.high)
             if low_value is None or high_value is None:
-                return self._expand_integer_series(interval_ast)
+                # REV2B-001: `generate_series` is uncapped; a bound whose
+                # value is only known at run time takes the engines' bounded
+                # expand, exactly like the other run-time widths.
+                return self._expand_engine_default(interval_ast)
             if not interval_ast.low_closed:
                 low_value += 1
             if not interval_ast.high_closed:
@@ -6974,9 +7033,9 @@ class FunctionsMixin:
                 raise TranslationError(_expand_cap_error(_interval_cql_text(interval_ast), width))
             return self._expand_integer_series(interval_ast)
         if all(info is not None for info in temporal_infos):
-            # `_static_temporal_precision_info` reports a day-precision
-            # DateTime literal (`@2024-01-01T`) as date-only; the `T` is what
-            # makes it a DateTime.
+            # The `T` makes a day-precision literal (`@2024-01-01T`) a
+            # DateTime, the same test `_is_engine_routed_mixed_precision_
+            # interval_membership` applies in `_operators.py`.
             is_time = [
                 isinstance(bound, TimeLiteral)
                 or (isinstance(bound, DateTimeLiteral) and str(bound.value).startswith("T"))
@@ -6991,10 +7050,16 @@ class FunctionsMixin:
             if count is not None and count > EXPAND_MAX_POINTS:
                 raise TranslationError(_expand_cap_error(_interval_cql_text(interval_ast), count))
             return self._expand_engine_default(interval_ast)
-        if numeric_types == ["Decimal", "Decimal"]:
-            # The engines' default Decimal unit is the type's step, 10^-8.
-            low_text = getattr(interval_ast.low, "raw_str", None) or str(interval_ast.low.value)
-            high_text = getattr(interval_ast.high, "raw_str", None) or str(interval_ast.high.value)
+        if _is_decimal_point_interval(numeric_types):
+            # The point type is Decimal (an Integer bound promotes, CQL 1.5
+            # §Arithmetic Operators header / §Interval: the point type of
+            # mixed bounds is the wider one), so the Decimal rule applies:
+            # the engines' default Decimal unit is the type's step, 10^-8.
+            # `Interval[1.0, 3]` matched neither branch and reached the
+            # engines as a Decimal-low / Integer-high pair, which they
+            # answered `[]` (REV2B-003).
+            low_text = _bound_decimal_text(interval_ast.low)
+            high_text = _bound_decimal_text(interval_ast.high)
             count = _static_decimal_point_count(low_text, high_text)
             if count is not None and count > EXPAND_MAX_POINTS:
                 raise TranslationError(_expand_cap_error(_interval_cql_text(interval_ast), count))

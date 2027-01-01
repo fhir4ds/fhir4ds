@@ -10,10 +10,12 @@ Boolean to
          WHEN typeof(x) is not the literals' class THEN FALSE
          ELSE x IN (<the non-null literals>) END
 
-which is CQL 1.5 §9.11 In / §9.2 Contains: "using equality semantics, with the
-exception that null elements are considered equal. If the first argument is
-null, the result is true if the list contains any null elements, and false
-otherwise." A null element is never equal to a NON-null value (§5.2 Equal), so
+which is CQL 1.5 §9.2 Contains (the operator `x in L` invokes as
+`L contains x`): "using equality semantics, with the exception that null
+elements are considered equal. If the first argument is null, the result is
+false. If the second argument is null, the result is true if the list contains
+any null elements." A null element is never equal to a NON-null value (§5.2
+Equal), so
 it is dropped from the IN list: SQL `IN` is three-valued (`'b' IN ('a', NULL)`
 is NULL) and CQL `in` answers FALSE there. Everything else (Quantity, Code,
 Interval, temporal elements, `~in`, a named or dynamic list, the age family)

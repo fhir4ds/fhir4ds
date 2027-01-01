@@ -2692,6 +2692,14 @@ ExpandTemporalInterval(const cql::Interval &iv, const ExpandStep &step) {
 		const int32_t assumed_offset = cql::evaluation_request_offset_minutes();
 		start = cql::to_evaluation_zone(start, assumed_offset);
 		end = cql::to_evaluation_zone(end, assumed_offset);
+		// REV2A-007: an evaluation-zone spelling outside the CQL DateTime
+		// range (§1.7: @0001-01-01T00:00:00.0 .. @9999-12-31T23:59:59.999)
+		// is not a value, so the expansion is null; it used to emit points
+		// in year 0000. Python `_expand_temporal` answers None on the same
+		// range check.
+		if (start.year < 1 || start.year > 9999 || end.year < 1 || end.year > 9999) {
+			return cql::NullOpt<std::vector<ExpandedInterval>>();
+		}
 	}
 	// CQL 1.5 §9 Expand: "If the interval boundaries are more precise than
 	// the per quantity, the more precise values will be truncated to the
@@ -2801,6 +2809,27 @@ static int64_t TimeStepMillis(double value, const std::string &unit) {
 	return static_cast<int64_t>(value);
 }
 
+// CQL 1.5 §9.10 Expand: "If the per argument is null, a per value will be
+// constructed based on the coarsest precision of the boundaries of the
+// intervals in the input set." A Time interval with no `per` therefore
+// steps by one unit of the COARSEST written precision of its two bounds
+// (REV2B-002; it was the hour at every precision, so a two-second
+// millisecond interval answered ONE element where the base answered NULL).
+// Python `_expand_time` derives the same unit from the bound texts.
+static std::string DefaultTimeExpandUnit(const cql::DateTimeValue &low, const cql::DateTimeValue &high) {
+	int rank = std::min(ExpandPrecisionRank(low.precision), ExpandPrecisionRank(high.precision));
+	if (rank <= ExpandPrecisionRank(cql::DateTimeValue::Precision::Hour)) {
+		return "hour";
+	}
+	if (rank == ExpandPrecisionRank(cql::DateTimeValue::Precision::Minute)) {
+		return "minute";
+	}
+	if (rank == ExpandPrecisionRank(cql::DateTimeValue::Precision::Second)) {
+		return "second";
+	}
+	return "millisecond";
+}
+
 static std::string FormatTimeMillisForRank(int64_t millis, int rank) {
 	if (millis < 0) {
 		millis = 0;
@@ -2830,7 +2859,7 @@ ExpandTimeInterval(const cql::Interval &iv, const ExpandStep &step) {
 	if (!iv.low || !iv.high || !iv.low->dt_val || !iv.high->dt_val) {
 		return cql::NullOpt<std::vector<ExpandedInterval>>();
 	}
-	std::string unit = step.supplied && !step.unit.empty() ? step.unit : "hour";
+	std::string unit = step.supplied && !step.unit.empty() ? step.unit : DefaultTimeExpandUnit(*iv.low->dt_val, *iv.high->dt_val);
 	double step_value = step.supplied ? step.value : 1.0;
 	if (step_value <= 0 || std::isnan(step_value) || std::isinf(step_value)) {
 		return cql::NullOpt<std::vector<ExpandedInterval>>();
@@ -2949,6 +2978,25 @@ ExpandIntervalUnits(const cql::Interval &iv, const ExpandStep &step) {
 		double step_value = step.supplied ? step.value : 1e-8;
 		return ExpandNumericInterval(*iv.low->dec_val, *iv.high->dec_val, iv.low_closed, iv.high_closed, step_value,
 		                             false, DescribeExpand(iv, step));
+	}
+
+	// REV2B-003: a mixed Decimal/Integer pair (`Interval[1.0, 3]`, the
+	// Integer bound promotes, CQL 1.5 §Arithmetic Operators header) has the
+	// Decimal point type, so it takes the Decimal rule above; neither
+	// single-type branch matched it and the engines answered `[]` (Python
+	// `_expand_single_interval` reads the Decimal low bound and refuses).
+	// `Interval::parse` types the interval from its LOW bound only.
+	const bool numeric_pair = (iv.low->dec_val || iv.low->int_val) && (iv.high->dec_val || iv.high->int_val);
+	const bool both_integer = iv.low->int_val && iv.high->int_val;
+	if (numeric_pair && !both_integer && !iv.low->dt_val && !iv.high->dt_val) {
+		if (step.supplied && !IsDefaultExpandUnit(step.unit)) {
+			return std::vector<ExpandedInterval>();
+		}
+		double step_value = step.supplied ? step.value : 1e-8;
+		auto low_number = iv.low->dec_val ? *iv.low->dec_val : static_cast<double>(*iv.low->int_val);
+		auto high_number = iv.high->dec_val ? *iv.high->dec_val : static_cast<double>(*iv.high->int_val);
+		return ExpandNumericInterval(low_number, high_number, iv.low_closed, iv.high_closed, step_value, false,
+		                             DescribeExpand(iv, step));
 	}
 
 	if (iv.bound_type == cql::BoundType::Quantity && iv.low->qty_numeric && iv.high->qty_numeric) {

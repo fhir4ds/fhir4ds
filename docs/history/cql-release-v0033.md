@@ -74,3 +74,49 @@ go through `cql::uncertain_multiply` and stay `__int128` end to end; a product p
 NULL, as Python `_uncertain_arithmetic`. Pin: the seven `interval-multiply-*` cells of
 `test_v0033_translator2_parity.py` (three surfaces; the native ones are strict claims until the rebuild).
 Handoff: `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_wasm_narrowing.md`.
+
+## Post-rebuild round (Engineer P, 2027-01-01)
+
+- POST-REBUILD-001: the first v0.0.33 bundle segfaulted on every Quantity comparison in the
+  week/day/hour/minute/second family (`1 millisecond = 1 'ms'` killed `run_cql.py`).
+  `compare_cql_duration_quantities` walked a `nullptr`-terminated `const char *variable[]` with a
+  range-`for`; `code1 == nullptr` is `std::string::compare(nullptr)`. Sentinel removed; 90 corpus
+  unit strings × `=`, `+`, `convert` run in child processes on both slots: 0 crashes;
+  `CqlComparisonOperatorsTest.xml` 345/345, `CqlArithmeticFunctionsTest.xml` 338/338; gate 2591/2591.
+- Every native "pending rebuild" claim of the round is a plain passing assertion on both slots
+  (QA-D09-001, QA-D07-002, QA-D22-*, QA-D03-003, REV1A-001/REV1B-003, QA-D04-001, QA-D07-005).
+- `test_list_part2_parity.py` DateTime second-vs-millisecond controls re-pinned to the §Equal
+  combined precision (contains / properly included in / list equality / `~contains` true);
+  `test_interval_part1_parity.py` routes a non-static temporal point through `intervalContains`
+  (QA-D03-001, §9.11 / §5.6).
+
+## 2027-01-01 — FIX phase, round 3 (second code review), engineer Q1 ("cql_r3")
+
+Spec decision for `expand` without `per` (CQL 1.5 §9.10): "If the per argument is null, a per value will be
+constructed based on the coarsest precision of the boundaries of the intervals in the input set."
+The engines' Time default was the HOUR at every precision (`Interval[@T00:00:00.000, @T00:00:02.000]`
+answered one element); `DefaultTimeExpandUnit` (C++) and `_expand_time` (Python) now derive one unit of
+the coarsest written precision of the two bounds. A mixed Decimal/Integer interval has the Decimal point
+type (Integer promotes), so the Decimal rule applies on both engines instead of `[]`.
+
+- REV2B-001: `expand({Interval[Coalesce(1, 2), 2000000]})` took the UNcapped `generate_series` (2,000,000
+  intervals); a non-static Integer/Long bound now takes the engines' bounded `expand1` (typed refusal).
+- REV2B-004: an `Interval<DateTime>` parameter bound written as CQL DateTime text flows verbatim; the
+  TIMESTAMP cast threw `ConversionException` for `@2024-01-01T`. `test_v0033_translator2_parity.py`'s
+  `assert "replace(" in sql` shape pin (P's file) no longer holds for that SQL and must be dropped.
+- REV2B-005: the dead `as` arm of `parse_type_expression` is removed; `1 + 2 as Integer` parses as
+  `1 + (2 as Integer)` (CQL 1.5 grammar `castExpressionTerm`), a breaking change listed in the release
+  notes. `X is T as U` is not grammatical and now fails to parse.
+- REV2A-001: native year/month `~` converts to DAYS before the decimal equivalence (Python's table);
+  `1 'mo' ~ 30.4375 'd'` is true on both engines.
+- REV2A-003: `resolve_ucum_unit` returns by value (the cache clear at 8192 entries dangled a reference).
+- REV2A-004: the two `ucum_units.hpp` copies carry the same UCUM `a`/`mo` values; both rule lines corrected.
+- REV2A-002: `degC`/`Cel` sums in the left unit on Python. REV2A-005/006/007: error hygiene at the range
+  edges (31-digit equivalence, `-0` transport text, year-0001 offsets: elapsed time without a UTC
+  spelling, expand NULL outside years 1..9999, four-digit years). REV2A-010: no sentinel arrays left.
+- Known, unchanged: the native legacy affine path answers `5 'Cel' + 273.15 'K'` = `5.0 'Cel'` (raw
+  magnitudes, sentinel factors) where Python answers null; a follow-up, not this round.
+
+Pins: `fhir4ds/cql/duckdb/tests/integration/test_v0033_r3_review_parity.py` (three surfaces; native
+halves are strict claims until the cql bundle rebuild). Handoff:
+`fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_cql_r3.md`.
