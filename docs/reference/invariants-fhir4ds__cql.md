@@ -1345,3 +1345,58 @@ The earlier row-presence encoding described in the historical root log is supers
   (`from (Tuple {...}) X return X.a contains 2`) takes the listified tuple-projection path
   (`_listify_tuple_projection`) and is still VARCHAR-typed.
 - Test: `test_comparison_operator_parity.py::test_tuple_list_field_membership_keeps_the_element_type`.
+
+## A static primitive literal list is a constant `IN` list (QA-D07-001, 2026-12-31)
+
+- `x in { 'a', 'b' }`, `{…} contains x`, `includes` / `included in` with the same operands lower, in
+  the translator (`_operators.py::_static_primitive_list_in`), to
+  `CASE WHEN x IS NULL THEN <the list has a null literal> WHEN typeof(x) is not the literals' class THEN FALSE
+  ELSE <x cast to that class> IN (<the non-null literals>) END` (the bare `FALSE` for `{}`, `x IS NULL`
+  for `{null}`). `CQLListContainsEq` cannot know its argument is a constant: it UNNESTs per row and runs
+  `CQLListElementEqual` on every element (2,000 rows x 1,000 literals: 1,548 s and 7.3 GB; the `IN` list:
+  0.011 s and 204 MB).
+- The truth table is CQL 1.5 §9.11 In / §9.2 Contains verbatim: "using equality semantics, with the
+  exception that null elements are considered equal. If the first argument is null, the result is true if
+  the list contains any null elements, and false otherwise." A null element is never equal to a NON-null
+  value, so it is dropped from the `IN` list: SQL `IN` is three-valued (`'b' IN ('a', NULL)` is NULL) and
+  CQL answers FALSE there. The `IS NULL` clause is always written because SQL `NULL IN (...)` is NULL.
+- Only a `ListExpression` whose every element is a `Literal` (String, Integer, Decimal, Boolean, null)
+  takes the path. Quantity, Code, Interval and temporal elements (`DateTimeLiteral` / `TimeLiteral` /
+  `Date(..)`, the precision-aware `CQLListContainsTemporalEq`), `~in`, a named or dynamic list and the
+  age/duration family (`cqlUncertainCompare`) keep their own lowerings.
+- Test: `fhir4ds/cql/duckdb/tests/integration/test_v0033_static_list_membership_parity.py` (shape, the
+  spec truth table, agreement with the macro on raw SQL types, the 18 corpus cells it touches).
+
+## The §22.21 uncertainty transport carries Decimals at scale 8 (QA-D09-001, 2026-12-31)
+
+- `cqlUncertainAdd/Subtract/Multiply/Compare/Min/Max/ListMin/ListMax/ListSum` read integer text,
+  decimal text and `{"start":n,"end":n}` JSON, and hold every endpoint as a count of 1e-8 units
+  (`cql::uncertain_number_parse`, Python `_uncertain_operand` in `udf/datetime.py`). Integer beside
+  Decimal is the CQL 1.5 §6 promotion; an operand is rounded half away from zero on entry (the type's
+  scale, §1.3), a product on exit; a result past the Decimal range (28 digits) is null on both engines.
+  The engines write an integral result as integer text and otherwise the shortest scale-<=8 decimal text.
+- The transport never writes an exponent, `NaN` or `Infinity`; such text is not an uncertainty value.
+  Python raises `ExpandLimitError`-style typed refusals only for expand; an unparseable operand is null.
+- Test: `test_v0033_translator2_parity.py` (`decimal-*` ids, three surfaces; the native cells are a
+  strict claim until the cql bundle is rebuilt), DQM `test_qa_v0033_d09_age_arithmetic.py`.
+
+## A run-time expand past 10,000 points is refused, never truncated (QA-D07-002, 2026-12-31)
+
+- `expand` materializes at most `EXPAND_MAX_POINTS` / `MAX_EXPAND_POINTS` (10,000) points. The translator
+  refuses a STATIC width past it as a `TranslationError`; a RUN-TIME width reaches the engines, and both
+  raise: Python `ExpandLimitError` (a `RuntimeError`, so the callers that list-catch `ValueError` for
+  malformed input do not swallow it as "no points"; DuckDB shows it as `InvalidInputException`), C++
+  `InvalidInputException` from `ThrowExpandLimit`. The message names the request (`expand Interval[a, b]
+  per v 'u'`), the cap and the remedy, per the row-bound rule of ADR 0009.
+- The cap counts a list of intervals in total as well as one interval.
+- Test: `test_v0033_expand_limit_parity.py`.
+
+## An included library's function without a loader is a typed error (2026-12-31, round 2)
+
+- A library-qualified call (`FHIRHelpers.ToQuantity(..)`) resolves in the INCLUDED library (CQL 1.5
+  Author's Guide, Includes); it can never be a connection-provided function. When the include is
+  unresolved (`context.is_include_unresolved`, no library loader was given), `_translate_function_ref`
+  raises a `TranslationError` naming the three documented ways to supply the source
+  (`evaluate_measure(include_paths=[dir])`, `set_library_loader`, a package loader). It used to pass
+  through as raw SQL and fail at execution with `Binder Error: Referenced column "FHIRHelpers"`.
+- Test: `test_v0033_static_list_membership_parity.py::test_an_included_library_function_without_a_loader_is_a_typed_error`.
