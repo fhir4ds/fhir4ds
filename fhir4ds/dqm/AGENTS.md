@@ -130,8 +130,6 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 | (DQ012) | Iteration 15 / Domain 9 EXPLORER (dated): audit mode verified on real measures (results unchanged, one row per patient, evidence targets resolve, per-column struct/scalar invariant, … | [text](../../docs/reference/rules-fhir4ds__dqm.md#DQ012) |
 | (DQ013) | MeasureReport completeness (v0.0.29 D4): POPULATION_CODES is the complete R4 value set and an unknown code is a MeasureParseError, measure_population keys in the summary, per-group … | [text](../../docs/reference/rules-fhir4ds__dqm.md#DQ013) |
 
-## v0.0.33 rules
-
 - One output column per DECLARED population: `MeasureEvaluator._population_columns`
   (first `measure_observation`, then `measure_observation__2`, `__3` ...); every reader of a
   population's column zips it with `group.populations`, never `_col_name(pop.population_code)`

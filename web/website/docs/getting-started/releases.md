@@ -19,12 +19,13 @@ CQL test corpus is pinned to the newest upstream commit and every one of its
 2,591 cells passes on both supported DuckDB versions. Getting there changed how
 the engine handles units, time zones and list membership, and a full
 quality sweep across the whole package fixed wrong answers in patient matching
-and resource deduplication, a crash and a security hole.
+and resource deduplication, a crash and a security hole. The page lists what
+changed for a user; the dated record of each fix is in `docs/history/`.
 
 ### Highlights
 
 - **CQL conformance: 2,591 of 2,591 cells.** The official cql-tests corpus grew
-  by 361 cells in four upstream merges. Each gap they exposed is fixed at the
+  by 361 cells across five refreshes of the pinned corpus. Each gap they exposed is fixed at the
   root in both the native engine and the Python engine: mixed-unit `mod` and
   `div` (operands in the divisor's unit), `Power`, `expand`, `Size` and `Width`
   at the numeric limits, fractional seconds, and date/time membership across
@@ -52,8 +53,8 @@ and resource deduplication, a crash and a security hole.
   compared at full precision with its comparator, a CodeableConcept on its
   (system, code) set, and a survivor id on (resource type, id). An imprecise
   date no longer bridges two precise dates that contradict each other.
-- **A safer `fhir4ds dev`.** Every served path is contained inside the served
-  directory, mutating requests are checked for a loopback `Host` and a
+- **A safer `fhir4ds dev`.** Every path a route reads, writes or deletes is
+  contained inside the workspace roots, writes land atomically, mutating requests are checked for a loopback `Host` and a
   same-origin `Origin`, and value-set files are written atomically.
 - **A correct FHIR HTTP surface.** `identifier=a,b` is OR'ed as the
   specification requires, so a conditional create no longer duplicates a
@@ -76,13 +77,42 @@ and resource deduplication, a crash and a security hole.
   `(1 + 2) as Integer`. Write parentheses to cast a whole sum.
 - `fhir4ds dev` answers `403` to a request whose `Host` is not loopback or
   whose `Origin` is foreign; a scripted client must send a loopback `Host`.
-- `fhir4ds verify --measurement-period-start/--end` is accepted only with
-  `--bind-check`; on the scored path it is refused. `--timeout-seconds` (never
-  enforced) is removed. `--version` is added.
-- FHIRHelpers `ToQuantity` on a `System.Quantity` now keeps the unit, so
-  comparisons that were silently `null` now evaluate.
+- In the DQM conformance runner (`conformance/scripts/run_dqm.py`),
+  `--measurement-period-start/--end` is accepted only with `--bind-check`; on
+  the scored path it is refused with exit `2`.
+- `fhir4ds verify --timeout-seconds` (never enforced) is removed;
+  `fhir4ds --version` is added.
+- FHIRHelpers 4.4 builds its `ToQuantity` result as a `System.Quantity { … }`
+  instance. The translator now lowers that namespaced instance like `Quantity`,
+  so a quantity it produces compares instead of answering `null`.
 - A CQL parse error, a bad path or a bad dataset argument exits `2` with a
-  message naming the input; an engine failure during the run exits `1`.
+  message naming the input; an engine failure during the run exits `1`. The
+  JSON envelope on stdout is unchanged.
+- `--data <directory>` contributes the directory's `.ndjson` files; its
+  `.json` files are read only when it holds no `.ndjson`. Explicitly named
+  files of different kinds (Bundle, resource, NDJSON) in one `--data` are
+  refused.
+- `expand` over a list answers `null`, not an empty list, when one of its
+  intervals has no expansion inside the DateTime range.
+- `expand` without `per` steps by one unit of the coarsest precision written
+  on the bounds (CQL 1.5 §9.10): a `Time` interval no longer always steps by
+  an hour.
+- `X is T as U` is a parse error (CQL 1.5 grammar); the second `as` arm is
+  gone.
+- The FHIR server parses a JSON body once, from the raw bytes: a repeated key
+  is a `400 structure` naming the key (it was last-wins), and the encoding is
+  detected from the BOM or the first four bytes per RFC 8259 §8.1. An `Accept`
+  weight that is not a qvalue weighs nothing, so it can no longer outrank a
+  valid range.
+- `FileSystemSource` sniffs an NDJSON file once at `register()` and freezes
+  the column spec; a file added later is read under that spec, so register
+  again when a file gains a key the spec does not know. Registration of a
+  210 MB file drops from 3.2 s to 1.1 s and its queries from 1.27 s to 0.17 s.
+- `fhir4ds dev` replaces a line of an NDJSON dataset without truncating the
+  lines after it (it did).
+- The FHIR server's OpenAPI document no longer lists a framework-decoded
+  request body on the thirteen body-taking routes; it never described a
+  schema. The CapabilityStatement is unchanged.
 - Every dedup survivor id changes: it is now computed from the resource
   type and the id together, so `Patient/1` and `Observation/1` no longer
   share one id. A `dedup_linkage` table written by 0.0.32 or earlier cannot
@@ -109,6 +139,9 @@ on DuckDB 1.5.6 and 2.0.1.
 - Mixed `--data` kinds in one `fhir4ds cql evaluate` are refused.
 - Patient matching's calibrated weights for same-first-letter names predate
   the name-variant veto; the veto covers the known false-merge shapes.
+- Adding two quantities written in different affine temperature units
+  (`'Cel'` with `K` or `degF'`) answers `null` on the Python engine and raw
+  magnitudes on the native engine; write both in one unit.
 
 ### Upgrade
 

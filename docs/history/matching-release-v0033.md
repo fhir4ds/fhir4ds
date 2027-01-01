@@ -15,7 +15,7 @@
 - Deferred by instruction: D14-006/007/009/011. Open: recalibrate `BAND_U_VALUES` with
   same-anchor household-twin negatives (residual: Mary/Myra-class pairs still band).
 
-Measurements: `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_matching.md`.
+Measurements: `../../fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_matching.md`.
 
 ## Round 3 (2027-01-01, engineer Q4 "matching_r3") — REV2C-008
 

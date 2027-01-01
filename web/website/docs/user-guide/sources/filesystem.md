@@ -45,6 +45,14 @@ source = FileSystemSource('/data/fhir/*.ndjson', format='ndjson')
 ```
 :::
 
+For `ndjson`, the raw-FHIR column spec is detected once, at `register()`
+(`FileSystemSource._freeze_json_columns`, a full-file sniff), and the
+`resources` view reads under that frozen spec. A key that first appears deep
+in a file is therefore in the schema, and queries do not re-sniff: a 210 MB
+file registers in about 1.1 s and each query runs in about 0.17 s. A file that
+appears under the pattern later is read under the same spec; register again to
+see a key the spec does not know.
+
 ## Cloud Storage
 
 To access private cloud buckets, use the `CloudCredentials` helper:

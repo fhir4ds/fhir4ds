@@ -46,7 +46,14 @@ Every command uses one table:
 |------|---------|
 | `0` | The command succeeded. For `verify`, `cql` and `testgen replay`: all test cases passed, or the plain evaluation completed. |
 | `1` | The run completed with a failure: validation or test cases failed, a measure failed during a batch, a conversion produced findings, state is stale, or a write failed. |
-| `2` | Invalid command-line or config input: an unknown command or flag, a missing or unreadable input file, a malformed JSON/YAML argument, a contract or expected file that cannot be read, a terminology database that is not one. No traceback is printed. |
+| `2` | Invalid input: an unknown command or flag, a missing or unreadable input file, a malformed JSON/YAML argument, a CQL text that does not parse or translate, a bad dataset argument, a contract or expected file that cannot be read, a terminology database that is not one. No traceback is printed. |
+
+The one rule behind the table (`fhir4ds/cli/exit_codes.py`): the user's text
+or files being wrong is `2`; anything else that fails after the input was
+accepted is `1`. For `cql translate`, `cql evaluate`, `verify` and
+`fhirpath`, the diagnostic decides: a parse, translation, input, dataset or
+not-found error is `2` and the JSON envelope on stdout is kept. A test run
+whose cases fail is `1`: the run completed.
 
 Running `fhir4ds` with no command, or with an unknown command, exits `2` and
 prints the help. Since 0.0.31 `fhir4ds claims` and `fhir4ds enrich` follow the
@@ -250,8 +257,16 @@ fhir4ds verify --library MEASURE.cql
 | Code | Meaning |
 |------|---------|
 | `0` | Success — all test cases passed (or plain evaluation completed) |
-| `1` | Run completed but test cases failed, or the run reported diagnostics |
-| `2` | Invalid CLI input (missing files, malformed JSON arguments) |
+| `1` | Run completed but test cases failed; or the engine failed during the run |
+| `2` | Invalid input: a missing file, a malformed JSON argument, CQL that does not parse or translate, a bad `--data` argument |
+
+`--data` names a dataset (`fhir4ds/cli/inputs.py`). Explicitly named files
+may be NDJSON, FHIR JSON Bundles or single resources, but one of the three
+kinds per command: a mix is refused with exit `2`. A directory contributes
+its `.ndjson` files; it is read as FHIR JSON only when it holds no
+`.ndjson`. A `.json` file is classified from its first bytes and a Bundle
+is never parsed into rows. `--measurement-period-start`/`--end` belong to the
+DQM conformance runner, not to `verify`; `verify` has no `--timeout-seconds`.
 
 ### Test cases
 

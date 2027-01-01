@@ -110,8 +110,6 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 | (SV004) | Rules (phase 3): one versioning model, _seq never reused, writes hold the lock and the flush loop does not, bundle is one transaction, route registration order, FHIR status codes, token never in this package, search refuses … | [text](../../docs/reference/rules-fhir4ds__serve.md#SV004) |
 | (SV007) | Validation commands: pytest over serve tests and the cql facade suite, ruff on touched files, the container smoke script, the live Hub publish test. | [text](../../docs/reference/procedures-fhir4ds__serve.md#SV007) |
 
-## v0.0.31 rules (HTTP spec)
-
 - Version ids are ASCII digits (`writes.py::is_version_id`): `str.isdigit()` alone
   accepts `²` and `２` and `int()` then raises or re-reads them.
 - A request body carrying `NaN` / `Infinity` (as a token or as an already decoded
@@ -127,8 +125,6 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 - `HEAD /{type}/{id}` and `HEAD /health` answer with the GET status and headers.
 - `_offset` is bounded to a 64-bit integer (400 beyond).
 - Rehydration restores one `_seq` once per part (`QUALIFY row_number() ... = 1`).
-
-## v0.0.33 rules (Domain 13)
 
 - Search AND/OR is R4 `search.html` §3.1.1.1-3.1.1.2: a repeated parameter
   ANDs, a comma list inside ONE parameter ORs (`search.py::SearchQuery.identifier_groups`).

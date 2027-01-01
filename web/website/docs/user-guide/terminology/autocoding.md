@@ -65,8 +65,8 @@ coder.augment_resource(resource)
 For batch loads, hand the `AutoCoder` to a `FHIRDataLoader` and the loader applies it to every resource:
 
 ```python
-loader = FHIRDataLoader(con, terminology_endpoint=endpoint, auto_coder=coder)
-loader.load_ndjson("conditions.ndjson")
+loader = FHIRDataLoader(con, auto_coder=coder)
+loader.load_ndjson("conditions.ndjson")   # the coder runs on every resource
 ```
 
 ## 3. Resource-type → category mapping

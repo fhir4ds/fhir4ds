@@ -155,6 +155,26 @@ merged = merge_resources(cluster, survivor)  # field-level merged resource
 dedup_id = survivor_dedup_id(cluster)     # stable cluster identity
 ```
 
+### Dedup ids and persisted Linkage state
+
+A survivor's dedup id is computed from the `(resourceType, id)` pairs of
+its cluster, so `Patient/1` and `Observation/1` never share one id
+(`survivor_dedup_id`). A Quantity in the cluster key is compared at full
+precision with its comparator, a CodeableConcept on its `(system, code)`
+set, and an imprecise date does not bridge two precise dates that contradict
+each other (`docs/adr/0019`).
+
+A `dedup_linkage` table written by fhir4ds 0.0.32 or earlier carries ids from
+the old scheme. `run_dedup`, `run_encounter_dedup` and
+`upsert_dedup_linkage` refuse it with `LegacyLinkageError`, whose message
+names the remedy; nothing is written next to the old rows. Clear the table and
+rerun dedup from the source resources:
+
+```python
+from fhir4ds.dedup import delete_linkage
+delete_linkage(conn)   # every persisted Linkage row written under the old ids
+```
+
 ## 6. The curation queue
 
 Everything dedup cannot decide is written to a deterministic JSONL queue — cross-bucket near-miss pairs, tier-3 unresolved codes, refused encounter edges — sorted, `sort_keys=True`, no wall-clock:

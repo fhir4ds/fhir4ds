@@ -80,6 +80,38 @@ In addition to full measure evaluation, FHIR4DS registers specialized clinical p
 
 ---
 
+## 5. Semantics to know
+
+Both engines (the C++ extension and the Python fallback, parity-tested on
+the same cells) implement these rules:
+
+- **Units have dimensions.** A UCUM unit resolves to a dimension and an exact
+  factor (`fhir4ds/cql/duckdb/udf/quantity.py`). Arithmetic and comparison
+  between convertible units of one dimension succeed: `1 'g' + 1 'ng'` is
+  `1000000001 'ng'`, `1 'g' / 1 'ng'` is `1000000000 '1'`, and `mod` /
+  `div` answer in the divisor's unit. Equivalence (`~`) converts to the less
+  granular unit, so `10 'mm' ~ 2 'cm'` is `false` and `1 'mo' ~ 30.4375 'd'`
+  is `true`. The UCUM year is 365.25 days everywhere.
+- **`expand` is bounded.** More than 10,000 points (`EXPAND_MAX_POINTS`) is
+  refused, not truncated: the native engine raises a DuckDB `Invalid Input
+  Error` naming the cap and the remedy, the Python engine `ExpandLimitError`
+  (`fhir4ds/cql/duckdb/udf/interval.py`).
+  Without `per`, the step is one unit of the coarsest precision written on
+  the bounds (CQL 1.5 §9.10): `expand Interval[@T00:00:00, @T00:00:02]` has
+  three points. A list element with no expansion inside the DateTime range
+  makes the whole result `null`; a list element that is `null` is skipped.
+- **`as` binds tighter than arithmetic** (CQL 1.5 grammar): `1 + 2 as Integer`
+  is `1 + (2 as Integer)`. Parenthesise to cast a whole sum.
+- **`in` with a literal list** inside a retrieve is lowered to a constant
+  `IN` list (`_static_primitive_list_in`), so a thousand literals cost no
+  per-row unnest. A list held in a parameter or a column is still evaluated
+  per element.
+- **Time zones.** DateTime values with different offsets are normalised to
+  the evaluation request's offset when compared at hours or finer; day and
+  week durations read the written wall clock (`fhir4ds/evaluation.py`).
+
+---
+
 :::tip 
 
 Advanced Configuration

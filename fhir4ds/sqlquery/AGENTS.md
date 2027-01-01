@@ -104,8 +104,6 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 | (SQ012) | Per-block planning for cached generation: plan_sqlquery_parts contract (parts=[0..n-1] equals the whole plan, pinned by test_plan.py), parts generated against the document-wide relation map, parts must be a sequence, … | [text](../../docs/reference/rules-fhir4ds__sqlquery.md#SQ012) |
 | (SQ014) | v0.0.28 remediation contracts: every declared parameter type reaches DuckDB (decimal as DECIMAL(38,8)), declarations the engine cannot honour are refused, statement-less body is a typed refusal, plan-wide refusal before the first … | [text](../../docs/reference/rules-fhir4ds__sqlquery.md#SQ014) |
 
-## v0.0.33 rules
-
 - A `:name` placeholder is matched to the declared parameters case-insensitively (DuckDB's
   own rule for named-parameter tokens) and rewritten to the DECLARED spelling; an exact-match
   lookup left `:Age` for a declared `age` unrevised and a raw `ParserException` escaped

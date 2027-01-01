@@ -75,6 +75,6 @@ Evaluates `Concept_IsValidMember` or `Concept_IsConsistent` (and `Concept_IsActi
 | `get_sam(instance_id)` | A packaged SAM Library. |
 | `get_rubric(name)` | A packaged rubric (Library + criteria metadata). |
 | `piqi_resolver()` | Canonical-URL resolver over the packaged resources for `SQLQueryRunner`. |
-| `PIQIDimension` | HDQT dimension enum (4 categories, 12 dimensions). |
+| `PIQIDimension` | HDQT dimension class (a singleton, not an `Enum`; 4 categories, 13 dimensions). |
 | `resolve_dimension(mnemonic)` / `dimension_for_sam(...)` | Mnemonic → dimension resolution (alias-tolerant). |
 | `COULD_NOT_ASSESS` | Sentinel result value for terminology SAMs. |

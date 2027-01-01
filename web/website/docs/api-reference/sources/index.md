@@ -153,3 +153,17 @@ Encapsulates DuckDB secret configuration for cloud storage access.
 | GCS | `service_account_json` |
 
 **Method:** `configure(con)` — Registers a DuckDB secret for this provider.
+
+## `BCDASource`
+
+`fhir4ds.sources.BCDASource` is a `SourceAdapter` that syncs a CMS BCDA v3
+export into a DuckDB table. Its credentials are read from the environment BY
+NAME (`BCDA_CLIENT_ID`, `BCDA_CLIENT_SECRET`) and are never accepted as
+arguments. Construct it with a `BCDACredentials` object and, optionally,
+`environment` (`'sandbox'` by default), `table_name` (`'bcda_resources'`),
+`resource_types` (`ExplanationOfBenefit`, `Patient`, `Coverage`),
+`since`, `on_partial_error` (`'raise'`), `resume_job_id`, `max_workers`,
+`keep_files_dir`, `client` and `sync_on_register`. `register(con)` mounts
+the `resources` view over the backing table and makes no network call by
+default; it runs an export only when `sync_on_register=True` and the table
+has never been synced into. Call `sync(con)` to refresh.

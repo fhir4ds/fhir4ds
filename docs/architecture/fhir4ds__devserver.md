@@ -93,6 +93,9 @@ Deduplicated across notes; each with its establishing reference.
 24. **`_case_dir` is dead code while the zip loop looks up patient folders by name** — bundle-style `<uuid>-bundle` folders ship nothing despite id-based resolution existing (`madie_export_closure.py:216-229`, `madie_export_closure.py:276-279`); see open questions.
 25. **`log_message` silences all stdlib access logging** (`api.py:1344-1345`); /api/mode advertises a hardcoded `server_range ">=0.0.13"` contract consumed by the UI (`api.py:1382`).
 26. **Replace-loop shadowing suspicion**: in `_route_resource_replace`, the ndjson rewrite uses `p`/`lines` from the last dataset read — earlier ndjson datasets are effectively shadowed (`api.py:3717-3724`, `api.py:3749-3775`); intent unclear (see open questions).
+- Every path a route reads, writes or deletes goes through `fhir4ds/devserver/sandbox.py`: `resolve_inside(roots, candidate)` for reads and deletes, `resolve_write_target(roots, candidate)` for a file a route creates or rewrites (an existing target or any symlink resolves inside a root; a new file needs one ordinary name and a parent that strictly resolves inside a root). A NUL byte or a non-string part is refused before any resolve (`_reject_non_text`, `PathEscapeError`); every id that becomes a path component is a FHIR R4 `id` (`api._is_fhir_id`).
+- Every write lands through `atomic_write_text` / `atomic_write_bytes` (temporary file in the same directory, `fsync`, `os.replace`, directory `fsync`; an existing file keeps its mode); read-modify-write cycles take `file_lock(path)`.
+- Request boundary (`api._Handler._reject_untrusted_request`, `_host_is_trusted`): a `Host` that is neither loopback nor the address the server is bound to, or a present `Origin` that is not `http://<Host>`, is a `403` envelope and nothing is mutated.
 
 ## Open questions
 

@@ -52,9 +52,11 @@ large measures — with the validated planner tuning that
 1.5.6** (DuckDB 2.x wheels are cp311+ only).
 
 **Supported DuckDB versions: 1.5.6 and 2.0.1 only** (since 0.0.31). The
-native C++ engine is built per DuckDB release, and fhir4ds ships the latest
-patch of each supported minor series. `pip` keeps you on a supported version
-because the package's own requirement excludes the others.
+native C++ engine is built per DuckDB release, and fhir4ds ships a binary for
+exactly those two. The package's requirement names what each Python can
+load: `duckdb>=2.0.1,<2.0.2` on Python 3.11+, and `duckdb>=1.5.6,<2` on
+Python 3.10, where no 2.x wheel exists. That 1.5 bound is open: `pip` does
+not stop a future 1.5.x patch from installing, and `register()` then raises.
 
 If you run fhir4ds against any other DuckDB release, `fhir4ds.register()`
 raises an error that names the supported versions:

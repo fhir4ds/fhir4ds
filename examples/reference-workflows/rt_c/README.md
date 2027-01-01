@@ -52,7 +52,7 @@ The final tutorial and 100-patient shared runs used RT-A's independently derived
 | Source/variant | Source occurrences | Findings | Dedup status |
 |---|---:|---:|---|
 | Tutorial clean / repaired | 777 each | 3 each | completed |
-| Tutorial corrupted | 771 | 8 | completed |
+| Tutorial corrupted | 772 | 10 | completed |
 | 100-patient clean / repaired | 29,508 each | 153 each | FHIR4-170 |
 | 100-patient corrupted | 29,338 | 159 | FHIR4-170 |
 | 1,000-patient clean / repaired | 449,651 each | 6,261 each | FHIR4-170 |

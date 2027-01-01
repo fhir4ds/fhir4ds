@@ -83,7 +83,10 @@ result = fhir4ds.evaluate_measure(
         "ip": "Initial Population",
         "denom": "Denominator",
         "numer": "Numerator",
-    }
+    },
+    # Required CQL parameters have no default; supply them or the
+    # translation raises TranslationError naming the parameter.
+    parameters={"Measurement Period": ("2025-01-01", "2025-12-31")},
 )
 print(result)
 ```
@@ -228,7 +231,7 @@ cd ..  # back to repo root
 rm -rf web/website/static/wasm-app
 cp -r web/wasm-demo/dist/. web/website/static/wasm-app/
 
-# 5. Verify — all 11 tests must pass
+# 5. Verify — all 13 tests must pass
 cd web/wasm-demo && npx playwright test tests/e2e/playground.spec.ts tests/e2e/web-component.spec.ts
 ```
 

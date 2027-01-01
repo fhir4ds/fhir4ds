@@ -81,8 +81,6 @@ python3 -m pytest fhir4ds/claims -q
 `test_postgres_docker.py` needs Docker (skips otherwise; disable with
 `FHIR4DS_CLAIMS_PG_TEST=0`).
 
-## v0.0.31 rules
-
 - Exit codes follow the CLI table: invalid command-line/config input (a missing or
   malformed mapping, a bad policy, a missing database, an output that aliases an input)
   exits `2`; a completed run with a CRITICAL or HIGH finding, a stale state or an
@@ -99,8 +97,6 @@ python3 -m pytest fhir4ds/claims -q
 - A publication rollback goes through `fhir4ds.enrichment.publish.rollback_publication`:
   every restore is attempted; when one fails the backups, the `pending` marker and the
   lock directory stay for the next run's recovery.
-
-## v0.0.33 rules
 
 - `billablePeriod.start` is required on EVERY claim: a medical header with no
   `from_date` (with or without `through_date`) and a pharmacy claim with no

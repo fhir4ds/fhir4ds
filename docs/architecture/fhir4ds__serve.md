@@ -204,6 +204,10 @@ exports `create_app` lazily so embedders can import the package without the
   `"InterruptException"` by string, not by importing the class — fragile to
   renames (`fhir4ds/serve/execution.py:307`,
   `fhir4ds/serve/routes/summary.py:174-187`).
+- Content negotiation (`fhir4ds/serve/writes.py::representation_media_type`): `_format` wins, then `Accept`; only `application/fhir+json` and `application/json` are produced and anything else is a `406 not-supported`. An `Accept` weight outside the qvalue grammar (`nan`, `inf`, `2`, text) weighs 0 (`parameters.py`).
+- Search parameters (`fhir4ds/serve/search.py::SearchQuery.identifier_groups`): a repeated parameter ANDs, a comma list inside one parameter ORs (R4 `search.html` §3.1.1.1), so a conditional create finds every match.
+- One parse of the raw JSON body (`fhir4ds/serve/parameters.py::parse_json_body`, consumed through `parsed_json_body`): `GuardMiddleware` joins the chunks once, detects the encoding per RFC 8259 §8.1 (`json.detect_encoding`), refuses `NaN`/`Infinity` and a repeated key (400 `structure` naming the key), and publishes the document under `scope["state"]`; every body-taking route takes `body: Any = Depends(parsed_json_body)`, never the framework's decode (last-wins, UTF-8-only). Without a JSON content type the guard does not read the body and the same dependency parses it.
+- Every `405` keeps its `Allow` header, every `401` carries `WWW-Authenticate: Bearer realm="fhir4ds"` (`fhir4ds/serve/guard.py`), and `HEAD` on a resource, `$bulk-publish/{Type}.ndjson` and `/health` answers with the GET status and headers. A transaction whose entries repeat a `type/id` identity is a 400 and applies nothing (`writes.py`, `ResourceWriter.apply_bundle`).
 
 ## Open questions
 

@@ -60,11 +60,12 @@ The C++ DuckDB extensions provide maximum performance for large-scale population
 Fallback never changes results — only speed. The native and Python engines are parity-tested, so the conformance suites pass on both.
 
 ### Environment switches
-Three environment variables tune the engine. They are read at connection time.
+Four environment variables tune the engine. They are read at connection time.
 
 | Variable | Effect |
 |---|---|
-| `FHIR4DS_REQUIRE_CPP=1` | Make a missing native extension **fatal** instead of a silent fallback. Use this in CI or production where you expect the C++ engine: it raises `RuntimeError` both when DuckDB's version line has no bundled binary (`1.5.x` and `2.0.x` are shipped) and when the bundled file is missing. Without it, both cases log and fall back. The literal value `1` is what enables it — `true`/`yes` are ignored. |
+| `FHIR4DS_REQUIRE_CPP=1` | Make a missing native extension **fatal** instead of a logged fallback. Use this in CI or production where you expect the C++ engine: it raises `RuntimeError` when the bundled file for your DuckDB version is missing. Without it, that one case logs and falls back. A DuckDB release with no bundled binary (`1.5.6` and `2.0.1` are shipped) is different: `register()` raises for it whatever this switch says, unless `FHIR4DS_ALLOW_PYTHON_FALLBACK` is set. The literal value `1` is what enables it — `true`/`yes` are ignored. |
+| `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` | The only switch that permits the Python engine on a DuckDB release fhir4ds ships no binary for (`fhir4ds/native_slots.py::no_slot_outcome`; `1`, `true`, `yes` and `on` are accepted). Off by default: `register()` then raises an error that names the supported versions. |
 | `FHIR4DS_USE_CPP_VALUESET_CACHE=0` | Force the Python ValueSet membership cache even when the native extension exposes its own. Useful when mixing native UDFs with a `valueset_codes` table that is refreshed outside the loader. |
 | `FHIR4DS_CQL_LATERAL_DEDUP=0` | Disable the CQL translator's lateral-dedup optimization (which hoists repeated correlated extractions into `CROSS JOIN LATERAL`). An escape hatch if a hand-written query misbehaves; translated SQL grows substantially. |
 

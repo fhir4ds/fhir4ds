@@ -47,7 +47,7 @@ QA-D07-002/003 (expand point-type guard, 10,000-point refusal, typed `per`), QA-
 precedence), REV1B-005/008. Three-surface pins: `test_v0033_translator2_parity.py`; DQM pin
 `test_qa_v0033_d09_age_arithmetic.py`. Runtime nulls for a coarser point wait on J2's native
 `intervalContains` rebuild (strict guards in `PENDING_INTERVAL_KIND`). Handoff:
-`fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_translator2.md`.
+`../../fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_translator2.md`.
 
 ## 2026-12-31 — FIX phase, round 2, engineer R2 (cql_round2)
 
@@ -62,7 +62,7 @@ Tests: `test_v0033_static_list_membership_parity.py`, `test_v0033_expand_limit_p
 `test_v0033_translator2_parity.py` (its four duplicated blocks removed, Decimal cells added),
 `test_qa_v0033_d09_age_arithmetic.py` (python_only surface). Native halves pending the cql bundle
 rebuild: the Decimal uncertainty helpers and the expand refusal (strict claims in the tests).
-Handoff: `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_cql_round2.md`.
+Handoff: `../../fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_cql_round2.md`.
 
 ## 2027-01-01 — FIX phase, engineer W (wasm_narrowing): the uncertain product never narrows to int64
 
@@ -73,7 +73,7 @@ line for the native bundles, so the product was silently truncated there. Fix: t
 go through `cql::uncertain_multiply` and stay `__int128` end to end; a product past the Decimal range is
 NULL, as Python `_uncertain_arithmetic`. Pin: the seven `interval-multiply-*` cells of
 `test_v0033_translator2_parity.py` (three surfaces; the native ones are strict claims until the rebuild).
-Handoff: `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_wasm_narrowing.md`.
+Handoff: `../../fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_wasm_narrowing.md`.
 
 ## Post-rebuild round (Engineer P, 2027-01-01)
 
@@ -119,7 +119,7 @@ type (Integer promotes), so the Decimal rule applies on both engines instead of 
 
 Pins: `fhir4ds/cql/duckdb/tests/integration/test_v0033_r3_review_parity.py` (three surfaces; native
 halves are strict claims until the cql bundle rebuild). Handoff:
-`fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_cql_r3.md`.
+`../../fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_cql_r3.md`.
 
 - 2027-01-01 final markers (Engineer Z, bundles from `e217f4e2c9f`): the 40 strict `_pending_native` cells of
   `test_v0033_r3_review_parity.py` are plain assertions (38 pass natively on both slots); the four REV2B-004 cells of

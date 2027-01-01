@@ -57,7 +57,7 @@ cd fhir4ds
 git submodule update --init tests/data/ecqm-content-qicore-2025 tests/data/dqm-content-cms-2025
 python -m venv .venv
 source .venv/bin/activate
-pip install "fhir4ds-v2[measures]==0.0.32" jupyterlab
+pip install "fhir4ds-v2[measures]==0.0.33" jupyterlab
 jupyter lab docs/notebooks/reference/
 ```
 
@@ -65,13 +65,13 @@ To install everything up front, including the terminology extra that the
 enrichment tutorial's install cell adds:
 
 ```bash
-pip install "fhir4ds-v2[measures,terminology]==0.0.32" jupyterlab
+pip install "fhir4ds-v2[measures,terminology]==0.0.33" jupyterlab
 ```
 
 On Python 3.11 or newer, to stay on the DuckDB 1.5.x line:
 
 ```bash
-pip install "fhir4ds-v2[measures,duckdb1]==0.0.32" jupyterlab
+pip install "fhir4ds-v2[measures,duckdb1]==0.0.33" jupyterlab
 ```
 
 Every expected value in these notebooks comes from the repository: a manifest,

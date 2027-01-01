@@ -64,13 +64,15 @@ scorecard.to_dict()   # stable JSON export
 
 ## 3. Running a single SAM
 
-SAMs return rows with the uniform schema `(patient_id, element_id, data_class, entity, sam_mnemonic, result, detail)`. Run one by instance id, optionally scoped to a patient:
+SAMs return one row per (patient, element) the check applies to, with the uniform schema `(patient_id, element_id, data_class, entity, sam_mnemonic, result, detail)`. Run one by instance id, optionally scoped to a patient. A corpus with no element of that class answers an empty list, so read the set of results rather than one row:
 
 ```python
 from fhir4ds.piqi import run_sam
 
-rows = run_sam(conn, "piqi-sam-labresult-resultvalue-ispopulated")
-rows[0]["result"]    # 'pass' | 'fail'
+rows = run_sam(conn, "piqi-sam-demographics-birthdate-ispopulated")
+len(rows)                         # one row per patient the views saw
+{r["result"] for r in rows}      # {'pass'} | {'fail'} | set() on this corpus
+rows[0]["result"]                # safe only once you know the list is not empty
 ```
 
 Parameterized SAMs (regex, allowed-value lists) take their parameters through DuckDB prepared statements:
@@ -85,9 +87,9 @@ rows = run_parameterized_sam(conn, sam, {"pattern": "^[A-Z]"})
 ## 4. What ships in the box
 
 - **10 data-class views** (`piqi.<name>`): Allergy, Condition, Demographics, HealthAssessment, Immunization, LabResult, MedicalDevice, Medication, Procedure, VitalSign — each flattening its FHIR resource into the PIQI attribute shape (`<attr>_text`, `<attr>_codings`, value numbers, reference-range bounds).
-- **64 SAM instances**: the guide's standard catalog bound across the classes — populated/numeric/date checks, concept completeness (`Concept_HasCode` / `HasCodeSystem` / `HasDisplay` / `IsComplete`), temporal past/future checks, range validity, class-level duplicate detection, and plausibility checks with clearly-marked placeholder content tables.
+- **174 SAM instances**: the guide's standard catalog bound across the classes — populated/numeric/date checks, concept completeness (`Concept_HasCode` / `HasCodeSystem` / `HasDisplay` / `IsComplete`), temporal past/future checks, range validity, class-level duplicate detection, and plausibility checks with clearly-marked placeholder content tables.
 - **Prerequisite chains**: a SAM whose prerequisite failed emits no row; the prerequisite's own FAIL carries the item — the PIQI attribution rule.
-- **The HDQT taxonomy** as an enum (`PIQIDimension`): 4 categories, 12 dimensions, with an alias table absorbing the guides' own spelling inconsistencies.
+- **The HDQT taxonomy** as the class `PIQIDimension` (a plain singleton, not an `Enum`): 4 categories, 13 dimensions, with an alias table absorbing the guides' own spelling inconsistencies.
 
 ## 5. Authoring your own rubric
 
@@ -126,7 +128,8 @@ rows = run_terminology_sam(
     data_class="LabResult", entity="test",
     valueset="http://example.org/fhir/ValueSet/glucose-tests",
 )
-rows[0]["result"] is COULD_NOT_ASSESS   # True when unresolvable
+# one row per LabResult test the corpus holds; empty when it holds none
+{r["result"] for r in rows} <= {COULD_NOT_ASSESS}   # True when unresolvable
 ```
 
 Pass `endpoint=` (a `TerminologyEndpoint`) to consult a server — see the [Terminology Service guide](/docs/user-guide/terminology/terminology-service/).

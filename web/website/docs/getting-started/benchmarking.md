@@ -11,32 +11,21 @@ FHIR4DS is rigorously tested against the official CMS test bundles from two 2025
 ## 1. Accuracy Results
 
 FHIR4DS passes the conformance gate: **all measures pass in both 2025 DQM
-suites**, and 3,616 of 3,616 cells across ViewDefinition, FHIRPath, CQL, IPS
+suites**, and 3,981 of 3,981 cells across ViewDefinition, FHIRPath, CQL, IPS
 Patient Summary and OMOP (DQM counted per measure in that total; its cell
-counts are in the table). The gate scores 2,226 of the 2,230 CQL cells;
-the four whose fixtures await an upstream correction are excluded from the scored total and reported separately.
-They are not implementation gaps - see the
-[release notes](/docs/getting-started/releases/).
+counts are in the table). The gate scores 2,591 of the 2,591 CQL cells of the
+official cql-tests corpus at its pinned commit; the upstream-pending ledger is
+empty. See the [release notes](/docs/getting-started/releases/).
 
 | Metric | Result |
 |--------|-----------------|
-| **CQL** | **2,226 / 2,226 cells** (100%; 4 cells excluded pending upstream fixture corrections) |
+| **CQL** | **2,591 / 2,591 cells** (100%) |
 | **FHIRPath** | **100%** (1,038 / 1,038 tests) |
 | **SQL-on-FHIR** | **100%** (144 / 144 tests) |
 | **IPS Patient Summary** | **100%** (48 / 48 tests) |
 | **OMOP CDM v5.5** | **100%** (39 / 39 tests) |
 | **eCQMs (2025 QI-Core suite)** | **100% pass rate** (47 / 47 measures; 11,762 cells) |
 | **DQMs (2025 US-Core suite)** | **100% pass rate** (74 / 74 measures; 22,145 cells) |
-
-### Known Upstream Accuracy Gaps
-4 measures have documented accuracy gaps caused by bugs in the official CMS test bundles, not by FHIR4DS implementation errors. These measures fail equally in all conformant engines.
-
-| Measure | Issue in Upstream Test Data |
-|---------|-----------------------------|
-| **CMS135** | Heart Failure — MADIE-2124: MeasureReport has denominator-exception=0 for DENEXCEPPass test cases |
-| **CMS145** | IVF — MADIE-2124: Same pattern as CMS135 |
-| **CMS157** | Oncology — Test data has 2025 encounter dates but measurement period is 2026 |
-| **CMS1017** | Palliative Care — Non-UUID IDs, contradictory MeasureReports, missing valueset codes |
 
 ---
 

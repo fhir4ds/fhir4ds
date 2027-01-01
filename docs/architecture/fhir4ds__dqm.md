@@ -185,6 +185,7 @@ or continuously materialized (HAPI/PostgreSQL and Mongo change queues).
 - `_is_cloud_path` is duplicated between `fhir4ds/dqm/batch.py` and
   `fhir4ds/dqm/config.py` (fhir4ds/dqm/config.py:346) — adding a scheme in one
   creates inconsistent handling.
+- One output column per DECLARED population (`MeasureEvaluator._population_columns`: `measure_observation`, then `measure_observation__2`, ...); every reader of a population's column zips it with `group.populations`. A code declared twice in a group (CMS1017, CMS871) is evaluated, counted and published twice, and a stratum summary keys the repeats `<code>#2` (`_population_summary_key`).
 
 ## Open questions
 

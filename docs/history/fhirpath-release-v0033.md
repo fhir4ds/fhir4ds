@@ -2,7 +2,7 @@
 
 Engineer G (`fhirpath_python`), `fhir4ds/fhirpath/engine/**`. Native half: Engineer A
 (`ae65ee6c6b2`, bundles not rebuilt) plus the round-2 asks in
-`fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_fhirpath_python.md`.
+`../../fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_fhirpath_python.md`.
 
 - QA-D02-001 (HIGH): `[lb_av]`→kg converted through a 6-digit table and rounded UP to a whole
   unit (`1 '[lb_av]'` → `1 'kg'`). One exact UCUM mass table now (`[lb_av]` = 0.45359237 kg).

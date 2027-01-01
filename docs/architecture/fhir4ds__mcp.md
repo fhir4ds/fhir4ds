@@ -65,6 +65,7 @@ None on disk. State is in-memory: the closure `state` dict holds the lazily crea
 - `measure_population_map_tool` builds its error envelope manually (schema 1, diagnostics list) instead of calling a `to_dict` — `fhir4ds/mcp/server.py:262`.
 - `load_dataset_tool` rejects a handle-only dict: loading requires a real spec — `fhir4ds/mcp/server.py:187-190`.
 - `_require_mcp` defers the FastMCP import so the package works without the `mcp` extra installed — `fhir4ds/mcp/server.py:17-25`.
+- Every tool registers through `_tool(mcp)` (`fhir4ds/mcp/server.py`): a `_ToolError` returns the envelope `{"schema": 1, "ok": false, "diagnostics": [payload]}` instead of raising, so the diagnostic `code` and `severity` reach the client. `_forbid_unknown_keys` re-derives each argument model with `extra="forbid"` and regenerates the published input schema (`additionalProperties: false`); `libraries: []`, a `load_dataset` that names no dataset and an explain with nothing loaded are errors, not silent successes.
 
 ## Open questions
 

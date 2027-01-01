@@ -339,8 +339,6 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
 
 RT-C: `PYTHONPATH="$PWD:$PWD/examples/reference-workflows" python3 -m pytest examples/reference-workflows/tests/test_rt_c_workload.py -q`.
 
-## v0.0.31 rules
-
 - `contract_from_dict` raises `ValueError` for a document that is not a JSON object;
   `cli/workload.py::_read_contract` names the file for every problem (not JSON, not an
   object, missing field, hash mismatch). `run()` no longer catches a bare `KeyError`.

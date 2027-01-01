@@ -195,6 +195,7 @@ The bcda modules layer strictly: `fhir4ds/sources/bcda/types.py` and `fhir4ds/so
 - Validation of adapter arguments is deferred to `register()` for some adapters (CSV path
   columns, existing table names) — construction succeeds for bad inputs
   (`fhir4ds/sources/csv.py:95`, `fhir4ds/sources/existing.py:84`).
+- `FileSystemSource` detects the raw-FHIR JSON column spec ONCE, at `register()` (`fhir4ds/sources/filesystem.py::_freeze_json_columns`: `DESCRIBE` over `read_json_auto(..., sample_size=-1)`), and the `resources` view reads `read_json(..., columns={...})` from that frozen spec. DuckDB's default 20,480-row sniff sample made a key that first appears later fail every `to_json(src)` while `register()` passed. A file that appears under the glob later is read under the frozen spec; `unregister` and a failed `register` drop the spec; `get_changed_patients` keeps the full sniff on changed files only.
 
 ## Open questions
 

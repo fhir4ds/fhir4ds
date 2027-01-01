@@ -204,8 +204,6 @@ Decision: [ADR 0014](../../docs/adr/0014-a-profile-is-passive-the-profiler-never
   on the harness connection, 231 `duckdb_functions()` lookups) is not a stage.
 
 
-## v0.0.31 rules
-
 - One capture at a time per process: `_NATIVE_NAMES_CACHE` and the `duckdb.__version__`
   spoof in `_Capture._register` are process-global and unsynchronised (FHIR4-184, S120).
 - `_Capture._inputs` matches input tables by their three-part name over every catalog

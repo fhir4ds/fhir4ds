@@ -50,6 +50,7 @@ filesystem publication. Independent eligibility input is supported, while
 claim-only conversion still requires supplied eligibility to establish coverage.
 Clinical measures require their authored resource types and evidence. Claims
 resources preserve billing evidence for quality assessment and comparison.
+- A provider NPI that is not ten digits is carried (conversion drops nothing) but reported under `NPI_INVALID_RULE`; `PERIOD_REVERSED_RULE` and `PERIOD_START_MISSING_RULE` are the other contract rules of this release (`fhir4ds/claims/contract.py`, `convert.py`).
 
 ## Dependencies
 

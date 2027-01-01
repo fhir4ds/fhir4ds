@@ -93,8 +93,8 @@ FDD: `fhir4ds-private/docs/architecture/plans/FEATURE_OPERATIONS_LAYER.md` (v3.2
 - **`ok` vs `passed`**: `ok` = execution succeeded; `passed` = test
   assertions held (run_tests only). CLI exit 1 covers both.
 - **TIMEOUT code is reserved** — never emitted in v1 (no fake
-  cancellation around DuckDB); `--timeout-seconds` is validation +
-  wall-clock reporting only.
+  cancellation around DuckDB); no CLI command carries a `--timeout-seconds`
+  option (`fhir4ds verify` lost its unenforced one).
 
 
 <a id="OP007"></a>

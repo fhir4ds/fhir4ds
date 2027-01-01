@@ -15,8 +15,8 @@
   the INTERSECTION of its member spans (`pipeline.py::_cluster_core`).
 - Resolved (orchestrator): the golden generator (`scripts/gen_dedup_golden.py`, `condition_year_subsumption`)
   encoded the false merge; the `-09` row is now a `condition_year_bridge` hard negative, fixture
-  regenerated and the baseline re-recorded (72 negatives, 202 pairs; all metrics 1.0).
-  1.0 under the fix.
+  regenerated and the baseline re-recorded (72 negatives, 202 pairs; all metrics
+  1.0 under the fix).
 - Follow-ups (design decisions, not fixed): QA-D15-007 (user-guide text in `web/`), 008
   (lot/site on same-instant Immunizations), 009 (history-bundle versions).
 

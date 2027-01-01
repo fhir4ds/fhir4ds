@@ -236,6 +236,26 @@ curl "$BASE/Slot/docs-walkin-001/_history"   # versions, newest first
 </TabItem>
 </Tabs>
 
+### Search parameters and representation
+
+- **AND and OR.** A repeated parameter ANDs and a comma list inside one
+  parameter ORs (FHIR R4 `search.html` §3.1.1.1): `GET /Patient?identifier=a,b`
+  matches a resource with identifier `a` **or** `b`, and
+  `?identifier=a&identifier=b` matches one with both. A conditional create or
+  update with a comma list therefore finds every match instead of a literal
+  `a,b` token.
+- **JSON only, negotiated.** `_format` wins, then `Accept`; `json`,
+  `application/fhir+json` and `application/json` are produced (the last
+  answered as `application/json`), and anything else, XML included, is a
+  `406 not-supported` OperationOutcome (`writes.representation_media_type`).
+- **Status headers.** Every `405` carries `Allow`; every `401` carries
+  `WWW-Authenticate: Bearer realm="fhir4ds"`; a resource response carries
+  `Last-Modified` from `meta.lastUpdated`.
+- **One strict parse.** A JSON body is decoded once from the raw bytes:
+  a repeated key is a `400 structure` naming the key, `NaN`/`Infinity` are
+  refused, and the encoding (UTF-8, UTF-16 or UTF-32) is detected from the
+  BOM or the first four bytes (RFC 8259 §8.1).
+
 ## Update and delete (optimistic locking)
 
 Updates are versioned. Send `If-Match` with the `ETag` you received; a stale
