@@ -999,13 +999,15 @@ class TestExternalReviewB2DurationBetweenOperandTier:
         assert isinstance(e.left, DifferenceBetween)
         assert isinstance(e.right, Iv)
 
-    def test_unparenthesized_cast_operand_is_rejected_parentheses_work(self):
-        # Strict grammar: typeExpression sits above expressionTerm, so an
-        # unparenthesized `X as DateTime` operand is a ParseError; the
-        # parenthesized form is the sanctioned spelling.
-        with pytest.raises(ParseError):
-            self._parse_expr("days between A as DateTime and B")
-        e = self._parse_expr("days between (A as DateTime) and B")
+    def test_unparenthesized_cast_operand_is_the_first_operand(self):
+        # CQL 1.5 grammar: `expression 'as' typeSpecifier` is a
+        # castExpressionTerm, which binds tighter than the arithmetic and
+        # timing operators (QA-D03-007). So `A as DateTime` is the first
+        # operand of the duration, exactly as the parenthesized spelling
+        # parses; until v0.0.33 this was a ParseError.
+        e = self._parse_expr("days between A as DateTime and B")
+        parenthesised = self._parse_expr("days between (A as DateTime) and B")
+        assert repr(e) == repr(parenthesised)
         from ...parser.ast_nodes import DurationBetween
         assert isinstance(e, DurationBetween)
 

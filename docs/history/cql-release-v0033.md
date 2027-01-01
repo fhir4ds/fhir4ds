@@ -15,3 +15,36 @@ All in `fhir4ds/cql/terminology/`, no native half. Tests: `fhir4ds/cql/tests/uni
 | QA-D12-002 (test) | the ML guard asserted the module's absence from the session, but the plugin collects `MLItem` proxies into it | `isolation_verdict`: proxies only, child verdicts for what this process ran, `torch` absent; negative inner-project test proves it fires under `--ml-in-process` |
 
 Spec: FHIR R4 `valueset-operation-expand.html` ("Limited Expansion"), `extension-valueset-toocostly.html`, `extensibility.html` (nested extensions); FHIR R4 `ValueSet.expansion.contains.code` / `CodeSystem.code` 1..1 `code`; ADR 0007; `errors.py` ("do NOT catch this one into a WARNING + empty result").
+
+## 2026-12-31 — FIX phase, Engineer J (quantity): a unit is a dimension plus an exact factor
+
+Evolution findings QA-D22-001/002/003/006/010/011, QA-D03-003, REV1A-002/003, QA-D07-004/005/007/008 on the
+default desktop path. Native halves pending the orchestrator's rebuild of the cql bundle.
+
+| id | root cause | fix |
+|---|---|---|
+| QA-D22-001/003, QA-D03-003 (HIGH/MEDIUM) | `units_compatible()` compared base-unit STRINGS of a flat table, so any unit it did not list by name (`ng`, `t`, `cL`, `ks`, `g/L`, `ug/mL`, `kcal`, `cm3`, `yr`, `degC`) was "incompatible": null for add, mod, div, compare, convert; `1 'g' / 1 'ng'` fell to the compound `g/ng` | `_resolve_ucum_unit` (Python) / `resolve_ucum_unit` (C++): dimension + exact `num/den*10^exp10` factor, commensurable = same dimension, every cross-unit operator scales through the table first |
+| QA-D22-002/006 (HIGH/MEDIUM) | `~` rounded in the most granular unit (native: base units; Python: LHS unit; durations: days), where `10 mm` and `2 cm` both round to 0.01 m and `60 's'` and `2 'min'` both to 0.0007 d | least granular unit (§Equivalent), rounding on the shortest round-trip text half away from zero on both engines |
+| QA-D22-010/011 (LOW) | native `a` = 365.2425 d; Python kept pint's `mmHg` = 133.322387415 Pa because the redefinition raised every time | UCUM values in the atom table (`a` = 365.25 d, `mo` = a/12, `mm[Hg]` = 133.322 Pa); the dead `define()` removed |
+| REV1A-002, QA-D07-005 | `scale_units_times_factor` range-checked only the `quotient > 0` / `< 0` branches; a factor below 1e9 leaves `quotient == 0` | `extra` is checked when `quotient == 0`; `max 'a' mod 1 's'` is null natively like Python |
+| REV1A-003, QA-D07-004 | Python `quantityTruncatedDivide` returned a 21-digit quotient where the C++ twin nulls | same threshold `abs(quotient) > MAX_UNITS // 10**8` -> null |
+| QA-D07-007 (MEDIUM) | the system-less branch of `in_valueset` scanned the whole value set per call | per-URL index `code -> (systems, empty-system entry)`, memoized with the normalized set |
+| QA-D07-001 (HIGH) | the translator lowers a static literal list to the per-row `CQLListContainsEq` macro (`_operators.py::_list_contains_call`) | NEEDS_CONTEXT (translator owner): lower plain primitive literal lists to `IN (...)`; measured 0.63 s -> 0.012 s at N=10, 2,000 rows |
+| QA-D07-008 (LOW) | `udf/math.py::mathPower` logs one WARNING per unrepresentable row | NEEDS_CONTEXT (`udf/math.py` owner) |
+
+Spec: CQL 1.5 §Add / §Equal / §Greater ("the dimensions of each quantity must be the same, but not necessarily
+the unit"), §Equivalent ("convert to the least granular unit"), §Divide, §Modulo / §TruncatedDivide,
+§ConvertQuantity ("according to the conversion specified by UCUM"); UCUM tables (`a` = 365.25 d, `mo` = a/12,
+`[mm_Hg]` = 133.322 Pa). Test: `fhir4ds/cql/duckdb/tests/integration/test_quantity_ucum_units_parity.py`.
+
+## 2026-12-31 — FIX phase, engineer K (translator)
+
+QA-D03-002/REV1B-001 (Long negative exponent → Decimal), QA-D03-001/D04-002/D03-005 (kind-aware
+interval-membership routing to `intervalContains`), QA-D03-008 (+D04-005: parameter DateTime bound
+as CQL text), QA-D09-001 translator half (named age define lowers like the inline form; Decimal
+operands in `cqlUncertain*` asked to J2), QA-D04-004 (`System.Quantity` instance value typed),
+QA-D07-002/003 (expand point-type guard, 10,000-point refusal, typed `per`), QA-D03-007 (`as`
+precedence), REV1B-005/008. Three-surface pins: `test_v0033_translator2_parity.py`; DQM pin
+`test_qa_v0033_d09_age_arithmetic.py`. Runtime nulls for a coarser point wait on J2's native
+`intervalContains` rebuild (strict guards in `PENDING_INTERVAL_KIND`). Handoff:
+`fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_translator2.md`.

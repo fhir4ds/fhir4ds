@@ -1001,3 +1001,25 @@ equivalence is not transitive, so a greedy first match is order dependent.
 
 In the native parser a standalone `ofType(...)`/`extension(...)` is a dedicated node whose
 input is the implicit context resource, like the dotted form.
+
+<a id="V0033-R1-EQUIVALENCE-TYPING"></a>
+
+## FHIR equivalence rules, exact mass, model-driven typing (v0.0.33)
+
+FHIR R4 §2.9.1.6 changes `~` only: for equivalence a datatype ignores its `id` (a resource keeps
+it), a Coding is its `system` and `code` (version, display, userSelected ignored), and two
+CodeableConcepts are equivalent on a non-empty intersection of equivalent codings; `=` still
+compares every child (`e1 = e2` differing by `id` is false). The two datatypes are recognised by
+their element names, because the model types an unmodelled field as `object`.
+
+Mass units are one exact UCUM table (`[lb_av]` = 0.45359237 kg, `[oz_av]` = 0.028349523 kg);
+a conversion is never rounded to a whole unit. A quantity with an invalid unit makes `=` and
+`!=` empty whichever side it is on (§6.1.1).
+
+`as`/`ofType` are exact when the SPECIFIER is a FHIR primitive (`Patient.gender.ofType(string)`
+is empty, official fixture); a datatype specifier keeps §6.3.1 (`id.ofType(Element)` is `id`,
+R4 primitives derive from Element). This corrects the K036 sentence above that made the `as
+Element` gate permanent: the gate preserves parity with a primitive VALUE, not the fixture rule.
+The Python engine reads the generated `models/r4/path2Type.json` for datatypes whether or not a
+model is passed; an element NAME decides a type only when every R4 occurrence in that table is a
+datatype and the object's keys fit it, because the table omits backbone elements.
