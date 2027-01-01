@@ -131,9 +131,18 @@ UDF_CASES = [
     ("T00:00:00.000", "T23:59:59.999", "T12", True),
     ("T00:00:00.000", "T23:59:59.999", "T00:00:00", True),
     ("T00:00:00.000", "T23:59:59.999", "T00:00:00.001", True),
-    # A Date IS promoted to midnight beside a DateTime bound with time
-    # components (CQL 1.5 §Equal); a day-precision DateTime (`...T`) is not.
-    ("2024-01-01T00:00:00.000", "2024-12-31T23:59:59.999", "2024-01-01", True),
+    # A Date POINT keeps its day precision beside a DateTime bound with time
+    # components: CQL 1.5 §ToDateTime (Date overload) makes it "a DateTime
+    # with the time components unspecified", so on the boundary day the hour
+    # comparison stops and the result is null, exactly as for the
+    # day-precision ``@2024-01-01T`` of cql-tests
+    # ``DateTimeInDayPrecisionAtMillisecondStart`` (and
+    # ``@2012-01-01 between @2012-01-01T12 and @2012-01-02T12`` is null,
+    # CqlComparisonOperatorsTest.xml).  A Date in the middle of the interval
+    # is still decided by its day (the next row).  QA-D04-001.
+    ("2024-01-01T00:00:00.000", "2024-12-31T23:59:59.999", "2024-01-01", None),
+    ("2024-01-01T00:00:00.000", "2024-12-31T23:59:59.999", "2024-06-15", True),
+    ("2024-01-01T00:00:00.000", "2024-12-31T23:59:59.999", "2024-12-31", None),
 ]
 
 

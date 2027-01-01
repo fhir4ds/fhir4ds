@@ -50,5 +50,9 @@ struct DateTimeValue {
 // routed here (CQL-14 doctrine); callers only reach this for hour-or-finer
 // comparisons where at least one operand has an explicit offset.
 DateTimeValue normalize_for_temporal_compare(const DateTimeValue &value, int32_t assumed_offset_minutes);
+// The same instant written in the evaluation zone (`assumed_offset_minutes`),
+// offset included; an offset-less value is already there and is returned
+// unchanged (QA-D22-007, the expand loop).
+DateTimeValue to_evaluation_zone(const DateTimeValue &value, int32_t assumed_offset_minutes);
 
 } // namespace cql

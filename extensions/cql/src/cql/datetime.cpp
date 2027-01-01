@@ -482,6 +482,26 @@ DateTimeValue from_epoch_millis(int64_t millis, const DateTimeValue &source) {
 
 } // namespace
 
+DateTimeValue to_evaluation_zone(const DateTimeValue &value, int32_t assumed_offset_minutes) {
+	DateTimeValue out = value;
+	if (!out.has_tz) {
+		// Already written in the evaluation zone (CQL 1.5 §ToDateTime: "If no
+		// timezone offset is supplied, the timezone offset of the evaluation
+		// request timestamp is assumed"): it does not move and keeps its
+		// offset-less spelling.
+		return out;
+	}
+	// Carry the instant into the evaluation zone and write it THERE, offset
+	// included, so a consumer that compares written components (expand's loop)
+	// compares instants without losing the zone.
+	const int64_t millis = out.to_epoch_millis() - static_cast<int64_t>(out.tz_offset_minutes) * kMillisPerMinute +
+	                       static_cast<int64_t>(assumed_offset_minutes) * kMillisPerMinute;
+	out = from_epoch_millis(millis, out);
+	out.has_tz = true;
+	out.tz_offset_minutes = assumed_offset_minutes;
+	return out;
+}
+
 DateTimeValue normalize_for_temporal_compare(const DateTimeValue &value, int32_t assumed_offset_minutes) {
 	DateTimeValue walker = value;
 	if (!walker.has_tz) {

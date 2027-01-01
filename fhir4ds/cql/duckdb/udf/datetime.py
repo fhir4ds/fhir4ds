@@ -267,7 +267,8 @@ def _low_boundary(iso_str: str) -> datetime:
     comps = _parse_components(iso_str)
     return datetime(comps['year'], comps['month'], comps['day'],
                     comps['hour'], comps['minute'], comps['second'],
-                    comps['millisecond'] * 1000)
+                    comps['millisecond'] * 1000,
+                    tzinfo=_tzinfo_from_components(comps))
 
 
 def _high_boundary(iso_str: str) -> datetime:
@@ -293,7 +294,7 @@ def _high_boundary(iso_str: str) -> datetime:
     if prec_idx < 1:  # month
         mo = 12
         d = 31
-    return datetime(y, mo, d, h, mi, s, ms * 1000)
+    return datetime(y, mo, d, h, mi, s, ms * 1000, tzinfo=_tzinfo_from_components(comps))
 
 
 def _duration_high_boundary(iso_str: str, unit_key: str) -> datetime:
@@ -344,7 +345,7 @@ def _duration_high_boundary(iso_str: str, unit_key: str) -> datetime:
     if current_idx < 6 <= target_idx:
         ms = 999
 
-    return datetime(y, mo, d, h, mi, s, ms * 1000)
+    return datetime(y, mo, d, h, mi, s, ms * 1000, tzinfo=_tzinfo_from_components(comps))
 
 
 def _days_in_month(year: int, month: int) -> int:
@@ -357,6 +358,40 @@ def _add_calendar_months(value: datetime, months: int) -> datetime:
     month = month_zero + 1
     day = min(value.day, _days_in_month(year, month))
     return value.replace(year=year, month=month, day=day)
+
+
+def _request_tzinfo() -> timezone:
+    """The evaluation-request offset as a ``tzinfo`` (default UTC, FHIR4-167)."""
+    return timezone(timedelta(minutes=_evaluation_request_offset_minutes()))
+
+
+def _tzinfo_from_components(comps: dict) -> timezone | None:
+    """The offset a component dict was written with, or None (offset-less)."""
+    tz = comps.get('tz', '')
+    if not tz:
+        return None
+    if tz == 'Z':
+        return timezone.utc
+    sign = 1 if tz[0] == '+' else -1
+    tz_parts = tz[1:].split(':')
+    tz_hours = int(tz_parts[0])
+    tz_minutes = int(tz_parts[1]) if len(tz_parts) > 1 else 0
+    return timezone(timedelta(minutes=sign * (tz_hours * 60 + tz_minutes)))
+
+
+def _assume_request_offset(value: datetime) -> datetime:
+    """An offset-less DateTime is written in the evaluation-request zone.
+
+    CQL 1.5 §ToDateTime (and §DateTime): "If no timezone offset is supplied,
+    the timezone offset of the evaluation request timestamp is assumed."  A
+    naive operand beside an offset-aware one is therefore the same kind of
+    instant, not an incomparable one: elapsed-time arithmetic gives it the
+    request offset instead of answering null (or, worse, comparing wall
+    clocks).
+    """
+    if value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=_request_tzinfo())
 
 
 def _wall_clock(value: datetime) -> datetime:
@@ -394,9 +429,14 @@ def _duration_in_calendar_years(s: datetime, e: datetime) -> int:
 
 
 def _elapsed_seconds(s: datetime, e: datetime) -> float | None:
-    """Return elapsed seconds, rejecting mixed timezone-aware/naive inputs."""
-    if (s.tzinfo is None) != (e.tzinfo is None):
-        return None
+    """Elapsed seconds between two instants.
+
+    A naive operand takes the evaluation-request offset (CQL 1.5 §ToDateTime:
+    "If no timezone offset is supplied, the timezone offset of the evaluation
+    request timestamp is assumed"), so a naive and an offset-aware operand
+    compare as instants; day/week callers strip both to the wall clock first.
+    """
+    s, e = _assume_request_offset(s), _assume_request_offset(e)
     if s.tzinfo is not None and e.tzinfo is not None:
         s = s.astimezone(timezone.utc)
         e = e.astimezone(timezone.utc)
@@ -460,8 +500,7 @@ def _subday_boundary_difference(s: datetime, e: datetime, unit_ms: int) -> int |
     boundary indices, NOT truncation of the elapsed duration (that is
     §8.8 Duration semantics).
     """
-    if (s.tzinfo is None) != (e.tzinfo is None):
-        return None
+    s, e = _assume_request_offset(s), _assume_request_offset(e)
     epoch = _dt_class(1970, 1, 1)
     if s.tzinfo is not None:
         s = s.astimezone(timezone.utc).replace(tzinfo=None)
@@ -2311,37 +2350,42 @@ def cqlDateTimeEqual(a: str | None, b: str | None) -> bool | None:
     return True
 
 
-def cqlDateTimeEqualListElement(a: str | None, b: str | None) -> bool | None:
-    """List-element temporal equality (§10.3/§10.4 Equal (List) elements).
+def _list_element_temporal_compare(a_s: str, b_s: str) -> tuple[int, bool]:
+    """Compare two temporal list elements like the point ``=`` / ``~`` do.
 
-    Element comparisons follow the §Equal precision-uncertainty rule: a
-    second-vs-millisecond precision mismatch on a DateTime/DATE element is
-    UNCERTAIN (null).  TIME elements are the §Time exception — "seconds and
-    milliseconds are combined and represented as a Decimal for the purposes of
-    comparison ... When milliseconds are null, they are combined as .0 ... This
-    is true of all comparison operations for time values ... or when
-    comparison is performed as part of other operations" — so they compare at
-    millisecond precision with a null millisecond read as 0 (AMUX-171's rule,
-    applied here to list elements by FHIR4-34).  Consequence:
+    Returns ``(cmp, certain)``: ``certain`` is false when the elements are
+    equal only down to the coarser precision.  CQL 1.5 §Equal (DateTime and
+    Time alike): "for the purposes of comparison, seconds and milliseconds
+    are combined as a single precision using a decimal, with decimal equality
+    semantics" (CQL 1.4; cql-tests cbba01a
+    ``DateTimeIncludedInNoMillisecondsTrue`` supersedes the pre-1.4
+    ``DateTimeIncludedInNull`` reading), so a second-precision element reads
+    as ``.000`` next to a millisecond one on both engines.
+    """
+    cmp, certain = _compare_at_min_precision(a_s, b_s, combined_seconds_ms=True)
+    return cmp, certain
+
+
+def cqlDateTimeEqualListElement(a: str | None, b: str | None) -> bool | None:
+    """List-element temporal equality (§10.3 / §10.4 Equal on lists).
+
+    "if the element is equal to an element of the list" uses the point
+    ``=`` semantics (§Equal): a second-vs-millisecond DateTime or Time pair is
+    ONE combined decimal precision, so it is decided, exactly as point ``=``
+    and ``intervalEquals`` decide it.  Every other precision mismatch stays
+    UNCERTAIN (null):
 
       { @T15:59:59.999, ... } properly includes @T15:59:59   false
           (official fixture CqlListOperatorsTest.xml::ProperContainsTimeNull;
            the point reads 15:59:59.000, so no element equals it)
-      { @T15:59:59 } contains @T15:59:59.000                 true
-      { @2017-09-01T00:00:00.000 } contains @2017-09-01T00:00:00   null
-          (DateTime elements keep the fixture-pinned uncertainty;
-           CqlIntervalOperatorsTest.xml::TimeProperContainsNull /
-           DateTimeIncludedInNull are the interval-surface equivalents.)
+      { @2017-09-01T00:00:00.000 } contains @2017-09-01T00:00:00   true
+      { @2017-09-01T00 } contains @2017-09-01T00:00:00             null
     """
     if a is None or b is None:
         return None
     a_s, b_s = str(a), str(b)
     try:
-        cmp, certain = _compare_at_min_precision(
-            a_s,
-            b_s,
-            combined_seconds_ms=_is_time_only_text(a_s) and _is_time_only_text(b_s),
-        )
+        cmp, certain = _list_element_temporal_compare(a_s, b_s)
     except (ValueError, KeyError, OverflowError):
         # Malformed temporal text: match the native C++
         # CqlDateTimeEqualListElementFunc, which returns NULL (validity
@@ -2355,15 +2399,18 @@ def cqlDateTimeEqualListElement(a: str | None, b: str | None) -> bool | None:
 
 
 def cqlDateTimeEquivalentListElement(a: str | None, b: str | None) -> bool:
-    """List-element temporal EQUIVALENCE (CQL 2.0 ``~in``/``~contains``).
+    """List-element temporal EQUIVALENCE (§Equivalent, CQL 2.0 ``~in``/``~contains``).
 
-    Unlike equality (where a DateTime precision mismatch is uncertain/null),
-    §6.1.2 Equivalent on temporals is FALSE at differing precision, TRUE at
-    equal precision + same instant; offsets compare as instants.
+    "With the exception of null behavior and the semantics for specific types
+    defined below, equivalence is the same as equality", and DateTime and Time
+    define no precision rule of their own: the combined seconds+milliseconds
+    precision of §Equal applies here too (§Time says so explicitly for every
+    comparison), while any other precision mismatch is FALSE, as point ``~``
+    answers it (cql-tests ``DateTimeEquivalentIsFalse``:
 
-    TIME elements combine seconds+milliseconds (§Time, AMUX-171 rule) like
-    equality does, so ``{@T15:59:59} ~contains @T15:59:59.000`` is TRUE while
-    ``{@2017-09-01T00:00:00.000} ~contains @2017-09-01T00:00:00`` stays FALSE.
+      { @T15:59:59 }             ~contains @T15:59:59.000             true
+      { @2017-09-01T00:00:00.000 } ~contains @2017-09-01T00:00:00    true
+      { @2017-09-01T00 }         ~contains @2017-09-01T00:00:00      false
     """
     if a is None and b is None:
         return True
@@ -2371,16 +2418,10 @@ def cqlDateTimeEquivalentListElement(a: str | None, b: str | None) -> bool:
         return False
     a_s, b_s = str(a), str(b)
     try:
-        cmp, certain = _compare_at_min_precision(
-            a_s,
-            b_s,
-            combined_seconds_ms=_is_time_only_text(a_s) and _is_time_only_text(b_s),
-        )
+        cmp, certain = _list_element_temporal_compare(a_s, b_s)
     except (ValueError, KeyError, OverflowError):
         return False
-    if not certain:
-        return False
-    return cmp == 0
+    return certain and cmp == 0
 
 
 def _extract_datetime_from_interval(s: str) -> str:

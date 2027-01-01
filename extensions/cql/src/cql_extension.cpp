@@ -179,6 +179,22 @@ static int64_t ToEpochMillisForElapsed(const cql::DateTimeValue &value) {
 	return millis;
 }
 
+// CQL 1.5 §ToDateTime (and §DateTime): "If no timezone offset is supplied,
+// the timezone offset of the evaluation request timestamp is assumed."  An
+// offset-less operand in an elapsed-time calculation is therefore written in
+// the evaluation zone, not an incomparable value: it takes the request
+// offset, so `duration in hours between @2024-01-15T10:30:00 and
+// @2024-01-15T10:30:00Z` is 0 instead of null, and an offset-bearing operand
+// against an offset-less one no longer shifts by the offset (QA-D22-004 /
+// QA-D22-005; Python `_assume_request_offset`).
+static cql::DateTimeValue AssumeRequestOffset(cql::DateTimeValue value) {
+	if (!value.has_tz) {
+		value.has_tz = true;
+		value.tz_offset_minutes = cql::evaluation_request_offset_minutes();
+	}
+	return value;
+}
+
 // Floor division for int64 (C++ integer division truncates toward zero).
 static int64_t FloorDivInt64(int64_t a, int64_t b) {
 	int64_t q = a / b;
@@ -626,33 +642,27 @@ DEFINE_TWO_STR_BIGINT_UDF(DifferenceInDaysFunc, {
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(DifferenceInHoursFunc, {
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		// CQL §8.7: count hour boundaries crossed, not truncated elapsed hours
-		result_data[i] = FloorDivInt64(ToEpochMillisForElapsed(*b_dt), MS_PER_HOUR) -
-		                 FloorDivInt64(ToEpochMillisForElapsed(*a_dt), MS_PER_HOUR);
-	}
+	// CQL §8.7: count hour boundaries crossed, not truncated elapsed hours.
+	// An offset-less operand takes the evaluation-request offset
+	// (AssumeRequestOffset), never null.
+	result_data[i] = FloorDivInt64(ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)), MS_PER_HOUR) -
+	                 FloorDivInt64(ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt)), MS_PER_HOUR);
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(DifferenceInMinutesFunc, {
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		// CQL §8.7: count minute boundaries crossed, not truncated elapsed minutes
-		result_data[i] = FloorDivInt64(ToEpochMillisForElapsed(*b_dt), MS_PER_MINUTE) -
-		                 FloorDivInt64(ToEpochMillisForElapsed(*a_dt), MS_PER_MINUTE);
-	}
+	// CQL §8.7: count minute boundaries crossed, not truncated elapsed minutes.
+	// An offset-less operand takes the evaluation-request offset
+	// (AssumeRequestOffset), never null.
+	result_data[i] = FloorDivInt64(ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)), MS_PER_MINUTE) -
+	                 FloorDivInt64(ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt)), MS_PER_MINUTE);
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(DifferenceInSecondsFunc, {
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		// CQL §8.7: count second boundaries crossed, not truncated elapsed seconds
-		result_data[i] = FloorDivInt64(ToEpochMillisForElapsed(*b_dt), MS_PER_SECOND) -
-		                 FloorDivInt64(ToEpochMillisForElapsed(*a_dt), MS_PER_SECOND);
-	}
+	// CQL §8.7: count second boundaries crossed, not truncated elapsed seconds.
+	// An offset-less operand takes the evaluation-request offset
+	// (AssumeRequestOffset), never null.
+	result_data[i] = FloorDivInt64(ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)), MS_PER_SECOND) -
+	                 FloorDivInt64(ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt)), MS_PER_SECOND);
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(DifferenceInWeeksFunc, {
@@ -665,29 +675,20 @@ DEFINE_TWO_STR_BIGINT_UDF(DifferenceInWeeksFunc, {
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(DifferenceInMillisecondsFunc, {
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		result_data[i] = ToEpochMillisForElapsed(*b_dt) - ToEpochMillisForElapsed(*a_dt);
-	}
+	result_data[i] = ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)) -
+	                 ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt));
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(WeeksBetweenFunc, {
 	// CQL §16.14: WeeksBetween counts *complete* 7-day periods.
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		int64_t ms_diff = ToEpochMillisForElapsed(*b_dt) - ToEpochMillisForElapsed(*a_dt);
-		result_data[i] = ms_diff / (MS_PER_DAY * 7);
-	}
+	int64_t ms_diff = ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)) -
+	                  ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt));
+	result_data[i] = ms_diff / (MS_PER_DAY * 7);
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(MillisecondsBetweenFunc, {
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		result_data[i] = ToEpochMillisForElapsed(*b_dt) - ToEpochMillisForElapsed(*a_dt);
-	}
+	result_data[i] = ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)) -
+	                 ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt));
 })
 
 // date_diff equivalents (match Python's DaysBetween/MonthsBetween/etc. macros)
@@ -702,36 +703,31 @@ DEFINE_TWO_STR_BIGINT_UDF(MonthsBetweenFunc, {
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(DaysBetweenFunc, {
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		int64_t ms_diff = ToEpochMillisForElapsed(*b_dt) - ToEpochMillisForElapsed(*a_dt);
-		result_data[i] = ms_diff / MS_PER_DAY;
-	}
+	// An offset-less operand takes the evaluation-request offset
+	// (AssumeRequestOffset), never null.
+	result_data[i] = (ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)) -
+	                  ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt))) / MS_PER_DAY;
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(HoursBetweenFunc, {
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		result_data[i] = (ToEpochMillisForElapsed(*b_dt) - ToEpochMillisForElapsed(*a_dt)) / MS_PER_HOUR;
-	}
+	// An offset-less operand takes the evaluation-request offset
+	// (AssumeRequestOffset), never null.
+	result_data[i] = (ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)) -
+	                  ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt))) / MS_PER_HOUR;
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(MinutesBetweenFunc, {
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		result_data[i] = (ToEpochMillisForElapsed(*b_dt) - ToEpochMillisForElapsed(*a_dt)) / MS_PER_MINUTE;
-	}
+	// An offset-less operand takes the evaluation-request offset
+	// (AssumeRequestOffset), never null.
+	result_data[i] = (ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)) -
+	                  ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt))) / MS_PER_MINUTE;
 })
 
 DEFINE_TWO_STR_BIGINT_UDF(SecondsBetweenFunc, {
-	if (a_dt->has_tz != b_dt->has_tz) {
-		result_mask.SetInvalid(i);
-	} else {
-		result_data[i] = (ToEpochMillisForElapsed(*b_dt) - ToEpochMillisForElapsed(*a_dt)) / MS_PER_SECOND;
-	}
+	// An offset-less operand takes the evaluation-request offset
+	// (AssumeRequestOffset), never null.
+	result_data[i] = (ToEpochMillisForElapsed(AssumeRequestOffset(*b_dt)) -
+	                  ToEpochMillisForElapsed(AssumeRequestOffset(*a_dt))) / MS_PER_SECOND;
 })
 
 // =====================================================================
@@ -1101,7 +1097,11 @@ static void IntervalWidthFunc(DataChunk &args, ExpressionState &state, Vector &r
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		if (iv->bound_type == cql::BoundType::DateTime || iv->bound_type == cql::BoundType::Time) {
+		// An interval with no bound at all (Interval[null, null]) has no
+		// point type to reject: its width is null (CQL §Width; the parsed
+		// type defaults to DateTime), as on the Python engine (QA-D22-012).
+		if ((iv->low || iv->high) &&
+		    (iv->bound_type == cql::BoundType::DateTime || iv->bound_type == cql::BoundType::Time)) {
 			throw InvalidInputException("Width is not defined for DateTime or Time intervals");
 		}
 		auto width = iv->width_string();
@@ -2181,7 +2181,8 @@ DEFINE_ONE_STR_STR_UDF(IntervalSizeFunc, {
 	// intervals per CQL v1.5.3 §19.18 (cross-references §19.25 Width).
 	// Raise to match Python-fallback behavior and preserve backend parity
 	// (GLOBAL_RULES.md mandates identical semantic results across backends).
-	if (iv->bound_type == cql::BoundType::DateTime || iv->bound_type == cql::BoundType::Time) {
+	if ((iv->low || iv->high) &&
+	    (iv->bound_type == cql::BoundType::DateTime || iv->bound_type == cql::BoundType::Time)) {
 		throw InvalidInputException("The Size operator is not defined for date/time intervals. "
 		                            "Use 'duration in' instead (CQL §19.18).");
 	}
@@ -2644,6 +2645,21 @@ ExpandTemporalInterval(const cql::Interval &iv, const ExpandStep &step) {
 
 	cql::DateTimeValue start = *iv.low->dt_val;
 	cql::DateTimeValue end = *iv.high->dt_val;
+	// CQL 1.5 §9 Expand: the partitions are contributed "on or after the
+	// lower boundary and ... on or before the upper boundary" by the DateTime
+	// comparison, and "If no timezone offset is supplied, the timezone offset
+	// of the evaluation request timestamp is assumed" (§ToDateTime).  Bounds
+	// written in different zones are therefore carried into the evaluation
+	// zone before the loop compares written components, so the loop compares
+	// INSTANTS (it used to order a naive bound against an offset-bearing one by
+	// wall clock; the Python engine raised QA-D22-007).  An offset-less bound
+	// does not move and keeps its spelling; Python `_expand_temporal` agrees.
+	if (!start.is_time && !end.is_time &&
+	    (start.has_tz != end.has_tz || (start.has_tz && start.tz_offset_minutes != end.tz_offset_minutes))) {
+		const int32_t assumed_offset = cql::evaluation_request_offset_minutes();
+		start = cql::to_evaluation_zone(start, assumed_offset);
+		end = cql::to_evaluation_zone(end, assumed_offset);
+	}
 	// CQL 1.5 §9 Expand: "If the interval boundaries are more precise than
 	// the per quantity, the more precise values will be truncated to the
 	// precision specified by the per quantity." And for boundaries LESS
@@ -3629,11 +3645,16 @@ static void CqlDateTimeEqualListElementFunc(DataChunk &args, ExpressionState &st
 		}
 		auto a_rank = PrecisionRank((*a_dt).precision);
 		auto b_rank = PrecisionRank((*b_dt).precision);
-		// §Time: TIME seconds+milliseconds are ONE combined decimal precision.
+		// CQL 1.5 §Equal (DateTime and Time alike, every comparison): "for the
+		// purposes of comparison, seconds and milliseconds are combined as a
+		// single precision using a decimal, with decimal equality semantics"
+		// (CQL 1.4; cql-tests cbba01a DateTimeIncludedInNoMillisecondsTrue).
+		// List `contains` uses `=`, so the pair is decided here exactly as
+		// point `=` and intervalEquals decide it (QA REV1B-003; Python
+		// `_list_element_temporal_compare`).
 		const bool time_combined_sec_ms =
-		    (*a_dt).is_time && (*b_dt).is_time &&
-		    ((a_rank == SECOND_RANK && b_rank == MILLISECOND_RANK) ||
-		     (a_rank == MILLISECOND_RANK && b_rank == SECOND_RANK));
+		    (a_rank == SECOND_RANK && b_rank == MILLISECOND_RANK) ||
+		    (a_rank == MILLISECOND_RANK && b_rank == SECOND_RANK);
 		auto target = PrecisionByRank(std::min(a_rank, b_rank));
 		if (time_combined_sec_ms) {
 			target = cql::DateTimeValue::Precision::Millisecond;
@@ -3705,10 +3726,11 @@ static void CqlDateTimeEquivalentListElementFunc(DataChunk &args, ExpressionStat
 		}
 		auto a_rank = PrecisionRank((*a_dt).precision);
 		auto b_rank = PrecisionRank((*b_dt).precision);
+		// Seconds+milliseconds are ONE combined decimal precision for DateTime
+		// elements too (§Equal, see CqlDateTimeEqualListElementFunc).
 		const bool time_combined_sec_ms =
-		    (*a_dt).is_time && (*b_dt).is_time &&
-		    ((a_rank == SECOND_RANK && b_rank == MILLISECOND_RANK) ||
-		     (a_rank == MILLISECOND_RANK && b_rank == SECOND_RANK));
+		    (a_rank == SECOND_RANK && b_rank == MILLISECOND_RANK) ||
+		    (a_rank == MILLISECOND_RANK && b_rank == SECOND_RANK);
 		auto target = PrecisionByRank(std::min(a_rank, b_rank));
 		if (time_combined_sec_ms) {
 			target = cql::DateTimeValue::Precision::Millisecond;
@@ -3909,10 +3931,17 @@ static cql::Optional<int64_t> ComputeDurationBetweenValue(const cql::DateTimeVal
 	if (u == "month") {
 		return DurationInCalendarMonths(start, end);
 	}
-	if (start.has_tz != end.has_tz) {
-		return cql::NullOpt<int64_t>();
-	}
-	int64_t delta = ToEpochMillisForElapsed(end) - ToEpochMillisForElapsed(start);
+	// CQL 1.5 §Duration: "When computing the duration between DateTime values
+	// with different timezone offsets, the values are normalized to the
+	// timezone offset of the evaluation request timestamp, but only when the
+	// comparison precision is hours, minutes, seconds, or milliseconds" (day
+	// and week read the written wall clock below).  An offset-less operand
+	// already sits in that zone (§ToDateTime: "If no timezone offset is
+	// supplied, the timezone offset of the evaluation request timestamp is
+	// assumed"), so it takes the request offset instead of making the result
+	// null (QA-D22-004 / QA-D22-005; Python `_assume_request_offset`).
+	int64_t delta = ToEpochMillisForElapsed(AssumeRequestOffset(end)) -
+	                ToEpochMillisForElapsed(AssumeRequestOffset(start));
 	// CQL §Duration: different offsets are normalized to the evaluation-request
 	// offset "only when the comparison precision is hours, minutes, seconds, or
 	// milliseconds". Day and week read the WRITTEN components as wall-clock
@@ -3967,9 +3996,10 @@ static cql::Optional<int64_t> ComputeDifferenceBetweenValue(const cql::DateTimeV
 	if (u == "day") {
 		return cql::AgeCalculator::diff_days(start, end);
 	}
-	if (start.has_tz != end.has_tz) {
-		return cql::NullOpt<int64_t>();
-	}
+	// An offset-less operand takes the evaluation-request offset, as in
+	// ComputeDurationBetweenValue.
+	const cql::DateTimeValue start_utc = AssumeRequestOffset(start);
+	const cql::DateTimeValue end_utc = AssumeRequestOffset(end);
 	// CQL 1.5 §8.7 Difference: "returns the number of boundaries crossed
 	// for the specified precision" — for sub-day precisions a boundary is a
 	// unit mark on the (offset-normalized) timeline, so the count is the
@@ -3988,19 +4018,17 @@ static cql::Optional<int64_t> ComputeDifferenceBetweenValue(const cql::DateTimeV
 	} else {
 		return cql::NullOpt<int64_t>();
 	}
-	return FloorDivInt64(ToEpochMillisForElapsed(end), unit_ms) -
-	       FloorDivInt64(ToEpochMillisForElapsed(start), unit_ms);
+	return FloorDivInt64(ToEpochMillisForElapsed(end_utc), unit_ms) -
+	       FloorDivInt64(ToEpochMillisForElapsed(start_utc), unit_ms);
 }
 
-// In the §22.21 uncertainty path, a naive (offset-less) boundary paired
-// with an offset-aware boundary is interpreted at UTC, matching the Python
-// boundary functions (the crisp elapsed path keeps mixed aware/naive null).
+// In the §22.21 uncertainty path a naive (offset-less) boundary takes the
+// evaluation-request offset (UTC by default), exactly like the crisp elapsed
+// path (AssumeRequestOffset); Python's `_low_boundary` / `_high_boundary`
+// keep the authored offset and `_assume_request_offset` supplies the request
+// one.
 static cql::DateTimeValue AsUtcIfNaive(cql::DateTimeValue v) {
-	if (!v.has_tz) {
-		v.has_tz = true;
-		v.tz_offset_minutes = 0;
-	}
-	return v;
+	return AssumeRequestOffset(v);
 }
 
 // FHIR4-71 / AMUX-171: CQL §Types/Time makes seconds and milliseconds ONE
@@ -6878,6 +6906,41 @@ static void CqlDateTimeAddFunc(DataChunk &args, ExpressionState &state, Vector &
 // =====================================================================
 // collapse_intervals(intervals_json VARCHAR) → VARCHAR
 // =====================================================================
+// CQL 1.5 §9.3 Collapse: "the unique set of intervals that completely covers
+// the ranges present in the given list ... adjacent intervals within a
+// sorted list are merged if they either overlap or meet".  Both decisions
+// compare bounds as the point type does: an offset-bearing DateTime pair as
+// INSTANTS (§Collapse inherits the DateTime comparison; "If no timezone
+// offset is supplied, the timezone offset of the evaluation request timestamp
+// is assumed"), a mixed-precision pair down to the coarser precision.  An
+// UNCERTAIN pair (equal only at the coarser precision) is read as "equal":
+// it keeps its authored order in the sort and merges, exactly as the Python
+// authority does (`_collapse_cmp`; QA-D22-008 - the raw `BoundValue::compare`
+// used here ordered offset bounds by wall clock and left a year-precision
+// interval and the one it covers unmerged with swapped bounds).
+static int CollapseBoundCmp(const cql::BoundValue &a, const cql::BoundValue &b) {
+	auto cmp = cql::compare_bounds_nullable(a, b);
+	if (!cmp) {
+		return 0;
+	}
+	return *cmp < 0 ? -1 : (*cmp > 0 ? 1 : 0);
+}
+
+// Is `from` at or after `to`?  An uncertain pair reads as equal (true).
+static bool CollapseBoundReaches(const cql::BoundValue &from, const cql::BoundValue &to) {
+	return CollapseBoundCmp(from, to) >= 0;
+}
+
+// The point just after `high` (CQL §6.18 Successor at the authored precision),
+// or NullOpt when the point type has none (String) or it is the type maximum.
+static cql::Optional<cql::BoundValue> CollapseSuccessor(const cql::BoundValue &high) {
+	auto text = cql::successor_of(high.raw_str);
+	if (!text) {
+		return cql::NullOpt<cql::BoundValue>();
+	}
+	return cql::BoundValue::from_interval_bound_string(*text);
+}
+
 static void CollapseIntervalsFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
 	UnifiedVectorFormat iv_data;
@@ -6923,7 +6986,7 @@ static void CollapseIntervalsFunc(DataChunk &args, ExpressionState &state, Vecto
 			if (!b.low) {
 				return false;
 			}
-			return a.low->compare(*b.low) < 0;
+			return CollapseBoundCmp(*a.low, *b.low) < 0;
 		});
 
 		// Merge overlapping/adjacent intervals
@@ -6941,9 +7004,15 @@ static void CollapseIntervalsFunc(DataChunk &args, ExpressionState &state, Vecto
 				can_merge = true;
 			} else if (!next.low) {
 				// An unknown start reaches back: merge when `next` reaches at least as far.
-				can_merge = !next.high || next.high->compare(*current.high) >= 0;
+				can_merge = !next.high || CollapseBoundReaches(*next.high, *current.high);
 			} else {
-				can_merge = current.overlaps(next) || current.meets(next) || next.meets(current);
+				// Overlap or meet: the successor of the current high (at its authored
+				// precision) is at or after the next low; without a successor (the
+				// point-type maximum) the high bound itself decides.  Mirrors
+				// Python `collapse_intervals` (`_collapse_cmp`).
+				auto successor = CollapseSuccessor(*current.high);
+				can_merge = successor ? CollapseBoundReaches(*successor, *next.low)
+				                      : CollapseBoundReaches(*current.high, *next.low);
 			}
 
 			if (can_merge) {
@@ -6953,10 +7022,10 @@ static void CollapseIntervalsFunc(DataChunk &args, ExpressionState &state, Vecto
 				} else if (!next.high) {
 					current.high = cql::NullOpt<cql::BoundValue>();
 					current.high_closed = next.high_closed;
-				} else if (next.high->compare(*current.high) > 0) {
+				} else if (CollapseBoundCmp(*next.high, *current.high) > 0) {
 					current.high = next.high;
 					current.high_closed = next.high_closed;
-				} else if (current.high && next.high->compare(*current.high) == 0) {
+				} else if (CollapseBoundCmp(*next.high, *current.high) == 0) {
 					current.high_closed = current.high_closed || next.high_closed;
 				}
 			} else {
@@ -7112,7 +7181,7 @@ static void CollapseIntervalsPerFunc(DataChunk &args, ExpressionState &state, Ve
 			if (!b.low) {
 				return false;
 			}
-			return a.low->compare(*b.low) < 0;
+			return CollapseBoundCmp(*a.low, *b.low) < 0;
 		});
 
 		// Extend an interval's high bound by the per quantity for the merge
@@ -7189,7 +7258,7 @@ static void CollapseIntervalsPerFunc(DataChunk &args, ExpressionState &state, Ve
 				can_merge = true;
 			} else if (!next.low) {
 				// An unknown start reaches back: merge when `next` reaches at least as far.
-				can_merge = !next.high || next.high->compare(*current.high) >= 0;
+				can_merge = !next.high || CollapseBoundReaches(*next.high, *current.high);
 			} else if (per_precision && current.high && current.high->dt_val && next.low && next.low->dt_val) {
 				can_merge = TemporalPrecisionMeetsOrOverlaps(*current.high->dt_val, *next.low->dt_val,
 				                                             *per_precision);
@@ -7204,10 +7273,10 @@ static void CollapseIntervalsPerFunc(DataChunk &args, ExpressionState &state, Ve
 				} else if (!next.high) {
 					current.high = cql::NullOpt<cql::BoundValue>();
 					current.high_closed = next.high_closed;
-				} else if (next.high->compare(*current.high) > 0) {
+				} else if (CollapseBoundCmp(*next.high, *current.high) > 0) {
 					current.high = next.high;
 					current.high_closed = next.high_closed;
-				} else if (current.high && next.high->compare(*current.high) == 0) {
+				} else if (CollapseBoundCmp(*next.high, *current.high) == 0) {
 					current.high_closed = current.high_closed || next.high_closed;
 				}
 			} else {
@@ -8160,6 +8229,50 @@ static void HighBoundaryFunc2(DataChunk &args, ExpressionState &state, Vector &r
 		auto res = cql::high_boundary(val, static_cast<int>(*prec));
 		if (!res) { result_mask.SetInvalid(i); continue; }
 		result_data[i] = StringVector::AddString(result, *res);
+	}
+}
+
+// QA-D22-009: an Integer or Long argument used to bind to the DOUBLE
+// overload, which cannot carry the digits of 9223372036854775807
+// (HighBoundary(9223372036854775807L) answered 9223372036854776000.00000000
+// and LowBoundary(-9223372036854775808L, 0) a DOUBLE).  The boundary helpers
+// derive the result from the AUTHORED digits, so an integer argument is read
+// as exact text and answered as text, like the VARCHAR overload and the
+// Python authority (9223372036854775807.99999999).
+template <bool High, bool WithPrecision>
+static void BoundaryBigIntFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+	idx_t count = args.size();
+	UnifiedVectorFormat a_data, p_data;
+	args.data[0].ToUnifiedFormat(count, a_data);
+	if (WithPrecision) {
+		args.data[1].ToUnifiedFormat(count, p_data);
+	}
+	auto a_vals = UnifiedVectorFormat::GetData<int64_t>(a_data);
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto result_data = fhir4ds_compat::data<string_t>(result);
+	auto &result_mask = fhir4ds_compat::validity(result);
+	for (idx_t i = 0; i < count; i++) {
+		auto ai = a_data.sel->get_index(i);
+		if (!a_data.validity.RowIsValid(ai)) {
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		std::string text = std::to_string(a_vals[ai]);
+		auto prec = cql::default_boundary_precision(text);
+		if (WithPrecision) {
+			prec = boundary_precision_or_default(p_data, p_data.sel->get_index(i), text);
+		}
+		if (!prec) {
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		auto out = High ? cql::high_boundary(text, static_cast<int>(*prec))
+		                : cql::low_boundary(text, static_cast<int>(*prec));
+		if (!out) {
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		result_data[i] = StringVector::AddString(result, *out);
 	}
 }
 
@@ -10838,6 +10951,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                      LogicalType::VARCHAR, HighBoundaryFunc1);
 	RegisterSpecialScalar(loader, "HighBoundary", {LogicalType::VARCHAR, LogicalType::BIGINT},
 	                      LogicalType::VARCHAR, HighBoundaryFunc2);
+	RegisterSpecialScalar(loader, "HighBoundary", {LogicalType::BIGINT},
+	                      LogicalType::VARCHAR, BoundaryBigIntFunc<true, false>);
+	RegisterSpecialScalar(loader, "HighBoundary", {LogicalType::BIGINT, LogicalType::BIGINT},
+	                      LogicalType::VARCHAR, BoundaryBigIntFunc<true, true>);
 	RegisterSpecialScalar(loader, "HighBoundary", {LogicalType::DOUBLE},
 	                      LogicalType::DOUBLE, HighBoundaryDoubleFunc1);
 	RegisterSpecialScalar(loader, "HighBoundary", {LogicalType::DOUBLE, LogicalType::BIGINT},
@@ -10846,6 +10963,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                      LogicalType::VARCHAR, LowBoundaryFunc1);
 	RegisterSpecialScalar(loader, "LowBoundary", {LogicalType::VARCHAR, LogicalType::BIGINT},
 	                      LogicalType::VARCHAR, LowBoundaryFunc2);
+	RegisterSpecialScalar(loader, "LowBoundary", {LogicalType::BIGINT},
+	                      LogicalType::VARCHAR, BoundaryBigIntFunc<false, false>);
+	RegisterSpecialScalar(loader, "LowBoundary", {LogicalType::BIGINT, LogicalType::BIGINT},
+	                      LogicalType::VARCHAR, BoundaryBigIntFunc<false, true>);
 	RegisterSpecialScalar(loader, "LowBoundary", {LogicalType::DOUBLE},
 	                      LogicalType::DOUBLE, LowBoundaryDoubleFunc1);
 	RegisterSpecialScalar(loader, "LowBoundary", {LogicalType::DOUBLE, LogicalType::BIGINT},

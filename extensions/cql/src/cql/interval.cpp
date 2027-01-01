@@ -522,7 +522,7 @@ int compare_interval_points(const BoundValue &left, const BoundValue &right) {
 	return left.compare(right);
 }
 
-Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right) {
+Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right, bool allow_date_promotion) {
 	if ((left.type == BoundType::DateTime || left.type == BoundType::Time) &&
 	    left.type == right.type && left.dt_val && right.dt_val) {
 		DateTimeValue left_value = *left.dt_val;
@@ -629,15 +629,24 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 		}
 
 		// A full Date against a DateTime that has time components promotes the
-		// Date to midnight at millisecond precision (CQL 1.5 §Equal: a Date is
-		// comparable to a DateTime as the start of that day; the Python
-		// authority does this under promote_date_to_datetime). Without it an
-		// interval whose bound is a FHIR `date` can never be compared to one
-		// built from a TIMESTAMP parameter, and `overlaps` answers NULL where
-		// the value is determinate. Every OTHER mixed-precision DATE/DATETIME
-		// pair stays uncertain.
-		const bool left_is_date = bound_is_date_value(left);
-		const bool right_is_date = bound_is_date_value(right);
+		// Date to midnight at millisecond precision on the INTERVAL-BOUNDARY
+		// path (CQL 1.5 §Equal: a Date is comparable to a DateTime as the start
+		// of that day; the Python authority does this under
+		// promote_date_to_datetime). Without it an interval whose bound is a
+		// FHIR `date` can never be compared to one built from a TIMESTAMP
+		// parameter, and `overlaps` answers NULL where the value is
+		// determinate. Every OTHER mixed-precision DATE/DATETIME pair stays
+		// uncertain.
+		//
+		// The POINT path (contains_point_nullable) passes
+		// allow_date_promotion = false: there a Date keeps its own day
+		// precision (CQL 1.5 §ToDateTime, Date overload: "a DateTime with the
+		// time components unspecified"), so a Date on the boundary day is
+		// uncertain exactly like the day-precision @2024-01-01T of cql-tests
+		// DateTimeInDayPrecisionAtMillisecondStart (QA-D04-001; Python
+		// _point_bound_compare).
+		const bool left_is_date = allow_date_promotion && bound_is_date_value(left);
+		const bool right_is_date = allow_date_promotion && bound_is_date_value(right);
 		if (left_is_date != right_is_date && (left_is_date ? right_value.has_time : left_value.has_time)) {
 			DateTimeValue &promoted = left_is_date ? left_value : right_value;
 			promoted.has_time = true;
@@ -1624,7 +1633,9 @@ Optional<bool> Interval::contains_point_nullable(const BoundValue &point) const 
 			return Optional<int>(0);
 		}
 		if (point_temporal && bound->type == point.type) {
-			return compare_bounds_nullable(a, b);
+			// allow_date_promotion = false: a Date POINT keeps its day
+			// precision (QA-D04-001), see compare_bounds_nullable.
+			return compare_bounds_nullable(a, b, false);
 		}
 		const int cmp = compare_interval_points(a, b);
 		return cmp == -2 ? NullOpt<int>() : Optional<int>(cmp);
@@ -1839,8 +1850,10 @@ return other.meets_before(*this);
 Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &point) const {
 	// FHIR4-135: contains (with the authored bracket) && not the unit interval.
 	// Same rule as properly_contains_point above; see the Python authority.
+	// A Date POINT keeps its day precision, as in contains_point_nullable
+	// (QA-D04-001).
 	if (low) {
-		auto cmp = compare_bounds_nullable(*low, point);
+		auto cmp = compare_bounds_nullable(*low, point, false);
 		if (!cmp) {
 			return NullOpt<bool>();
 		}
@@ -1849,7 +1862,7 @@ Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &poin
 		}
 	}
 	if (high) {
-		auto cmp = compare_bounds_nullable(point, *high);
+		auto cmp = compare_bounds_nullable(point, *high, false);
 		if (!cmp) {
 			return NullOpt<bool>();
 		}

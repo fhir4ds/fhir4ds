@@ -145,7 +145,12 @@ bool operator==(const Interval &a, const Interval &b);
 // -1/0/1 when it can. Mixed-precision DATE/DATETIME pairs compare as instants
 // when either side carries an explicit offset (CQL #datetime-2 assumed
 // evaluation-request offset, FHIR4-47).
-Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right);
+// `allow_date_promotion` is the interval-boundary reading of a full Date
+// beside a DateTime with time components (the Date is the start of its day).
+// The point path (contains_point_nullable) passes false: a Date POINT keeps
+// its day precision there (QA-D04-001).
+Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right,
+                                      bool allow_date_promotion = true);
 
 // CQL precision-qualified ordering of two bounds (FHIR4-149). Mirrors the
 // Python authority `udf/datetime.py::_compare_at_specified_precision`: compare
