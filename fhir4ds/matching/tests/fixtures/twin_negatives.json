@@ -1499,7 +1499,7 @@
      "use": "official",
      "family": "Zimmerman",
      "given": [
-      "Leo"
+      "Eve"
      ]
     }
    ],
@@ -1530,7 +1530,7 @@
      "use": "official",
      "family": "Zimmerman",
      "given": [
-      "Leon"
+      "Eva"
      ]
     }
    ],
@@ -1561,7 +1561,7 @@
      "use": "official",
      "family": "Alvarez",
      "given": [
-      "Evelyn"
+      "Leo"
      ]
     }
    ],
@@ -1592,7 +1592,7 @@
      "use": "official",
      "family": "Alvarez",
      "given": [
-      "Eve"
+      "Lex"
      ]
     }
    ],
@@ -1623,7 +1623,7 @@
      "use": "official",
      "family": "Bennett",
      "given": [
-      "Martha"
+      "Mat"
      ]
     }
    ],
@@ -1654,7 +1654,7 @@
      "use": "official",
      "family": "Bennett",
      "given": [
-      "Mat"
+      "Mia"
      ]
     }
    ],
@@ -2419,6 +2419,192 @@
      "postalCode": "62704"
     }
    ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-nickname-040-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Okafor",
+     "given": [
+      "Leo"
+     ]
+    }
+   ],
+   "birthDate": "1981-11-11",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2405550040"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "140 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-nickname-040-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Okafor",
+     "given": [
+      "Leon"
+     ]
+    }
+   ],
+   "birthDate": "1981-11-11",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2405550040"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "140 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-nickname-041-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Petrakis",
+     "given": [
+      "Evelyn"
+     ]
+    }
+   ],
+   "birthDate": "1981-11-28",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2415550041"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "141 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-nickname-041-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Petrakis",
+     "given": [
+      "Eve"
+     ]
+    }
+   ],
+   "birthDate": "1981-11-28",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2415550041"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "141 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-nickname-042-a",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Quintana",
+     "given": [
+      "Martha"
+     ]
+    }
+   ],
+   "birthDate": "1981-12-15",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2425550042"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "142 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
+  },
+  {
+   "resourceType": "Patient",
+   "id": "twin-nickname-042-b",
+   "gender": "female",
+   "name": [
+    {
+     "use": "official",
+     "family": "Quintana",
+     "given": [
+      "Mat"
+     ]
+    }
+   ],
+   "birthDate": "1981-12-15",
+   "telecom": [
+    {
+     "system": "phone",
+     "value": "2425550042"
+    }
+   ],
+   "address": [
+    {
+     "line": [
+      "142 Oak Street"
+     ],
+     "city": "Springfield",
+     "state": "IL",
+     "postalCode": "62704"
+    }
+   ]
   }
  ],
  "pairs": [
@@ -2668,8 +2854,8 @@
    "kind": "long_pair",
    "label": "non_duplicate",
    "given": [
-    "Leo",
-    "Leon"
+    "Eve",
+    "Eva"
    ]
   },
   {
@@ -2678,8 +2864,8 @@
    "kind": "long_pair",
    "label": "non_duplicate",
    "given": [
-    "Evelyn",
-    "Eve"
+    "Leo",
+    "Lex"
    ]
   },
   {
@@ -2688,8 +2874,8 @@
    "kind": "long_pair",
    "label": "non_duplicate",
    "given": [
-    "Martha",
-    "Mat"
+    "Mat",
+    "Mia"
    ]
   },
   {
@@ -2810,6 +2996,36 @@
    "given": [
     "Johann",
     "John"
+   ]
+  },
+  {
+   "a": "twin-nickname-040-a",
+   "b": "twin-nickname-040-b",
+   "kind": "nickname_positive",
+   "label": "duplicate",
+   "given": [
+    "Leo",
+    "Leon"
+   ]
+  },
+  {
+   "a": "twin-nickname-041-a",
+   "b": "twin-nickname-041-b",
+   "kind": "nickname_positive",
+   "label": "duplicate",
+   "given": [
+    "Evelyn",
+    "Eve"
+   ]
+  },
+  {
+   "a": "twin-nickname-042-a",
+   "b": "twin-nickname-042-b",
+   "kind": "nickname_positive",
+   "label": "duplicate",
+   "given": [
+    "Martha",
+    "Mat"
    ]
   }
  ]

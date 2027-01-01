@@ -43,16 +43,21 @@ Architecture overview: [docs/architecture/fhir4ds__matching.md](../../docs/archi
 - Band constants in `rules.py` are pinned and rewritten in place by
   `scripts/calibrate_name_embedding.py`; change them via calibration, not by hand
   (`fhir4ds/matching/rules.py`, `scripts/calibrate_name_embedding.py:259-264`).
-- An embedding band is evidence only for a pair that may be variants of ONE name:
-  distinct initials, a 3-letter-or-shorter side without a nickname/initial relation, a
-  mixed-script name, and a given name with another first letter are refusals, never a
-  band (`fhir4ds/matching/fuzzy.py::name_variant_band`, QA-D14-001).
+- An embedding band is evidence only for a pair that may be variants of ONE name. The
+  nickname table is the authority: a known nickname of the other side links at any
+  length or first letter (Leo/Leon, Bob/Rob). Without that relation, distinct initials,
+  a 3-letter-or-shorter side, a mixed-script name, and a given name with another first
+  letter are refusals, never a band (`fhir4ds/matching/fuzzy.py::name_variant_band`,
+  QA-D14-001, REV2C-008). A nickname-table entry therefore acts in Category-1 too
+  (`name_fuzzy_match`); add one only from a cited diminutive list row.
 - A placeholder given name (`Babyboy`, `Test Patient` ...) is indexed as `first` so the
   rule-30 sibling guard can see a disagreement, and is stripped from every rule-field
   comparison: it contradicts, it never agrees (`fhir4ds/matching/engine.py::_evidence_values`).
 - `evaluate_golden` runs the default table (E1–E3 included); the household-twin fixture
   `tests/fixtures/twin_negatives.json` is its precision 1.0 gate and is regenerated only by
   `python3 -m fhir4ds.matching.scripts.gen_twin_negatives` (self-checks, never hand-edited).
+  Its negatives are pairs with NO nickname-table relation; a sourced diminutive is a
+  positive there, never a twin negative.
 - A veto names a PAIR, not an edge: `build_membership(veto_pairs=...)` never lets the two
   members share a component; `excluded_linkage_edges` reports what that cost; an unindexed
   member raises `ValueError` (`fhir4ds/matching/corpus.py::_components`).

@@ -40,7 +40,7 @@ from fhir4ds.matching import ingest as m_ingest
 from fhir4ds.matching import normalizers as m_norm
 from fhir4ds.matching.engine import _field_match
 from fhir4ds.matching.evaluation import evaluate_golden, load_golden_corpus
-from fhir4ds.matching.fuzzy import name_variant_band
+from fhir4ds.matching.fuzzy import name_fuzzy_match, name_variant_band
 from fhir4ds.matching.name_embedding import latin_signal, name_distance_band
 from fhir4ds.matching.rules import EMBED, FUZZY
 from fhir4ds.matching.store import create_matching_tables, index_patient
@@ -136,7 +136,7 @@ class TestVariantRule:
 
     def test_short_names_need_a_documented_variant_relation(self):
         assert name_variant_band("first", "jo", "ja") is None
-        assert name_variant_band("first", "leo", "leon") is None  # 3-char side, no relation
+        assert name_variant_band("first", "leo", "leu") is None  # 3-char side, no relation
         assert name_variant_band("first", "jo", "joan") is not None  # nickname table
         assert name_variant_band("last", "ng", "nu") is None
 
@@ -159,6 +159,58 @@ class TestVariantRule:
         assert name_variant_band("first", "o’brien", "obrien") == "tight"
         # the anchor is a GIVEN-name rule (no nickname exceptions for surnames)
         assert name_variant_band("last", "abramowicz", "ramowicz") == "tight"
+
+
+class TestNicknameRelationIsTheAuthority:
+    """REV2C-008: the QA-D14-001 veto refused every NON-PREFIX diminutive
+    (Leo/Leon, Eve/Evelyn, Mat/Martha) and every nickname pair with another
+    first letter (Bob/Rob), although the corpus labels them one name. A
+    documented nickname relation links; a shared prefix or first letter
+    with no relation still refuses."""
+
+    # the ONC corpus generator (icanbwell/cms-hte-patient-matching-test-set
+    # 0.0.6, evaluation/mutations.py) substitutes nicknames from the PyPI
+    # ``nicknames`` package (names.csv, ``name,has_nickname,nickname``).
+    SOURCED_DIMINUTIVES = [
+        ("leo", "leon"),        # names.csv: leo,has_nickname,leon
+        ("evelyn", "eve"),      # evelyn,has_nickname,eve
+        ("martha", "mat"),      # martha,has_nickname,mat
+        ("karla", "carly"),     # karla,has_nickname,carly
+        ("hannah", "nanny"),    # hannah,has_nickname,nanny
+        ("philadelphia", "delphia"),  # philadelphia,has_nickname,delphia
+        ("bob", "rob"),         # already in the robert group; first letters differ
+    ]
+
+    @pytest.mark.parametrize("a,b", SOURCED_DIMINUTIVES)
+    def test_nickname_table_holds_the_sourced_diminutives(self, a, b):
+        assert name_fuzzy_match(a, b), f"{a}/{b} is a sourced nickname pair"
+        assert name_fuzzy_match(b, a)
+
+    @pytest.mark.parametrize("a,b", SOURCED_DIMINUTIVES)
+    def test_a_known_nickname_of_the_long_name_gets_its_band(self, a, b):
+        assert name_distance_band(a, b) is not None, "fixture must band"
+        assert name_variant_band("first", a, b) == name_distance_band(a, b)
+        assert name_variant_band("first", b, a) == name_distance_band(a, b)
+
+    @pytest.mark.parametrize("a,b", [
+        ("mar", "martha"),  # 3-char prefix, no table relation
+        ("jo", "john"),     # 2-char prefix; jo belongs to the joan family
+        ("leo", "leu"), ("mat", "mel"), ("eve", "eva"), ("jo", "ja"),
+    ])
+    def test_short_names_without_a_relation_stay_refused(self, a, b):
+        assert not name_fuzzy_match(a, b)
+        if name_distance_band(a, b) is not None:
+            assert name_variant_band("first", a, b) is None
+
+    def test_first_letter_alone_is_no_relation(self):
+        # Rob/Robert is a table entry; Rob/Rodney share an R and nothing else
+        assert name_fuzzy_match("rob", "robert")
+        assert not name_fuzzy_match("rob", "rod")
+        assert name_variant_band("first", "rob", "rod") is None
+        assert name_variant_band("first", "rod", "ron") is None  # both table names, different families
+        # distinct initials and mixed-script look-alikes are unchanged
+        assert name_variant_band("first", "a", "e") is None
+        assert name_variant_band("first", "alex", "аlex") is None
 
 
 class TestTwinPrecisionGate:

@@ -180,14 +180,12 @@ def name_variant_band(field_name: str, a: Optional[str], b: Optional[str]) -> Op
       look-alikes) is compared truncated, not transliterated;
     - two DIFFERENT initials contradict ("A." vs "E."); an initial must be
       the first letter of the other side (``ABBREV_INITIALS`` convention);
-    - a side of <= ``EMBED_VARIANT_MIN_LEN`` letters must be a documented
-      variant of the other (``name_fuzzy_match``: nickname table, initial);
-    - for a GIVEN name the first letter is the anchor: every variant
-      relation here preserves it, and the nickname-table exceptions that do
-      not (Bob/Robert, Peggy/Margaret, ...) are consumed by
-      ``name_fuzzy_match`` before any embedding rule is reached, because
-      the E-rules "only ever see pairs the fuzzy comparators already
-      rejected" (``rules.patient_rules_with_embedding``).
+    - a KNOWN nickname of the other side is a variant of ONE name and is
+      admitted whatever its length or first letter (REV2C-008: Leo/Leon,
+      Eve/Evelyn, Bob/Rob): the nickname table is the authority;
+    - without that relation, a side of <= ``EMBED_VARIANT_MIN_LEN`` letters
+      is two different short names, and for a GIVEN name a different first
+      letter is a broken anchor (``name_fuzzy_match``: prefix, initial).
     """
     from . import name_embedding
 
@@ -201,10 +199,14 @@ def name_variant_band(field_name: str, a: Optional[str], b: Optional[str]) -> Op
         return None
     if na == nb:
         return name_embedding.name_distance_band(a, b)  # e.g. "O'Brien" / "OBrien"
-    if na[0] != nb[0] and (
-        field_name == "first" or len(na) == 1 or len(nb) == 1
-    ):
-        return None  # distinct initials, an inconsistent initial, or a broken anchor
+    if min(len(na), len(nb)) == 1:
+        # an initial is a variant only of a name starting with that letter
+        consistent = na[0] == nb[0] and name_fuzzy_match(na, nb)
+        return name_embedding.name_distance_band(a, b) if consistent else None
+    if nb in nickname_set(na):
+        return name_embedding.name_distance_band(a, b)  # documented diminutive
+    if na[0] != nb[0] and field_name == "first":
+        return None  # no relation and a broken anchor: two different names
     if min(len(na), len(nb)) <= EMBED_VARIANT_MIN_LEN and not name_fuzzy_match(na, nb):
         return None  # two different short names, not a nickname / initial pair
     return name_embedding.name_distance_band(a, b)

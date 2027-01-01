@@ -224,6 +224,14 @@ def norm_name_parts(value: Optional[str]) -> Optional[tuple[list[str], list[str]
 # (christopher↔christine does NOT match).
 # Non-English nickname conventions (Jose→Pepe etc.) are deliberately
 # absent — only universally standard English families are safe.
+# v0.0.33 (REV2C-008): non-prefix diminutives the ONC corpus labels
+# `given_nickname` were missing (leo/leon, evelyn/eve, martha/mat,
+# karla/carly, hannah/nanny, philadelphia/delphia). The corpus generator
+# (icanbwell/cms-hte-patient-matching-test-set 0.0.6,
+# evaluation/mutations.py) draws them from the PyPI package `nicknames`
+# (`names.csv`, `name,has_nickname,nickname`; Apache-2.0, Carlton
+# Northern / Nick Crews) — the same standard diminutive list this table
+# is built from; each added entry is a row of that file.
 # ---------------------------------------------------------------------------
 
 _NICKNAME_GROUPS: list[frozenset[str]] = [
@@ -286,6 +294,7 @@ _NICKNAME_GROUPS: list[frozenset[str]] = [
         {"julian", "jules"},
         {"kenneth", "ken", "kenny"},
         {"lawrence", "larry"},
+        {"leon", "leo"},
         {"leonard", "len", "lenny"},
         {"louis", "lou", "louie"},
         {"lucas", "luke", "luca"},
@@ -353,6 +362,7 @@ _NICKNAME_GROUPS: list[frozenset[str]] = [
         {"carolyn", "carol", "carrie"},
         {"caroline", "carol", "carrie", "callie"},
         {"catherine", "cathy", "cat", "kate", "katie"},
+        {"karla", "carla", "carly"},
         {"katherine", "kathy", "kate", "katie", "kat", "kitty"},
         {"kathleen", "kathy", "kate", "katie"},
         {"kathryn", "kate", "katie", "kathy", "kat"},
@@ -373,7 +383,7 @@ _NICKNAME_GROUPS: list[frozenset[str]] = [
         {"ellen", "nell"},
         {"emily", "em", "emmy"},
         {"esther", "essie"},
-        {"evelyn", "evie", "ev"},
+        {"evelyn", "evie", "ev", "eve"},
         {"florence", "flo", "flossie"},
         {"frances", "fran", "frannie"},
         {"geraldine", "geri", "gerry"},
@@ -390,6 +400,7 @@ _NICKNAME_GROUPS: list[frozenset[str]] = [
         {"jennifer", "jen", "jenny"},
         {"jessica", "jess", "jessie"},
         {"joan", "jo", "joanie"},
+        {"hannah", "nan", "nanny"},
         {"joanna", "jo", "joanie"},
         {"joanne", "jo", "joanie"},
         {"josephine", "jo", "josie"},
@@ -408,7 +419,7 @@ _NICKNAME_GROUPS: list[frozenset[str]] = [
         {"margaret", "maggie", "meg", "peg", "peggy", "marge", "margie", "madge"},
         {"marguerite", "maggie", "peggy", "margie"},
         {"marjorie", "marge", "margie"},
-        {"martha", "marty", "mattie", "patsy"},
+        {"martha", "marty", "mattie", "patsy", "mat"},
         {"mary", "marie", "molly", "mamie", "polly"},
         {"megan", "meg"},
         {"melissa", "missy", "mel", "lissa"},
@@ -424,6 +435,7 @@ _NICKNAME_GROUPS: list[frozenset[str]] = [
         {"patricia", "pat", "patty", "patsy", "trish", "tricia"},
         {"pauline", "polly"},
         {"penelope", "penny"},
+        {"philadelphia", "delphia"},
         {"philippa", "pippa"},
         {"regina", "gina"},
         {"rebecca", "becky", "becks"},

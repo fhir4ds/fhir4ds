@@ -13,17 +13,21 @@ names can be variants of one name:
                       ``ABBREV_INITIALS`` convention and stays a match;
 - ``short_pair``      two different short given names ("Jo" vs "Ja");
 - ``mixed_script``    mixed-script look-alikes ("Alex" vs "Аlex");
-- ``long_pair``       two different longer given names ("Mary" vs "Myra"),
-                      including pairs the ONC labels treat as nicknames of
-                      one name with a <= 3-letter side ("Leo" vs "Leon"):
-                      between same-DOB household records the engine declines
-                      them (documented precision trade-off,
-                      ``fuzzy.EMBED_VARIANT_MIN_LEN``);
+- ``long_pair``       two different longer given names ("Mary" vs "Myra")
+                      with no nickname relation, including a <= 3-letter
+                      side that is no documented diminutive ("Eve" vs
+                      "Eva"): a shared first letter or prefix alone is not
+                      a relation (``fuzzy.EMBED_VARIANT_MIN_LEN``). A
+                      KNOWN nickname of the other side ("Leo" vs "Leon",
+                      "Evelyn" vs "Eve", "Martha" vs "Mat" — the ONC
+                      corpus labels them ``given_nickname``) is a
+                      ``variant_positive``, not a twin negative (REV2C-008);
 - ``placeholder_pair`` placeholder newborn names ("Babyboy" vs "Babygirl").
 
 Plus ``variant_positive`` pairs — genuine variants the Category-1 fuzzy
 comparators reject and only the embedding rules E2/E3 link ("Justin" vs
-"Justus") — so the same gate also pins the E-rules' recall contribution.
+"Justus") — and ``nickname_positive`` pairs, which the nickname table
+links in Category-1 — so the same gate also pins the E-rules' recall contribution.
 
 Generator discipline (as ``scripts/gen_matching_golden.py``): every pair is
 verified against the engine at generation time — no negative may be linked
@@ -82,13 +86,19 @@ NEGATIVES: dict[str, list[tuple[str, str]]] = {
     "long_pair": [
         ("Jessica", "Rebecca"), ("Jonathan", "Kathryn"),
         ("Rick", "Nick"), ("Becky", "Abbey"),
-        ("Leo", "Leon"), ("Evelyn", "Eve"), ("Martha", "Mat"),
+        ("Eve", "Eva"), ("Leo", "Lex"), ("Mat", "Mia"),
     ],
     "placeholder_pair": [
         ("Babyboy", "Babygirl"), ("Babyboy", "Jane"), ("Baby Girl", "Baby Boy"),
     ],
 }
-POSITIVES: list[tuple[str, str]] = [
+# Sourced nickname pairs the corpus labels one name (PyPI ``nicknames``
+# names.csv; see normalizers._NICKNAME_GROUPS): the nickname table admits
+# them, so Category-1 links them before any E-rule is reached.
+NICKNAME_POSITIVES: list[tuple[str, str]] = [
+    ("Leo", "Leon"), ("Evelyn", "Eve"), ("Martha", "Mat"),
+]
+E_POSITIVES: list[tuple[str, str]] = [
     ("Justin", "Justus"), ("Heather", "Hetty"), ("Roberta", "Robbie"),
     ("Debra", "Debbie"),
     ("Mohammed", "Muhummad"), ("Rosa", "Rose"), ("Nicholas", "Nico"),
@@ -139,14 +149,18 @@ def build_corpus() -> dict:
             patients.append(_patient(pid_b, given_b, home, "female"))
             pairs.append({"a": pid_a, "b": pid_b, "kind": kind, "label": "non_duplicate",
                           "given": [given_a, given_b]})
-    for given_a, given_b in POSITIVES:
-        index += 1
-        home = _household(index)
-        pid_a, pid_b = f"twin-variant-{index:03d}-a", f"twin-variant-{index:03d}-b"
-        patients.append(_patient(pid_a, given_a, home, "female"))
-        patients.append(_patient(pid_b, given_b, home, "female"))
-        pairs.append({"a": pid_a, "b": pid_b, "kind": "variant_positive",
-                      "label": "duplicate", "given": [given_a, given_b]})
+    for kind, slug, given_pairs in (
+        ("variant_positive", "variant", E_POSITIVES),
+        ("nickname_positive", "nickname", NICKNAME_POSITIVES),
+    ):
+        for given_a, given_b in given_pairs:
+            index += 1
+            home = _household(index)
+            pid_a, pid_b = f"twin-{slug}-{index:03d}-a", f"twin-{slug}-{index:03d}-b"
+            patients.append(_patient(pid_a, given_a, home, "female"))
+            patients.append(_patient(pid_b, given_b, home, "female"))
+            pairs.append({"a": pid_a, "b": pid_b, "kind": kind,
+                          "label": "duplicate", "given": [given_a, given_b]})
     return {
         "description": __doc__.split("\n\n")[0],
         "generator": "fhir4ds/matching/scripts/gen_twin_negatives.py",
@@ -174,6 +188,12 @@ def self_check(corpus: dict) -> None:
                     raise SystemExit(
                         f"negative pair is not banded by the raw model (the fixture "
                         f"would not exercise the E-rules): {pair['given']}")
+        elif pair["kind"] == "nickname_positive":
+            for result in (result_ab, result_ba):
+                if result.outcome != "match":
+                    raise SystemExit(
+                        f"nickname pair not linked: {pair['given']} -> "
+                        f"{result.outcome} {result.rule_id}")
         else:
             for result in (result_ab, result_ba):
                 if result.outcome != "match" or result.rule_id not in e_ids:
