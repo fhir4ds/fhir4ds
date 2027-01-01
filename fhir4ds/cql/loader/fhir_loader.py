@@ -531,16 +531,17 @@ class FHIRDataLoader:
         patient_ref = self._extract_patient_ref(resource)
         resource_json = _serialize_resource(resource)
 
-        # QA-D06-001 (v0.0.33): the single-resource path is one atomic
-        # write, like the batch path. The source resource and every derived
-        # Condition join the same transaction, so a failed INSERT can no
-        # longer leave the previous version deleted.
+        # QA-D06-001 (v0.0.33): the source resource is one atomic write,
+        # like the batch path, so a failed INSERT can no longer leave the
+        # previous version deleted. The derived Conditions below are a
+        # SECOND `_atomic_write`: a failure writing them leaves the source
+        # row committed (two transactions, not one).
         self._atomic_write(
             lambda: self._write_rows([(resource_id, resource_type, resource_json, patient_ref)])
         )
 
         # Phase 4 notes-pipeline hook — runs AFTER the source resource is
-        # loaded so derived Conditions join the same batch. With
+        # loaded, in its own atomic write (see above). With
         # ``self._notes_pipeline is None`` (default) this branch is
         # skipped entirely and behavior is byte-identical to pre-Phase-4.
         # ``extract_conditions`` NEVER raises (Phase 4 INV-3) and returns

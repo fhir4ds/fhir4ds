@@ -20,7 +20,14 @@ Architecture overview: [docs/architecture/fhir4ds__dedup.md](../../docs/architec
 - A value Quantity key is `<value at scale 8>|<canonical unit>`, the unit chosen by magnitude (closest to 1), never a 2dp rounding: 1 mg and 4 mg are different facts; `comparator` is part of the key (`<5 mg` ≠ `5 mg`) (`fhir4ds/dedup/values.py::_quantity_key`, `_scale8`).
 - A `valueCodeableConcept` keys on the canonical `(system, code)` SET — the same identity rule as resource codes; `display`/`text` are not identity, a systemless coding never bridges with a system-ful one (`fhir4ds/dedup/values.py::_concept_key`, `fhir4ds/dedup/codes.py::concept_keys`).
 - `survivor_dedup_id` hashes the sorted `(resourceType, id)` pairs, not bare rids (`fhir4ds/dedup/survivorship.py::survivor_dedup_id`).
+- `run_dedup`/`run_encounter_dedup` (caller's connection) and `upsert_dedup_linkage` refuse a
+  `dedup_linkage` table that holds rows of another id scheme with `LegacyLinkageError`
+  (`linkage.py::refuse_legacy_linkage`; a row is legacy when its id is not the hash of the
+  `(resourceType, id)` pairs its own Linkage names): two id schemes are never mixed in one table.
 - Subsumption is not transitive through an imprecise row: a MONTH/YEAR row joins only a cluster whose member spans still share a non-empty interval (`fhir4ds/dedup/pipeline.py::_subsumes`, `_cluster_core`).
+  This is a recorded policy ([ADR 0019](../../docs/adr/0019-an-imprecise-date-does-not-bridge-two-precise-dates-that-contradict-each-other.md)):
+  a YEAR row joins at most one MONTH row per partition; `condition_year_bridge` is a hard
+  negative whose label comes from that decision, so the unit tests, not the golden alone, guard it.
 - Category precedence LAB > VITAL is fixed (`fhir4ds/dedup/category.py:98-105`); code comparison is set-based any-intersection, never first-coding (`fhir4ds/dedup/codes.py:88-99`).
 - Source resources are never mutated; survivors are new dicts.
 - External `DedupCodeProposer` implementations may only append queue entries — never affect merge decisions (`fhir4ds/dedup/curation.py:8-12`).
@@ -30,6 +37,13 @@ Architecture overview: [docs/architecture/fhir4ds__dedup.md](../../docs/architec
 
 ## Traps
 
+- Migrating persisted dedup state from 0.0.32 or earlier: every `dedup_id` changed in 0.0.33
+  (it now hashes `(resourceType, id)`), and `INSERT OR REPLACE` by the new id would leave each
+  old Linkage row beside the new one. A user with a persisted `dedup_linkage` table must rerun
+  dedup from the SOURCE resources after `fhir4ds.dedup.linkage.delete_linkage(conn)` (deletes
+  every Linkage row; `dedup_audit` rows name the old ids too), or drop the table; survivors are
+  a pure function of the resource set, so nothing else is lost. The run refuses with
+  `LegacyLinkageError` until then (`tests/test_dedup_r3_legacy_linkage.py`).
 - Patient-reference regex is end-anchored (`fhir4ds/dedup/pipeline.py:104`); FHIR ids are unique per resource type only (`fhir4ds/dedup/pipeline.py:833-861`).
 - `_format_instant` must keep a 4-digit year and exactly 3 fraction digits — lexicographic order equals chronological order (`fhir4ds/dedup/temporal.py::_format_instant`); instants beyond years 0001..9999 clamp to the domain sentinels (`_utc_instant`), so a FHIR-valid `9999`/`9999-12-31` never aborts a run.
 - Temperatures are excluded from UCUM canonical units on purpose (`fhir4ds/dedup/values.py::CANONICAL_UNITS`); non-finite floats and unkeyable values get `DAR:malformed:*` sentinels, never `DAR:null` (`fhir4ds/dedup/values.py::normalize_value`).

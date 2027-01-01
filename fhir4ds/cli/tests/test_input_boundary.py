@@ -16,7 +16,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from fhir4ds.cli import dev, serve
+from fhir4ds.cli import dev, inputs, serve
 from fhir4ds.cli.exit_codes import InvalidInputError, exit_code_for, run_phase
 from fhir4ds.cli.main import main
 from fhir4ds.operations.tests.fixtures import (
@@ -448,3 +448,174 @@ def test_workload_extract_cql_parse_error_is_input(capsys, tmp_path):
     bad.write_text("library Unterminated version '1\n")
     _assert(capsys, _run(["workload", "extract", str(bad), "--id", "W",
                          "--output", str(tmp_path / "o.json")]), 2, "fhir4ds workload")
+
+
+# -- the JSON-envelope adapters (REV2C-004) ----------------------------------
+#
+# ARCH-003 has one rule for every entry point: a CQL text that does not parse
+# is user input (2). `cql`, `verify` and `fhirpath` still answer with the JSON
+# envelope on stdout; only the code follows the classifier.
+
+
+def _broken_library(tmp_path: Path) -> Path:
+    path = tmp_path / "Broken.cql"
+    path.write_text("library Broken\ndefine :", encoding="utf-8")
+    return path
+
+
+def test_translate_cql_parse_error_is_input_and_keeps_the_envelope(capsys, tmp_path):
+    code = _run(["cql", "translate", str(_broken_library(tmp_path))])
+    captured = capsys.readouterr()
+    assert code == 2
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["diagnostics"][0]["code"] == "parse_error"
+    assert "Traceback" not in captured.err
+
+
+def test_evaluate_cql_parse_error_is_input_and_keeps_the_envelope(capsys, tmp_path):
+    fixture = write_matrix_fixture(tmp_path / "fx")
+    code = _run(["cql", "evaluate", str(_broken_library(tmp_path)),
+                 "--data", fixture["ndjson"]])
+    captured = capsys.readouterr()
+    assert code == 2
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["diagnostics"][0]["code"] == "parse_error"
+
+
+def test_verify_cql_parse_error_is_input_and_keeps_the_envelope(capsys, tmp_path):
+    fixture = write_matrix_fixture(tmp_path / "fx")
+    code = _run(["verify", "--library", str(_broken_library(tmp_path)),
+                 "--data", fixture["ndjson"]])
+    captured = capsys.readouterr()
+    assert code == 2
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert payload["diagnostics"][0]["code"] == "parse_error"
+
+
+def test_translate_missing_include_is_input(capsys, tmp_path):
+    """A library the text includes and no `--include-dir` names is the user's input."""
+    lib = tmp_path / "Needs.cql"
+    lib.write_text("library Needs version '1'\ninclude Missing called M\n", encoding="utf-8")
+    code = _run(["cql", "translate", str(lib)])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2 and payload["ok"] is False
+
+
+def test_translate_an_existing_unwritable_sql_out_exits_1(capsys, tmp_path):
+    """A refused write is a failure of the run, whatever the target's existence."""
+    lib = _library(tmp_path)
+    target = tmp_path / "out.sql"
+    target.write_text("old", encoding="utf-8")
+    target.chmod(0o444)
+    try:
+        _assert(capsys, _run(["cql", "translate", str(lib), "--sql-out", str(target)]), 1)
+    finally:
+        target.chmod(0o644)
+
+
+# -- the dataset directory and document classification (REV2C-005) ------------
+
+
+def test_a_directory_with_ndjson_and_json_contributes_the_ndjson(capsys, tmp_path):
+    """A directory is one kind: its line-delimited files; a `.json` beside them
+    is not read."""
+    fixture = write_matrix_fixture(tmp_path / "fx")
+    directory = tmp_path / "data"
+    directory.mkdir()
+    (directory / "q.ndjson").write_text(Path(fixture["ndjson"]).read_text(encoding="utf-8"), encoding="utf-8")
+    (directory / "manifest.json").write_text('{"files": ["q.ndjson"]}', encoding="utf-8")
+    code, payload, _ = _evaluate(capsys, fixture["library"], ["--data", str(directory)])
+    assert code == 0, payload
+    assert payload["ok"] is True and payload["patient_count"] == 3, payload
+    assert payload["ok"] is True and payload["patient_count"] == 3, payload
+
+
+def test_a_directory_of_json_files_classifies_each(capsys, tmp_path):
+    fixture = write_matrix_fixture(tmp_path / "fx")
+    directory = tmp_path / "patients"
+    directory.mkdir()
+    for i, resource in enumerate(MATRIX_RESOURCES):
+        (directory / f"{i}.json").write_text(json.dumps(resource), encoding="utf-8")
+    code, payload, _ = _evaluate(capsys, fixture["library"], ["--data", str(directory)])
+    assert code == 0, payload
+    assert payload["ok"] is True and payload["patient_count"] == 3, payload
+
+
+def test_a_directory_of_json_files_names_the_one_that_is_not_a_resource(capsys, tmp_path):
+    fixture = write_matrix_fixture(tmp_path / "fx")
+    directory = tmp_path / "patients"
+    directory.mkdir()
+    (directory / "a.json").write_text(json.dumps(MATRIX_RESOURCES[0]), encoding="utf-8")
+    (directory / "notes.json").write_text('{"note": "x"}', encoding="utf-8")
+    code, _, err = _evaluate(capsys, fixture["library"], ["--data", str(directory)])
+    assert code == 2 and f"--data file {directory / 'notes.json'}: not a FHIR resource" in err, err
+
+
+def test_a_directory_with_bad_json_names_the_file(capsys, tmp_path):
+    fixture = write_matrix_fixture(tmp_path / "fx")
+    directory = tmp_path / "patients"
+    directory.mkdir()
+    (directory / "bad.json").write_text("{not json", encoding="utf-8")
+    code, _, err = _evaluate(capsys, fixture["library"], ["--data", str(directory)])
+    assert code == 2 and f"--data file {directory / 'bad.json'}: not valid JSON" in err, err
+
+
+def test_directory_help_states_the_rule():
+    import argparse
+
+    from fhir4ds.cli import cql
+
+    parser = argparse.ArgumentParser()
+    cql.configure_parser(parser)
+    action = next(a for a in parser._actions if hasattr(a, "choices") and a.choices)
+    evaluate = action.choices["evaluate"]
+    action = next(a for a in evaluate._actions if a.dest == "data")
+    assert "contributes its NDJSON" in action.help and "only when" in action.help
+
+
+class TestDocumentHead:
+    """``inputs._document_head`` reads the top-level keys from the head only."""
+
+    @staticmethod
+    def _kind(text: str, tmp_path: Path) -> str:
+        path = tmp_path / "doc.json"
+        path.write_text(text, encoding="utf-8")
+        return inputs._document_kind(path)
+
+    def test_bundle_is_not_parsed(self, tmp_path, monkeypatch):
+        path = tmp_path / "b.json"
+        path.write_text('{"resourceType": "Bundle", "entry": []}', encoding="utf-8")
+        monkeypatch.setattr(inputs, "read_json", lambda *a: pytest.fail("whole-file parse"))
+        assert inputs._document_kind(path) == "bundle"
+
+    @pytest.mark.parametrize("text", [
+        '\ufeff  {\n "resourceType": "Bundle", "entry": []}',
+        '{"type": "collection", "resourceType": "Bundle"}',
+        '{"meta": {"resourceType": "Patient"}, "entry": [{"resource": {}}]}',
+        '{"id": "b", "resourceType": "Bundle", "entry": [{"resource": {"id": "x"}}]}',
+        '{"resourceType":"Bundle","entry":[{"resource":{"resourceType":"Patient"}}]}',
+    ])
+    def test_bundle_shapes(self, tmp_path, text):
+        assert self._kind(text, tmp_path) == "bundle"
+
+    @pytest.mark.parametrize("text", [
+        '{"resourceType": "Patient", "id": "p1"}',
+        '{"id": "p1", "contained": [{"resourceType": "Observation"}], "resourceType": "Patient"}',
+        '{"text": "a \\"quoted\\" } bracket", "resourceType": "Patient"}',
+        '{"a": [1, {"b": null}], "b": true, "c": 1.5e3, "resourceType": "Patient"}',
+    ])
+    def test_resource_shapes(self, tmp_path, text):
+        assert self._kind(text, tmp_path) == "resource"
+
+    def test_head_exhausted_falls_back_to_the_whole_document(self, tmp_path):
+        filler = json.dumps({"note": "x" * inputs._HEAD_BYTES})
+        text = '{"meta": ' + filler + ', "resourceType": "Bundle"}'
+        assert self._kind(text, tmp_path) == "bundle"
+
+    @pytest.mark.parametrize("text", ["[1, 2]", '{"id": "p"}', "null"])
+    def test_not_a_resource(self, tmp_path, text):
+        with pytest.raises(InvalidInputError, match="not a FHIR resource"):
+            self._kind(text, tmp_path)

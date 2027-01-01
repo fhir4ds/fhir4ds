@@ -20,4 +20,14 @@
 - Follow-ups (design decisions, not fixed): QA-D15-007 (user-guide text in `web/`), 008
   (lot/site on same-instant Immunizations), 009 (history-bundle versions).
 
-Measurements: `fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_dedup.md`.
+Measurements: `../../fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_dedup.md`.
+
+## Second code review (REV2C, 2027-01-01)
+
+- REV2C-006: persisted `dedup_linkage` state written by 0.0.32 or earlier (bare-rid ids) is
+  refused, never mixed with the new ids: `linkage.refuse_legacy_linkage` raises
+  `LegacyLinkageError` naming the remedy; `run_dedup`, `run_encounter_dedup` (a caller's
+  connection) and `upsert_dedup_linkage` call it. Migration note in `fhir4ds/dedup/AGENTS.md`,
+  a Breaking-changes bullet in the release notes (`tests/test_dedup_r3_legacy_linkage.py`).
+- REV2C-009: the year-bridge policy is [ADR 0019](../adr/0019-an-imprecise-date-does-not-bridge-two-precise-dates-that-contradict-each-other.md),
+  referenced from `fhir4ds/dedup/AGENTS.md` and `docs/reference/invariants-fhir4ds__dedup.md`.

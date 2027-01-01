@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fhir4ds.cli.exit_codes import InvalidInputError, report
+from fhir4ds.cli.exit_codes import InvalidInputError, exit_code_for_envelope, report
 from fhir4ds.cli.inputs import (
     dataset_spec,
     include_libraries,
@@ -141,7 +141,7 @@ def run(args: argparse.Namespace) -> int:
                 indent=2,
             )
         )
-        return 1
+        return exit_code_for_envelope([diag])
 
     payload = envelope.to_dict()
     payload["library"] = str(args.library)
@@ -189,7 +189,7 @@ def run(args: argparse.Namespace) -> int:
     else:
         _print_text(payload)
     if not envelope.ok:
-        return 1
+        return exit_code_for_envelope(envelope.diagnostics)
     if envelope.passed is False:
         return 1
     return 0

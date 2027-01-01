@@ -12,6 +12,8 @@ import json
 import sys
 from pathlib import Path
 
+from fhir4ds.cli.exit_codes import exit_code_for_envelope
+
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("expression", help="FHIRPath expression to evaluate")
@@ -38,4 +40,6 @@ def run(args: argparse.Namespace) -> int:
 
     result = fhirpath_eval(args.expression, resource)
     print(json.dumps(result.to_dict(), indent=2))
-    return 0 if result.ok else 1
+    if result.ok:
+        return 0
+    return exit_code_for_envelope(result.diagnostics)

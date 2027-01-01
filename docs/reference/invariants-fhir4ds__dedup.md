@@ -53,13 +53,20 @@ original id so it can be cited (`S012`, `K018`). Not auto-loaded into any agent'
   bridges with a system-ful one (QA-D15-002).
 - **`dedup_id` is a function of the sorted `(resourceType, id)` pairs**
   (S117 identity), so a cross-type id collision can never replace a Linkage
-  row (QA-D15-003).
+  row (QA-D15-003). Persisted state of the earlier scheme (bare rids,
+  0.0.32 or before) is refused, never merged into:
+  `linkage.refuse_legacy_linkage` raises `LegacyLinkageError` naming the
+  remedy (rerun from the source after `delete_linkage(conn)`); see
+  `fhir4ds/dedup/AGENTS.md` (REV2C-006).
 - **Subsumption is not transitive through an imprecise row.** A MONTH/YEAR
   row joins a cluster only when the interval common to all members stays
   non-empty; a YEAR row that absorbed `2024-03` refuses `2024-06`
   (QA-D15-006). Consequence: the golden-corpus case
   `condition_year_subsumption` must be a NESTED chain (YEAR + one month),
   never YEAR + two different months.
+  Recorded policy: [ADR 0019](../adr/0019-an-imprecise-date-does-not-bridge-two-precise-dates-that-contradict-each-other.md)
+  (FHIR R4 `date`/`dateTime` reduced precision `YYYY` / `YYYY-MM`; a cluster is consistent
+  only while one instant could satisfy every member; REV2C-009).
 - **FHIR-valid boundary dates never abort a run.** Spans ending past
   `9999-12-31` clamp to `MAX_INSTANT`; instants below year 1 (positive
   offset) clamp to `MIN_INSTANT`; every rendered instant carries a 4-digit

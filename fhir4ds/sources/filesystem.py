@@ -243,6 +243,9 @@ class FileSystemSource:
         self._hive_partitioning = hive_partitioning
         # Stored during register() for incremental delta scanning
         self._con: Any | None = None
+        # The JSON column spec detected once at register() (raw ndjson/json):
+        # (name, DuckDB type) pairs, frozen into the view (REV2C-010).
+        self._json_columns: list[tuple[str, str]] | None = None
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -299,12 +302,37 @@ class FileSystemSource:
             # resource failed at evaluation time with a raw
             # ``InvalidInputException ... has unknown key``. Raw FHIR lets a
             # property appear on any row (R4 json §2.6.2), so the schema is
-            # detected over the whole file.
-            return f"read_json_auto({path_literal}, sample_size=-1)"
+            # detected over the whole file — ONCE, at ``register()``
+            # (REV2C-010: in the view expression it was re-sniffed by every
+            # query). The detected column spec is frozen into the view.
+            if self._json_columns is None:
+                # Before register() (or after unregister()) nothing has been
+                # detected; register() freezes the spec before the view is built.
+                return f"read_json_auto({path_literal}, sample_size=-1)"
+            format_option = (
+                ", format='newline_delimited'" if self._format == "ndjson" else ""
+            )
+            # The type travels as a string literal: DESCRIBE renders field
+            # names unquoted, which the bare-type grammar rejects.
+            columns = ", ".join(
+                f"{quote_sql_literal(name)}: {quote_sql_literal(data_type)}"
+                for name, data_type in self._json_columns
+            )
+            return f"read_json({path_literal}, columns={{{columns}}}{format_option})"
         elif self._format == "iceberg":
             return f"iceberg_scan({path_literal})"
         else:
             raise ValueError(f"Unsupported format: {self._format}")
+
+    def _freeze_json_columns(self, con: Any) -> None:
+        """Detect the JSON column spec once (whole-file sniff) and keep it."""
+        if self._format not in ("ndjson", "json") or self._json_columns is not None:
+            return
+        path_literal = quote_sql_literal(self._effective_path_pattern())
+        rows = con.execute(
+            f"DESCRIBE SELECT * FROM read_json_auto({path_literal}, sample_size=-1)"
+        ).fetchall()
+        self._json_columns = [(row[0], row[1]) for row in rows]
 
     def _scan_column_names(self, con: Any, scan_expr: str) -> set[str]:
         """Return the columns exposed by a DuckDB scan expression."""
@@ -444,12 +472,14 @@ class FileSystemSource:
         if self._credentials is not None:
             self._credentials.configure(con)
 
-        scan_expr = self._build_scan_expression()
         try:
+            self._freeze_json_columns(con)
+            scan_expr = self._build_scan_expression()
             # Explicit casts ensure portable JSON type regardless of whether
             # the source is Parquet, NDJSON (STRUCT), or already-typed JSON.
             con.execute(self._resources_view_sql(con, scan_expr))
         except Exception as exc:
+            self._json_columns = None
             raise SchemaValidationError(
                 f"{self.__class__.__name__} failed to create the 'resources' view: {exc}"
             ) from exc
@@ -468,6 +498,7 @@ class FileSystemSource:
         except Exception:
             pass
         self._con = None
+        self._json_columns = None
 
     def supports_incremental(self) -> bool:
         """

@@ -40,6 +40,7 @@ from .audit import (
 )
 from .linkage import (
     DEDUP_LINKAGE_DDL,
+    LegacyLinkageError,
     TEMPORAL_DEDUP_EXTENSION_URL,
     build_linkage_resource,
     create_dedup_linkage_table,
@@ -142,6 +143,7 @@ __all__ = [
     "survivor_rule_tuple",
     # linkage (slice 3)
     "DEDUP_LINKAGE_DDL",
+    "LegacyLinkageError",
     "TEMPORAL_DEDUP_EXTENSION_URL",
     "build_linkage_resource",
     "create_dedup_linkage_table",

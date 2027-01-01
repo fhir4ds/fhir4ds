@@ -11,6 +11,105 @@ entry follows the same format: **highlights**, **breaking changes** (always
 listed, even when there are none), topic sections, **conformance** (where
 recorded), **known issues**, and **upgrade** notes.
 
+## Version 0.0.33
+*January 2027*
+
+Version 0.0.33 is the **CQL conformance and correctness** release. The official
+CQL test corpus is pinned to the newest upstream commit and every one of its
+2,591 cells passes on both supported DuckDB versions. Getting there changed how
+the engine handles units, time zones and list membership, and a full
+quality sweep across the whole package fixed wrong answers in patient matching
+and resource deduplication, a crash and a security hole.
+
+### Highlights
+
+- **CQL conformance: 2,591 of 2,591 cells.** The official cql-tests corpus grew
+  by 361 cells in four upstream merges. Each gap they exposed is fixed at the
+  root in both the native engine and the Python engine: mixed-unit `mod` and
+  `div` (operands in the divisor's unit), `Power`, `expand`, `Size` and `Width`
+  at the numeric limits, fractional seconds, and date/time membership across
+  precisions. A native engine and a Python engine now answer the same on every
+  one of those cells.
+- **Units have dimensions.** Quantity arithmetic and comparison in both engines
+  resolve a UCUM unit to its dimension and an exact factor. `1 'g' / 1 'ng'` is
+  now `1000000000 '1'`; `10 'mm' ~ 2 'cm'` is now `false`; `1 'g' + 1 'ng'` now
+  adds. Units such as `g/L`, `mg/L`, `kcal` and `degC` resolve in the native
+  engine, and the UCUM year (365.25 days) is used everywhere.
+- **One time-zone rule.** DateTime values with different offsets are normalised
+  to the evaluation request's offset when compared at hours or finer. Before,
+  `includes` and `included in` could disagree on the same connection.
+- **Membership in a literal list is fast.** `x in {'a', 'b', …}` inside a
+  retrieve is lowered to `IN`. A query that took 26 minutes over 2,000 rows and
+  1,000 values now takes 0.01 seconds.
+- **Patient matching no longer merges twins on a weak name match.** Two people
+  with the same birth date and address but different given names (distinct
+  initials, unrelated short names, mixed-script look-alikes, or "Babyboy" versus
+  "Babygirl") are a contradiction, not a match. Precision on the official
+  corpus stays 1.0.
+- **Resource deduplication keys resources on what they are.** A Quantity is
+  compared at full precision with its comparator, a CodeableConcept on its
+  (system, code) set, and a survivor id on (resource type, id). An imprecise
+  date no longer bridges two precise dates that contradict each other.
+- **A safer `fhir4ds dev`.** Every served path is contained inside the served
+  directory, mutating requests are checked for a loopback `Host` and a
+  same-origin `Origin`, and value-set files are written atomically.
+- **A correct FHIR HTTP surface.** `identifier=a,b` is OR'ed as the
+  specification requires, so a conditional create no longer duplicates a
+  resource that already matches; `Accept` and `_format` are honoured with a
+  proper 406 for XML; `405` carries `Allow`, `401` carries `WWW-Authenticate`.
+- **Terminology expansions say when they are incomplete.** The in-process
+  adapter reports a truncated expansion the same way the HTTP adapter does.
+
+### Breaking changes
+
+- Quantity results change where the old answer was wrong: equivalence between
+  units is now computed in the less granular unit, and arithmetic between
+  convertible units of the same dimension now succeeds instead of returning
+  `null`.
+- `2L ^ -1L` is `0.5` (a Decimal) instead of `1`.
+- `expand` over more than 10,000 points raises a typed error instead of
+  building the list.
+- `as` binds tighter than the arithmetic operators, per the CQL 1.5 grammar:
+  `1 + 2 as Integer` is `1 + (2 as Integer)`, where it used to parse as
+  `(1 + 2) as Integer`. Write parentheses to cast a whole sum.
+- `fhir4ds dev` answers `403` to a request whose `Host` is not loopback or
+  whose `Origin` is foreign; a scripted client must send a loopback `Host`.
+- `fhir4ds verify --measurement-period-start/--end` is accepted only with
+  `--bind-check`; on the scored path it is refused. `--timeout-seconds` (never
+  enforced) is removed. `--version` is added.
+- FHIRHelpers `ToQuantity` on a `System.Quantity` now keeps the unit, so
+  comparisons that were silently `null` now evaluate.
+- A CQL parse error, a bad path or a bad dataset argument exits `2` with a
+  message naming the input; an engine failure during the run exits `1`.
+- Every dedup survivor id changes: it is now computed from the resource
+  type and the id together, so `Patient/1` and `Observation/1` no longer
+  share one id. A `dedup_linkage` table written by 0.0.32 or earlier cannot
+  be reused: rerun dedup from the source resources after clearing that
+  table (`fhir4ds.dedup.linkage.delete_linkage(conn)`), or drop it. The run
+  refuses with `LegacyLinkageError` until you do.
+
+### Conformance
+
+ViewDefinition 144/144, FHIRPath R4 1038/1038, CQL 2,591/2,591, DQM QI-Core
+47/47, US-Core 74/74, OMOP 39/39, IPS Patient Summary 48/48: **3,981 of 3,981**,
+on DuckDB 1.5.6 and 2.0.1.
+
+### Known issues
+
+- `x in {…}` with a very large *non-literal* list (a parameter or a column)
+  still evaluates per element.
+- `start of Interval[null, 5] + 1` raises; it needs interval arithmetic on
+  uncertainty and is tracked as a feature.
+- Mixed `--data` kinds in one `fhir4ds cql evaluate` are refused.
+- Patient matching recalibration for same-first-letter names is pending; the
+  name-variant veto covers the known false-merge shapes.
+
+### Upgrade
+
+```bash
+pip install --upgrade fhir4ds-v2==0.0.33
+```
+
 ## Version 0.0.32
 *December 2026*
 

@@ -24,6 +24,7 @@ import duckdb
 from .audit import audit_params, record_dedup_audit_many
 from .linkage import (
     build_linkage_row,
+    refuse_legacy_linkage,
     infer_window_rule,
     prefetch_linkage,
     write_linkage_many,
@@ -173,6 +174,9 @@ def run_dedup(
         from ._conn import require_open_connection
 
         require_open_connection(conn, "run dedup")
+        # A caller's connection may carry persisted state of an older id
+        # scheme (REV2C-006): refuse before anything is written.
+        refuse_legacy_linkage(conn)
 
     def _report(stage: str, done: int, total: int) -> None:
         if progress is not None:

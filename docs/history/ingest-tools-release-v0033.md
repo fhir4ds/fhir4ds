@@ -29,4 +29,16 @@ reference-workflow runner.
   (CMS1017, CMS871) is evaluated, counted and published twice.
 
 Measurements, citations and validation counts:
-`fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_ingest_tools.md`.
+`../../fhir4ds-private/docs/prompts/.ai_loop/engineer_handoff_ingest_tools.md`.
+
+## Second code review (REV2C, 2027-01-01)
+
+- REV2C-010: `FileSystemSource` sniffs the raw-FHIR JSON schema once, at `register()`
+  (`_freeze_json_columns`), and the view reads `read_json(..., columns={...})` from the frozen
+  spec; the sniff was in the view expression, so every query re-read the whole file. Measured on
+  a 210 MB / 602,004-row NDJSON (DuckDB 1.5.6, 4 cores): register 3.2 s -> 1.05 s, each
+  `count(*)` query 1.27 s -> 0.17 s. Rule and cost in `fhir4ds/sources/AGENTS.md`.
+- REV2C-016: the `fhir_loader.py` comment now says the derived Conditions are a second
+  `_atomic_write` (comment only, as assigned).
+- REV2C-018: `workload.assess.setting_to_bytes` raises `SettingUnitError` naming the setting
+  for a unit it does not list (`workload/tests/test_r3_setting_to_bytes.py`).

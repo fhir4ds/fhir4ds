@@ -14,7 +14,7 @@ import json
 import sys
 from pathlib import Path
 
-from fhir4ds.cli.exit_codes import report
+from fhir4ds.cli.exit_codes import exit_code_for_envelope, report
 from fhir4ds.cli.inputs import (
     dataset_spec,
     include_libraries,
@@ -67,7 +67,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     evaluate.add_argument(
         "--data", action="append", default=None,
         help="Dataset (repeatable): NDJSON files, Bundle .json files, single-resource "
-        ".json files, or a directory of them; one kind per command",
+        ".json files, or a directory: a directory contributes its NDJSON files and "
+        "reads its .json files only when it has no NDJSON; NDJSON, Bundles and "
+        "single resources cannot be mixed in one command",
     )
     evaluate.add_argument(
         "--valueset", action="append", default=None,
@@ -128,7 +130,7 @@ def _translate(args: argparse.Namespace) -> int:
     payload["library"] = str(args.library)
     if not result.ok:
         print(json.dumps(payload, indent=2))
-        return 1
+        return exit_code_for_envelope(result.diagnostics)
     if args.sql_out:
         try:
             Path(args.sql_out).write_text(result.sql, encoding="utf-8")
@@ -173,14 +175,16 @@ def _evaluate(args: argparse.Namespace) -> int:
                 indent=2,
             )
         )
-        return 1
+        return exit_code_for_envelope([diag])
     finally:
         conn.close()
 
     payload = result.to_dict()
     payload["library"] = str(args.library)
     print(json.dumps(payload, indent=2))
-    return 0 if result.ok else 1
+    if not result.ok:
+        return exit_code_for_envelope(result.diagnostics)
+    return 0
 
 
 def run(args: argparse.Namespace) -> int:

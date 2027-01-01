@@ -28,9 +28,15 @@ exception                              input phase   run phase
 ``UnicodeDecodeError``                  2             1
 ``CQLError``                            2             1
 ``ValueError`` / ``TypeError`` / ``JSONDecodeError``  2             1
+``RefusedWriteError`` (an output)    1             1
 any other ``OSError`` (refused write)  1             1
 ``duckdb.Error`` / anything else        1             1
 ======================================  ============  =====
+
+The JSON-envelope adapters (``cql``, ``verify``, ``fhirpath``) do not raise:
+they catch everything and print ``{ok: false, diagnostics}``. The same rule
+decides their code (:func:`exit_code_for_envelope`): a diagnostic that says
+the user's text or files were wrong is 2, any other failure of the run is 1.
 """
 
 from __future__ import annotations
@@ -38,13 +44,15 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextvars import ContextVar
 from typing import NoReturn
 
 import duckdb
 
 from fhir4ds.cql.errors import CQLError
+from fhir4ds.operations.envelopes import Diagnostics
+from fhir4ds.operations.errors import DiagnosticCode
 
 #: A path the user named that cannot be what the command needs.
 INPUT_PATH_ERRORS = (FileNotFoundError, NotADirectoryError, IsADirectoryError)
@@ -62,6 +70,13 @@ class InvalidInputError(ValueError):
     argument or file (``cli/inputs.py`` raises it at the input boundary)."""
 
 
+class RefusedWriteError(OSError):
+    """A write the process may not perform on an OUTPUT path (permissions,
+    a full disk): a failure of the run whatever the exception the OS raised,
+    so a ``PermissionError`` on an existing output file is never mistaken for
+    an unreadable input (``cli/inputs.py`` raises it)."""
+
+
 _PHASE: ContextVar[str] = ContextVar("fhir4ds_cli_phase", default="input")
 
 
@@ -76,10 +91,34 @@ def run_phase() -> Iterator[None]:
         _PHASE.reset(token)
 
 
+#: The diagnostic codes of the JSON envelopes that report what the user gave
+#: the command (a text that does not parse or translate, a file, a dataset).
+INPUT_DIAGNOSTIC_CODES = frozenset(
+    {
+        DiagnosticCode.PARSE_ERROR,
+        DiagnosticCode.TRANSLATION_ERROR,
+        DiagnosticCode.INPUT_ERROR,
+        DiagnosticCode.DATASET_ERROR,
+        DiagnosticCode.NOT_FOUND,
+    }
+)
+
+
+def exit_code_for_envelope(diagnostics: Sequence[Diagnostics]) -> int:
+    """The exit code of a ``ok: false`` JSON envelope (ARCH-003, the table in
+    the module docstring): ``2`` when an error diagnostic names the user's
+    input, ``1`` for a failure of the run."""
+    for diagnostic in diagnostics:
+        if diagnostic.severity == "error" and diagnostic.code in INPUT_DIAGNOSTIC_CODES:
+            return EXIT_INVALID_INPUT
+    return EXIT_RUN_FAILED
+
+
 def _is_an_unreadable_input(exc: PermissionError) -> bool:
     """An existing file the process may not read is input the user named;
     a refused write (the path does not exist yet, or it is a directory)
-    is a failure of the run."""
+    is a failure of the run. An output path never reaches this predicate:
+    ``cli/inputs.py`` raises ``RefusedWriteError`` for it."""
     path = exc.filename
     return isinstance(path, (str, bytes, os.PathLike)) and os.path.isfile(path)
 
@@ -122,8 +161,9 @@ def describe(exc: BaseException) -> str:
     """``str(exc)``, with the exception class named where its message alone
     does not say what kind of thing broke (an ``OSError`` from the engine)."""
     text = str(exc)
-    if (isinstance(exc, OSError) and not isinstance(exc, INPUT_PATH_ERRORS)) or isinstance(
-        exc, duckdb.Error
-    ):
+    if isinstance(exc, (RefusedWriteError, INPUT_PATH_ERRORS)):
+        # Already names the option and path, or is a path shape.
+        return text
+    if isinstance(exc, OSError) or isinstance(exc, duckdb.Error):
         return f"{type(exc).__name__}: {text}"
     return text

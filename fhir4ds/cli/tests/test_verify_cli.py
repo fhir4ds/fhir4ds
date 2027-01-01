@@ -76,11 +76,12 @@ def test_evaluate_without_cases_exit_0(tmp_path, capsys):
     assert payload["summary"] == {"IPP": 2, "NAME": 2}
 
 
-def test_broken_cql_exit_1_with_parse_diagnostic(tmp_path, capsys):
+def test_broken_cql_exit_2_with_parse_diagnostic(tmp_path, capsys):
+    """ARCH-003: the CQL text is user input (2); the JSON envelope is unchanged."""
     lib = tmp_path / "Broken.cql"
     lib.write_text("library Broken\ndefine :")
     rc = _run(tmp_path, ["--library", str(lib), "--data", _tiny_ndjson(tmp_path)])
-    assert rc == 1
+    assert rc == 2
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
     assert payload["diagnostics"][0]["code"] == "parse_error"
