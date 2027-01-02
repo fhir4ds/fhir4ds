@@ -48,6 +48,13 @@ Architecture overview: [docs/architecture/fhir4ds__viewdef.md](../../docs/archit
   (`generator.py::_scalar_join_key`), never a volatile `error()` in a join filter or
   inside `TRY(...)`: DuckDB re-evaluates a join filter on rows outside the match, and
   `TRY` rejects volatile functions.
+- A guard runs its projection ONCE: DuckDB does not share a volatile call, so a UDF call
+  spelled twice is evaluated twice. A column pays cardinality + type probe + value, the
+  cardinality `CASE` outermost with its own message (`generator.py::_guard_case`,
+  `_cardinality_guard`); a join key is `list_transform([fhirpath(...)], lambda _key:
+  CASE ... _key[1] ...)[1]`, one `fhirpath` per side. The census of UDF calls per OMOP
+  view is pinned in `tests/integration/test_qa_v0033_d05.py::TestBENCH001OneEvaluationPerGuard`
+  (747 calls = the `dev` latency of the OMOP demo ladder; the 905 of the v0.0.33 guard split cost +15 %).
 - Columns must stay projected at their defining chain level (carried `__col_<name>` aliases) — outer-level re-evaluation re-parses parent elements per row, a measured 12.6s → 0.19s regression (`generator.py:2368-2381`).
 - unionAll branch validation is full schema equality (names, types, collection flags, order), and duplicate-name checks use only the first branch's schema (`generator.py:1959-1973`, `parser.py:580-609`).
 - The OMOP contract: views extract, queries map. Mapping fixes go in `fhir4ds/viewdef/resources/omop/manifest.json` and the `sqlqueries/*.json` Libraries; vocabulary priorities live in `fhir4ds/viewdef/resources/omop/vocabulary.json` — never in generated SQL. Enforced by `fhir4ds/viewdef/tests/omop/test_no_vocabulary.py:3`.

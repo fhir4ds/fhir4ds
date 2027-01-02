@@ -806,7 +806,7 @@ class SQLGenerator:
 
         conditions: list[str] = []
         if include_cardinality and not column.collection:
-            conditions.append(f"{value_count} > 1")
+            conditions.append(self._CARDINALITY_GUARD.format(value_count=value_count))
 
         if include_type_checks:
             type_path = f"({resolved_path}).type().name"
@@ -852,6 +852,16 @@ class SQLGenerator:
 
         return " OR ".join(f"({condition})" for condition in conditions) if conditions else None
 
+    def _cardinality_guard(
+        self, resource_var: str, path_expr: str, column: Column
+    ) -> str | None:
+        """The multi-value guard of a non-collection column, and nothing else."""
+        if column.collection:
+            return None
+        return self._CARDINALITY_GUARD.format(
+            value_count=f"array_length(fhirpath({resource_var}, {path_expr}))"
+        )
+
     def _runtime_error_message(self, column: Column) -> str:
         declared_type = self._get_type_name(column.type)
         if declared_type is None:
@@ -881,13 +891,17 @@ class SQLGenerator:
         nothing. Earlier guards are evaluated first, so a cardinality failure
         reports the cardinality, not the type message of a later guard.
         """
-        for condition, message in guards:
+        for condition, message in reversed(guards):
             if condition:
                 expr = f"CASE WHEN {condition} THEN error('{message}') ELSE {expr} END"
         return expr
 
     # Regex for validating FHIR resource type names (PascalCase alphanumeric)
     _VALID_RESOURCE_TYPE_RE = re.compile(r'^[A-Z][a-zA-Z0-9]*$')
+
+    # The multi-value half of a non-collection column's guard, verbatim in
+    # every place it is emitted (the type half never repeats it).
+    _CARDINALITY_GUARD = "{value_count} > 1"
 
     def _get_table_name(self, resource: str) -> str:
         """Convert resource type to table name.
@@ -1027,16 +1041,23 @@ class SQLGenerator:
         computes keys for every row of both sides before the hash join,
         whereas a volatile `error()` inside a join filter is re-evaluated by
         the planner on rows outside the match.
+
+        The projection runs ONCE per row: `fhirpath` returns the whole
+        collection as a list, so the one-element list `[fhirpath(...)]`
+        carries that single evaluation into the lambda, which reads both the
+        cardinality and the first value off it. Spelling `fhirpath(...)` twice
+        (cardinality, then `fhirpath_text(...)`) evaluates the FHIRPath
+        projection twice per row; DuckDB does not share a volatile call.
         """
-        cardinality = f"array_length(fhirpath({ref}, {expr})) > 1"
         message = (
             f"Join {join_alias!r} ON key {path!r} yields more than one value; "
             "a root join key must be a scalar FHIRPath projection "
             "(use .first(), [n] or .where())"
         ).replace("'", "''")
         return (
-            f"CASE WHEN {cardinality} THEN error('{message}') "
-            f"ELSE NULLIF(fhirpath_text({ref}, {expr}), '') END"
+            f"list_transform([fhirpath({ref}, {expr})], lambda _key: "
+            f"CASE WHEN array_length(_key) > 1 THEN error('{message}') "
+            "ELSE NULLIF(_key[1], '') END)[1]"
         )
 
     def _join_side_expr(self, path: str, join_alias: str) -> tuple:
@@ -1440,12 +1461,11 @@ class SQLGenerator:
         udf_call = f"{udf_func}({eval_resource_var}, {path_expr})"
         # Cardinality is reported on its own (a multi-valued primitive path is
         # not a "non-primitive output"); the remaining guards share one message.
-        cardinality_guard = self._runtime_guard_condition(
-            eval_resource_var,
-            resolved_path,
-            column,
-            include_type_checks=False,
-            row_index_expr=row_index_expr,
+        # Each guard names ONE evaluation: the cardinality is the one
+        # `fhirpath(...)` call the type guard does not make, so a passing row
+        # costs cardinality + type + value (never a repeated type probe).
+        cardinality_guard = self._cardinality_guard(
+            eval_resource_var, path_expr, column
         )
         type_guard = self._runtime_guard_condition(
             eval_resource_var,

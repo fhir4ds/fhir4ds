@@ -17,15 +17,20 @@ cardinality.
 
 ``QA-D05-005`` a root join whose ON key is multi-valued silently joined on
 the first value; the S0 bound is equality of scalar FHIRPath projections.
+
+``BENCH-001`` each of those guards evaluates its projection once (SQL-shape
+pins at the end of the file).
 """
 
 import json
+import re
+from pathlib import Path
 
 import duckdb
 import pytest
 
 import fhir4ds
-from fhir4ds.viewdef import SQLGenerator, parse_view_definition
+from fhir4ds.viewdef import Column, SQLGenerator, parse_view_definition, resources
 
 PATIENT = {
     "resourceType": "Patient",
@@ -254,3 +259,99 @@ class TestQAD05005ScalarJoinKey:
         )
         assert on_sql.startswith("TRY(")
         assert "error(" not in on_sql
+
+
+class TestBENCH001OneEvaluationPerGuard:
+    """BENCH-001 (v0.0.33): a guard must not re-run the projection it guards.
+
+    Splitting the cardinality and the type message into two lazy ``CASE``
+    levels made the type probe run on both levels, so every passing row paid
+    cardinality + type + type + value (OMOP demo ladder 182x: ``query_all``
+    459.8 -> 539.6 ms). These tests pin the SHAPE: per column, one cardinality
+    call, one type probe, one value; per FHIRPath-to-FHIRPath join key, ONE
+    ``fhirpath(...)`` call. DuckDB does not share a volatile call, so a call
+    spelled twice is a projection evaluated twice.
+    """
+
+    @staticmethod
+    def _column_sql(column: dict, **kwargs) -> str:
+        return SQLGenerator().generate_column_expr(Column(**column), "resource", **kwargs)
+
+    @pytest.mark.parametrize(
+        "column, kwargs, type_probe",
+        [
+            # declared primitive type: type().name probe
+            ({"path": "id", "name": "i", "type": "id"},
+             {}, "fhirpath(resource, '(id).type().name')"),
+            # type unset
+            ({"path": "category.coding.code", "name": "c"},
+             {}, "fhirpath(resource, '(category.coding.code).type().name')"),
+            # inside an iterator (runtime_type_guard off): physical-JSON probe
+            ({"path": "code.text", "name": "t", "type": "string"},
+             {"runtime_type_guard": False}, "fhirpath_json(resource, 'code.text')"),
+        ],
+    )
+    def test_column_guard_evaluates_each_probe_once(self, column, kwargs, type_probe):
+        sql = self._column_sql(column, **kwargs)
+        path = column["path"]
+        assert sql.count(f"array_length(fhirpath(resource, '{path}')) > 1") == 1
+        assert sql.count(type_probe) == 1
+        # One CASE per message, cardinality first: a multi-valued typed path
+        # reports the cardinality, never the type message of a later guard.
+        assert sql.startswith(f"CASE WHEN array_length(fhirpath(resource, '{path}')) > 1 THEN error('")
+        assert "yields more than one value" in sql
+        assert "violates collection=false" in sql
+        assert sql.index("yields more than one value") < sql.index("violates collection=false")
+
+    def test_typed_multi_valued_column_names_the_cardinality(self):
+        view = {
+            "resource": "Observation",
+            "select": [{"column": [{"path": "category.coding.code", "name": "c", "type": "string"}]}],
+        }
+        with pytest.raises(duckdb.InvalidInputException, match="yields more than one value") as excinfo:
+            _run(view, MULTI_CODE_OBSERVATION)
+        assert "violates collection=false" not in str(excinfo.value)
+
+    @pytest.mark.parametrize("path", ["identifier.value", "identifier.first().value"])
+    def test_join_key_projects_once_per_side(self, path):
+        view = _join("inner")
+        view["joins"][0]["on"] = [{"path": path}, {"path": f"obs.{path}"}]
+        sql = SQLGenerator(source_table="resources").generate(parse_view_definition(view))
+        on_sql = sql[sql.index(" ON\n"):]
+        assert on_sql.count("fhirpath(") == 2  # one per side, none in a second spelling
+        assert "fhirpath_text" not in on_sql
+        assert on_sql.count("yields more than one value") == 2
+
+    # FHIRPath UDF calls per generated OMOP view (`fhirpath_text`,
+    # `fhirpath_json`, `fhirpath`; 747 in all): the census of the tree before
+    # the v0.0.33 guard split (678548ad933), whose latency is the ladder's
+    # baseline. The guard split had it at 905 (+158 repeated type probes).
+    OMOP_UDF_CENSUS = {
+        "conceptmap-view.json": (5, 8, 5),
+        "condition-occurrence-source-view.json": (13, 4, 50),
+        "death-source-view.json": (4, 1, 17),
+        "device-exposure-source-view.json": (10, 0, 52),
+        "drug-exposure-immunization-source-view.json": (13, 4, 51),
+        "drug-exposure-medication-administration-source-view.json": (13, 4, 51),
+        "drug-exposure-medication-dispense-source-view.json": (13, 4, 54),
+        "drug-exposure-medication-request-source-view.json": (13, 4, 51),
+        "drug-exposure-medication-statement-source-view.json": (13, 4, 60),
+        "measurement-source-view.json": (9, 5, 50),
+        "medication-view.json": (3, 3, 4),
+        "observation-source-view.json": (10, 5, 35),
+        "person-source-view.json": (3, 0, 21),
+        "procedure-occurrence-source-view.json": (8, 4, 30),
+        "visit-occurrence-source-view.json": (9, 0, 27),
+    }
+
+    @pytest.mark.parametrize("view_file", sorted(OMOP_UDF_CENSUS))
+    def test_omop_view_evaluates_each_projection_once(self, view_file):
+        sql_path = Path(resources.__file__).parent / "omop" / view_file
+        sql = SQLGenerator(source_table="resources").generate(
+            parse_view_definition(sql_path.read_text())
+        )
+        census = tuple(
+            len(re.findall(r"\b" + udf + r"\(", sql))
+            for udf in ("fhirpath_text", "fhirpath_json", "fhirpath")
+        )
+        assert census == self.OMOP_UDF_CENSUS[view_file]
