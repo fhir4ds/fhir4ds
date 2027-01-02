@@ -133,16 +133,42 @@ def _tz(name: str) -> ZoneInfo:
     return ZoneInfo(name)
 
 
+# Datetime-domain sentinels (same values as MIN_INSTANT / MAX_INSTANT below;
+# defined here because span derivation runs before their definition).
+_DOMAIN_MIN_INSTANT = "0001-01-01T00:00:00.000Z"
+_DOMAIN_MAX_INSTANT = "9999-12-31T23:59:59.999Z"
+
+
 def _format_instant(dt: datetime) -> str:
     """Format an aware datetime as a deterministic UTC string with Z suffix."""
     utc = dt.astimezone(timezone.utc)
-    # Always render exactly 3 fraction digits: a uniform format keeps
-    # lexicographic ordering of these strings equal to chronological
-    # ordering (a fraction-less "...:00Z" would sort AFTER "...:00.500Z"
-    # because 'Z' > '.').
-    text = utc.strftime("%Y-%m-%dT%H:%M:%S")
+    # Always render exactly 3 fraction digits and a 4-digit year: a uniform
+    # format keeps lexicographic ordering of these strings equal to
+    # chronological ordering (a fraction-less "...:00Z" would sort AFTER
+    # "...:00.500Z" because 'Z' > '.'; strftime %Y is not zero-padded on
+    # glibc, so year 1 rendered as "1-01-01T..." — QA-D15-005, v0.0.33).
+    text = f"{utc.year:04d}-{utc.month:02d}-{utc.day:02d}"
+    text += f"T{utc.hour:02d}:{utc.minute:02d}:{utc.second:02d}"
     text += f".{utc.microsecond // 1000:03d}"
     return text + "Z"
+
+
+def _utc_instant(dt: datetime) -> str:
+    """UTC rendering of an aware instant, clamped to the datetime domain.
+
+    FHIR R4 dates run over years 0001..9999; a calendar span END at the top
+    of that range (``9999-12-31``) or a span start at the bottom in a TZ
+    east of UTC has no ``datetime`` representation, which used to abort the
+    whole corpus (QA-D15-005, v0.0.33). The true instant lies beyond the
+    bound, so the domain sentinel is the faithful rendering: an instant
+    behind UTC (positive offset) leaves through the bottom, one ahead of
+    UTC (negative or Z) through the top.
+    """
+    try:
+        return _format_instant(dt)
+    except (OverflowError, ValueError):
+        behind_utc = dt.utcoffset() > timedelta(0)
+        return _DOMAIN_MIN_INSTANT if behind_utc else _DOMAIN_MAX_INSTANT
 
 
 def _local_midnight_utc(local_date: date, tz: ZoneInfo) -> datetime:
@@ -301,24 +327,30 @@ def _classify_datetime(raw: str) -> Optional[tuple[str, datetime, str]]:
 
 
 def _span_for_date_level(signature: str, local: date,
-                         tz: ZoneInfo) -> tuple[Optional[str], Optional[str]]:
-    start_local = _local_midnight_utc(local, tz)
+                         tz: ZoneInfo) -> tuple[str, str]:
+    start = _utc_instant(_local_midnight_utc(local, tz))
     if signature == Signature.YEAR:
-        end_local = _local_midnight_utc(date(local.year + 1, 1, 1), tz)
+        next_y, next_m, next_d = local.year + 1, 1, 1
     elif signature == Signature.MONTH:
-        if local.month == 12:
-            end_local = _local_midnight_utc(date(local.year + 1, 1, 1), tz)
-        else:
-            end_local = _local_midnight_utc(date(local.year, local.month + 1, 1), tz)
+        next_y, next_m = (local.year + 1, 1) if local.month == 12 \
+            else (local.year, local.month + 1)
+        next_d = 1
     else:  # DATE_ONLY
-        end_local = _local_midnight_utc(local + timedelta(days=1), tz)
-    return _format_instant(start_local), _format_instant(end_local)
+        next_local = local + timedelta(days=1)
+        next_y, next_m, next_d = (next_local.year, next_local.month,
+                                  next_local.day)
+    if (next_y, next_m, next_d) > (date.max.year, date.max.month, date.max.day):
+        # The exclusive end (e.g. 10000-01-01) is outside the datetime
+        # domain: the span runs to the top of representable time.
+        return start, _DOMAIN_MAX_INSTANT
+    end = _utc_instant(_local_midnight_utc(date(next_y, next_m, next_d), tz))
+    return start, end
 
 
 def _build(signature: str, local_date: str, dt: datetime,
            tz: ZoneInfo) -> NormalizedDate:
     if signature in (Signature.DT_Z, Signature.DT_OFFSET):
-        dt_utc = _format_instant(dt)
+        dt_utc = _utc_instant(dt)
         return NormalizedDate(signature=signature, local_date=local_date,
                               dt_utc=dt_utc, start_utc=dt_utc, end_utc=dt_utc)
     if signature == Signature.DT_NAIVE:
@@ -338,7 +370,13 @@ def _local_date_for(signature: str, dt: datetime, authored_prefix: str,
                     tz: ZoneInfo) -> str:
     if signature == Signature.DT_Z:
         # No authored offset: render the instant in the configured default TZ.
-        return dt.astimezone(tz).strftime("%Y-%m-%d")
+        try:
+            local = dt.astimezone(tz)
+        except (OverflowError, ValueError):
+            # The local rendering falls outside years 0001..9999 (an instant
+            # at the very bottom of the domain): keep the authored UTC date.
+            return authored_prefix
+        return f"{local.year:04d}-{local.month:02d}-{local.day:02d}"
     # Authored-local (offset-applied wall clock or naive wall clock).
     return authored_prefix
 

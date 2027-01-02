@@ -212,6 +212,7 @@ private:
 	FPCollection fn_take(const FPCollection &input, const FPCollection &count);
 	FPCollection fn_skip(const FPCollection &input, const FPCollection &count);
 	FPCollection fn_split(const FPCollection &input, const FPCollection &delimiter);
+	FPCollection fn_join(const FPCollection &input, const std::string *separator);
 	FPCollection fn_toTime(const FPCollection &input);
 	FPCollection fn_children(const FPCollection &input);
 	FPCollection fn_descendants(const FPCollection &input);

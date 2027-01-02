@@ -26,6 +26,9 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from fastapi import Request
+from starlette.requests import ClientDisconnect
+
 from .errors import bad_request, missing, unsupported
 
 #: ``value[x]`` element(s) accepted for each declared parameter type.
@@ -462,42 +465,122 @@ def _refuse_constant(token: str) -> Any:
     raise ValueError(f"{token} is not a JSON number (RFC 8259 §6)")
 
 
-def decode_json_body(body: Any, *, label: str = "request body") -> Any:
-    """Normalize the request body to a decoded JSON value (or ``None``).
+class DuplicateJsonKey(ValueError):
+    """A JSON object repeated one of its keys; ``key`` names it."""
 
-    A body carrying ``NaN`` / ``Infinity`` is refused with a 400 ``structure``:
-    the server only ever emits and stores RFC 8259 JSON."""
+    def __init__(self, key: str) -> None:
+        super().__init__(f"duplicate JSON object key {key!r}")
+        self.key = key
+
+
+def _refuse_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``json.loads`` hook: a repeated object key is an error, not last-wins.
+
+    RFC 8259 §7: "The names within an object SHOULD be unique." On a clinical
+    write surface a duplicated field is a client bug the server must not turn
+    into stored data.
+    """
+    decoded: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in decoded:
+            raise DuplicateJsonKey(key)
+        decoded[key] = value
+    return decoded
+
+
+#: The media types whose request bodies are JSON on this surface.
+JSON_CONTENT_TYPES = ("application/fhir+json", "application/json")
+
+#: ASGI ``scope["state"]`` key under which ``GuardMiddleware`` publishes the
+#: document it parsed from the raw request body (see :func:`parsed_json_body`).
+JSON_BODY_SCOPE_KEY = "fhir4ds.json_body"
+
+
+def parse_json_body(raw: bytes, *, label: str = "request body") -> Any:
+    """Decode the RAW request bytes into a JSON document — the one parse.
+
+    RFC 8259 §8.1: JSON text is Unicode; the ``json`` module's encoding
+    detection (BOM, then the pattern of NULs in the first four bytes —
+    UTF-8, UTF-16-LE/BE, UTF-32-LE/BE) is applied to the bytes, so a body
+    in any of those encodings is read the same way, never last-wins through
+    a framework decode. §6: ``NaN`` / ``Infinity`` are not JSON. §7: "The
+    names within an object SHOULD be unique" — a repeated key is a 400
+    ``structure`` naming it, not a silent overwrite of stored data.
+    """
+    encoding = json.detect_encoding(raw)
+    try:
+        text = raw.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise bad_request(
+            f"{label} is not valid {encoding}: {exc.reason} at byte {exc.start}",
+            code="structure",
+        ) from None
+    if not text.strip():
+        return None
+    try:
+        return json.loads(
+            text, parse_constant=_refuse_constant, object_pairs_hook=_refuse_duplicate_pairs
+        )
+    except DuplicateJsonKey as exc:
+        raise bad_request(
+            f"{label} repeats the JSON object key {exc.key!r}", code="structure"
+        ) from None
+    except json.JSONDecodeError as exc:
+        raise bad_request(
+            f"{label} is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}",
+            code="structure",
+        ) from None
+    except ValueError as exc:  # _refuse_constant: a non-finite token
+        raise bad_request(f"{label}: {exc}", code="structure") from None
+    except RecursionError:
+        raise bad_request(f"{label} is nested too deeply to decode", code="structure") from None
+
+
+def is_json_content_type(content_type: str | None) -> bool:
+    """``application/json`` or ``application/fhir+json`` (any parameters)."""
+    if content_type is None:
+        return False
+    return content_type.split(";", 1)[0].strip().lower() in JSON_CONTENT_TYPES
+
+
+async def parsed_json_body(request: Request) -> Any:
+    """FastAPI dependency: the JSON document the guard already parsed from
+    the raw body, or — when no guard ran (a bare router in a test) — the
+    same parse of the body here.
+
+    Routes take ``body: Any = Depends(parsed_json_body)`` instead of
+    ``Body(default=None)``: the framework's own (last-wins, UTF-8-agnostic)
+    decode is bypassed, so the validation happens at the parse the route
+    consumes. ``None`` for an absent or blank body. A body under another
+    content type is handed over as the raw bytes: the route answers it
+    (generic writes refuse it with 415 before reading).
+    """
+    state = request.scope.get("state", {})
+    if JSON_BODY_SCOPE_KEY in state:
+        return state[JSON_BODY_SCOPE_KEY]
+    try:
+        raw = await request.body()
+    except ClientDisconnect:
+        # The guard already answered this request (400/413) and cut the
+        # stream; the route sees no body and its own response is dropped.
+        return None
+    if not is_json_content_type(request.headers.get("content-type")):
+        return raw
+    return parse_json_body(raw)
+
+
+def decode_json_body(body: Any, *, label: str = "request body") -> Any:
+    """Normalize a request body to a decoded JSON value (or ``None``).
+
+    An already-decoded value (what :func:`parsed_json_body` hands a route)
+    is checked for non-finite numbers; raw bytes or text go through
+    :func:`parse_json_body`, the one hook-bearing parse."""
     if body is None:
         return None
     if isinstance(body, (bytes, bytearray, memoryview)):
-        raw = bytes(body)
-        if not raw.strip():
-            return None
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise bad_request(f"{label} is not valid UTF-8", code="structure") from None
-        try:
-            return json.loads(text, parse_constant=_refuse_constant)
-        except json.JSONDecodeError as exc:
-            raise bad_request(
-                f"{label} is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}",
-                code="structure",
-            ) from None
-        except ValueError as exc:
-            raise bad_request(f"{label}: {exc}", code="structure") from None
+        return parse_json_body(bytes(body), label=label)
     if isinstance(body, str):
-        if not body.strip():
-            return None
-        try:
-            return json.loads(body, parse_constant=_refuse_constant)
-        except json.JSONDecodeError as exc:
-            raise bad_request(
-                f"{label} is not valid JSON: {exc.msg} at line {exc.lineno} column {exc.colno}",
-                code="structure",
-            ) from None
-        except ValueError as exc:
-            raise bad_request(f"{label}: {exc}", code="structure") from None
+        return parse_json_body(body.encode("utf-8"), label=label)
     _refuse_non_finite(body, label)
     return body
 
@@ -508,4 +591,8 @@ __all__ = [
     "VALUE_FIELDS_BY_TYPE",
     "RESOURCE_VALUED_TYPES",
     "decode_json_body",
+    "parse_json_body",
+    "parsed_json_body",
+    "is_json_content_type",
+    "JSON_CONTENT_TYPES",
 ]

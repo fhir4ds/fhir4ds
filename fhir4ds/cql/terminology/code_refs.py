@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
-from ..duckdb.udf.system_resolver import SystemResolver
+from .system_resolver import SystemResolver
 
 if TYPE_CHECKING:
     from ..parser.ast_nodes import Library

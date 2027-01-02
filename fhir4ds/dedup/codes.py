@@ -13,7 +13,7 @@ from typing import Optional
 from fhir4ds.cql.duckdb.udf.system_resolver import SystemResolver
 from fhir4ds.cql.terminology.system_mappings import SOURCE_MNEMONIC_TO_URL
 
-__all__ = ["normalize_code", "normalize_codes"]
+__all__ = ["concept_keys", "normalize_code", "normalize_codes"]
 
 
 def _normalize_system(system: Optional[str]) -> Optional[str]:
@@ -82,6 +82,17 @@ def _normalize_concept(code_field: dict) -> frozenset[tuple[str, str]]:
             continue
         keys.add((canonical_system, code))
     return frozenset(keys)
+
+
+def concept_keys(code_field: dict) -> frozenset[tuple[str, str]]:
+    """Canonical ``(canonical_system, code)`` set of ANY CodeableConcept —
+    the single identity rule shared by resource codes
+    (:func:`normalize_codes`), medication codes and the dedup value key
+    (QA-D15-002, v0.0.33: a value concept is keyed on the same pair, never
+    on the bare code). Codings without a usable system are skipped."""
+    if not isinstance(code_field, dict):
+        return frozenset()
+    return _normalize_concept(code_field)
 
 
 def normalize_codes(resource: dict) -> frozenset[tuple[str, str]]:

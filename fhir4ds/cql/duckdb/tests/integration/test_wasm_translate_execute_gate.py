@@ -92,7 +92,7 @@ EXPECTED = {
     # which the conformance runner skips): predecessor of 1.0 is 0.9. The
     # native DOUBLE overloads were aligned with the Python authority in
     # v0.0.26 d3-HISTORIAN.
-    "PredecessorDecimal": 0.9,
+    "PredecessorDecimal": Decimal("0.9"),  # DECIMAL-typed since the native DECIMAL overload
     # CQL §22.21 age surfaces return VARCHAR (integer string when certain)
     # per the CQL-21 uncertainty doctrine.
     "AgeYearsAt": "44",

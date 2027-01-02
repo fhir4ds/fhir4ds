@@ -10,19 +10,59 @@
     ],
     "patient_count": 135,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 766779,
+    "sql_size_bytes": 123619,
     "timings_ms": {
-      "cql_parse_ms": 14.112733013462275,
-      "library_translation_ms": 2681.4303059945814,
-      "sql_write_ms": 1.235749979969114,
-      "sql_generation_ms": 4071.9398530200124,
-      "sql_execution_ms": 15086.35153301293,
-      "result_conversion_ms": 1.2401550193317235,
-      "comparison_ms": 1.5704950201325119,
-      "total_ms": 21857.88082506042,
-      "resource_scope_ms": 1.4433469623327255,
-      "test_suite_load_ms": 15.270825009793043,
-      "measure_wall_ms": 21884.902379999403
+      "cql_parse_ms": 14.400330954231322,
+      "library_translation_ms": 996.5416239574552,
+      "sql_write_ms": 0.34657400101423264,
+      "sql_generation_ms": 2614.3585750833154,
+      "sql_execution_ms": 251.9567860290408,
+      "result_conversion_ms": 4.237181972712278,
+      "comparison_ms": 1.6204959247261286,
+      "total_ms": 3883.4615679224953,
+      "resource_scope_ms": 3.4425309859216213,
+      "test_suite_load_ms": 14.877559966407716,
+      "measure_wall_ms": 3913.1993639748544
+    },
+    "content": {
+      "patients": 135,
+      "cells": 675,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "05b18ebe7102661a3ba39ac049a2a41d",
+      "digest_normalised": "7c526e27c7021851a503223bc5f85972",
+      "by_column": {
+        "Denominator": {
+          "cells": 135,
+          "digest_exact": "a4be66de59c33d7c4e47ecdef2136841",
+          "digest_normalised": "7edc5e1bd5d98dd0393223b874f1823e"
+        },
+        "Denominator Exclusions": {
+          "cells": 135,
+          "digest_exact": "2d4e3ad90b926c45afd8315bd0682c93",
+          "digest_normalised": "f6105cb278e33fdf38857aca5b23cabc"
+        },
+        "Initial Population": {
+          "cells": 135,
+          "digest_exact": "ce0326dad11a7819968d7bbe3d9a678b",
+          "digest_normalised": "9b9c4890178484cfcb17a5a75c09ae87"
+        },
+        "Numerator": {
+          "cells": 135,
+          "digest_exact": "c19356121915a50138ec3d078b3e94cb",
+          "digest_normalised": "c8db5ed9362ab3cefbedf161ab93189d"
+        },
+        "patient_id": {
+          "cells": 135,
+          "digest_exact": "69d5dfbe032a4b48b7bcad2743158b6f",
+          "digest_normalised": "1e07a11eed48a1239ba7d840c2c5ed91"
+        }
+      }
     }
   },
   "CMS1017": {
@@ -36,19 +76,65 @@
     ],
     "patient_count": 42,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 441111,
+    "sql_size_bytes": 28377,
     "timings_ms": {
-      "cql_parse_ms": 27.766874991357327,
-      "library_translation_ms": 710.1470949710347,
-      "sql_write_ms": 0.985582999419421,
-      "sql_generation_ms": 1907.6604439760558,
-      "sql_execution_ms": 111.89806903712451,
-      "result_conversion_ms": 0.5193370161578059,
-      "comparison_ms": 0.6223130039870739,
-      "total_ms": 2759.5997159951366,
-      "resource_scope_ms": 1.1022500111721456,
-      "test_suite_load_ms": 6.116289005149156,
-      "measure_wall_ms": 2767.8071199916303
+      "cql_parse_ms": 26.584198931232095,
+      "library_translation_ms": 401.5916530042887,
+      "sql_write_ms": 0.1922540832310915,
+      "sql_generation_ms": 462.3877590056509,
+      "sql_execution_ms": 89.45793902967125,
+      "result_conversion_ms": 0.5694410065189004,
+      "comparison_ms": 0.6731610046699643,
+      "total_ms": 981.4564060652629,
+      "resource_scope_ms": 0.8621719898656011,
+      "test_suite_load_ms": 6.515559041872621,
+      "measure_wall_ms": 989.708945970051
+    },
+    "content": {
+      "patients": 42,
+      "cells": 252,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "Numerator Exclusions",
+        "patient_id"
+      ],
+      "digest_exact": "b9228c7caeac7457628ec4080efdda26",
+      "digest_normalised": "1aeab7732cb9851b46a642e7213c7696",
+      "by_column": {
+        "Denominator": {
+          "cells": 42,
+          "digest_exact": "a7718356971e14a2856d467d6d9f62cf",
+          "digest_normalised": "c9d4d9b6ff3e425712c4b1b8ed28feac"
+        },
+        "Denominator Exclusions": {
+          "cells": 42,
+          "digest_exact": "bb04575603a304380b502ee940e6f49c",
+          "digest_normalised": "67e2c43f9dbae440fe1e8182e91cd1da"
+        },
+        "Initial Population": {
+          "cells": 42,
+          "digest_exact": "a7718356971e14a2856d467d6d9f62cf",
+          "digest_normalised": "c9d4d9b6ff3e425712c4b1b8ed28feac"
+        },
+        "Numerator": {
+          "cells": 42,
+          "digest_exact": "b6b9b3e0563cca13db444488aa353e73",
+          "digest_normalised": "151484bbda473f05679e4b3ddcf4d96d"
+        },
+        "Numerator Exclusions": {
+          "cells": 42,
+          "digest_exact": "bb04575603a304380b502ee940e6f49c",
+          "digest_normalised": "67e2c43f9dbae440fe1e8182e91cd1da"
+        },
+        "patient_id": {
+          "cells": 42,
+          "digest_exact": "49e4d25d05a914c76358247fd5b6efb9",
+          "digest_normalised": "03f0d7597b95ca58c58298f04b672d58"
+        }
+      }
     }
   },
   "CMS1056": {
@@ -62,19 +148,59 @@
     ],
     "patient_count": 10,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 23738,
+    "sql_size_bytes": 19412,
     "timings_ms": {
-      "cql_parse_ms": 3.228518005926162,
-      "library_translation_ms": 251.59127596998587,
-      "sql_write_ms": 0.24793698685243726,
-      "sql_generation_ms": 132.54812499508262,
-      "sql_execution_ms": 49.006026005372405,
-      "result_conversion_ms": 0.35771698458120227,
-      "comparison_ms": 0.39531802758574486,
-      "total_ms": 437.37491697538644,
-      "resource_scope_ms": 0.7520560175180435,
-      "test_suite_load_ms": 1.8693790188990533,
-      "measure_wall_ms": 440.76467800186947
+      "cql_parse_ms": 3.05905903223902,
+      "library_translation_ms": 406.4108490711078,
+      "sql_write_ms": 0.203613075427711,
+      "sql_generation_ms": 106.01532796863467,
+      "sql_execution_ms": 39.48452905751765,
+      "result_conversion_ms": 0.45100704301148653,
+      "comparison_ms": 0.3673649625852704,
+      "total_ms": 555.9917502105236,
+      "resource_scope_ms": 0.7940150098875165,
+      "test_suite_load_ms": 1.9886760273948312,
+      "measure_wall_ms": 559.659795020707
+    },
+    "content": {
+      "patients": 10,
+      "cells": 50,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusion",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "2010abdd101fdcd2a1629802cca65517",
+      "digest_normalised": "3b469a6af352084dbc1306190d097436",
+      "by_column": {
+        "Denominator": {
+          "cells": 10,
+          "digest_exact": "0c688ee65bf4bf9ed484de2a900ea944",
+          "digest_normalised": "18ec3af5e3c9aa154d8f9bf3136c85ee"
+        },
+        "Denominator Exclusion": {
+          "cells": 10,
+          "digest_exact": "8fb3a82761107b5e9d8943077c496703",
+          "digest_normalised": "2a36b72496ea45565b698283d63a6309"
+        },
+        "Initial Population": {
+          "cells": 10,
+          "digest_exact": "1f6b9869343b8712840f25e70653c779",
+          "digest_normalised": "8796a7f0863d2c81ccf211c7c6c52502"
+        },
+        "Numerator": {
+          "cells": 10,
+          "digest_exact": "203f4b4027eef495c1fc224ab22fb614",
+          "digest_normalised": "0004242b37be821738d7bafaff79914f"
+        },
+        "patient_id": {
+          "cells": 10,
+          "digest_exact": "aa0be49f555efc6abc1ed8a90a181539",
+          "digest_normalised": "98f46fff4c94d93295d35f68567c4e56"
+        }
+      }
     }
   },
   "CMS117": {
@@ -88,19 +214,59 @@
     ],
     "patient_count": 10,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 404369,
+    "sql_size_bytes": 400551,
     "timings_ms": {
-      "cql_parse_ms": 51.88123200787231,
-      "library_translation_ms": 546.7526839929633,
-      "sql_write_ms": 0.7707899785600603,
-      "sql_generation_ms": 845.7149299792945,
-      "sql_execution_ms": 498.9352939883247,
-      "result_conversion_ms": 0.3988129901699722,
-      "comparison_ms": 0.3690090379677713,
-      "total_ms": 1944.8227519751526,
-      "resource_scope_ms": 0.8862990071065724,
-      "test_suite_load_ms": 1.971852034330368,
-      "measure_wall_ms": 1948.9080490311608
+      "cql_parse_ms": 48.81495994050056,
+      "library_translation_ms": 350.0289759831503,
+      "sql_write_ms": 0.4513700259849429,
+      "sql_generation_ms": 702.9650420881808,
+      "sql_execution_ms": 395.52450308110565,
+      "result_conversion_ms": 0.40762301068753004,
+      "comparison_ms": 0.2840820234268904,
+      "total_ms": 1498.4765561530367,
+      "resource_scope_ms": 0.8198060095310211,
+      "test_suite_load_ms": 1.939677051268518,
+      "measure_wall_ms": 1502.2009790409356
+    },
+    "content": {
+      "patients": 10,
+      "cells": 50,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "0dfc75607ebc588e93edb87d463ef483",
+      "digest_normalised": "c7535593ad279ee9b74af9468f71611d",
+      "by_column": {
+        "Denominator": {
+          "cells": 10,
+          "digest_exact": "d7e7478a1f3cfc02b054ae9b094a84be",
+          "digest_normalised": "05d16b102bc6ec17406254df8e82e2e5"
+        },
+        "Denominator Exclusions": {
+          "cells": 10,
+          "digest_exact": "d97c2b2d0e13b2439623525921026fa1",
+          "digest_normalised": "958fb4bdf9c811a95ed6b2f83e6972c4"
+        },
+        "Initial Population": {
+          "cells": 10,
+          "digest_exact": "d7e7478a1f3cfc02b054ae9b094a84be",
+          "digest_normalised": "05d16b102bc6ec17406254df8e82e2e5"
+        },
+        "Numerator": {
+          "cells": 10,
+          "digest_exact": "99931053eb28f36e3120b0c4d5fddc21",
+          "digest_normalised": "f38af45aef43477682fa63358b5d3a56"
+        },
+        "patient_id": {
+          "cells": 10,
+          "digest_exact": "a0086e1e3b32bf42f43dec2318a7a117",
+          "digest_normalised": "eaeb09ada278d15a3b925897e6bec565"
+        }
+      }
     }
   },
   "CMS1218": {
@@ -114,19 +280,59 @@
     ],
     "patient_count": 69,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 1180020,
+    "sql_size_bytes": 182437,
     "timings_ms": {
-      "cql_parse_ms": 68.89967300230637,
-      "library_translation_ms": 1121.894821000751,
-      "sql_write_ms": 1.8976879655383527,
-      "sql_generation_ms": 2463.325332966633,
-      "sql_execution_ms": 1937.9779410082847,
-      "result_conversion_ms": 2.7866349555552006,
-      "comparison_ms": 2.2699289838783443,
-      "total_ms": 5599.052019882947,
-      "resource_scope_ms": 0.9457480045966804,
-      "test_suite_load_ms": 6.711164955049753,
-      "measure_wall_ms": 5608.109748980496
+      "cql_parse_ms": 62.63339100405574,
+      "library_translation_ms": 649.3994449265301,
+      "sql_write_ms": 0.9134539868682623,
+      "sql_generation_ms": 1072.7123499382287,
+      "sql_execution_ms": 299.4286329485476,
+      "result_conversion_ms": 0.646117958240211,
+      "comparison_ms": 0.8989969501271844,
+      "total_ms": 2086.632387712598,
+      "resource_scope_ms": 0.9060429874807596,
+      "test_suite_load_ms": 5.836127093061805,
+      "measure_wall_ms": 2095.0888349907473
+    },
+    "content": {
+      "patients": 69,
+      "cells": 345,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "52602e07dce280f04c6391b82dd8ebba",
+      "digest_normalised": "b5c24b6470ec267d3d7dd4a0f168a780",
+      "by_column": {
+        "Denominator": {
+          "cells": 69,
+          "digest_exact": "f1e5def6a424944c8fa0c273d8cb504a",
+          "digest_normalised": "f6d9bd94d4de70b78b250af4c8e2ba0f"
+        },
+        "Denominator Exclusions": {
+          "cells": 69,
+          "digest_exact": "ddda4bee7ddbf1ca635a7f4bb0a17967",
+          "digest_normalised": "d286df23e6a07bed9022a8500badde20"
+        },
+        "Initial Population": {
+          "cells": 69,
+          "digest_exact": "f1e5def6a424944c8fa0c273d8cb504a",
+          "digest_normalised": "f6d9bd94d4de70b78b250af4c8e2ba0f"
+        },
+        "Numerator": {
+          "cells": 69,
+          "digest_exact": "b7b873c57051c0566744661f66905908",
+          "digest_normalised": "a084ae2552764944ed8d41d6130c1753"
+        },
+        "patient_id": {
+          "cells": 69,
+          "digest_exact": "388fcb587176a5c68c277d9774cb6311",
+          "digest_normalised": "7da768e18e6528d9fc1c3c1dd945f9d2"
+        }
+      }
     }
   },
   "CMS122": {
@@ -140,19 +346,59 @@
     ],
     "patient_count": 56,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 278643,
+    "sql_size_bytes": 268053,
     "timings_ms": {
-      "cql_parse_ms": 12.004116957541555,
-      "library_translation_ms": 1056.5312079852447,
-      "sql_write_ms": 0.6890639779157937,
-      "sql_generation_ms": 1487.4702360248193,
-      "sql_execution_ms": 283.29226101050153,
-      "result_conversion_ms": 0.44614402577281,
-      "comparison_ms": 1.0285070165991783,
-      "total_ms": 2841.461536998395,
-      "resource_scope_ms": 0.760163995437324,
-      "test_suite_load_ms": 5.2400100394152105,
-      "measure_wall_ms": 2848.4244309947826
+      "cql_parse_ms": 10.176159092225134,
+      "library_translation_ms": 457.64548098668456,
+      "sql_write_ms": 0.4850219702348113,
+      "sql_generation_ms": 462.90919894818217,
+      "sql_execution_ms": 201.700045960024,
+      "result_conversion_ms": 0.4504169337451458,
+      "comparison_ms": 0.8788059931248426,
+      "total_ms": 1134.2451298842207,
+      "resource_scope_ms": 0.9321400430053473,
+      "test_suite_load_ms": 4.718794021755457,
+      "measure_wall_ms": 1140.760755049996
+    },
+    "content": {
+      "patients": 56,
+      "cells": 280,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "b2a1abd2af69c8de0ece1f893c665a30",
+      "digest_normalised": "480799d1d1faf2c3c117f73749599cbc",
+      "by_column": {
+        "Denominator": {
+          "cells": 56,
+          "digest_exact": "03dd2e917c2e8ca71c606bca32e0e4d7",
+          "digest_normalised": "ebede996ea2dbf9018dd3a705bb59cf6"
+        },
+        "Denominator Exclusions": {
+          "cells": 56,
+          "digest_exact": "109b17ea798ba5196499c3ac79b05814",
+          "digest_normalised": "2375680ede14371d19e1f4982cf1db61"
+        },
+        "Initial Population": {
+          "cells": 56,
+          "digest_exact": "03dd2e917c2e8ca71c606bca32e0e4d7",
+          "digest_normalised": "ebede996ea2dbf9018dd3a705bb59cf6"
+        },
+        "Numerator": {
+          "cells": 56,
+          "digest_exact": "d99a78ecab70b006a0f4086a0b8a86eb",
+          "digest_normalised": "24c85ef36cc8e565df5e67d08367f940"
+        },
+        "patient_id": {
+          "cells": 56,
+          "digest_exact": "8d0e1962bf4a7d22523ce62834d44188",
+          "digest_normalised": "c3c8f653c06ab2c9db7ab18cee95ec97"
+        }
+      }
     }
   },
   "CMS1244": {
@@ -166,19 +412,53 @@
     ],
     "patient_count": 65,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 47736,
+    "sql_size_bytes": 37451,
     "timings_ms": {
-      "cql_parse_ms": 21.060667000710964,
-      "library_translation_ms": 189.55279100919142,
-      "sql_write_ms": 0.2640750026330352,
-      "sql_generation_ms": 383.89497296884656,
-      "sql_execution_ms": 178.15416696248576,
-      "result_conversion_ms": 0.4737460403703153,
-      "comparison_ms": 0.6879420252516866,
-      "total_ms": 774.0883610094897,
-      "resource_scope_ms": 0.7234360091388226,
-      "test_suite_load_ms": 12.486207007896155,
-      "measure_wall_ms": 788.4331619716249
+      "cql_parse_ms": 20.362823037430644,
+      "library_translation_ms": 188.404931104742,
+      "sql_write_ms": 0.2221869071945548,
+      "sql_generation_ms": 219.07295903656632,
+      "sql_execution_ms": 92.42992999497801,
+      "result_conversion_ms": 0.5060130497440696,
+      "comparison_ms": 0.7123650284484029,
+      "total_ms": 521.711208159104,
+      "resource_scope_ms": 0.9193719597533345,
+      "test_suite_load_ms": 9.968255995772779,
+      "measure_wall_ms": 533.679963904433
+    },
+    "content": {
+      "patients": 65,
+      "cells": 260,
+      "columns": [
+        "Denominator",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "b534ae0e1084fa5305dd770282bb0f54",
+      "digest_normalised": "6a2312c489010be508771fb5f87a35a5",
+      "by_column": {
+        "Denominator": {
+          "cells": 65,
+          "digest_exact": "8edce86f1a1dde0cdd806d19e9b15294",
+          "digest_normalised": "b2bbb1f17677db4132cccfe80252d5b1"
+        },
+        "Initial Population": {
+          "cells": 65,
+          "digest_exact": "8edce86f1a1dde0cdd806d19e9b15294",
+          "digest_normalised": "b2bbb1f17677db4132cccfe80252d5b1"
+        },
+        "Numerator": {
+          "cells": 65,
+          "digest_exact": "8840fbceee09d1e75de03797aec01d49",
+          "digest_normalised": "11bd274154b9f5f1e0e1b7af8751e0d5"
+        },
+        "patient_id": {
+          "cells": 65,
+          "digest_exact": "ca770550c32fa5402d9a5894498536b9",
+          "digest_normalised": "2060b6c920612742c3234d4c589dbd32"
+        }
+      }
     }
   },
   "CMS124": {
@@ -192,19 +472,59 @@
     ],
     "patient_count": 33,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 86887,
+    "sql_size_bytes": 81512,
     "timings_ms": {
-      "cql_parse_ms": 6.276733998674899,
-      "library_translation_ms": 180.74261501897126,
-      "sql_write_ms": 0.3742769476957619,
-      "sql_generation_ms": 140.61890699667856,
-      "sql_execution_ms": 115.6284180469811,
-      "result_conversion_ms": 0.4072359879501164,
-      "comparison_ms": 0.6357370293699205,
-      "total_ms": 444.6839240263216,
-      "resource_scope_ms": 0.9676739573478699,
-      "test_suite_load_ms": 5.504434055183083,
-      "measure_wall_ms": 452.0718000130728
+      "cql_parse_ms": 6.116953096352518,
+      "library_translation_ms": 162.55945595912635,
+      "sql_write_ms": 0.3021450247615576,
+      "sql_generation_ms": 103.9266650332138,
+      "sql_execution_ms": 64.94685099460185,
+      "result_conversion_ms": 0.3899479052051902,
+      "comparison_ms": 0.6031719967722893,
+      "total_ms": 338.84519001003355,
+      "resource_scope_ms": 0.8857030188664794,
+      "test_suite_load_ms": 3.1750749330967665,
+      "measure_wall_ms": 343.9908450236544
+    },
+    "content": {
+      "patients": 33,
+      "cells": 165,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "e184f725a3ac60c2857961aaaa43f98a",
+      "digest_normalised": "621187e7d86bcab1ebd4794fbc78f17e",
+      "by_column": {
+        "Denominator": {
+          "cells": 33,
+          "digest_exact": "a6283e668952f641278ba7947722096a",
+          "digest_normalised": "b66714a3416b74406bfb9eb890a97f98"
+        },
+        "Denominator Exclusions": {
+          "cells": 33,
+          "digest_exact": "1b194425a862b33cd1e73b45c7ddb586",
+          "digest_normalised": "5871cf74a1af1383977717a95784ea35"
+        },
+        "Initial Population": {
+          "cells": 33,
+          "digest_exact": "a6283e668952f641278ba7947722096a",
+          "digest_normalised": "b66714a3416b74406bfb9eb890a97f98"
+        },
+        "Numerator": {
+          "cells": 33,
+          "digest_exact": "80fb3ef642e20c109844edf57e8791ab",
+          "digest_normalised": "95096227c078a3e175e574e95e6be272"
+        },
+        "patient_id": {
+          "cells": 33,
+          "digest_exact": "7b42630e59a5b2d7fbcf4869a45003c3",
+          "digest_normalised": "bb4fa55c7b7b7ef680f7594e8b188810"
+        }
+      }
     }
   },
   "CMS125": {
@@ -218,19 +538,59 @@
     ],
     "patient_count": 66,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 293731,
+    "sql_size_bytes": 281616,
     "timings_ms": {
-      "cql_parse_ms": 10.051321005448699,
-      "library_translation_ms": 491.56216596020386,
-      "sql_write_ms": 0.6680770311504602,
-      "sql_generation_ms": 780.7336180121638,
-      "sql_execution_ms": 394.2052359925583,
-      "result_conversion_ms": 0.4134909831918776,
-      "comparison_ms": 0.9983149939216673,
-      "total_ms": 1678.6322239786386,
-      "resource_scope_ms": 0.8244289783760905,
-      "test_suite_load_ms": 6.637886981479824,
-      "measure_wall_ms": 1688.9601649600081
+      "cql_parse_ms": 10.014976025559008,
+      "library_translation_ms": 362.80895001254976,
+      "sql_write_ms": 0.7268059998750687,
+      "sql_generation_ms": 388.9337480068207,
+      "sql_execution_ms": 219.87724001519382,
+      "result_conversion_ms": 0.45365095138549805,
+      "comparison_ms": 0.8785639656707644,
+      "total_ms": 983.6939349770546,
+      "resource_scope_ms": 2.7931859949603677,
+      "test_suite_load_ms": 6.334639037959278,
+      "measure_wall_ms": 993.8343419926241
+    },
+    "content": {
+      "patients": 66,
+      "cells": 330,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "806714b12b408a4b95760044c133e19b",
+      "digest_normalised": "836d2ae2f9032907b7ca46b431774276",
+      "by_column": {
+        "Denominator": {
+          "cells": 66,
+          "digest_exact": "186ecf5017e8336ded72d4b775841420",
+          "digest_normalised": "d17fbd21c8b37cdc994cc600473d6345"
+        },
+        "Denominator Exclusions": {
+          "cells": 66,
+          "digest_exact": "55b6325dc89976440d23900e88fbebbc",
+          "digest_normalised": "3cd0f23052d1e58d1a2931ae120fdb4d"
+        },
+        "Initial Population": {
+          "cells": 66,
+          "digest_exact": "186ecf5017e8336ded72d4b775841420",
+          "digest_normalised": "d17fbd21c8b37cdc994cc600473d6345"
+        },
+        "Numerator": {
+          "cells": 66,
+          "digest_exact": "1020184b342536eb0e9c722773bb641f",
+          "digest_normalised": "8fd7ddf7c719094b3eba5b1f122430c2"
+        },
+        "patient_id": {
+          "cells": 66,
+          "digest_exact": "b19db2b400fff4ec57cac42c5d9b8b03",
+          "digest_normalised": "aefe0f3896c3c05feda1ca5f6188f9d0"
+        }
+      }
     }
   },
   "CMS1264": {
@@ -244,19 +604,53 @@
     ],
     "patient_count": 53,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 33169,
+    "sql_size_bytes": 22976,
     "timings_ms": {
-      "cql_parse_ms": 143.4837660053745,
-      "library_translation_ms": 176.8882040050812,
-      "sql_write_ms": 0.24422997375950217,
-      "sql_generation_ms": 103.59751101350412,
-      "sql_execution_ms": 114.6512430277653,
-      "result_conversion_ms": 0.45669800601899624,
-      "comparison_ms": 0.8744130027480423,
-      "total_ms": 540.1960650342517,
-      "resource_scope_ms": 0.8901770343072712,
-      "test_suite_load_ms": 8.528354985173792,
-      "measure_wall_ms": 550.5881020217203
+      "cql_parse_ms": 17.587482929229736,
+      "library_translation_ms": 181.08560401014984,
+      "sql_write_ms": 0.1871760468930006,
+      "sql_generation_ms": 74.31359705515206,
+      "sql_execution_ms": 84.69901396892965,
+      "result_conversion_ms": 0.4741150187328458,
+      "comparison_ms": 0.7275330135598779,
+      "total_ms": 359.074522042647,
+      "resource_scope_ms": 0.846913899295032,
+      "test_suite_load_ms": 8.265286101959646,
+      "measure_wall_ms": 369.6825469378382
+    },
+    "content": {
+      "patients": 53,
+      "cells": 212,
+      "columns": [
+        "Denominator",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "ecc924d33a171e04fbd5ea706375daa1",
+      "digest_normalised": "f4d94851eef3db253567859b4af59cf2",
+      "by_column": {
+        "Denominator": {
+          "cells": 53,
+          "digest_exact": "7dfbcf8a30274576d609fb2b09119cee",
+          "digest_normalised": "7e2d7199db94e5437110076aa81c0a78"
+        },
+        "Initial Population": {
+          "cells": 53,
+          "digest_exact": "7dfbcf8a30274576d609fb2b09119cee",
+          "digest_normalised": "7e2d7199db94e5437110076aa81c0a78"
+        },
+        "Numerator": {
+          "cells": 53,
+          "digest_exact": "90da8c60ab202eac49ec74609b6d1f9a",
+          "digest_normalised": "69690d67fd45eee536f589d3e57b1705"
+        },
+        "patient_id": {
+          "cells": 53,
+          "digest_exact": "1d69835cc169b13ddad4903fb6b39a04",
+          "digest_normalised": "29c53c7de91087ffee2179b400c68b31"
+        }
+      }
     }
   },
   "CMS128": {
@@ -270,19 +664,65 @@
     ],
     "patient_count": 10,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 451968,
+    "sql_size_bytes": 334741,
     "timings_ms": {
-      "cql_parse_ms": 10.77863696264103,
-      "library_translation_ms": 564.453461964149,
-      "sql_write_ms": 0.7052589789964259,
-      "sql_generation_ms": 995.9844059776515,
-      "sql_execution_ms": 450.880441989284,
-      "result_conversion_ms": 0.37640699883922935,
-      "comparison_ms": 0.5386880366131663,
-      "total_ms": 2023.7173009081744,
-      "resource_scope_ms": 0.7282209699042141,
-      "test_suite_load_ms": 2.179886039812118,
-      "measure_wall_ms": 2027.8162329923362
+      "cql_parse_ms": 8.560747024603188,
+      "library_translation_ms": 400.09665593970567,
+      "sql_write_ms": 0.42235804721713066,
+      "sql_generation_ms": 506.6154249943793,
+      "sql_execution_ms": 281.17105190176517,
+      "result_conversion_ms": 0.4033209988847375,
+      "comparison_ms": 0.44826697558164597,
+      "total_ms": 1197.7178258821368,
+      "resource_scope_ms": 0.8605109760537744,
+      "test_suite_load_ms": 2.017944003455341,
+      "measure_wall_ms": 1202.1209340309724
+    },
+    "content": {
+      "patients": 10,
+      "cells": 60,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator 1",
+        "Numerator 2",
+        "patient_id"
+      ],
+      "digest_exact": "5f0d51cbd851527b49408ea2b18f3a47",
+      "digest_normalised": "0349be9172f2a3cd8674c816cd4f97e9",
+      "by_column": {
+        "Denominator": {
+          "cells": 10,
+          "digest_exact": "d7e7478a1f3cfc02b054ae9b094a84be",
+          "digest_normalised": "05d16b102bc6ec17406254df8e82e2e5"
+        },
+        "Denominator Exclusions": {
+          "cells": 10,
+          "digest_exact": "c5c2c74dbbe35d7c41665d627896603d",
+          "digest_normalised": "a83c42c0b84ee8c3e3e0473b64402346"
+        },
+        "Initial Population": {
+          "cells": 10,
+          "digest_exact": "d7e7478a1f3cfc02b054ae9b094a84be",
+          "digest_normalised": "05d16b102bc6ec17406254df8e82e2e5"
+        },
+        "Numerator 1": {
+          "cells": 10,
+          "digest_exact": "8fb3a82761107b5e9d8943077c496703",
+          "digest_normalised": "2a36b72496ea45565b698283d63a6309"
+        },
+        "Numerator 2": {
+          "cells": 10,
+          "digest_exact": "8fb3a82761107b5e9d8943077c496703",
+          "digest_normalised": "2a36b72496ea45565b698283d63a6309"
+        },
+        "patient_id": {
+          "cells": 10,
+          "digest_exact": "04db3b119a4f6dc09e315c8b09b25a96",
+          "digest_normalised": "36b323039985ed8b3e01cb2c0a246776"
+        }
+      }
     }
   },
   "CMS130": {
@@ -296,19 +736,59 @@
     ],
     "patient_count": 64,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 279790,
+    "sql_size_bytes": 267915,
     "timings_ms": {
-      "cql_parse_ms": 8.043480978813022,
-      "library_translation_ms": 509.8378909751773,
-      "sql_write_ms": 0.5111549980938435,
-      "sql_generation_ms": 769.9507389916107,
-      "sql_execution_ms": 327.9816289432347,
-      "result_conversion_ms": 0.40203798562288284,
-      "comparison_ms": 1.0128180147148669,
-      "total_ms": 1617.7397508872673,
-      "resource_scope_ms": 0.8437359938398004,
-      "test_suite_load_ms": 6.762629025615752,
-      "measure_wall_ms": 1626.6958119813353
+      "cql_parse_ms": 7.399299996905029,
+      "library_translation_ms": 292.8977870615199,
+      "sql_write_ms": 0.48319005873054266,
+      "sql_generation_ms": 293.560634017922,
+      "sql_execution_ms": 217.06891804933548,
+      "result_conversion_ms": 0.5266430089250207,
+      "comparison_ms": 1.01194204762578,
+      "total_ms": 812.9484142409638,
+      "resource_scope_ms": 0.8185909828171134,
+      "test_suite_load_ms": 6.5943129593506455,
+      "measure_wall_ms": 821.2294259574264
+    },
+    "content": {
+      "patients": 64,
+      "cells": 320,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "1527319481552af2f1c71acb070200d4",
+      "digest_normalised": "38d3578ef1300da5868131bf938c1bff",
+      "by_column": {
+        "Denominator": {
+          "cells": 64,
+          "digest_exact": "8ef8783ed65d288a178751cd144d993c",
+          "digest_normalised": "393136cbecbafead6e08b949c6abac1d"
+        },
+        "Denominator Exclusions": {
+          "cells": 64,
+          "digest_exact": "e205fbb323b363c197f61887bad23f86",
+          "digest_normalised": "bfcf63145f1860365515ef00890820ba"
+        },
+        "Initial Population": {
+          "cells": 64,
+          "digest_exact": "8ef8783ed65d288a178751cd144d993c",
+          "digest_normalised": "393136cbecbafead6e08b949c6abac1d"
+        },
+        "Numerator": {
+          "cells": 64,
+          "digest_exact": "0e52cd3e10de93696c1330247685dc43",
+          "digest_normalised": "a110c64e0ee1caf325d009605ad59672"
+        },
+        "patient_id": {
+          "cells": 64,
+          "digest_exact": "a2a68351b529f5cc63301876b4691a66",
+          "digest_normalised": "46ce4904c7a7dbdb1e390d3b07cf7784"
+        }
+      }
     }
   },
   "CMS133": {
@@ -322,19 +802,59 @@
     ],
     "patient_count": 73,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 114733,
+    "sql_size_bytes": 111070,
     "timings_ms": {
-      "cql_parse_ms": 22.32548501342535,
-      "library_translation_ms": 115.67545001162216,
-      "sql_write_ms": 0.33742899540811777,
-      "sql_generation_ms": 113.68748603854328,
-      "sql_execution_ms": 287.6157879945822,
-      "result_conversion_ms": 0.5176269914954901,
-      "comparison_ms": 1.0424079955555499,
-      "total_ms": 541.2016730406322,
-      "resource_scope_ms": 0.8022919646464288,
-      "test_suite_load_ms": 9.57774801645428,
-      "measure_wall_ms": 552.6435899664648
+      "cql_parse_ms": 104.34912401251495,
+      "library_translation_ms": 136.6240450879559,
+      "sql_write_ms": 0.3697429783642292,
+      "sql_generation_ms": 105.60935409739614,
+      "sql_execution_ms": 153.15790299791843,
+      "result_conversion_ms": 0.573866069316864,
+      "comparison_ms": 2.99862097017467,
+      "total_ms": 503.68265621364117,
+      "resource_scope_ms": 0.9342660196125507,
+      "test_suite_load_ms": 7.417907938361168,
+      "measure_wall_ms": 515.8476680517197
+    },
+    "content": {
+      "patients": 73,
+      "cells": 365,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "29891be05710d33811b1aadf5c9d222b",
+      "digest_normalised": "b119e39989f15938ea6b1bb1716a1c9a",
+      "by_column": {
+        "Denominator": {
+          "cells": 73,
+          "digest_exact": "32dfdf414266f7c6f99af842c9c1b4e8",
+          "digest_normalised": "41649da66c406aa2cf3117043c23eb0d"
+        },
+        "Denominator Exclusions": {
+          "cells": 73,
+          "digest_exact": "398c9183698e3cc453f69340f9264b56",
+          "digest_normalised": "534e5853b1b6fd646c3d7589c255dc7a"
+        },
+        "Initial Population": {
+          "cells": 73,
+          "digest_exact": "32dfdf414266f7c6f99af842c9c1b4e8",
+          "digest_normalised": "41649da66c406aa2cf3117043c23eb0d"
+        },
+        "Numerator": {
+          "cells": 73,
+          "digest_exact": "15bbabfc989c51c3eae66405ec959800",
+          "digest_normalised": "5f0bcb1e6339188f8aec951dc870004e"
+        },
+        "patient_id": {
+          "cells": 73,
+          "digest_exact": "d0498259a55d752f25b7161e2873e056",
+          "digest_normalised": "8dffcef43084fd5f1bece6b077060ee0"
+        }
+      }
     }
   },
   "CMS135": {
@@ -348,19 +868,65 @@
     ],
     "patient_count": 35,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 100405,
+    "sql_size_bytes": 94984,
     "timings_ms": {
-      "cql_parse_ms": 6.212864012923092,
-      "library_translation_ms": 383.354261983186,
-      "sql_write_ms": 0.3787269815802574,
-      "sql_generation_ms": 213.14760303357616,
-      "sql_execution_ms": 259.956541005522,
-      "result_conversion_ms": 0.416924012824893,
-      "comparison_ms": 0.8411760209128261,
-      "total_ms": 864.3080970505252,
-      "resource_scope_ms": 0.7867320091463625,
-      "test_suite_load_ms": 4.5666389632970095,
-      "measure_wall_ms": 870.5355150159448
+      "cql_parse_ms": 6.321363034658134,
+      "library_translation_ms": 202.16307102236897,
+      "sql_write_ms": 2.65762594062835,
+      "sql_generation_ms": 239.00777392555028,
+      "sql_execution_ms": 112.96969396062195,
+      "result_conversion_ms": 0.5873360205441713,
+      "comparison_ms": 0.6944689666852355,
+      "total_ms": 564.4013328710571,
+      "resource_scope_ms": 0.9210980497300625,
+      "test_suite_load_ms": 5.126210977323353,
+      "measure_wall_ms": 571.5071220183745
+    },
+    "content": {
+      "patients": 35,
+      "cells": 210,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "870be193ca927601175c503cd848d6c6",
+      "digest_normalised": "36b5e4e75fde4c6ed65b45987f8dfe41",
+      "by_column": {
+        "Denominator": {
+          "cells": 35,
+          "digest_exact": "ecbe593e353ccd50c38db754b227f425",
+          "digest_normalised": "cd4dbc7ba37d2d15845961a81d4de9aa"
+        },
+        "Denominator Exceptions": {
+          "cells": 35,
+          "digest_exact": "833ef0ca7a3c66c12c3363d8fd57538b",
+          "digest_normalised": "0a37923a194aef44b92dd8d7b8a9a9df"
+        },
+        "Denominator Exclusions": {
+          "cells": 35,
+          "digest_exact": "7c16c2fec08f49bce19b22b1af867266",
+          "digest_normalised": "04124e5e963ba0f7b9f73ee316600665"
+        },
+        "Initial Population": {
+          "cells": 35,
+          "digest_exact": "12cf542eaf483f209f09f00a324d0484",
+          "digest_normalised": "e0a159f466fe9d96e9793238687c152f"
+        },
+        "Numerator": {
+          "cells": 35,
+          "digest_exact": "4789a9b8a364f7397a185129f557c660",
+          "digest_normalised": "68c65356b04fe27d4a5b31f2623f7ac7"
+        },
+        "patient_id": {
+          "cells": 35,
+          "digest_exact": "d38d5720642f9aaffaebccce430c5c0e",
+          "digest_normalised": "df13cd88bcb0bf8691e654cdaedfcc52"
+        }
+      }
     }
   },
   "CMS142": {
@@ -374,19 +940,59 @@
     ],
     "patient_count": 32,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 37115,
+    "sql_size_bytes": 33708,
     "timings_ms": {
-      "cql_parse_ms": 12.608415971044451,
-      "library_translation_ms": 114.37348497565836,
-      "sql_write_ms": 0.25137601187452674,
-      "sql_generation_ms": 217.25802001310512,
-      "sql_execution_ms": 69.8548189830035,
-      "result_conversion_ms": 0.38150401087477803,
-      "comparison_ms": 1.1068650055676699,
-      "total_ms": 415.8344849711284,
-      "resource_scope_ms": 0.8440539822913706,
-      "test_suite_load_ms": 3.763333021197468,
-      "measure_wall_ms": 421.3896579458378
+      "cql_parse_ms": 14.048508950509131,
+      "library_translation_ms": 132.65648810192943,
+      "sql_write_ms": 0.2502209972590208,
+      "sql_generation_ms": 64.96394297573715,
+      "sql_execution_ms": 37.67006192356348,
+      "result_conversion_ms": 0.4238809924572706,
+      "comparison_ms": 0.8996620308607817,
+      "total_ms": 250.91276597231627,
+      "resource_scope_ms": 0.914954929612577,
+      "test_suite_load_ms": 4.210473969578743,
+      "measure_wall_ms": 257.62327504344285
+    },
+    "content": {
+      "patients": 32,
+      "cells": 160,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "b7a4f1b7a393879c4feba6bfc688429b",
+      "digest_normalised": "7fbfcedb23f0b04340722efa1fac598a",
+      "by_column": {
+        "Denominator": {
+          "cells": 32,
+          "digest_exact": "d35db98a2b08d5748b982382254edd6c",
+          "digest_normalised": "6f61d59edb5d494adebb05172b128289"
+        },
+        "Denominator Exceptions": {
+          "cells": 32,
+          "digest_exact": "17ba8aa1d76f694f252c06b7ed0af722",
+          "digest_normalised": "ce2b0edfbf9c37d189a26e224e8a53f6"
+        },
+        "Initial Population": {
+          "cells": 32,
+          "digest_exact": "8e58477322d22db43f5bd5dea04df3f7",
+          "digest_normalised": "c59fc4485d4a2ed8b64312a92db69498"
+        },
+        "Numerator": {
+          "cells": 32,
+          "digest_exact": "2d3edad2c73469826c4f30f1f813691c",
+          "digest_normalised": "fc3f4e50f7971a44a8cd3649517c713d"
+        },
+        "patient_id": {
+          "cells": 32,
+          "digest_exact": "1974b8f2a1ed6e453f7c1cf3fdbe45b9",
+          "digest_normalised": "8275ddcb55c719755683405d20aac405"
+        }
+      }
     }
   },
   "CMS143": {
@@ -400,19 +1006,59 @@
     ],
     "patient_count": 31,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 19575,
+    "sql_size_bytes": 16706,
     "timings_ms": {
-      "cql_parse_ms": 7.361096970271319,
-      "library_translation_ms": 114.18351699830964,
-      "sql_write_ms": 0.2747160033322871,
-      "sql_generation_ms": 65.87679102085531,
-      "sql_execution_ms": 70.14938403153792,
-      "result_conversion_ms": 0.4053079755976796,
-      "comparison_ms": 0.9363799472339451,
-      "total_ms": 259.1871929471381,
-      "resource_scope_ms": 0.8565050084143877,
-      "test_suite_load_ms": 3.339333983603865,
-      "measure_wall_ms": 264.2327990033664
+      "cql_parse_ms": 7.126125972718,
+      "library_translation_ms": 211.8916470790282,
+      "sql_write_ms": 0.22835703566670418,
+      "sql_generation_ms": 50.80633400939405,
+      "sql_execution_ms": 23.085554013960063,
+      "result_conversion_ms": 0.43193192686885595,
+      "comparison_ms": 0.6826539756730199,
+      "total_ms": 294.2526040133089,
+      "resource_scope_ms": 0.826413044705987,
+      "test_suite_load_ms": 3.7386059993878007,
+      "measure_wall_ms": 300.3269119653851
+    },
+    "content": {
+      "patients": 31,
+      "cells": 155,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "90f09cb78859829f51df101765c50c5f",
+      "digest_normalised": "b1df7a622851af61da281d7e0109919a",
+      "by_column": {
+        "Denominator": {
+          "cells": 31,
+          "digest_exact": "ec1025ed027441c73edfdcd498873ba4",
+          "digest_normalised": "475d0688cf4e430023e70566ed05f17d"
+        },
+        "Denominator Exceptions": {
+          "cells": 31,
+          "digest_exact": "e1ce84dac4d7cc733df2622239ac6b23",
+          "digest_normalised": "e1542f2426420dee6a0c078dac22b61f"
+        },
+        "Initial Population": {
+          "cells": 31,
+          "digest_exact": "ec1025ed027441c73edfdcd498873ba4",
+          "digest_normalised": "475d0688cf4e430023e70566ed05f17d"
+        },
+        "Numerator": {
+          "cells": 31,
+          "digest_exact": "82befa86e5ffff6e64a037140e89944c",
+          "digest_normalised": "7b5d56a55c85068117f1850740048daf"
+        },
+        "patient_id": {
+          "cells": 31,
+          "digest_exact": "c8aa68c05c807faf3cf04ad5038d2fd9",
+          "digest_normalised": "cfb8e47b0ffb2ae135cd1c655ae532fc"
+        }
+      }
     }
   },
   "CMS144": {
@@ -426,19 +1072,65 @@
     ],
     "patient_count": 39,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 175415,
+    "sql_size_bytes": 166004,
     "timings_ms": {
-      "cql_parse_ms": 15.218386019114405,
-      "library_translation_ms": 215.09379299823195,
-      "sql_write_ms": 0.9357549715787172,
-      "sql_generation_ms": 256.21217995649204,
-      "sql_execution_ms": 375.16106601106003,
-      "result_conversion_ms": 0.41974103078246117,
-      "comparison_ms": 0.8354929741472006,
-      "total_ms": 863.8764139614068,
-      "resource_scope_ms": 0.8428019937127829,
-      "test_suite_load_ms": 5.276392970699817,
-      "measure_wall_ms": 870.9760530036874
+      "cql_parse_ms": 11.72578299883753,
+      "library_translation_ms": 184.83401101548225,
+      "sql_write_ms": 0.35703997127711773,
+      "sql_generation_ms": 184.30756404995918,
+      "sql_execution_ms": 164.35895091854036,
+      "result_conversion_ms": 0.45337004121392965,
+      "comparison_ms": 0.7597669027745724,
+      "total_ms": 546.7964858980849,
+      "resource_scope_ms": 0.9617169853299856,
+      "test_suite_load_ms": 6.802688934840262,
+      "measure_wall_ms": 558.5798589745536
+    },
+    "content": {
+      "patients": 39,
+      "cells": 234,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "3465b035d115cc8a5c44669d3dc503df",
+      "digest_normalised": "5d10e22ffb8921b23a97b3bc08553e75",
+      "by_column": {
+        "Denominator": {
+          "cells": 39,
+          "digest_exact": "71f4f4b0f05432f508397c0b3caea1fc",
+          "digest_normalised": "174d0f3b237a3e4144ad6533a312b21c"
+        },
+        "Denominator Exceptions": {
+          "cells": 39,
+          "digest_exact": "bebf97a7bd7e703bde0b697f39df85ca",
+          "digest_normalised": "9108fcfd6de44c3fb9f87beba2855e70"
+        },
+        "Denominator Exclusions": {
+          "cells": 39,
+          "digest_exact": "bf12886083fd76c8ed20b739f3874e86",
+          "digest_normalised": "49ab2264f76505461666c5015a40c6e2"
+        },
+        "Initial Population": {
+          "cells": 39,
+          "digest_exact": "fc0445ab5233e9ce5822b70bd8953be6",
+          "digest_normalised": "b5b9cb7c5b2d2f434dee065f95e3a7d1"
+        },
+        "Numerator": {
+          "cells": 39,
+          "digest_exact": "34a1c1a80c767851556d5595c481b7b8",
+          "digest_normalised": "89d0dace7f8978d9093d29dd14129db9"
+        },
+        "patient_id": {
+          "cells": 39,
+          "digest_exact": "be2234fcbe0a25c517ff86739f07dec9",
+          "digest_normalised": "07613a8abac6d6676ff306ff425d167e"
+        }
+      }
     }
   },
   "CMS145": {
@@ -452,19 +1144,77 @@
     ],
     "patient_count": 51,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 321132,
+    "sql_size_bytes": 290296,
     "timings_ms": {
-      "cql_parse_ms": 35.1409720024094,
-      "library_translation_ms": 424.10490894690156,
-      "sql_write_ms": 0.5625970079563558,
-      "sql_generation_ms": 431.2680679722689,
-      "sql_execution_ms": 918.5991449630819,
-      "result_conversion_ms": 0.5349360289983451,
-      "comparison_ms": 1.7968430183827877,
-      "total_ms": 1812.0074699399993,
-      "resource_scope_ms": 0.8536009700037539,
-      "test_suite_load_ms": 6.901727989315987,
-      "measure_wall_ms": 1820.843130000867
+      "cql_parse_ms": 34.710106905549765,
+      "library_translation_ms": 309.95187000371516,
+      "sql_write_ms": 0.43704500421881676,
+      "sql_generation_ms": 459.68159299809486,
+      "sql_execution_ms": 384.74063004832715,
+      "result_conversion_ms": 0.5008679581806064,
+      "comparison_ms": 1.792120048776269,
+      "total_ms": 1191.8142329668626,
+      "resource_scope_ms": 0.8883230620995164,
+      "test_suite_load_ms": 6.449881009757519,
+      "measure_wall_ms": 1202.2997030289844
+    },
+    "content": {
+      "patients": 51,
+      "cells": 408,
+      "columns": [
+        "Denominator 1",
+        "Denominator 2",
+        "Denominator Exceptions 1",
+        "Denominator Exceptions 2",
+        "Initial Population",
+        "Numerator 1",
+        "Numerator 2",
+        "patient_id"
+      ],
+      "digest_exact": "542aa0fd3faffe0d628994118cb8c803",
+      "digest_normalised": "687492bb25e5e845fd3797b204ad0c28",
+      "by_column": {
+        "Denominator 1": {
+          "cells": 51,
+          "digest_exact": "59da554d08870e56c391c7abe5c5378e",
+          "digest_normalised": "19273aa95562b785431dd5d97caf082f"
+        },
+        "Denominator 2": {
+          "cells": 51,
+          "digest_exact": "0ade7704626ba86db632337d5ce4c6e9",
+          "digest_normalised": "b75a06c1a2f44b97425ce59c1d1ad08d"
+        },
+        "Denominator Exceptions 1": {
+          "cells": 51,
+          "digest_exact": "11377e33e19d30c7c2aad6b9c8462c69",
+          "digest_normalised": "bd0971d440f8d89d2c4b70319da79813"
+        },
+        "Denominator Exceptions 2": {
+          "cells": 51,
+          "digest_exact": "66ff18b672fa55eb5b87d35289fa1c48",
+          "digest_normalised": "292251617502d57859f0041ed7d56ad2"
+        },
+        "Initial Population": {
+          "cells": 51,
+          "digest_exact": "de4750fcadeb9d395c3312a06b420e30",
+          "digest_normalised": "d75edd92040c817a8cb6737d94cc942b"
+        },
+        "Numerator 1": {
+          "cells": 51,
+          "digest_exact": "ad24e9a44d795b4d08e3843a2fe168d3",
+          "digest_normalised": "c332c33ffa2d8ce9adb0c16bbf9ab237"
+        },
+        "Numerator 2": {
+          "cells": 51,
+          "digest_exact": "7afa8b5edceb2bd3700682cb83de8512",
+          "digest_normalised": "cd03e356b3e6bf80e1ec3a8f15d341cb"
+        },
+        "patient_id": {
+          "cells": 51,
+          "digest_exact": "330aabf7415e717e391bee5029515694",
+          "digest_normalised": "d979d89fc627eb9c8f3fcb82ee7c6c4e"
+        }
+      }
     }
   },
   "CMS146": {
@@ -478,19 +1228,59 @@
     ],
     "patient_count": 10,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 219035,
+    "sql_size_bytes": 209220,
     "timings_ms": {
-      "cql_parse_ms": 11.197850981261581,
-      "library_translation_ms": 926.1212449637242,
-      "sql_write_ms": 0.5141299916431308,
-      "sql_generation_ms": 1738.196186022833,
-      "sql_execution_ms": 196.18653698125854,
-      "result_conversion_ms": 0.38684700848534703,
-      "comparison_ms": 0.44212001375854015,
-      "total_ms": 2873.0449159629643,
-      "resource_scope_ms": 0.857350998558104,
-      "test_suite_load_ms": 1.8524350016377866,
-      "measure_wall_ms": 2876.85549602611
+      "cql_parse_ms": 10.10320894420147,
+      "library_translation_ms": 245.2306270133704,
+      "sql_write_ms": 0.4551929887384176,
+      "sql_generation_ms": 707.2198489913717,
+      "sql_execution_ms": 143.916278029792,
+      "result_conversion_ms": 0.42815692722797394,
+      "comparison_ms": 0.3408530028536916,
+      "total_ms": 1107.6941658975556,
+      "resource_scope_ms": 0.9462250163778663,
+      "test_suite_load_ms": 1.9357490818947554,
+      "measure_wall_ms": 1111.653376952745
+    },
+    "content": {
+      "patients": 10,
+      "cells": 50,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "9acfd14552feb8e29d284323badeb2e1",
+      "digest_normalised": "1e4ce3ac336106bc663c50e11f081f23",
+      "by_column": {
+        "Denominator": {
+          "cells": 10,
+          "digest_exact": "e016500c2c85ae85fc85bce2c3bd18ff",
+          "digest_normalised": "d06071ccf6458513eb7d58e6e0ffe79c"
+        },
+        "Denominator Exclusions": {
+          "cells": 10,
+          "digest_exact": "aca6c31b4c4cb9971c5f4968f0a2b249",
+          "digest_normalised": "8e93d46bcf8a31103de3874c6f00acc0"
+        },
+        "Initial Population": {
+          "cells": 10,
+          "digest_exact": "e016500c2c85ae85fc85bce2c3bd18ff",
+          "digest_normalised": "d06071ccf6458513eb7d58e6e0ffe79c"
+        },
+        "Numerator": {
+          "cells": 10,
+          "digest_exact": "aca6c31b4c4cb9971c5f4968f0a2b249",
+          "digest_normalised": "8e93d46bcf8a31103de3874c6f00acc0"
+        },
+        "patient_id": {
+          "cells": 10,
+          "digest_exact": "c33d1f7ba9f24914804fe751253a922c",
+          "digest_normalised": "342ecd435bd9d69e7fc85483ef4a04c9"
+        }
+      }
     }
   },
   "CMS149": {
@@ -504,19 +1294,59 @@
     ],
     "patient_count": 32,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 23202,
+    "sql_size_bytes": 20311,
     "timings_ms": {
-      "cql_parse_ms": 7.319263007957488,
-      "library_translation_ms": 127.51666799886152,
-      "sql_write_ms": 0.3078270237892866,
-      "sql_generation_ms": 71.52511895401403,
-      "sql_execution_ms": 59.38106804387644,
-      "result_conversion_ms": 0.39142504101619124,
-      "comparison_ms": 0.6482989992946386,
-      "total_ms": 267.0896690688096,
-      "resource_scope_ms": 0.82951202057302,
-      "test_suite_load_ms": 3.647747973445803,
-      "measure_wall_ms": 272.41310896351933
+      "cql_parse_ms": 8.338229963555932,
+      "library_translation_ms": 128.96650889888406,
+      "sql_write_ms": 0.18085294868797064,
+      "sql_generation_ms": 44.9718430172652,
+      "sql_execution_ms": 31.33268898818642,
+      "result_conversion_ms": 0.4149449523538351,
+      "comparison_ms": 0.7169449236243963,
+      "total_ms": 214.9220136925578,
+      "resource_scope_ms": 0.7734489627182484,
+      "test_suite_load_ms": 2.956081065349281,
+      "measure_wall_ms": 219.74278101697564
+    },
+    "content": {
+      "patients": 32,
+      "cells": 160,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "ff1d23843795e942add6fb59f55621a3",
+      "digest_normalised": "59bdcee488b0e5513df5d866d0b7fd3d",
+      "by_column": {
+        "Denominator": {
+          "cells": 32,
+          "digest_exact": "b90cf38730810e392f105410ce04c3fc",
+          "digest_normalised": "1fea106f2a534a564a73eb9da34d6b6d"
+        },
+        "Denominator Exceptions": {
+          "cells": 32,
+          "digest_exact": "15392bd633369eb4892e2a30dfa20d51",
+          "digest_normalised": "70f799989dfa3e5b974f29121a2c1dcf"
+        },
+        "Initial Population": {
+          "cells": 32,
+          "digest_exact": "b90cf38730810e392f105410ce04c3fc",
+          "digest_normalised": "1fea106f2a534a564a73eb9da34d6b6d"
+        },
+        "Numerator": {
+          "cells": 32,
+          "digest_exact": "745e6b0623288a0fedfc5f8b7d47ac42",
+          "digest_normalised": "7f77e0c5100274eb49f8fb5d35a8baaf"
+        },
+        "patient_id": {
+          "cells": 32,
+          "digest_exact": "5697258e6373ff3299fd413568ae3d3c",
+          "digest_normalised": "18b4d0835ac3816e503dc7c38341a215"
+        }
+      }
     }
   },
   "CMS155": {
@@ -530,19 +1360,71 @@
     ],
     "patient_count": 10,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 63252,
+    "sql_size_bytes": 57707,
     "timings_ms": {
-      "cql_parse_ms": 8.062326000072062,
-      "library_translation_ms": 187.28297599591315,
-      "sql_write_ms": 0.3172379801981151,
-      "sql_generation_ms": 129.3068879749626,
-      "sql_execution_ms": 79.40700999461114,
-      "result_conversion_ms": 0.40060904575511813,
-      "comparison_ms": 0.6857080152258277,
-      "total_ms": 405.462755006738,
-      "resource_scope_ms": 0.8078740211203694,
-      "test_suite_load_ms": 3.1185270054265857,
-      "measure_wall_ms": 412.42375900037587
+      "cql_parse_ms": 6.72435702290386,
+      "library_translation_ms": 154.29597906768322,
+      "sql_write_ms": 0.2317690523341298,
+      "sql_generation_ms": 157.12240303400904,
+      "sql_execution_ms": 52.965083043091,
+      "result_conversion_ms": 0.4030660493299365,
+      "comparison_ms": 0.9719260269775987,
+      "total_ms": 372.7145832963288,
+      "resource_scope_ms": 0.7339299190789461,
+      "test_suite_load_ms": 2.4536149576306343,
+      "measure_wall_ms": 377.0307410741225
+    },
+    "content": {
+      "patients": 10,
+      "cells": 70,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator 1",
+        "Numerator 2",
+        "Numerator 3",
+        "patient_id"
+      ],
+      "digest_exact": "c8d3d8f6c72efe80c20be104f9c48fb1",
+      "digest_normalised": "2bc4109ae6d39068d1b687758ce78afd",
+      "by_column": {
+        "Denominator": {
+          "cells": 10,
+          "digest_exact": "d7e7478a1f3cfc02b054ae9b094a84be",
+          "digest_normalised": "05d16b102bc6ec17406254df8e82e2e5"
+        },
+        "Denominator Exclusions": {
+          "cells": 10,
+          "digest_exact": "d4706488853aecc4ba0e5b6d1daf6285",
+          "digest_normalised": "0d579a82327f0cafbadb099b2dc02a66"
+        },
+        "Initial Population": {
+          "cells": 10,
+          "digest_exact": "d7e7478a1f3cfc02b054ae9b094a84be",
+          "digest_normalised": "05d16b102bc6ec17406254df8e82e2e5"
+        },
+        "Numerator 1": {
+          "cells": 10,
+          "digest_exact": "8fb3a82761107b5e9d8943077c496703",
+          "digest_normalised": "2a36b72496ea45565b698283d63a6309"
+        },
+        "Numerator 2": {
+          "cells": 10,
+          "digest_exact": "8fb3a82761107b5e9d8943077c496703",
+          "digest_normalised": "2a36b72496ea45565b698283d63a6309"
+        },
+        "Numerator 3": {
+          "cells": 10,
+          "digest_exact": "8fb3a82761107b5e9d8943077c496703",
+          "digest_normalised": "2a36b72496ea45565b698283d63a6309"
+        },
+        "patient_id": {
+          "cells": 10,
+          "digest_exact": "48b2b3881a6f53300675453d0f9ba57c",
+          "digest_normalised": "2d5fe408105eb4d8776cd3ea0e537774"
+        }
+      }
     }
   },
   "CMS157": {
@@ -556,19 +1438,71 @@
     ],
     "patient_count": 10,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 25693,
+    "sql_size_bytes": 21693,
     "timings_ms": {
-      "cql_parse_ms": 7.152340025641024,
-      "library_translation_ms": 152.46209397446364,
-      "sql_write_ms": 0.26128103490918875,
-      "sql_generation_ms": 202.43581000249833,
-      "sql_execution_ms": 29.138210986275226,
-      "result_conversion_ms": 0.41555502684786916,
-      "comparison_ms": 0.7336209528148174,
-      "total_ms": 392.5989120034501,
-      "resource_scope_ms": 0.8979510166682303,
-      "test_suite_load_ms": 1.7760590417310596,
-      "measure_wall_ms": 396.0875160410069
+      "cql_parse_ms": 8.123206091113389,
+      "library_translation_ms": 166.5858079213649,
+      "sql_write_ms": 0.20474602933973074,
+      "sql_generation_ms": 111.30134400445968,
+      "sql_execution_ms": 29.740152996964753,
+      "result_conversion_ms": 0.844201073050499,
+      "comparison_ms": 0.9813569486141205,
+      "total_ms": 317.7808150649071,
+      "resource_scope_ms": 0.7836850127205253,
+      "test_suite_load_ms": 1.7158719711005688,
+      "measure_wall_ms": 321.1295660585165
+    },
+    "content": {
+      "patients": 10,
+      "cells": 70,
+      "columns": [
+        "Denominator 1",
+        "Denominator 2",
+        "Initial Population 1",
+        "Initial Population 2",
+        "Numerator 1",
+        "Numerator 2",
+        "patient_id"
+      ],
+      "digest_exact": "be9190a0d1d1911ec1a06d721e276665",
+      "digest_normalised": "da28c1e0f392b4d1d82f995421c29c1f",
+      "by_column": {
+        "Denominator 1": {
+          "cells": 10,
+          "digest_exact": "8c0a7f9e7a3f06ff86d9228b9d9b1f60",
+          "digest_normalised": "edca0209ed05ad8132c48c0459d19e97"
+        },
+        "Denominator 2": {
+          "cells": 10,
+          "digest_exact": "06a491acbf360f5e961a49f9e3715731",
+          "digest_normalised": "98e336dbf3834488047d019e8dfb568d"
+        },
+        "Initial Population 1": {
+          "cells": 10,
+          "digest_exact": "8c0a7f9e7a3f06ff86d9228b9d9b1f60",
+          "digest_normalised": "edca0209ed05ad8132c48c0459d19e97"
+        },
+        "Initial Population 2": {
+          "cells": 10,
+          "digest_exact": "06a491acbf360f5e961a49f9e3715731",
+          "digest_normalised": "98e336dbf3834488047d019e8dfb568d"
+        },
+        "Numerator 1": {
+          "cells": 10,
+          "digest_exact": "aca6c31b4c4cb9971c5f4968f0a2b249",
+          "digest_normalised": "8e93d46bcf8a31103de3874c6f00acc0"
+        },
+        "Numerator 2": {
+          "cells": 10,
+          "digest_exact": "aca6c31b4c4cb9971c5f4968f0a2b249",
+          "digest_normalised": "8e93d46bcf8a31103de3874c6f00acc0"
+        },
+        "patient_id": {
+          "cells": 10,
+          "digest_exact": "300df9aa6c3378776103fbca134a7689",
+          "digest_normalised": "e06050f274cfa82e2c27791cbe332816"
+        }
+      }
     }
   },
   "CMS159": {
@@ -582,19 +1516,59 @@
     ],
     "patient_count": 67,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 100326,
+    "sql_size_bytes": 98688,
     "timings_ms": {
-      "cql_parse_ms": 19.835865998174995,
-      "library_translation_ms": 398.6657229834236,
-      "sql_write_ms": 0.2987530315294862,
-      "sql_generation_ms": 159.3145320075564,
-      "sql_execution_ms": 519.2951950011775,
-      "result_conversion_ms": 0.49122696509584785,
-      "comparison_ms": 1.044136006385088,
-      "total_ms": 1098.945431993343,
-      "resource_scope_ms": 0.8134510135278106,
-      "test_suite_load_ms": 6.13898498704657,
-      "measure_wall_ms": 1106.8512569763698
+      "cql_parse_ms": 18.431873060762882,
+      "library_translation_ms": 174.96768606361002,
+      "sql_write_ms": 0.34104601945728064,
+      "sql_generation_ms": 202.93933304492384,
+      "sql_execution_ms": 235.415632952936,
+      "result_conversion_ms": 0.4923089873045683,
+      "comparison_ms": 0.9614579612389207,
+      "total_ms": 633.5493380902335,
+      "resource_scope_ms": 0.8476260118186474,
+      "test_suite_load_ms": 6.205442012287676,
+      "measure_wall_ms": 641.7497559450567
+    },
+    "content": {
+      "patients": 67,
+      "cells": 335,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "1f8159301c10ebc546399f950874c80e",
+      "digest_normalised": "ff8bf4c62684acf8d33027d2a09d6801",
+      "by_column": {
+        "Denominator": {
+          "cells": 67,
+          "digest_exact": "33536fb481079f5af8802471048b097c",
+          "digest_normalised": "beef6d712ec63fcc421a8c9be154d0e0"
+        },
+        "Denominator Exclusions": {
+          "cells": 67,
+          "digest_exact": "aa84e23e163366bc50a35a7a84cdc444",
+          "digest_normalised": "16cce7413b2c71a4204c3949ea5b8445"
+        },
+        "Initial Population": {
+          "cells": 67,
+          "digest_exact": "33536fb481079f5af8802471048b097c",
+          "digest_normalised": "beef6d712ec63fcc421a8c9be154d0e0"
+        },
+        "Numerator": {
+          "cells": 67,
+          "digest_exact": "0c3620cd18486fdfb586c6720603e774",
+          "digest_normalised": "a061cf89b108f6ebd5b15694bd999487"
+        },
+        "patient_id": {
+          "cells": 67,
+          "digest_exact": "d2363c6a75bd5a6251c6cde11e565593",
+          "digest_normalised": "4435abfb7a8fefb17b447cdf7af10994"
+        }
+      }
     }
   },
   "CMS165": {
@@ -608,19 +1582,59 @@
     ],
     "patient_count": 68,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 297715,
+    "sql_size_bytes": 287811,
     "timings_ms": {
-      "cql_parse_ms": 15.121812000870705,
-      "library_translation_ms": 348.27203501481563,
-      "sql_write_ms": 0.64679398201406,
-      "sql_generation_ms": 953.5835579736158,
-      "sql_execution_ms": 2290.6755809672177,
-      "result_conversion_ms": 0.4259849665686488,
-      "comparison_ms": 1.4800880453549325,
-      "total_ms": 3610.2058529504575,
-      "resource_scope_ms": 0.8590269717387855,
-      "test_suite_load_ms": 6.550795980729163,
-      "measure_wall_ms": 3618.9277810044587
+      "cql_parse_ms": 12.563892058096826,
+      "library_translation_ms": 297.8707270231098,
+      "sql_write_ms": 0.46107498928904533,
+      "sql_generation_ms": 382.6517800334841,
+      "sql_execution_ms": 244.1650970140472,
+      "result_conversion_ms": 0.4435240989550948,
+      "comparison_ms": 1.0584580013528466,
+      "total_ms": 939.2145532183349,
+      "resource_scope_ms": 0.8536530658602715,
+      "test_suite_load_ms": 6.230150000192225,
+      "measure_wall_ms": 947.6694600889459
+    },
+    "content": {
+      "patients": 68,
+      "cells": 340,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "a75099f1ef7081c4e772bfe3e1057573",
+      "digest_normalised": "95161e700e3f30d93b9451320859ddbd",
+      "by_column": {
+        "Denominator": {
+          "cells": 68,
+          "digest_exact": "d839be53197392c5246e44d5d9ddd300",
+          "digest_normalised": "3281f273901d70c604ef184ae16469bc"
+        },
+        "Denominator Exclusions": {
+          "cells": 68,
+          "digest_exact": "572c528b25128ed46112418a063f66d3",
+          "digest_normalised": "dfa9fdb5a912d1e5220ba27b7833221a"
+        },
+        "Initial Population": {
+          "cells": 68,
+          "digest_exact": "d839be53197392c5246e44d5d9ddd300",
+          "digest_normalised": "3281f273901d70c604ef184ae16469bc"
+        },
+        "Numerator": {
+          "cells": 68,
+          "digest_exact": "e405b591d3645823eba62cafc92b96c2",
+          "digest_normalised": "accd299a3cd0a9d057b830ab944364ea"
+        },
+        "patient_id": {
+          "cells": 68,
+          "digest_exact": "d19401a2c6a1ae99ec2695d16c4f5ed7",
+          "digest_normalised": "84c12f5220b8490e3f628ffed8b7588b"
+        }
+      }
     }
   },
   "CMS190": {
@@ -634,19 +1648,65 @@
     ],
     "patient_count": 125,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 146248,
+    "sql_size_bytes": 123973,
     "timings_ms": {
-      "cql_parse_ms": 44.28433900466189,
-      "library_translation_ms": 437.6927919802256,
-      "sql_write_ms": 0.5981479771435261,
-      "sql_generation_ms": 612.9612859804183,
-      "sql_execution_ms": 487.16280702501535,
-      "result_conversion_ms": 1.0050639975816011,
-      "comparison_ms": 1.6488590044900775,
-      "total_ms": 1585.3532949695364,
-      "resource_scope_ms": 0.8579280111007392,
-      "test_suite_load_ms": 19.02851596241817,
-      "measure_wall_ms": 1606.5773139707744
+      "cql_parse_ms": 41.14519106224179,
+      "library_translation_ms": 314.8096869699657,
+      "sql_write_ms": 0.3601060016080737,
+      "sql_generation_ms": 403.35861104540527,
+      "sql_execution_ms": 189.96491096913815,
+      "result_conversion_ms": 0.9729580488055944,
+      "comparison_ms": 1.4785999665036798,
+      "total_ms": 952.0900640636683,
+      "resource_scope_ms": 0.8222850738093257,
+      "test_suite_load_ms": 15.127126942388713,
+      "measure_wall_ms": 969.3802250549197
+    },
+    "content": {
+      "patients": 125,
+      "cells": 750,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "40a6ec631f2082c84fa39e461c8150da",
+      "digest_normalised": "ed5acabc48eba3fa540517b907ae285f",
+      "by_column": {
+        "Denominator": {
+          "cells": 125,
+          "digest_exact": "45c99d89b33fa4f24dec8d17f2aa05fb",
+          "digest_normalised": "c8ede91882e7b7eb458b8d656776bb6f"
+        },
+        "Denominator Exceptions": {
+          "cells": 125,
+          "digest_exact": "3dcf09752996e44646cccbe30c8ffc2a",
+          "digest_normalised": "0222cfbd1e327c3421d31b6eac3bb279"
+        },
+        "Denominator Exclusions": {
+          "cells": 125,
+          "digest_exact": "b95594687d58d1e9674b40d1bdd7e628",
+          "digest_normalised": "4e5d4d01d0724bf56545938b16acfcd9"
+        },
+        "Initial Population": {
+          "cells": 125,
+          "digest_exact": "fd442d9724df683215f2f6c43d253753",
+          "digest_normalised": "479421a9c95cfae505c42b2fada2a5ff"
+        },
+        "Numerator": {
+          "cells": 125,
+          "digest_exact": "321e52cb41eaa086ba51acad71416299",
+          "digest_normalised": "a02f821b1d51b01ae20f158c36c15b58"
+        },
+        "patient_id": {
+          "cells": 125,
+          "digest_exact": "7fa041421d3a2cd11e2f93a4b981d20f",
+          "digest_normalised": "948473dfa9ba4675eef772ebedaaf146"
+        }
+      }
     }
   },
   "CMS22": {
@@ -660,19 +1720,65 @@
     ],
     "patient_count": 43,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 79683,
+    "sql_size_bytes": 73034,
     "timings_ms": {
-      "cql_parse_ms": 39.124013972468674,
-      "library_translation_ms": 147.24810200277716,
-      "sql_write_ms": 0.3283409751020372,
-      "sql_generation_ms": 154.63193401228637,
-      "sql_execution_ms": 274.6938830241561,
-      "result_conversion_ms": 0.5082350107841194,
-      "comparison_ms": 0.7315600523725152,
-      "total_ms": 617.266069049947,
-      "resource_scope_ms": 0.8579150307923555,
-      "test_suite_load_ms": 6.6575739765539765,
-      "measure_wall_ms": 625.8187189814635
+      "cql_parse_ms": 37.71606006193906,
+      "library_translation_ms": 150.97022603731602,
+      "sql_write_ms": 0.353069044649601,
+      "sql_generation_ms": 143.10041500721127,
+      "sql_execution_ms": 74.68918105587363,
+      "result_conversion_ms": 0.5112370708957314,
+      "comparison_ms": 0.6910989759489894,
+      "total_ms": 408.0312872538343,
+      "resource_scope_ms": 0.7792239775881171,
+      "test_suite_load_ms": 7.736601983197033,
+      "measure_wall_ms": 417.60561999399215
+    },
+    "content": {
+      "patients": 43,
+      "cells": 258,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "c84e252119453d1aac8c64c1708fdc7e",
+      "digest_normalised": "033259c3da511af70e42c5e608d89103",
+      "by_column": {
+        "Denominator": {
+          "cells": 43,
+          "digest_exact": "998ab26384c6f1ea5fdad8b6f46f4d8c",
+          "digest_normalised": "a414e2463c0847f00552f599436fd2ff"
+        },
+        "Denominator Exceptions": {
+          "cells": 43,
+          "digest_exact": "738ca7fa8e980e3285af94b9cc1c07bd",
+          "digest_normalised": "31b168bdfbb51a1002f52974c63fec0e"
+        },
+        "Denominator Exclusions": {
+          "cells": 43,
+          "digest_exact": "bb513863a69d5f325a70efdf7a412b21",
+          "digest_normalised": "8f14b62dd7b2bc82c99d08fb6db60bc4"
+        },
+        "Initial Population": {
+          "cells": 43,
+          "digest_exact": "998ab26384c6f1ea5fdad8b6f46f4d8c",
+          "digest_normalised": "a414e2463c0847f00552f599436fd2ff"
+        },
+        "Numerator": {
+          "cells": 43,
+          "digest_exact": "c00f5087c0d48ff41a464577125d3fae",
+          "digest_normalised": "c17a2007f45b789b6e9d95b654935f02"
+        },
+        "patient_id": {
+          "cells": 43,
+          "digest_exact": "da7244d553a286fabc849f4d2c3fe47b",
+          "digest_normalised": "eb4b885ccd48d5ce959834ba3cb36881"
+        }
+      }
     }
   },
   "CMS2": {
@@ -686,19 +1792,65 @@
     ],
     "patient_count": 36,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 135193,
+    "sql_size_bytes": 118237,
     "timings_ms": {
-      "cql_parse_ms": 19.596890022512525,
-      "library_translation_ms": 5956.426266988274,
-      "sql_write_ms": 0.569596013519913,
-      "sql_generation_ms": 310.3145289933309,
-      "sql_execution_ms": 517.0660840230994,
-      "result_conversion_ms": 0.4450900014489889,
-      "comparison_ms": 0.8950960473157465,
-      "total_ms": 6805.313552089501,
-      "resource_scope_ms": 0.9186199749819934,
-      "test_suite_load_ms": 4.491496016271412,
-      "measure_wall_ms": 6811.621708970051
+      "cql_parse_ms": 104.0157430106774,
+      "library_translation_ms": 212.56832592189312,
+      "sql_write_ms": 0.42492407374083996,
+      "sql_generation_ms": 224.99995003454387,
+      "sql_execution_ms": 153.9422069909051,
+      "result_conversion_ms": 0.43842196464538574,
+      "comparison_ms": 0.7606459548696876,
+      "total_ms": 697.1502179512754,
+      "resource_scope_ms": 0.7814599666744471,
+      "test_suite_load_ms": 3.946774988435209,
+      "measure_wall_ms": 702.8324230341241
+    },
+    "content": {
+      "patients": 36,
+      "cells": 216,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "191ff4c8b3318433ad53f359223879d3",
+      "digest_normalised": "617edc9068ee7d73f13e752ee33648f0",
+      "by_column": {
+        "Denominator": {
+          "cells": 36,
+          "digest_exact": "de09bfc13145936eab4c881ff782da55",
+          "digest_normalised": "43c5518032c1e1c392639611acacf66e"
+        },
+        "Denominator Exceptions": {
+          "cells": 36,
+          "digest_exact": "4debd04fcfc7f88ef1440736f6599ba8",
+          "digest_normalised": "a42b913f740d5a4748708f3a7870d2eb"
+        },
+        "Denominator Exclusions": {
+          "cells": 36,
+          "digest_exact": "f045ef293ac25879de19d2cadcb16205",
+          "digest_normalised": "af1dca121c2d619052f466b95fb546cb"
+        },
+        "Initial Population": {
+          "cells": 36,
+          "digest_exact": "de09bfc13145936eab4c881ff782da55",
+          "digest_normalised": "43c5518032c1e1c392639611acacf66e"
+        },
+        "Numerator": {
+          "cells": 36,
+          "digest_exact": "9eb8b25b4c96dd191dc695a92b55d0a9",
+          "digest_normalised": "5a5901b7f11052f1935615ba1febd7f8"
+        },
+        "patient_id": {
+          "cells": 36,
+          "digest_exact": "08b529a5d9e7ea46757f924704fbdb1c",
+          "digest_normalised": "31f4dedb94616639c782d5fb8afeab94"
+        }
+      }
     }
   },
   "CMS349": {
@@ -712,19 +1864,65 @@
     ],
     "patient_count": 36,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 19733,
+    "sql_size_bytes": 15104,
     "timings_ms": {
-      "cql_parse_ms": 6.027242983691394,
-      "library_translation_ms": 143.30231200437993,
-      "sql_write_ms": 0.24101900635287166,
-      "sql_generation_ms": 70.56450500385836,
-      "sql_execution_ms": 29.452432005200535,
-      "result_conversion_ms": 0.5302610225044191,
-      "comparison_ms": 0.9662550291977823,
-      "total_ms": 251.0840270551853,
-      "resource_scope_ms": 0.8487989543937147,
-      "test_suite_load_ms": 3.6406199797056615,
-      "measure_wall_ms": 256.3826810219325
+      "cql_parse_ms": 5.449466989375651,
+      "library_translation_ms": 239.45696710143238,
+      "sql_write_ms": 0.20303705241531134,
+      "sql_generation_ms": 50.38462299853563,
+      "sql_execution_ms": 22.902971017174423,
+      "result_conversion_ms": 0.5192729877308011,
+      "comparison_ms": 0.757839996367693,
+      "total_ms": 319.6741781430319,
+      "resource_scope_ms": 0.8623680332675576,
+      "test_suite_load_ms": 3.0573870753869414,
+      "measure_wall_ms": 325.3316980553791
+    },
+    "content": {
+      "patients": 36,
+      "cells": 216,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "421027e14f1f8b889a25be895cadc19d",
+      "digest_normalised": "0e3e2542925de262a12430917b08be41",
+      "by_column": {
+        "Denominator": {
+          "cells": 36,
+          "digest_exact": "10f74e7bcdfa1017e38d30bcbde2a14b",
+          "digest_normalised": "63e5d659f45e34e1c215cfcbf94c659b"
+        },
+        "Denominator Exceptions": {
+          "cells": 36,
+          "digest_exact": "ac1fed7fbc2cf23cb21fffcca775ee9f",
+          "digest_normalised": "b86ca0bdfae887230f749ae4c1046005"
+        },
+        "Denominator Exclusions": {
+          "cells": 36,
+          "digest_exact": "8c4675dfd6ad91399ec5a7d1da934c11",
+          "digest_normalised": "f8c1c7e84e73efc000dec3ef13707581"
+        },
+        "Initial Population": {
+          "cells": 36,
+          "digest_exact": "10f74e7bcdfa1017e38d30bcbde2a14b",
+          "digest_normalised": "63e5d659f45e34e1c215cfcbf94c659b"
+        },
+        "Numerator": {
+          "cells": 36,
+          "digest_exact": "996462838ab61985239b2577934c80f7",
+          "digest_normalised": "be2b2bfc1c42d826011ea153551b1f94"
+        },
+        "patient_id": {
+          "cells": 36,
+          "digest_exact": "bc96f4caf71a1a547fd28d37bd44fb7a",
+          "digest_normalised": "7f9a7e0c0ab8e03675410f2bb3fd2914"
+        }
+      }
     }
   },
   "CMS506": {
@@ -738,19 +1936,59 @@
     ],
     "patient_count": 38,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 69775,
+    "sql_size_bytes": 68017,
     "timings_ms": {
-      "cql_parse_ms": 13.042884995229542,
-      "library_translation_ms": 173.49209997337312,
-      "sql_write_ms": 0.3911620005965233,
-      "sql_generation_ms": 144.6619899943471,
-      "sql_execution_ms": 303.41175297508016,
-      "result_conversion_ms": 0.48014300409704447,
-      "comparison_ms": 0.809932011179626,
-      "total_ms": 636.2899649539031,
-      "resource_scope_ms": 0.8848570287227631,
-      "test_suite_load_ms": 4.622777982149273,
-      "measure_wall_ms": 642.6073799957521
+      "cql_parse_ms": 13.495435006916523,
+      "library_translation_ms": 172.747915959917,
+      "sql_write_ms": 0.3562669735401869,
+      "sql_generation_ms": 109.6475679660216,
+      "sql_execution_ms": 101.13226599059999,
+      "result_conversion_ms": 0.7634880021214485,
+      "comparison_ms": 0.5972529761493206,
+      "total_ms": 398.7401928752661,
+      "resource_scope_ms": 0.8880730019882321,
+      "test_suite_load_ms": 6.332517950795591,
+      "measure_wall_ms": 407.2951499838382
+    },
+    "content": {
+      "patients": 38,
+      "cells": 190,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusion",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "865a48ced6e4034c347470b3125a7857",
+      "digest_normalised": "b2c2b5dc9a23975e629fdb1bee9ab5f2",
+      "by_column": {
+        "Denominator": {
+          "cells": 38,
+          "digest_exact": "f61c662cb3c60e49cabb6c9a8b7169fd",
+          "digest_normalised": "57a7b9a31e220d9c515703404f87fa4a"
+        },
+        "Denominator Exclusion": {
+          "cells": 38,
+          "digest_exact": "8225bc60708224458adcf96aa17ebcdb",
+          "digest_normalised": "30279096e8def19622b4dde8c6be1dba"
+        },
+        "Initial Population": {
+          "cells": 38,
+          "digest_exact": "f61c662cb3c60e49cabb6c9a8b7169fd",
+          "digest_normalised": "57a7b9a31e220d9c515703404f87fa4a"
+        },
+        "Numerator": {
+          "cells": 38,
+          "digest_exact": "02de281120f88390e2a08ab956127a56",
+          "digest_normalised": "994bc021b103ace4bc5b671a260efe5e"
+        },
+        "patient_id": {
+          "cells": 38,
+          "digest_exact": "0f8e37e6b85ce308ccb6ec90ba37df61",
+          "digest_normalised": "c64c5e848c1571f21ac58f3a399e5502"
+        }
+      }
     }
   },
   "CMS50": {
@@ -764,19 +2002,53 @@
     ],
     "patient_count": 33,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 34069,
+    "sql_size_bytes": 27119,
     "timings_ms": {
-      "cql_parse_ms": 11.543811007868499,
-      "library_translation_ms": 325.9716290049255,
-      "sql_write_ms": 0.3470419906079769,
-      "sql_generation_ms": 84.78380797896534,
-      "sql_execution_ms": 112.17742098961025,
-      "result_conversion_ms": 2.62751302216202,
-      "comparison_ms": 0.9943689801730216,
-      "total_ms": 538.4455929743126,
-      "resource_scope_ms": 0.8632270037196577,
-      "test_suite_load_ms": 3.95231501897797,
-      "measure_wall_ms": 544.1058989963494
+      "cql_parse_ms": 11.366197024472058,
+      "library_translation_ms": 144.5481829578057,
+      "sql_write_ms": 0.19441498443484306,
+      "sql_generation_ms": 144.8202740866691,
+      "sql_execution_ms": 60.54100894834846,
+      "result_conversion_ms": 0.45899394899606705,
+      "comparison_ms": 1.0035790037363768,
+      "total_ms": 362.9326509544626,
+      "resource_scope_ms": 0.7489719428122044,
+      "test_suite_load_ms": 3.782812971621752,
+      "measure_wall_ms": 368.6014929553494
+    },
+    "content": {
+      "patients": 33,
+      "cells": 132,
+      "columns": [
+        "Denominator",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "1337589ede1b34ec3527c317ae226a3f",
+      "digest_normalised": "9a2d7f8ed089b892e6aec5a2e25d6df6",
+      "by_column": {
+        "Denominator": {
+          "cells": 33,
+          "digest_exact": "43075a83238400edb5472cb1161234d5",
+          "digest_normalised": "7e87e89746789a474439e56e8fa7dc98"
+        },
+        "Initial Population": {
+          "cells": 33,
+          "digest_exact": "43075a83238400edb5472cb1161234d5",
+          "digest_normalised": "7e87e89746789a474439e56e8fa7dc98"
+        },
+        "Numerator": {
+          "cells": 33,
+          "digest_exact": "bc6c60762bb4e4d4473e36b0984f5972",
+          "digest_normalised": "96f27e4d0f543e71b7a5ab174203b186"
+        },
+        "patient_id": {
+          "cells": 33,
+          "digest_exact": "8c2c3483006e70222a9692d9688b8fe8",
+          "digest_normalised": "b010287b5153e4683789e3bc57e3c04a"
+        }
+      }
     }
   },
   "CMS56": {
@@ -790,19 +2062,59 @@
     ],
     "patient_count": 58,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 175040,
+    "sql_size_bytes": 168544,
     "timings_ms": {
-      "cql_parse_ms": 34.237857966218144,
-      "library_translation_ms": 236.35041498346254,
-      "sql_write_ms": 0.5516050150617957,
-      "sql_generation_ms": 263.10116396052763,
-      "sql_execution_ms": 215.6717170146294,
-      "result_conversion_ms": 0.39306003600358963,
-      "comparison_ms": 1.0473039583303034,
-      "total_ms": 751.3531229342334,
-      "resource_scope_ms": 0.8108899928629398,
-      "test_suite_load_ms": 5.887320032343268,
-      "measure_wall_ms": 759.0322809992358
+      "cql_parse_ms": 32.79500489588827,
+      "library_translation_ms": 166.3362820399925,
+      "sql_write_ms": 0.2655891003087163,
+      "sql_generation_ms": 207.1592789143324,
+      "sql_execution_ms": 154.50307494029403,
+      "result_conversion_ms": 0.41943590622395277,
+      "comparison_ms": 0.9897189447656274,
+      "total_ms": 562.4683847418055,
+      "resource_scope_ms": 0.7818050216883421,
+      "test_suite_load_ms": 5.280607962049544,
+      "measure_wall_ms": 569.8782929684967
+    },
+    "content": {
+      "patients": 58,
+      "cells": 290,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "674eba07b3d6857b5aef0566cf0dc4c4",
+      "digest_normalised": "ff7f37cfb231484743ad6faac1e355a4",
+      "by_column": {
+        "Denominator": {
+          "cells": 58,
+          "digest_exact": "438db7197bc60ee77a1646dc8e93af58",
+          "digest_normalised": "649037bc6e098db77db19875d363eeda"
+        },
+        "Denominator Exclusions": {
+          "cells": 58,
+          "digest_exact": "3f3c9c5a9908c4966eef0427a9417b23",
+          "digest_normalised": "a14faf7aac017df0282fa05431ef5d2d"
+        },
+        "Initial Population": {
+          "cells": 58,
+          "digest_exact": "438db7197bc60ee77a1646dc8e93af58",
+          "digest_normalised": "649037bc6e098db77db19875d363eeda"
+        },
+        "Numerator": {
+          "cells": 58,
+          "digest_exact": "921c635896fabc8136284c2015d64f0a",
+          "digest_normalised": "ba094baabee8b947cf20dc47f9b340d8"
+        },
+        "patient_id": {
+          "cells": 58,
+          "digest_exact": "6aed1075f9d5d90d383180c298576b2b",
+          "digest_normalised": "b73bbce119775218751f6e0636b2bbf8"
+        }
+      }
     }
   },
   "CMS645": {
@@ -816,19 +2128,59 @@
     ],
     "patient_count": 49,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 85967,
+    "sql_size_bytes": 112617,
     "timings_ms": {
-      "cql_parse_ms": 12.821212003473192,
-      "library_translation_ms": 304.25462999846786,
-      "sql_write_ms": 0.3385900054126978,
-      "sql_generation_ms": 139.79471795028076,
-      "sql_execution_ms": 236.93961702520028,
-      "result_conversion_ms": 0.435721012763679,
-      "comparison_ms": 0.986113038379699,
-      "total_ms": 695.5706010339782,
-      "resource_scope_ms": 0.8488509920425713,
-      "test_suite_load_ms": 5.909923987928778,
-      "measure_wall_ms": 703.2913940493017
+      "cql_parse_ms": 14.296283014118671,
+      "library_translation_ms": 215.15472698956728,
+      "sql_write_ms": 0.365929096005857,
+      "sql_generation_ms": 137.1232260717079,
+      "sql_execution_ms": 952.0769820082933,
+      "result_conversion_ms": 0.4363999469205737,
+      "comparison_ms": 1.1012440081685781,
+      "total_ms": 1320.5547911347821,
+      "resource_scope_ms": 0.8246469078585505,
+      "test_suite_load_ms": 5.183702916838229,
+      "measure_wall_ms": 1327.8303189435974
+    },
+    "content": {
+      "patients": 49,
+      "cells": 245,
+      "columns": [
+        "Denominator",
+        "Denominator Exception",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "29bdc4b48da043c8dbaa61e2e0fddc01",
+      "digest_normalised": "018894ad688649a12680c412d65ab9d4",
+      "by_column": {
+        "Denominator": {
+          "cells": 49,
+          "digest_exact": "d64a591f542b8c7be681a2eba44977e7",
+          "digest_normalised": "eb09f2bab28ff581c2b218c210052255"
+        },
+        "Denominator Exception": {
+          "cells": 49,
+          "digest_exact": "f49ddd21166876b1b4a8bf63a1dc485b",
+          "digest_normalised": "1afee09f9e2bbe43661c04b4a7e71065"
+        },
+        "Initial Population": {
+          "cells": 49,
+          "digest_exact": "d64a591f542b8c7be681a2eba44977e7",
+          "digest_normalised": "eb09f2bab28ff581c2b218c210052255"
+        },
+        "Numerator": {
+          "cells": 49,
+          "digest_exact": "672727aa224938830f6e07c2b0f5b121",
+          "digest_normalised": "006177937fc606e47ae0d1fdff385083"
+        },
+        "patient_id": {
+          "cells": 49,
+          "digest_exact": "1a3823c700c1e1dd5f907e56a704fba1",
+          "digest_normalised": "ce2d08a3c321eb5aaed266a89d0a7cf9"
+        }
+      }
     }
   },
   "CMS646": {
@@ -842,19 +2194,65 @@
     ],
     "patient_count": 37,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 78809,
+    "sql_size_bytes": 70439,
     "timings_ms": {
-      "cql_parse_ms": 19.336800964083523,
-      "library_translation_ms": 131.6519050160423,
-      "sql_write_ms": 0.45418599620461464,
-      "sql_generation_ms": 145.54681803565472,
-      "sql_execution_ms": 185.97737199161202,
-      "result_conversion_ms": 0.4567259456962347,
-      "comparison_ms": 0.8510149782523513,
-      "total_ms": 484.27482292754576,
-      "resource_scope_ms": 0.7915929891169071,
-      "test_suite_load_ms": 5.375951004680246,
-      "measure_wall_ms": 491.2394209532067
+      "cql_parse_ms": 17.051268951036036,
+      "library_translation_ms": 139.82036395464092,
+      "sql_write_ms": 0.35860505886375904,
+      "sql_generation_ms": 200.11525100562721,
+      "sql_execution_ms": 97.61750011239201,
+      "result_conversion_ms": 0.45918102841824293,
+      "comparison_ms": 0.8674010168761015,
+      "total_ms": 456.2895711278543,
+      "resource_scope_ms": 1.0911059798672795,
+      "test_suite_load_ms": 4.705469007603824,
+      "measure_wall_ms": 463.2832759525627
+    },
+    "content": {
+      "patients": 37,
+      "cells": 222,
+      "columns": [
+        "Denominator",
+        "Denominator Exception",
+        "Denominator Exclusion",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "d772e64d20a444221bcfb3539d7619d2",
+      "digest_normalised": "80cd8eebee0c849fae6b15241c36b59f",
+      "by_column": {
+        "Denominator": {
+          "cells": 37,
+          "digest_exact": "546582af71e177bcae2f380bf0438f21",
+          "digest_normalised": "87ca9d9938b4d6ffe7b91de9c06e36e8"
+        },
+        "Denominator Exception": {
+          "cells": 37,
+          "digest_exact": "30d5d75fd7d89d302c43ff485e5d5581",
+          "digest_normalised": "311e215dfd0f61dd17bbef8f8489d098"
+        },
+        "Denominator Exclusion": {
+          "cells": 37,
+          "digest_exact": "f2162c9b3454360c8249b7f783c7e097",
+          "digest_normalised": "f8f4123c4c5b826a5b8df5980c9a2c2d"
+        },
+        "Initial Population": {
+          "cells": 37,
+          "digest_exact": "546582af71e177bcae2f380bf0438f21",
+          "digest_normalised": "87ca9d9938b4d6ffe7b91de9c06e36e8"
+        },
+        "Numerator": {
+          "cells": 37,
+          "digest_exact": "d604852e9c00bab56732dee124ae9d11",
+          "digest_normalised": "c4f2c7dbf077665cf95265c74c23a9c7"
+        },
+        "patient_id": {
+          "cells": 37,
+          "digest_exact": "8a48be14e50a268251b2e1c65ab2749e",
+          "digest_normalised": "c62f687b9acc198e0221d965964b1406"
+        }
+      }
     }
   },
   "CMS68": {
@@ -868,19 +2266,59 @@
     ],
     "patient_count": 19,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 10333,
+    "sql_size_bytes": 7420,
     "timings_ms": {
-      "cql_parse_ms": 3.600836033001542,
-      "library_translation_ms": 107.38449002383277,
-      "sql_write_ms": 0.19032799173146486,
-      "sql_generation_ms": 48.50221599917859,
-      "sql_execution_ms": 19.922246981877834,
-      "result_conversion_ms": 0.443077995441854,
-      "comparison_ms": 0.4371289978735149,
-      "total_ms": 180.48032402293757,
-      "resource_scope_ms": 0.8254650165326893,
-      "test_suite_load_ms": 2.184881013818085,
-      "measure_wall_ms": 184.3693419941701
+      "cql_parse_ms": 3.044306067749858,
+      "library_translation_ms": 121.2027259171009,
+      "sql_write_ms": 0.1553570618852973,
+      "sql_generation_ms": 33.038905006833375,
+      "sql_execution_ms": 18.244955921545625,
+      "result_conversion_ms": 0.41462609078735113,
+      "comparison_ms": 0.5833340110257268,
+      "total_ms": 176.68421007692814,
+      "resource_scope_ms": 0.9168860269710422,
+      "test_suite_load_ms": 2.049175091087818,
+      "measure_wall_ms": 180.8269739849493
+    },
+    "content": {
+      "patients": 19,
+      "cells": 95,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "fde275836ada88422237aa23c5b62691",
+      "digest_normalised": "d6e2abf27ca711da06d3fe597fb3b19e",
+      "by_column": {
+        "Denominator": {
+          "cells": 19,
+          "digest_exact": "dc6eb71aef8910870c01adaf6d1ab872",
+          "digest_normalised": "87d7f93e44b7d0f6cbbc016e1204869d"
+        },
+        "Denominator Exceptions": {
+          "cells": 19,
+          "digest_exact": "889b3598a22df405fd276e9770c540c1",
+          "digest_normalised": "b2cd9cd614c67672173fe08b7ffc6818"
+        },
+        "Initial Population": {
+          "cells": 19,
+          "digest_exact": "dc6eb71aef8910870c01adaf6d1ab872",
+          "digest_normalised": "87d7f93e44b7d0f6cbbc016e1204869d"
+        },
+        "Numerator": {
+          "cells": 19,
+          "digest_exact": "d2e6d5d7fc3eef5b9b736770e50b2cda",
+          "digest_normalised": "7dc1cc0296d9c01859609b76efec79ce"
+        },
+        "patient_id": {
+          "cells": 19,
+          "digest_exact": "18b1c6362f79c5d2bb9acdd948dcd1aa",
+          "digest_normalised": "5bbd5312522dbf3eb9e06e93f08d05af"
+        }
+      }
     }
   },
   "CMS69": {
@@ -894,19 +2332,65 @@
     ],
     "patient_count": 62,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 125190,
+    "sql_size_bytes": 119792,
     "timings_ms": {
-      "cql_parse_ms": 17.922217957675457,
-      "library_translation_ms": 437.4610450468026,
-      "sql_write_ms": 0.5202969769015908,
-      "sql_generation_ms": 264.71223501721397,
-      "sql_execution_ms": 189.34573896694928,
-      "result_conversion_ms": 0.45330001739785075,
-      "comparison_ms": 1.1288480018265545,
-      "total_ms": 911.5436819847673,
-      "resource_scope_ms": 0.7240719860419631,
-      "test_suite_load_ms": 7.932422042358667,
-      "measure_wall_ms": 921.336198982317
+      "cql_parse_ms": 16.32977102417499,
+      "library_translation_ms": 204.3097889982164,
+      "sql_write_ms": 0.2977469703182578,
+      "sql_generation_ms": 295.5738310702145,
+      "sql_execution_ms": 111.31988395936787,
+      "result_conversion_ms": 0.4750300431624055,
+      "comparison_ms": 3.040786017663777,
+      "total_ms": 631.3468380831182,
+      "resource_scope_ms": 0.8455760544165969,
+      "test_suite_load_ms": 5.85295504424721,
+      "measure_wall_ms": 639.0805559931323
+    },
+    "content": {
+      "patients": 62,
+      "cells": 372,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "d657e087aa0ec2ba8705fb92017aef03",
+      "digest_normalised": "293e5d259c0ac962c74966a37a848904",
+      "by_column": {
+        "Denominator": {
+          "cells": 62,
+          "digest_exact": "55fbf0b128941f47371e9383154e3b16",
+          "digest_normalised": "019dabec5219ecb7cc04ce9f3daaa298"
+        },
+        "Denominator Exceptions": {
+          "cells": 62,
+          "digest_exact": "7b4c7b91b3e36e6e51cce1ceeb4dcea5",
+          "digest_normalised": "b18cf830f1dce8bd656c11ee7a94a327"
+        },
+        "Denominator Exclusions": {
+          "cells": 62,
+          "digest_exact": "6512f9e2bcd8aa6a32b953f7c1fd36a5",
+          "digest_normalised": "52ed72e52952bc6cd279f17819165237"
+        },
+        "Initial Population": {
+          "cells": 62,
+          "digest_exact": "55fbf0b128941f47371e9383154e3b16",
+          "digest_normalised": "019dabec5219ecb7cc04ce9f3daaa298"
+        },
+        "Numerator": {
+          "cells": 62,
+          "digest_exact": "e83176ab406e8eda90eb87f76d6f7a5d",
+          "digest_normalised": "d7cfdd20b5cf3f0a00ffa399f7a20a8b"
+        },
+        "patient_id": {
+          "cells": 62,
+          "digest_exact": "183ed27e3832954310d7480cd1c526ce",
+          "digest_normalised": "56a3ab5edee03c4c9a861691f4ef370b"
+        }
+      }
     }
   },
   "CMS71": {
@@ -920,19 +2404,65 @@
     ],
     "patient_count": 83,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 51608,
+    "sql_size_bytes": 38353,
     "timings_ms": {
-      "cql_parse_ms": 13.160481001250446,
-      "library_translation_ms": 244.55625499831513,
-      "sql_write_ms": 0.4564360133372247,
-      "sql_generation_ms": 161.8103520013392,
-      "sql_execution_ms": 263.1788899889216,
-      "result_conversion_ms": 0.7597539806738496,
-      "comparison_ms": 1.2045649928040802,
-      "total_ms": 685.1267329766415,
-      "resource_scope_ms": 0.8450540481135249,
-      "test_suite_load_ms": 12.586281984113157,
-      "measure_wall_ms": 699.5227300212719
+      "cql_parse_ms": 12.497339979745448,
+      "library_translation_ms": 213.46420294139534,
+      "sql_write_ms": 0.22208597511053085,
+      "sql_generation_ms": 125.89936796575785,
+      "sql_execution_ms": 67.07606802228838,
+      "result_conversion_ms": 0.6266729906201363,
+      "comparison_ms": 0.980276963673532,
+      "total_ms": 420.7660148385912,
+      "resource_scope_ms": 0.8476739749312401,
+      "test_suite_load_ms": 11.43301697447896,
+      "measure_wall_ms": 434.1074670664966
+    },
+    "content": {
+      "patients": 83,
+      "cells": 498,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "e53e685c86fb4fd436eadd79568eceb8",
+      "digest_normalised": "101f83d809e0885ab933a5fe8a09056a",
+      "by_column": {
+        "Denominator": {
+          "cells": 83,
+          "digest_exact": "e41831240d1a7559f662894d6972281a",
+          "digest_normalised": "d6579a85db77cf434649399c9373662e"
+        },
+        "Denominator Exceptions": {
+          "cells": 83,
+          "digest_exact": "e2a0773fa269f0767c30cb01fd1b3800",
+          "digest_normalised": "0989f6f98c485b108a496e0d9a8dfa16"
+        },
+        "Denominator Exclusions": {
+          "cells": 83,
+          "digest_exact": "d2b4546f9f3881dfda9cd77c3e35a706",
+          "digest_normalised": "9597f3325cfdf39e52e7f20f4c1ad4cb"
+        },
+        "Initial Population": {
+          "cells": 83,
+          "digest_exact": "86f4dd0dbbfcc75ed9b734160192e323",
+          "digest_normalised": "77e2d73f52bb41957282c531f0ad17f4"
+        },
+        "Numerator": {
+          "cells": 83,
+          "digest_exact": "580f9c288e4d5d826de280ee9c34c5da",
+          "digest_normalised": "c0473fbfee85ea80cc108555062a53c9"
+        },
+        "patient_id": {
+          "cells": 83,
+          "digest_exact": "d7cee5a2fde077ac9affb9cdd3d75065",
+          "digest_normalised": "747a8e2844906e0a83f9010e15092927"
+        }
+      }
     }
   },
   "CMS72": {
@@ -946,19 +2476,65 @@
     ],
     "patient_count": 159,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 67473,
+    "sql_size_bytes": 54514,
     "timings_ms": {
-      "cql_parse_ms": 15.643028018530458,
-      "library_translation_ms": 243.48517297767103,
-      "sql_write_ms": 0.3632460138760507,
-      "sql_generation_ms": 143.83682201150805,
-      "sql_execution_ms": 321.2822020286694,
-      "result_conversion_ms": 1.144880021456629,
-      "comparison_ms": 2.055705990642309,
-      "total_ms": 727.8110570623539,
-      "resource_scope_ms": 0.7272419752553105,
-      "test_suite_load_ms": 221.9958559726365,
-      "measure_wall_ms": 951.808092999272
+      "cql_parse_ms": 13.008150039240718,
+      "library_translation_ms": 329.9793880432844,
+      "sql_write_ms": 0.44652901124209166,
+      "sql_generation_ms": 117.68074403516948,
+      "sql_execution_ms": 91.07142803259194,
+      "result_conversion_ms": 0.9304269915446639,
+      "comparison_ms": 1.8566879443824291,
+      "total_ms": 554.9733540974557,
+      "resource_scope_ms": 0.8618229767307639,
+      "test_suite_load_ms": 19.471570034511387,
+      "measure_wall_ms": 578.188827028498
+    },
+    "content": {
+      "patients": 159,
+      "cells": 954,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "67e25f5247065c9aa824719ddc49df5e",
+      "digest_normalised": "1ed2b755461307c07e300f316a1c3333",
+      "by_column": {
+        "Denominator": {
+          "cells": 159,
+          "digest_exact": "6cfaf2e9a29fc8572139121bd7057892",
+          "digest_normalised": "338c251864ce884cf0c914be5db3e9f6"
+        },
+        "Denominator Exceptions": {
+          "cells": 159,
+          "digest_exact": "5e712d824e187108c4fbc4cac08f71a0",
+          "digest_normalised": "a2b9d1a4e9580888679fba0420806703"
+        },
+        "Denominator Exclusions": {
+          "cells": 159,
+          "digest_exact": "db0d2c2a00a61f11d2a1e387a23ff31e",
+          "digest_normalised": "35d9845e121f1ffdd5b747fe913852b5"
+        },
+        "Initial Population": {
+          "cells": 159,
+          "digest_exact": "6cfaf2e9a29fc8572139121bd7057892",
+          "digest_normalised": "338c251864ce884cf0c914be5db3e9f6"
+        },
+        "Numerator": {
+          "cells": 159,
+          "digest_exact": "3f22a7761277e28a02579b8230deaa56",
+          "digest_normalised": "d17eafa1d77fb364fbb55bf7afe2927f"
+        },
+        "patient_id": {
+          "cells": 159,
+          "digest_exact": "577d73ff27b7a80b72db5d6dc76062d8",
+          "digest_normalised": "cba7613edfdd5354592a3c90d211da35"
+        }
+      }
     }
   },
   "CMS74": {
@@ -972,19 +2548,59 @@
     ],
     "patient_count": 20,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 45183,
+    "sql_size_bytes": 39233,
     "timings_ms": {
-      "cql_parse_ms": 3.993414982687682,
-      "library_translation_ms": 170.7421989995055,
-      "sql_write_ms": 0.3222019877284765,
-      "sql_generation_ms": 98.69395999703556,
-      "sql_execution_ms": 63.95156303187832,
-      "result_conversion_ms": 0.40044798515737057,
-      "comparison_ms": 1.3224590220488608,
-      "total_ms": 339.42624600604177,
-      "resource_scope_ms": 1.0220730328001082,
-      "test_suite_load_ms": 5.279521981719881,
-      "measure_wall_ms": 346.6894550365396
+      "cql_parse_ms": 3.77784192096442,
+      "library_translation_ms": 148.50093598943204,
+      "sql_write_ms": 0.19925797823816538,
+      "sql_generation_ms": 62.403997988440096,
+      "sql_execution_ms": 60.92043896205723,
+      "result_conversion_ms": 0.38605392910540104,
+      "comparison_ms": 0.9761439869180322,
+      "total_ms": 277.1646707551554,
+      "resource_scope_ms": 1.831830944865942,
+      "test_suite_load_ms": 4.208690952509642,
+      "measure_wall_ms": 286.0489930026233
+    },
+    "content": {
+      "patients": 20,
+      "cells": 100,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "e7256fdc46be8ef667839c4228e9a629",
+      "digest_normalised": "72042350214dcde3978b10e55f616355",
+      "by_column": {
+        "Denominator": {
+          "cells": 20,
+          "digest_exact": "5d350426ff94c334cafa5201ae830bed",
+          "digest_normalised": "a8bd9d5703cb665ec37899e79f868114"
+        },
+        "Denominator Exclusions": {
+          "cells": 20,
+          "digest_exact": "87a534ed8bb068b9056c31d30d9d737b",
+          "digest_normalised": "949385a939374652f5bb58f15489e7bb"
+        },
+        "Initial Population": {
+          "cells": 20,
+          "digest_exact": "5d350426ff94c334cafa5201ae830bed",
+          "digest_normalised": "a8bd9d5703cb665ec37899e79f868114"
+        },
+        "Numerator": {
+          "cells": 20,
+          "digest_exact": "3185cd4b93b31a26504a95cfd43ebbc0",
+          "digest_normalised": "7041a323c5c8c8380708046d1834a262"
+        },
+        "patient_id": {
+          "cells": 20,
+          "digest_exact": "0a58a6c171f5390b307ea73b4d5cb387",
+          "digest_normalised": "897bba773bbfd7f4b1e9a20dd0140575"
+        }
+      }
     }
   },
   "CMS75": {
@@ -998,19 +2614,59 @@
     ],
     "patient_count": 20,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 43656,
+    "sql_size_bytes": 39169,
     "timings_ms": {
-      "cql_parse_ms": 3.095680964179337,
-      "library_translation_ms": 490.4575840337202,
-      "sql_write_ms": 0.24078198475763202,
-      "sql_generation_ms": 92.58756996132433,
-      "sql_execution_ms": 62.42721603484824,
-      "result_conversion_ms": 0.39262702921405435,
-      "comparison_ms": 1.3711819774471223,
-      "total_ms": 650.5726419854909,
-      "resource_scope_ms": 0.7896010065451264,
-      "test_suite_load_ms": 1.99135800357908,
-      "measure_wall_ms": 654.2364929919131
+      "cql_parse_ms": 3.128906013444066,
+      "library_translation_ms": 290.5703180003911,
+      "sql_write_ms": 0.20011700689792633,
+      "sql_generation_ms": 60.158860986121,
+      "sql_execution_ms": 39.32549897581339,
+      "result_conversion_ms": 0.3948030062019825,
+      "comparison_ms": 0.8349959971383214,
+      "total_ms": 394.6134999860078,
+      "resource_scope_ms": 0.8109529735520482,
+      "test_suite_load_ms": 1.8107329960912466,
+      "measure_wall_ms": 398.1161159463227
+    },
+    "content": {
+      "patients": 20,
+      "cells": 100,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "56bbf9b291bba2b3a884f23380ac2051",
+      "digest_normalised": "2db993c5a449018717a523c998687acb",
+      "by_column": {
+        "Denominator": {
+          "cells": 20,
+          "digest_exact": "70048095158e3ffe054398303a52f7d8",
+          "digest_normalised": "fbea1f02abd0a76351eed53fe59a7ebf"
+        },
+        "Denominator Exclusions": {
+          "cells": 20,
+          "digest_exact": "484409bd5759e28166ccd465e404c628",
+          "digest_normalised": "73169703d462d96c34169391c34643f3"
+        },
+        "Initial Population": {
+          "cells": 20,
+          "digest_exact": "70048095158e3ffe054398303a52f7d8",
+          "digest_normalised": "fbea1f02abd0a76351eed53fe59a7ebf"
+        },
+        "Numerator": {
+          "cells": 20,
+          "digest_exact": "955f35ee0c3f0958b4d109350bc77b19",
+          "digest_normalised": "da0680eb3ac20b60831753d4dc3432c6"
+        },
+        "patient_id": {
+          "cells": 20,
+          "digest_exact": "0139b4babe619b87ade312e6aa339677",
+          "digest_normalised": "86427d210e292e5cca8647686f49a412"
+        }
+      }
     }
   },
   "CMS771": {
@@ -1024,19 +2680,59 @@
     ],
     "patient_count": 31,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 60647,
+    "sql_size_bytes": 55093,
     "timings_ms": {
-      "cql_parse_ms": 16.532179026398808,
-      "library_translation_ms": 140.59031300712377,
-      "sql_write_ms": 0.3226289991289377,
-      "sql_generation_ms": 159.4975829939358,
-      "sql_execution_ms": 195.61776897171512,
-      "result_conversion_ms": 0.391955953091383,
-      "comparison_ms": 0.7259490084834397,
-      "total_ms": 513.6783779598773,
-      "resource_scope_ms": 0.7903119549155235,
-      "test_suite_load_ms": 3.9489499758929014,
-      "measure_wall_ms": 519.38961900305
+      "cql_parse_ms": 13.86784203350544,
+      "library_translation_ms": 151.51066600810736,
+      "sql_write_ms": 0.27695996686816216,
+      "sql_generation_ms": 130.46290399506688,
+      "sql_execution_ms": 73.41279997490346,
+      "result_conversion_ms": 0.4019850166514516,
+      "comparison_ms": 1.4581549912691116,
+      "total_ms": 371.3913119863719,
+      "resource_scope_ms": 0.8469430031254888,
+      "test_suite_load_ms": 3.7856940180063248,
+      "measure_wall_ms": 377.23389896564186
+    },
+    "content": {
+      "patients": 31,
+      "cells": 155,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "087df97ff57766aec6675c60b61bb53f",
+      "digest_normalised": "2d2e47742ebf7ca9f7d70b46aa149c03",
+      "by_column": {
+        "Denominator": {
+          "cells": 31,
+          "digest_exact": "440b832e2188ede60fd7c7659a16b781",
+          "digest_normalised": "16b5ae85b83f484e2a41f97ea746b64b"
+        },
+        "Denominator Exclusions": {
+          "cells": 31,
+          "digest_exact": "7f5892b255c553e77193cc5cb3c418c2",
+          "digest_normalised": "49aa4f0a9eefb69e38997061f92f9f05"
+        },
+        "Initial Population": {
+          "cells": 31,
+          "digest_exact": "440b832e2188ede60fd7c7659a16b781",
+          "digest_normalised": "16b5ae85b83f484e2a41f97ea746b64b"
+        },
+        "Numerator": {
+          "cells": 31,
+          "digest_exact": "5440d0b9811215dc9d3d1c4e03935405",
+          "digest_normalised": "ce02cd7a5f04c9efb886b7e3560dad66"
+        },
+        "patient_id": {
+          "cells": 31,
+          "digest_exact": "522f694084ad18ef90e110d673a4adea",
+          "digest_normalised": "15f447f2bf0cafe23e9f466d3460e357"
+        }
+      }
     }
   },
   "CMS816": {
@@ -1050,19 +2746,53 @@
     ],
     "patient_count": 27,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 31104,
+    "sql_size_bytes": 27746,
     "timings_ms": {
-      "cql_parse_ms": 6.9403930101543665,
-      "library_translation_ms": 163.64731901558116,
-      "sql_write_ms": 0.2624780172482133,
-      "sql_generation_ms": 93.48336502443999,
-      "sql_execution_ms": 110.09015899617225,
-      "result_conversion_ms": 0.4494099994190037,
-      "comparison_ms": 1.184666994959116,
-      "total_ms": 376.0577910579741,
-      "resource_scope_ms": 0.7926880498416722,
-      "test_suite_load_ms": 4.910710966214538,
-      "measure_wall_ms": 382.6359949889593
+      "cql_parse_ms": 8.448694017715752,
+      "library_translation_ms": 279.7647910192609,
+      "sql_write_ms": 0.24793297052383423,
+      "sql_generation_ms": 82.35747099388391,
+      "sql_execution_ms": 60.447046998888254,
+      "result_conversion_ms": 0.5121600115671754,
+      "comparison_ms": 0.9415269596502185,
+      "total_ms": 432.71962297149,
+      "resource_scope_ms": 0.861015054397285,
+      "test_suite_load_ms": 2.7647960232570767,
+      "measure_wall_ms": 437.69105605315417
+    },
+    "content": {
+      "patients": 27,
+      "cells": 108,
+      "columns": [
+        "Denominator",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "b733361c33314610bdee4978d57af396",
+      "digest_normalised": "865483be1b5a12237006bee8512fa53c",
+      "by_column": {
+        "Denominator": {
+          "cells": 27,
+          "digest_exact": "aa23fc1e2c5a9ce94dfc14ef02c6629e",
+          "digest_normalised": "860c567d3340e0f47717f2aeb05187f2"
+        },
+        "Initial Population": {
+          "cells": 27,
+          "digest_exact": "aa23fc1e2c5a9ce94dfc14ef02c6629e",
+          "digest_normalised": "860c567d3340e0f47717f2aeb05187f2"
+        },
+        "Numerator": {
+          "cells": 27,
+          "digest_exact": "fb923afc0c44a30c7e9b65fa5bb13a38",
+          "digest_normalised": "2f897e02efed0bbc1c6d37a4bf44282f"
+        },
+        "patient_id": {
+          "cells": 27,
+          "digest_exact": "42c1472e88c7dd31c890f258e1d7a395",
+          "digest_normalised": "cc325365fbd9f5d9e1bb4daed8829ed3"
+        }
+      }
     }
   },
   "CMS819": {
@@ -1076,19 +2806,53 @@
     ],
     "patient_count": 18,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 24576,
+    "sql_size_bytes": 20986,
     "timings_ms": {
-      "cql_parse_ms": 5.35844499245286,
-      "library_translation_ms": 148.0371420038864,
-      "sql_write_ms": 0.3060700255446136,
-      "sql_generation_ms": 307.70111799938604,
-      "sql_execution_ms": 51.50749598396942,
-      "result_conversion_ms": 0.3554360009729862,
-      "comparison_ms": 0.778731016907841,
-      "total_ms": 514.0444380231202,
-      "resource_scope_ms": 0.7384709897451103,
-      "test_suite_load_ms": 2.0207780180498958,
-      "measure_wall_ms": 517.9567089653574
+      "cql_parse_ms": 5.181975080631673,
+      "library_translation_ms": 176.63004295900464,
+      "sql_write_ms": 0.2305519301444292,
+      "sql_generation_ms": 73.07565794326365,
+      "sql_execution_ms": 45.74397800024599,
+      "result_conversion_ms": 0.4083079984411597,
+      "comparison_ms": 0.7242440478876233,
+      "total_ms": 301.99475795961916,
+      "resource_scope_ms": 0.7823569467291236,
+      "test_suite_load_ms": 1.8650740385055542,
+      "measure_wall_ms": 306.02714291308075
+    },
+    "content": {
+      "patients": 18,
+      "cells": 72,
+      "columns": [
+        "Denominator",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "c2c2b384c93659e83b2aab7d54fbfa32",
+      "digest_normalised": "a224d3b3d8bd2dd0a2a6e2096dcf8093",
+      "by_column": {
+        "Denominator": {
+          "cells": 18,
+          "digest_exact": "a7b18b7a757543db8693d16c196f457a",
+          "digest_normalised": "43eff88b803b83a7789968a9431ffadc"
+        },
+        "Initial Population": {
+          "cells": 18,
+          "digest_exact": "a7b18b7a757543db8693d16c196f457a",
+          "digest_normalised": "43eff88b803b83a7789968a9431ffadc"
+        },
+        "Numerator": {
+          "cells": 18,
+          "digest_exact": "f709a5350ff86fed8a62fbf7e4d55678",
+          "digest_normalised": "35ed31e88f9d7c52ad355971b41f4357"
+        },
+        "patient_id": {
+          "cells": 18,
+          "digest_exact": "e7b1ba598b6e3c9d356536a54555be2f",
+          "digest_normalised": "b3783a91e476253be13b3da3c7eaddf1"
+        }
+      }
     }
   },
   "CMS826": {
@@ -1102,19 +2866,59 @@
     ],
     "patient_count": 9,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 46190,
+    "sql_size_bytes": 39865,
     "timings_ms": {
-      "cql_parse_ms": 9.67474200297147,
-      "library_translation_ms": 176.20352195808664,
-      "sql_write_ms": 0.36672799615189433,
-      "sql_generation_ms": 120.97833299776539,
-      "sql_execution_ms": 102.01544198207557,
-      "result_conversion_ms": 0.4128090222366154,
-      "comparison_ms": 1.1961860000155866,
-      "total_ms": 410.84776195930317,
-      "resource_scope_ms": 0.7160370005294681,
-      "test_suite_load_ms": 3.2572990166954696,
-      "measure_wall_ms": 415.6433710013516
+      "cql_parse_ms": 11.492599034681916,
+      "library_translation_ms": 183.24365001171827,
+      "sql_write_ms": 0.19970303401350975,
+      "sql_generation_ms": 96.50363703258336,
+      "sql_execution_ms": 64.55899495631456,
+      "result_conversion_ms": 0.45001599937677383,
+      "comparison_ms": 0.9591809939593077,
+      "total_ms": 357.4077810626477,
+      "resource_scope_ms": 0.7847619708627462,
+      "test_suite_load_ms": 1.0862179333344102,
+      "measure_wall_ms": 360.1347010117024
+    },
+    "content": {
+      "patients": 9,
+      "cells": 45,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "49a96296da7101df94c5a71ce8b00764",
+      "digest_normalised": "f851061cdb9c9f47eec2a9f3ee590558",
+      "by_column": {
+        "Denominator": {
+          "cells": 9,
+          "digest_exact": "edf8d83735c85102545efc12063b569f",
+          "digest_normalised": "29225b273d0d14729b396b8d22ef5b68"
+        },
+        "Denominator Exclusions": {
+          "cells": 9,
+          "digest_exact": "645f6ac8507f99d9332dacd7ecc3a4f7",
+          "digest_normalised": "93b52e3ec9f832cf2d8d59f97a641432"
+        },
+        "Initial Population": {
+          "cells": 9,
+          "digest_exact": "edf8d83735c85102545efc12063b569f",
+          "digest_normalised": "29225b273d0d14729b396b8d22ef5b68"
+        },
+        "Numerator": {
+          "cells": 9,
+          "digest_exact": "0d663ea228e27086a30637582cbd0d80",
+          "digest_normalised": "29151d58332b653878a49526283525a5"
+        },
+        "patient_id": {
+          "cells": 9,
+          "digest_exact": "5208f0d6819882a2934733c8e0ebead9",
+          "digest_normalised": "f3c0e8666c5b4cdf9aac3a89e5e8ca07"
+        }
+      }
     }
   },
   "CMS832": {
@@ -1128,19 +2932,59 @@
     ],
     "patient_count": 34,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 116707,
+    "sql_size_bytes": 88498,
     "timings_ms": {
-      "cql_parse_ms": 45.906121958978474,
-      "library_translation_ms": 1087.2114660451189,
-      "sql_write_ms": 0.39581896271556616,
-      "sql_generation_ms": 482.8719660290517,
-      "sql_execution_ms": 1347.3390589933842,
-      "result_conversion_ms": 0.553643039893359,
-      "comparison_ms": 0.9161520283669233,
-      "total_ms": 2965.194227057509,
-      "resource_scope_ms": 0.7444660295732319,
-      "test_suite_load_ms": 7.514114025980234,
-      "measure_wall_ms": 2974.366207025014
+      "cql_parse_ms": 131.41175906639546,
+      "library_translation_ms": 551.7481230199337,
+      "sql_write_ms": 0.37787400651723146,
+      "sql_generation_ms": 456.5744090359658,
+      "sql_execution_ms": 192.1212689485401,
+      "result_conversion_ms": 0.46592100989073515,
+      "comparison_ms": 0.8174829417839646,
+      "total_ms": 1333.516838029027,
+      "resource_scope_ms": 0.8233350235968828,
+      "test_suite_load_ms": 4.526932956650853,
+      "measure_wall_ms": 1339.7757729981095
+    },
+    "content": {
+      "patients": 34,
+      "cells": 170,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusion",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "c0ea30d9fe5f558c21f06dbb4e4e9c9f",
+      "digest_normalised": "2239146f44f50db26307416d4fee87e6",
+      "by_column": {
+        "Denominator": {
+          "cells": 34,
+          "digest_exact": "08d224e12e991d842ae66d505f7724b9",
+          "digest_normalised": "d78f3e1d86af52c9a97962ece9d33f35"
+        },
+        "Denominator Exclusion": {
+          "cells": 34,
+          "digest_exact": "4087ca8c480d7d26a4ac99166fcac690",
+          "digest_normalised": "d82b0697348c26743d0bfb6b7c7bf33e"
+        },
+        "Initial Population": {
+          "cells": 34,
+          "digest_exact": "08d224e12e991d842ae66d505f7724b9",
+          "digest_normalised": "d78f3e1d86af52c9a97962ece9d33f35"
+        },
+        "Numerator": {
+          "cells": 34,
+          "digest_exact": "723b807f5e82168ebf57b79300a15bc5",
+          "digest_normalised": "3749a74c31b89f2735cb274d9925f614"
+        },
+        "patient_id": {
+          "cells": 34,
+          "digest_exact": "fc5a6c1f7792bb86178fca9b764bc131",
+          "digest_normalised": "ebf177071d7f6eb8355f407fa76c3a2b"
+        }
+      }
     }
   },
   "CMS871": {
@@ -1154,19 +2998,65 @@
     ],
     "patient_count": 10,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 69757,
+    "sql_size_bytes": 66122,
     "timings_ms": {
-      "cql_parse_ms": 26.20372996898368,
-      "library_translation_ms": 466.0344919539057,
-      "sql_write_ms": 0.4196049994789064,
-      "sql_generation_ms": 198.27764597721398,
-      "sql_execution_ms": 359.20892196008936,
-      "result_conversion_ms": 0.43881702004000545,
-      "comparison_ms": 0.7389560341835022,
-      "total_ms": 1051.322167913895,
-      "resource_scope_ms": 1.041969982907176,
-      "test_suite_load_ms": 2.162776014301926,
-      "measure_wall_ms": 1055.6291259708814
+      "cql_parse_ms": 23.191625019535422,
+      "library_translation_ms": 247.96084593981504,
+      "sql_write_ms": 0.2672859700396657,
+      "sql_generation_ms": 133.9965770021081,
+      "sql_execution_ms": 124.53733501024544,
+      "result_conversion_ms": 0.45156199485063553,
+      "comparison_ms": 0.5569350905716419,
+      "total_ms": 530.962166027166,
+      "resource_scope_ms": 0.8833040483295918,
+      "test_suite_load_ms": 1.7409439897164702,
+      "measure_wall_ms": 534.9539190065116
+    },
+    "content": {
+      "patients": 10,
+      "cells": 60,
+      "columns": [
+        "Denominator",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "Numerator Exclusions",
+        "patient_id"
+      ],
+      "digest_exact": "700cec6972a314a2a42bdb17768b04ad",
+      "digest_normalised": "d9cb4573e546e1de412231e0db4d4136",
+      "by_column": {
+        "Denominator": {
+          "cells": 10,
+          "digest_exact": "48c87238b97617b5f236c8e59293fe36",
+          "digest_normalised": "abc2c08b1da0b47feeef889a4793c3fa"
+        },
+        "Denominator Exclusions": {
+          "cells": 10,
+          "digest_exact": "fbeb1c7922366ce33fb7d7fa4556196b",
+          "digest_normalised": "788e3f12a8953b59da5ca89bb1309830"
+        },
+        "Initial Population": {
+          "cells": 10,
+          "digest_exact": "48c87238b97617b5f236c8e59293fe36",
+          "digest_normalised": "abc2c08b1da0b47feeef889a4793c3fa"
+        },
+        "Numerator": {
+          "cells": 10,
+          "digest_exact": "7c04e4e0dff680887372c317fbc8dba8",
+          "digest_normalised": "e21662061f2fedcca7012582baff595f"
+        },
+        "Numerator Exclusions": {
+          "cells": 10,
+          "digest_exact": "fbeb1c7922366ce33fb7d7fa4556196b",
+          "digest_normalised": "788e3f12a8953b59da5ca89bb1309830"
+        },
+        "patient_id": {
+          "cells": 10,
+          "digest_exact": "2ac8ab12ad34880ffe7ccb00a830b1f9",
+          "digest_normalised": "13faa8b47988196cb1f1046e8eb26878"
+        }
+      }
     }
   },
   "CMS986": {
@@ -1180,19 +3070,41 @@
     ],
     "patient_count": 143,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 62420,
+    "sql_size_bytes": 8214,
     "timings_ms": {
-      "cql_parse_ms": 30.467083037365228,
-      "library_translation_ms": 224.58787000505254,
-      "sql_write_ms": 0.3201959771104157,
-      "sql_generation_ms": 137.70557899260893,
-      "sql_execution_ms": 18.080314970575273,
-      "result_conversion_ms": 0.5236519500613213,
-      "comparison_ms": 4.217541019897908,
-      "total_ms": 415.9022359526716,
-      "resource_scope_ms": 0.8092719945125282,
-      "test_suite_load_ms": 26.160437962971628,
-      "measure_wall_ms": 444.25558496732265
+      "cql_parse_ms": 30.041755991987884,
+      "library_translation_ms": 205.48714499454945,
+      "sql_write_ms": 0.19425596110522747,
+      "sql_generation_ms": 75.07019501645118,
+      "sql_execution_ms": 17.780320020392537,
+      "result_conversion_ms": 0.48775505274534225,
+      "comparison_ms": 4.289793083444238,
+      "total_ms": 333.35122012067586,
+      "resource_scope_ms": 0.818213913589716,
+      "test_suite_load_ms": 122.52135097514838,
+      "measure_wall_ms": 457.87416002713144
+    },
+    "content": {
+      "patients": 143,
+      "cells": 286,
+      "columns": [
+        "Initial Population",
+        "patient_id"
+      ],
+      "digest_exact": "397a1177baf089631500438ab9adaddc",
+      "digest_normalised": "2ac0e6b60eadb75b11cccf13d9c4a008",
+      "by_column": {
+        "Initial Population": {
+          "cells": 143,
+          "digest_exact": "a9e5efced21841f75f14890d8bc49dcb",
+          "digest_normalised": "0c8f92f16a165189678ff47bfe57f583"
+        },
+        "patient_id": {
+          "cells": 143,
+          "digest_exact": "6e042390691c14f024ccb5a380aeeab3",
+          "digest_normalised": "82e022421a546a4fef886e43c139bced"
+        }
+      }
     }
   },
   "CMS996": {
@@ -1206,19 +3118,65 @@
     ],
     "patient_count": 112,
     "accuracy_pct": 100.0,
-    "sql_size_bytes": 122002,
+    "sql_size_bytes": 118403,
     "timings_ms": {
-      "cql_parse_ms": 35.57782695861533,
-      "library_translation_ms": 216.2738229962997,
-      "sql_write_ms": 0.6003100425004959,
-      "sql_generation_ms": 455.26246598456055,
-      "sql_execution_ms": 274.9113120371476,
-      "result_conversion_ms": 0.722680997569114,
-      "comparison_ms": 1.4610940124839544,
-      "total_ms": 984.8095130291767,
-      "resource_scope_ms": 1.0591470054350793,
-      "test_suite_load_ms": 12.300049012992531,
-      "measure_wall_ms": 999.9452059855685
+      "cql_parse_ms": 35.332498024217784,
+      "library_translation_ms": 199.593418976292,
+      "sql_write_ms": 0.38690108340233564,
+      "sql_generation_ms": 272.3707569530234,
+      "sql_execution_ms": 201.0907809017226,
+      "result_conversion_ms": 0.732281943783164,
+      "comparison_ms": 1.3770440127700567,
+      "total_ms": 710.8836818952113,
+      "resource_scope_ms": 0.878714956343174,
+      "test_suite_load_ms": 10.755846044048667,
+      "measure_wall_ms": 723.8577940734103
+    },
+    "content": {
+      "patients": 112,
+      "cells": 672,
+      "columns": [
+        "Denominator",
+        "Denominator Exceptions",
+        "Denominator Exclusions",
+        "Initial Population",
+        "Numerator",
+        "patient_id"
+      ],
+      "digest_exact": "7eae91706503f408e059dbbf9c17c4b9",
+      "digest_normalised": "10807a9ebb21a5d20cb49a581ff776b7",
+      "by_column": {
+        "Denominator": {
+          "cells": 112,
+          "digest_exact": "8d8344b7e4ba6aca0f11fa34259f25c1",
+          "digest_normalised": "e6db1756d9ab79a9ff435c14d7d7b5d1"
+        },
+        "Denominator Exceptions": {
+          "cells": 112,
+          "digest_exact": "c77789a0ec4781eaed56957173ba77d6",
+          "digest_normalised": "feb640d836bc22396647fd8d949becad"
+        },
+        "Denominator Exclusions": {
+          "cells": 112,
+          "digest_exact": "a4b9fffb34a799187d07a1a4a56b2e69",
+          "digest_normalised": "46a8e7f8889190e38fe283233a583e70"
+        },
+        "Initial Population": {
+          "cells": 112,
+          "digest_exact": "8d8344b7e4ba6aca0f11fa34259f25c1",
+          "digest_normalised": "e6db1756d9ab79a9ff435c14d7d7b5d1"
+        },
+        "Numerator": {
+          "cells": 112,
+          "digest_exact": "4e8698d3a87b30d056c557fd2806477b",
+          "digest_normalised": "04224cff87f2e973bc0de57cbf7bd522"
+        },
+        "patient_id": {
+          "cells": 112,
+          "digest_exact": "51d0077d2bbabf2dd1f76539e2c50210",
+          "digest_normalised": "cf9847a0644292f9ee8ed31159739f8c"
+        }
+      }
     }
   },
   "_summary": {
@@ -1229,13 +3187,20 @@
     "total_patients": 2273,
     "library_cache_entries": 68,
     "timings_ms": {
-      "measure_discovery_ms": 14.23636102117598,
-      "database_init_ms": 2797.8367159957998,
-      "test_data_load_ms": 9452.892825996969,
-      "valueset_load_ms": 664.254637027625,
+      "measure_discovery_ms": 12.948433985002339,
+      "database_init_ms": 2678.813672042452,
+      "test_data_load_ms": 9532.16582199093,
+      "valueset_load_ms": 611.8781679542735,
       "valueset_file_count": 49,
-      "measure_run_ms": 79626.1222717585,
-      "suite_wall_ms": 92611.96130199824
+      "measure_run_ms": 34096.272827126086,
+      "suite_wall_ms": 47122.46246798895
+    },
+    "content_digest": {
+      "measures": 47,
+      "patients": 2273,
+      "cells": 11762,
+      "digest_exact": "f51aba65926462e4240b88d05c02d0af",
+      "digest_normalised": "6c67fb5cc626f2bff8eeafe9569a8b2b"
     }
   }
 }

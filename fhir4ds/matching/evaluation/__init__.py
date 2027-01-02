@@ -19,6 +19,12 @@ Scoring semantics (gates brief, 2026-11-17):
 The recorded baseline lives in ``evaluation/baseline.json``; the gate test
 fails on regression below the baseline as well as below the absolute floors
 (precision >= 0.95, recall >= 0.90).
+
+The corpus pass runs the DEFAULT patient table — Category-1 plus the
+embedding rules E1-E3 when the artifact is available, exactly what
+``engine.match_patient`` evaluates — so a labelled pair the E-rules would
+wrongly link is a false positive here (QA-D14-001: the gate used to run
+Category-1 alone and could not see an E-rule false merge).
 """
 
 from __future__ import annotations
@@ -40,7 +46,7 @@ from ..engine import (
     _verify_candidate,
 )
 from ..normalizers import suffix_conflict
-from ..rules import CATEGORY1_RULES
+from ..rules import CATEGORY1_RULES, patient_rules_with_embedding
 from ..store import create_matching_tables, index_patient
 
 __all__ = [
@@ -164,7 +170,7 @@ def evaluate_golden(
     create_matching_tables(conn)
     for resource in corpus["patients"]:
         index_patient(conn, resource)
-    report = match_corpus(conn, run_id)
+    report = match_corpus(conn, run_id, rules=patient_rules_with_embedding())
 
     labeled = {
         tuple(sorted((p["a"], p["b"]))): p["label"] for p in corpus["pairs"]

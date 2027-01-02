@@ -17,7 +17,7 @@ The reference backend is [medterm4ds](https://terminology.fhir4ds.com) — a UML
 pip install 'fhir4ds-v2[terminology]'
 ```
 
-The extra pulls `httpx>=0.24` and a bounded `medterm4ds` release (`>=0.0.13,<0.0.14` at the time of writing — see `pyproject.toml` for the current bound; each minor is validated with the integration before the bound moves). fhir4ds itself never imports either at module load — both are imported lazily inside the factory when you opt into a non-disabled mode.
+The extra pulls `httpx>=0.24` and a bounded `medterm4ds` release (`>=0.0.18,<0.0.19` at the time of writing — see `pyproject.toml` for the current bound; each minor is validated with the integration before the bound moves). fhir4ds itself never imports either at module load — both are imported lazily inside the factory when you opt into a non-disabled mode.
 
 ## 2. Configuration
 
@@ -177,7 +177,8 @@ The map lives in `fhir4ds.cql.terminology.system_mappings.SOURCE_MNEMONIC_TO_URL
 
 ## 8. Wiring it into the loader and the translator
 
-Once you have an endpoint, pass it through the loader and the CQL evaluator:
+Once you have an endpoint, hand it to the evaluator (or the translator); the
+loader takes data only:
 
 ```python
 import fhir4ds
@@ -187,10 +188,16 @@ from fhir4ds.cql.terminology import TerminologyConfig, get_terminology_endpoint
 con = fhir4ds.create_connection()
 endpoint = get_terminology_endpoint(TerminologyConfig(mode="http", url="http://127.0.0.1:8001/fhir"))
 
-loader = FHIRDataLoader(con, terminology_endpoint=endpoint)
-loader.load_ndjson("conditions.ndjson")
+FHIRDataLoader(con).load_ndjson("conditions.ndjson")
 
 # CQL retrieves against [ValueSet: <canonical>] now resolve via the endpoint.
+result = fhir4ds.evaluate_measure(
+    library_path="measure.cql", conn=con, terminology_endpoint=endpoint
+)
+
+# A ValueSet expansion the server cut short is reported, never silent:
+# endpoint.last_expansion_truncated holds the reason, and is None when the
+# last expansion was complete. Both adapters answer the same way.
 ```
 
 For auto-coding of text-only `CodeableConcept`s, see [Auto-Coding](./autocoding.md). For clinical-notes NER (deriving Conditions from free text), see [Notes Pipeline](./notes-pipeline.md).

@@ -704,32 +704,43 @@ def _escalate_temporal(group: list[DedupRecord], category: str,
     return result
 
 
-def _cluster_span(cluster: list[DedupRecord]) -> Optional[tuple[str, str]]:
-    starts: list[str] = []
-    ends: list[str] = []
+def _cluster_core(cluster: list[DedupRecord]) -> Optional[tuple[str, str]]:
+    """INTERSECTION of the members' UTC spans — the interval every member
+    still allows (``[max start, min end]``).
+
+    Not the union: a YEAR row's span must not widen the cluster again once a
+    MONTH row has joined, or a second, different MONTH would be absorbed
+    through it (QA-D15-006, v0.0.33).
+    """
+    start: Optional[str] = None
+    end: Optional[str] = None
     for record in cluster:
         nd = record.nd
         if nd is not None and nd.start_utc and nd.end_utc:
-            starts.append(nd.start_utc)
-            ends.append(nd.end_utc)
-    if not starts:
+            start = nd.start_utc if start is None else max(start, nd.start_utc)
+            end = nd.end_utc if end is None else min(end, nd.end_utc)
+    if start is None:
         return None
-    return min(starts), max(ends)
+    return start, end
 
 
 def _subsumes(cluster: list[DedupRecord], row: DedupRecord) -> bool:
-    """True when the cluster's span CONTAINS the row's calendar span."""
+    """True when the row's calendar span OVERLAPS the cluster's core (the
+    interval common to all members), i.e. joining keeps the cluster
+    consistent: every member could describe one and the same instant.
+
+    Subsumption is therefore NOT transitive through an imprecise row. A YEAR
+    row absorbs ``2024-03`` (core shrinks to March) and then refuses
+    ``2024-06``: two different months of onset are two conditions. Spans are
+    half-open ``[start, end)``, so a month never meets the day after it.
+    """
     nd = row.nd
     if nd is None or not nd.start_utc or not nd.end_utc:
         return False
-    span = _cluster_span(cluster)
-    if span is not None:
-        return span[0] <= nd.start_utc and nd.end_utc <= span[1]
-    # Fallback: local prefix containment (cluster members are all at least
-    # day-precision strings inside the row's MONTH/YEAR prefix).
-    return all(member.nd is not None
-               and member.nd.local_date.startswith(nd.local_date)
-               for member in cluster)
+    core = _cluster_core(cluster)
+    if core is None or core[0] >= core[1]:
+        return False
+    return nd.start_utc < core[1] and core[0] < nd.end_utc
 
 
 def _escalate_other(group: list[DedupRecord]) -> list[list[DedupRecord]]:
@@ -748,10 +759,10 @@ def _escalate_other(group: list[DedupRecord]) -> list[list[DedupRecord]]:
         for _, members in sorted(by_date.items())
     ]
 
-    # MONTH/YEAR rows absorb into the first cluster whose span contains
-    # their calendar span; otherwise they seed their own cluster. Sorted by
-    # local_date so YEAR rows are processed before their MONTHs ("2024" <
-    # "2024-03") and later MONTHs can absorb into an earlier YEAR cluster.
+    # MONTH/YEAR rows absorb into the first cluster whose CORE (the interval
+    # common to all its members) their calendar span overlaps; otherwise they
+    # seed their own cluster. Sorted by local_date so YEAR rows are processed
+    # before their MONTHs ("2024" < "2024-03").
     for record in sorted(imprecise, key=lambda r: (r.nd.local_date, r.rid)):
         target = None
         for cluster in clusters:

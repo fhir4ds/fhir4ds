@@ -88,13 +88,6 @@ def equality(ctx, x, y):
         if _mixed_calendar_ucum_year_month(a.unit, b.unit):
             return None
 
-    if (
-        isinstance(a, nodes.FP_Quantity)
-        and isinstance(b, nodes.FP_Quantity)
-        and getattr(b, "unit", None) in nodes.FP_Quantity.mapUCUMCodeToTimeUnits.values()
-    ):
-        return a.deep_equal(b)
-
     if isinstance(a, nodes.FP_Quantity) and isinstance(b, nodes.FP_Quantity):
         if a.unit == b.unit:
             return a.value == b.value
@@ -237,6 +230,55 @@ def _complex_equality(ctx, a, b):
 # full Unicode whitespace set that str.isspace() accepts (NBSP, U+001C-001F,
 # U+2028, ideographic space, ...).
 _FHIRPATH_WHITESPACE = frozenset("\t\n\r ")
+
+
+# FHIR R4 §2.9.1.6 "Changes to operators" (equivalence `~` only; `=` keeps
+# comparing every child, `id` included). The model does not type every JSON
+# object (a Coding in an unmodelled field is `object`), so the two datatypes
+# are recognised by their element names.
+_CODING_ELEMENTS = frozenset(
+    {"system", "version", "code", "display", "userSelected", "id", "extension"}
+)
+_CODEABLE_CONCEPT_ELEMENTS = frozenset({"coding", "text", "id", "extension"})
+
+
+def _keys_without_id(value):
+    return frozenset(key for key in value if key != "id")
+
+
+def _coding_shape(value):
+    keys = frozenset(value)
+    return keys <= _CODING_ELEMENTS and bool(keys & {"system", "code"})
+
+
+def _codeable_concept_shape(value):
+    return frozenset(value) <= _CODEABLE_CONCEPT_ELEMENTS and "coding" in value
+
+
+def _codings_equivalent(left, right):
+    """§2.9.1.6: "for Coding values, equivalence is defined based on the code
+    and system elements only. The version, display, and userSelected elements
+    are ignored"."""
+    for key in ("system", "code"):
+        left_value = left.get(key)
+        right_value = right.get(key)
+        if (left_value is None) != (right_value is None):
+            return False
+        if left_value is not None and normalize_string(left_value) != normalize_string(right_value):
+            return False
+    return True
+
+
+def _codeable_concepts_equivalent(left, right):
+    """§2.9.1.6: "for CodeableConcept values, equivalence is defined as a
+    non-empty intersection of Coding elements, using equivalence"."""
+    left_codings = [c for c in util.arraify(left["coding"]) if isinstance(c, abc.Mapping)]
+    right_codings = [c for c in util.arraify(right["coding"]) if isinstance(c, abc.Mapping)]
+    if not left_codings or not right_codings:
+        return False
+    return any(
+        _codings_equivalent(l, r) for l in left_codings for r in right_codings
+    )
 
 
 def normalize_string(s):
@@ -560,9 +602,19 @@ def equivalence(ctx, x, y):
                 return _quantities_equivalent(a_quantity, b_quantity)
 
             if isinstance(a, abc.Mapping) and isinstance(b, abc.Mapping):
-                if a.keys() != b.keys():
+                # FHIR R4 §2.9.1.6 (`~` only): "for complex types, equality
+                # requires all child properties to be equal, except for 'id'
+                # elements". A resource keeps its `id` (it identifies the
+                # resource, it is not a datatype child).
+                if _codeable_concept_shape(a) and _codeable_concept_shape(b):
+                    return _codeable_concepts_equivalent(a, b)
+                if _coding_shape(a) and _coding_shape(b):
+                    return _codings_equivalent(a, b)
+                if _keys_without_id(a) != _keys_without_id(b):
                     return False
                 for key in a:
+                    if key == "id" and "resourceType" not in a:
+                        continue
                     result = deep_equal(a[key], b[key])
                     if result is None:
                         return None

@@ -61,8 +61,13 @@ view_definition = {
 # 2. Generate optimized DuckDB SQL
 sql = fhir4ds.generate_view_sql(json.dumps(view_definition))
 
-# 3. Execute
+# 3. Execute against loaded data: the view reads the resources table
 con = fhir4ds.create_connection()
+con.execute("CREATE TABLE resources (resource JSON)")
+con.execute("INSERT INTO resources VALUES (?)", [
+    '{"resourceType": "Patient", "id": "p1", "gender": "female",'
+    ' "name": [{"family": "Doe", "given": ["Jane"]}]}',
+])
 df = con.execute(sql).df()
 ```
 

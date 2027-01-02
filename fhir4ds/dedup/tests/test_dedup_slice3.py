@@ -237,9 +237,10 @@ class TestMergeShape:
 
     def test_dedup_id_is_order_independent_and_hash_shaped(self):
         cluster = self.make_cluster()
-        rids = sorted(r.rid for r in cluster)
+        # Hash input: the sorted (resourceType, id) identities (QA-D15-003).
+        identities = sorted([r.rtype, r.rid] for r in cluster)
         expected = "dedup-" + __import__("hashlib").sha256(
-            ",".join(rids).encode()).hexdigest()[:16]
+            __import__("json").dumps(identities).encode("utf-8")).hexdigest()[:16]
         assert survivor_dedup_id(cluster) == expected
         assert survivor_dedup_id(list(reversed(cluster))) == expected
 

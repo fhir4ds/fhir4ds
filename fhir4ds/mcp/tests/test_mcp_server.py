@@ -69,18 +69,18 @@ def test_include_cache_session_continuity(server):
 
 
 def test_missing_main_library_is_not_found(server):
-    with pytest.raises(Exception) as excinfo:
-        _call(server, "translate_cql_tool",
+    r = _call(server, "translate_cql_tool",
               libraries=[{"name": "A", "text": "library A"}], main="B")
-    assert "not_found" in str(excinfo.value) or "main library" in str(excinfo.value)
+    assert r["ok"] is False and r["diagnostics"][0]["code"] == "not_found"
+    assert "main library" in r["diagnostics"][0]["message"]
 
 
 def test_unknown_dataset_handle_is_not_found(server):
-    with pytest.raises(Exception) as excinfo:
-        _call(server, "evaluate_library_tool",
+    r = _call(server, "evaluate_library_tool",
               libraries=[{"name": "MatrixSimple", "text": MATRIX_LIBRARY}],
               dataset={"handle": "ds-nope"})
-    assert "ds-nope" in str(excinfo.value)
+    assert r["ok"] is False and r["diagnostics"][0]["code"] == "not_found"
+    assert "ds-nope" in r["diagnostics"][0]["message"]
 
 
 def test_load_dataset_then_handle_reference(server):
@@ -120,9 +120,130 @@ def test_oversized_inline_payload_rejected(server, monkeypatch):
     monkeypatch.setattr(srv, "_MAX_INLINE_BYTES", 100)
     big = [{"resourceType": "Patient", "id": f"p{i}", "notes": "x" * 200}
            for i in range(2)]
-    with pytest.raises(Exception) as excinfo:
-        _call(server, "load_dataset_tool", dataset={"resources": big})
-    assert "NDJSON" in str(excinfo.value) or "5MB" in str(excinfo.value) or "exceeds" in str(excinfo.value)
+    r = _call(server, "load_dataset_tool", dataset={"resources": big})
+    assert r["ok"] is False and r["diagnostics"][0]["code"] == "input_error"
+    assert "NDJSON" in r["diagnostics"][0]["message"] and "exceeds" in r["diagnostics"][0]["message"]
+
+
+# --- every tool callable through the dispatch path (QA-D20-002) ---
+
+_LIB = {"name": "MatrixSimple", "text": MATRIX_LIBRARY}
+# Valid arguments for EVERY registered tool. A tool missing here fails the
+# test below: measure_from_definitions_tool shipped dead (TypeError on every
+# call) because no test called it.
+VALID_ARGUMENTS: dict[str, dict] = {
+    "parse_cql_tool": {"cql_text": MATRIX_LIBRARY},
+    "translate_cql_tool": {"libraries": [_LIB]},
+    "evaluate_library_tool": {"libraries": [_LIB], "dataset": {"resources": MATRIX_RESOURCES}},
+    "run_tests_tool": {"libraries": [_LIB], "dataset": {"resources": MATRIX_RESOURCES},
+                       "cases": MATRIX_CASES, "output_columns": MATRIX_OUTPUT_COLUMNS},
+    "fhirpath_eval_tool": {"expression": "name.given", "resource": MATRIX_RESOURCES[0]},
+    "load_dataset_tool": {"dataset": {"resources": MATRIX_RESOURCES}},
+    "explain_patient_tool": {"libraries": [_LIB], "patient_id": "pt-1",
+                             "dataset": {"resources": MATRIX_RESOURCES},
+                             "output_columns": MATRIX_OUTPUT_COLUMNS},
+    "compare_evidence_tool": {
+        "baseline": {"patients": {"pt-1": {"populations": {"IPP": True}}}},
+        "current": {"patients": {"pt-1": {"populations": {"IPP": False}}}},
+        "output_columns": MATRIX_OUTPUT_COLUMNS,
+    },
+    "measure_from_definitions_tool": {
+        "libraries": [_LIB],
+        "mapping": [{"define": "Initial Population", "code": "initial-population"}],
+    },
+    "measure_population_map_tool": {"measure": {
+        "resourceType": "Measure", "id": "m1", "status": "draft",
+        "group": [{"population": [{"code": {"coding": [{"code": "initial-population"}]},
+                                  "criteria": {"language": "text/cql-identifier",
+                                               "expression": "Initial Population"}}]}]}},
+    "measure_report_from_rows_tool": {
+        "measure": {"resourceType": "Measure", "id": "m1", "status": "draft",
+                    "group": [{"population": [{"code": {"coding": [{"code": "initial-population"}]},
+                                              "criteria": {"language": "text/cql-identifier",
+                                                           "expression": "Initial Population"}}]}]},
+        "rows": [{"patient_id": "pt-1", "IPP": True}], "columns": ["patient_id", "IPP"],
+    },
+    "rows_from_measure_reports_tool": {"reports": {"resourceType": "Bundle", "entry": []}},
+    "measure_roundtrip_tool": {
+        "libraries": [_LIB],
+        "mapping": [{"define": "Initial Population", "code": "initial-population"}],
+        "dataset": {"resources": MATRIX_RESOURCES},
+    },
+    "validate_resource_tool": {"resource": {"resourceType": "Patient", "id": "p1"}},
+    "resource_schema_tool": {"resource_type": "Patient"},
+    "resource_schema_tree_tool": {"resource_type": "Patient"},
+}
+
+
+def test_every_registered_tool_is_callable(server):
+    """QA-D20-002: every tool in tools/list runs through the dispatch path
+    (argument validation -> closure -> result) without a transport error."""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    registered = sorted(t.name for t in server._tool_manager.list_tools())
+    assert registered == sorted(VALID_ARGUMENTS), (
+        "a registered tool has no valid-arguments entry (or vice versa): "
+        f"registered={registered}"
+    )
+    for name, arguments in VALID_ARGUMENTS.items():
+        try:
+            r = _call(server, name, **arguments)
+        except ToolError as exc:
+            raise AssertionError(f"{name} is not callable: {exc}") from exc
+        assert isinstance(r, dict), name
+        assert "ok" in r, f"{name}: {r!r}"
+    assert True
+
+
+def test_measure_from_definitions_builds_a_measure(server):
+    r = _call(server, "measure_from_definitions_tool", **VALID_ARGUMENTS["measure_from_definitions_tool"])
+    assert r["ok"] is True and r["measure"]["resourceType"] == "Measure"
+
+
+def test_error_payload_reaches_the_client(server):
+    """QA-D20-014: a _ToolError returns the full diagnostics dict, code included."""
+    assert _call(server, "load_dataset_tool", dataset={"resources": MATRIX_RESOURCES})["ok"]
+    r = _call(server, "load_dataset_tool", dataset={"handle": "ds-1"})
+    assert r == {"schema": 1, "ok": False, "diagnostics": [{
+        "code": "input_error", "severity": "error",
+        "message": "load_dataset requires a dataset spec, not a handle"}]}
+
+
+def test_unknown_argument_key_is_a_validation_error(server):
+    """QA-D20-013: an optional-key typo is not silently ignored."""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    for tool in server._tool_manager.list_tools():
+        assert tool.parameters["additionalProperties"] is False, tool.name
+    with pytest.raises(ToolError) as excinfo:
+        _call(server, "evaluate_library_tool", libraries=[_LIB], emit_sq=True)
+    assert "emit_sq" in str(excinfo.value) and "Extra inputs are not permitted" in str(excinfo.value)
+
+
+def test_empty_libraries_is_an_input_error(server):
+    """QA-D20-013: `libraries: []` is not 'list index out of range'."""
+    for tool in ("translate_cql_tool", "evaluate_library_tool", "run_tests_tool", "explain_patient_tool"):
+        r = _call(server, tool, **VALID_ARGUMENTS[tool] | {"libraries": []})
+        assert r["ok"] is False and r["diagnostics"][0]["code"] == "input_error", tool
+        assert "libraries[]" in r["diagnostics"][0]["message"]
+
+
+def test_empty_dataset_spec_does_not_report_the_previous_dataset(server):
+    """QA-D20-013: `load_dataset {}` is an error, not the old counts."""
+    first = _call(server, "load_dataset_tool", dataset={"resources": MATRIX_RESOURCES})
+    assert first["ok"] is True and first["handle"] == "ds-1"
+    r = _call(server, "load_dataset_tool", dataset={})
+    assert r["ok"] is False and r["diagnostics"][0]["code"] == "input_error"
+    assert "dataset is empty" in r["diagnostics"][0]["message"]
+    again = _call(server, "load_dataset_tool", dataset={"resources": MATRIX_RESOURCES})
+    assert again["handle"] == "ds-2"  # the rejected call consumed no handle
+
+
+def test_explain_without_any_dataset_is_an_input_error(server):
+    """QA-D20-013: explain with nothing loaded is not `ok: true, populations: {}`."""
+    r = _call(server, "explain_patient_tool", libraries=[_LIB], patient_id="pt-1")
+    assert r["ok"] is False and r["diagnostics"][0]["code"] == "input_error"
+    assert "no dataset loaded" in r["diagnostics"][0]["message"]
 
 
 # --- WASM-alignment tools (validate_resource / resource_schema[_tree]) ---

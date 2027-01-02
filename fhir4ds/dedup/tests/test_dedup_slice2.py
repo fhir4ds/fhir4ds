@@ -370,11 +370,22 @@ class TestEscalateOther:
         ])
         assert _cluster_rids(result) == [["m", "y"]]
 
-    def test_year_absorbs_multiple_months(self):
+    def test_year_does_not_bridge_two_different_months(self):
+        # QA-D15-006 (v0.0.33): subsumption is NOT transitive through the
+        # YEAR row — once 2024-03 joined, the cluster core is March and
+        # 2024-09 (a different month of onset) stays apart.
         result = dedup_pass([
             _condition("y", "2024"),
             _condition("m1", "2024-03"),
             _condition("m2", "2024-09"),
+        ])
+        assert _cluster_rids(result) == [["m1", "y"]]
+
+    def test_year_absorbs_repeated_same_month(self):
+        result = dedup_pass([
+            _condition("y", "2024"),
+            _condition("m1", "2024-03"),
+            _condition("m2", "2024-03"),
         ])
         assert _cluster_rids(result) == [["m1", "m2", "y"]]
 

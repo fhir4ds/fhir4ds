@@ -105,13 +105,16 @@ def as_fn(ctx, coll, type_info):
     # (testFHIRPathIsFunction group; code <: string per R4). Fixtures outrank
     # spec prose (GLOBAL_RULES), so primitive casts stay exact; complex and
     # resource FHIR types keep the §6.3 "type or subclass" rule.
+    # QA-D01-003 (v0.0.33): the fixture rule is about a PRIMITIVE specifier
+    # (`gender.as(string)` is empty although code <: string). A datatype
+    # specifier keeps §6.3.1 "the type specified, or a subclass thereof": every
+    # R4 primitive derives from Element, so `id as Element` is `id` (the
+    # engine already answers `id is Element` true, FP-20).
     if (
         value_type.namespace == TypeInfo.FHIR
         and type_info.namespace in (TypeInfo.FHIR, None)
-        and (
-            (value_type.name and value_type.name[0].islower())
-            or (type_info.name and type_info.name[0].islower())
-        )
+        and type_info.name
+        and type_info.name[0].islower()
     ):
         return coll if value_type.is_exact_type(type_info, model=model) else []
     return coll if value_type.is_(type_info, model=model) else []

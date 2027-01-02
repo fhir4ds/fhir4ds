@@ -81,12 +81,12 @@ python3 -m pytest fhir4ds/claims -q
 `test_postgres_docker.py` needs Docker (skips otherwise; disable with
 `FHIR4DS_CLAIMS_PG_TEST=0`).
 
-## v0.0.31 rules
-
 - Exit codes follow the CLI table: invalid command-line/config input (a missing or
   malformed mapping, a bad policy, a missing database, an output that aliases an input)
-  exits `2`; a completed run with findings, a stale state or an I/O failure exits `1`
-  (`fhir4ds/cli/exit_codes.py::exit_code_for`, shared with every package CLI).
+  exits `2`; a completed run with a CRITICAL or HIGH finding, a stale state or an
+  I/O failure exits `1` (MEDIUM and LOW findings exit `0` and are only reported);
+  (`fhir4ds/cli/exit_codes.py::exit_code_for`, shared with every package CLI;
+  `cli.py` returns 1 on `severity in ("CRITICAL", "HIGH")`).
 - `sources.py` keeps the engine's reason for a relation that cannot be read
   (`PreflightError ... from exc`, the class and first line in the message); only the
   Postgres provider's errors stay redacted. A quoted location may not contain a quote.
@@ -97,3 +97,18 @@ python3 -m pytest fhir4ds/claims -q
 - A publication rollback goes through `fhir4ds.enrichment.publish.rollback_publication`:
   every restore is attempted; when one fails the backups, the `pending` marker and the
   lock directory stay for the next run's recovery.
+
+- `billablePeriod.start` is required on EVERY claim: a medical header with no
+  `from_date` (with or without `through_date`) and a pharmacy claim with no
+  `fill_date` are the one HIGH finding `claims.period-start-missing`
+  (`convert.py::_period`, `start_required`); the EOB is still produced, without a
+  `billablePeriod`, and the run exits 1.
+- An authored number (a string from a feed) must be in decimal lexical form
+  (`mapping.py::_NUMBER_TEXT`): `1_250`, `1e2` fail like `1,250.00` with a
+  `MappingError`; an engine number (int, float, `Decimal` from a warehouse column)
+  is taken as the engine's value.
+- `diagnosis_type` codings come from the registry (`DEFAULT_DIAGNOSIS_TYPES`):
+  `principal` = `ex-diagnosistype#principal`, `secondary` / `other` =
+  `C4BBClaimDiagnosisType`; any other value stays source text.
+- An NPI that is not ten digits is carried as authored and reported as the MEDIUM
+  finding `claims.invalid-npi` (`contract.py::NPI_INVALID_RULE`), one per field.

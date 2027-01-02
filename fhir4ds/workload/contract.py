@@ -184,6 +184,10 @@ EVALUABLE_PREDICATE_OPERATORS: dict[str, frozenset[str]] = {
     "datetime": frozenset({"<", "<=", ">", ">=", "=", "!="}),
     "time": frozenset({"<", "<=", ">", ">=", "=", "!="}),
 }
+#: predicate kinds whose compared value is not the element itself: a temporal
+#: comparison, or the result of a call read through the path (``X.f() = 'v'``,
+#: QA-D16-001). The element alone cannot answer either.
+_UNEVALUABLE_PREDICATE_KINDS = frozenset({"temporal", "call"})
 #: value types that are a literal scalar (one typed item of the same sort)
 _EVALUABLE_SCALAR_TYPES = frozenset({"string", "integer", "decimal", "boolean", "datetime", "time"})
 #: a ``symbol`` item names one declared value set or code
@@ -211,7 +215,7 @@ def predicate_is_evaluable(predicate: PredicateInfo) -> bool:
     assessment could measure what it cannot). Whether a named value set is
     LOADED is the assessment's question, not this one's.
     """
-    if predicate.kind == "temporal":
+    if predicate.kind in _UNEVALUABLE_PREDICATE_KINDS:
         return False
     value = predicate.value
     items = value.items

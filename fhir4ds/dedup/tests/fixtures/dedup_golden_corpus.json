@@ -197,8 +197,7 @@
       "kind": "condition_year_subsumption",
       "members": [
         "cy-001",
-        "cy-002",
-        "cy-003"
+        "cy-002"
       ]
     },
     {
@@ -206,8 +205,7 @@
       "kind": "condition_year_subsumption",
       "members": [
         "cy-004",
-        "cy-005",
-        "cy-006"
+        "cy-005"
       ]
     },
     {
@@ -215,8 +213,7 @@
       "kind": "condition_year_subsumption",
       "members": [
         "cy-007",
-        "cy-008",
-        "cy-009"
+        "cy-008"
       ]
     },
     {
@@ -224,8 +221,7 @@
       "kind": "condition_year_subsumption",
       "members": [
         "cy-010",
-        "cy-011",
-        "cy-012"
+        "cy-011"
       ]
     },
     {
@@ -233,8 +229,7 @@
       "kind": "condition_year_subsumption",
       "members": [
         "cy-013",
-        "cy-014",
-        "cy-015"
+        "cy-014"
       ]
     },
     {
@@ -242,8 +237,7 @@
       "kind": "condition_year_subsumption",
       "members": [
         "cy-016",
-        "cy-017",
-        "cy-018"
+        "cy-017"
       ]
     },
     {
@@ -1236,6 +1230,66 @@
   "description": "AMUX-142 temporal-dedup golden corpus v1 — labeled duplicate clusters + hard non-duplicate cases over Observation, Procedure, Condition, Immunization. Regenerate with scripts/gen_dedup_golden.py.",
   "generator": "scripts/gen_dedup_golden.py --seed 1420",
   "negatives": [
+    {
+      "a": "cy-003",
+      "b": "cy-001",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-003",
+      "b": "cy-002",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-006",
+      "b": "cy-004",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-006",
+      "b": "cy-005",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-009",
+      "b": "cy-007",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-009",
+      "b": "cy-008",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-012",
+      "b": "cy-010",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-012",
+      "b": "cy-011",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-015",
+      "b": "cy-013",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-015",
+      "b": "cy-014",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-018",
+      "b": "cy-016",
+      "kind": "condition_year_bridge"
+    },
+    {
+      "a": "cy-018",
+      "b": "cy-017",
+      "kind": "condition_year_bridge"
+    },
     {
       "a": "nc-001",
       "b": "nc-002",

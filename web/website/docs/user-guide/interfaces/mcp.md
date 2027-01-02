@@ -61,11 +61,18 @@ active one is an error naming the active handle.
 
 ## Errors
 
-A failure inside a tool reaches the MCP client as a tool error carrying the
-message text (an unknown handle, a `main` library not in `libraries`, a
-payload over the 5 MB inline cap, an invalid test-case file). The structured
-diagnostic `code` behind it is not transmitted to the client. A wrong-typed
-argument is refused by the MCP library's validation before the tool runs.
+A failed tool call returns a JSON result, it does not raise:
+`{"schema": 1, "ok": false, "diagnostics": [...]}` (`fhir4ds/mcp/server.py`
+`_tool`). Each diagnostic carries a `code` and a `severity` (`not_found`,
+`invalid_argument`, …) next to its message, so a client can branch on the
+code. An unknown handle, a `main` library not in `libraries`, `libraries: []`,
+a `load_dataset` that names no dataset, a payload over the 5 MB inline cap and
+an invalid test-case file all travel this way.
+
+Argument names are strict: every tool's input schema has
+`additionalProperties: false`, so an unknown key (a misspelt optional
+argument) is refused by the library's validation before the tool runs, and a
+wrong-typed value is refused the same way.
 
 Libraries sent once in a session are cached, so subsequent calls can be
 shorter — includes also resolve automatically from the bundled standard

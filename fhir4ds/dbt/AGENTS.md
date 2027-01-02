@@ -80,8 +80,6 @@ python3 -m pytest fhir4ds/dbt/tests -q          # generator tests run without db
                                                  # is installed (CI job `dbt-pilot` installs it)
 ```
 
-## v0.0.31 rules
-
 - `build_dbt_project` raises only `DbtProjectError` for a manifest that cannot be read
   or rendered (a viewdef `ParseError` is wrapped, with its cause).
 - The plugin's staging candidate is created unqualified, so it lands in the connection's

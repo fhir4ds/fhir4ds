@@ -45,6 +45,11 @@ to the JSON representation before calling `parse_view_definition`.
 
 ---
 
+### `validate_view_definition`
+`validate_view_definition(vd) -> list[str]`: validates a ViewDefinition (an
+object or a dict) per SQL-on-FHIR v2 and returns the problems as strings
+instead of raising, so a caller can be permissive and flag minor issues.
+
 ## 3. Configuration & Logic
 
 ### Generator Options

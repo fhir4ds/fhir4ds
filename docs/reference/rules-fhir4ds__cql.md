@@ -1648,13 +1648,16 @@ as interval meets and overlaps."
 
 `fhir4ds/cql/duckdb/udf/interval.py::_precision_aware_compare` passed
 `combined_seconds_ms=False` for EVERY temporal precision mismatch (the
-DateTimeIncludedInNull doctrine), so every TIME interval operator returned NULL
-whenever one operand's milliseconds were null. It now passes
-`combined_seconds_ms=` TRUE only when BOTH operands are TIME-only
-(`datetime._is_time_only_text`). DateTime/Date bounds are untouched — the
-official fixture `CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull` still
-pins interval-boundary second-vs-millisecond mismatch as UNCERTAIN, and that
-fixture remains the referee.
+DateTimeIncludedInNull doctrine, since superseded), so every TIME interval
+operator returned NULL whenever one operand's milliseconds were null. It then
+passed `combined_seconds_ms=` TRUE only when BOTH operands are TIME-only
+(`datetime._is_time_only_text`), leaving DateTime/Date bounds untouched under
+the then-current referee `CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull`
+(`versionTo` 1.3). Since the cql-tests 915af70 pin the same rule applies to
+DateTime: the v1.4 cell `CqlIntervalOperatorsTest.xml::DateTimeIncludedInNoMillisecondsTrue`
+supersedes the null cell, and every interval operator carries the sentence
+"seconds and milliseconds are combined as a single precision using a decimal ...
+performed before any comparisons used in the operation".
 
 Visible behaviour changes (all on the Python authority, which serves every
 desktop connection because the interval UDFs are in
@@ -2106,11 +2109,13 @@ components, and `TimeOfDay()` (second precision). Everything else keeps its
 existing lowering, deliberately:
 
 * **Date/DateTime operands** — a second-vs-millisecond mismatch at a
-  DATE/TIME BOUNDARY is UNCERTAIN per the official fixture
-  `CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull` (the AMUX-171 /
-  CQL-03 doctrine). `intervalContains` does not model that uncertainty, so
-  routing DateTime through it would manufacture a definitive TRUE the fixtures
-  forbid. `@2012-01-01T12:00:00 in Interval[@2012-01-01T12:00:00.000, ...]`
+  DATE/TIME BOUNDARY is DETERMINED: the v1.4 cell
+  `CqlIntervalOperatorsTest.xml::DateTimeIncludedInNoMillisecondsTrue`
+  supersedes `DateTimeIncludedInNull` (`versionTo` 1.3), and every interval
+  operator combines seconds and milliseconds as one decimal precision before
+  any comparison. This gate still admits Time values only because
+  `_static_time_operand_rank` types Time operands, not because a fixture
+  forbids a definite answer. `@2012-01-01T12:00:00 in Interval[@2012-01-01T12:00:00.000, ...]`
   therefore still returns FALSE (the `contains` mirror says TRUE — a
   pre-existing inconsistency between the two spellings, NOT this card).
 * **hour/minute-precision Time operands** — the CQL verdict there is
@@ -4308,3 +4313,68 @@ unsorted retrieve has no defined element order — tests assert only order-indep
 needles (an absent element, or a patient whose list is a singleton).
 
 
+
+<a id="CL181"></a>
+
+## A cql-tests pin refresh is a gate audit, not a copy (2026-12-30, `915af70`)
+
+The pin `79139fc` → `915af70` (61 commits, 2,230 → **2,479** cells, 16 → 18 files)
+read 2,459/2,479 on the first run. Twenty cells in seven groups; every one was a
+root-cause fix, none a fixture edit.
+
+**The corpus can change SHAPE, not just size.** `CqlOverloadMatching.xml` scores each
+test through a `<library>` child and `<output name="…">`, not an `<expression>`.
+`run_cql.py::test_expression` read only `ns:expression`, so the gate answered "No
+expression found" for all seven cells *before the engine was asked* — a harness blind
+spot that would have hidden whatever the engine does with overloads. The item under
+test is now read from either element (`testSchema.xsd` makes them exclusive);
+`<capability code="…"/>` is recorded on the cell and in the report and is never a
+skip (the reference runner types it and nothing reads it). `iter_corpus_tests` and the
+WASM parity reader (`wasm_parity/evaluators/cql.py`) move together.
+
+**Engine rules the new cells fixed (both engines, each with a parity test):**
+
+| rule | citation |
+|---|---|
+| a provable tie on implicit-conversion count is a `TranslationError` at every value-lowering call site; dependency analysis / type mapping / the nested inliner stay non-strict | Developer's Guide §Function Resolution, Table 9-E (Integer→Long and →Decimal rank equally) |
+| `start of` / `end of` on a null boundary return the §Start/§End uncertainty interval (closed; extremum from the point type), not `null` | CQL 2.0 §Interval Operators |
+| `expand` over a Time interval: a step that leaves the day contributes nothing; a contribution is `[start, start + per − one per-unit]` | CQL §Expand |
+| `days` / `weeks between` read the written wall clock; offsets normalise only for hours and finer | CQL §Duration Between |
+| the seconds-as-`.000` comparison rule applies to DateTime in §Included In, §Overlaps AND §Meets After (it was Time-only) — the sentence is repeated at 22 sites | CQL 1.4 interval operators |
+| `meets` / `meets before` / `meets after` evaluate Start/End as ranges for open-null operands: `false` when no pair can meet, `true` when all must, else `null` | CQL §Meets |
+
+**Python-verified is not native-verified.** Engineers cannot rebuild bundles (one
+build tree, a shared `~/.duckdb` cache, and a concurrent gate LOADs them), so a
+runtime round ends with "Python half passes, native pending". The first native run
+of the EXISTING parity suite after the rebuild found three things the corpus does not
+assert and the Python half could not: plain `meets` kept a guard its siblings had
+lost (NULL where they said FALSE), the Python engine returned `None` for every
+mixed-rank DateTime comparison on the offset-aware path where C++ said `True`, and a
+new Python emitter used compact JSON where every interval-value emitter in both
+engines is spaced. Budget a native round after every C++ rebuild; it is not optional.
+
+**Old pins are claims, not scripture.** Four tests pinned `null` for DateTime
+second-vs-millisecond (included in, overlaps) and for `meets after` with a null high
+bound. Each was checked against the operator's own spec text and the v1.4 corpus cell
+that supersedes the old referee, THEN updated with its citation; a minute-vs-second
+control stays `null` so the rule is not over-broad. A test named `…_stays_null` was
+renamed. Never edit a pin toward green without the citation, and never keep a pin the
+corpus has superseded.
+
+**The upstream-pending ledger empties loudly.** #183/#184 merged; the four ledgered
+cells passed; the gate exited `EXIT_LEDGER_STALE` by design until the entries were
+deleted. The ledger is now empty and its audit rule runs against a synthetic
+non-empty ledger. Two `cql-desktop-defects-*` entries in the WASM `known_gaps.json`
+had outlived their fix the same way and went too.
+
+**The interval `equal` path follows the same sentence.** `bound_equals_nullable`
+(`extensions/cql/src/cql/interval.cpp`, reached by `Interval::equals_nullable`, so by
+`intervalEquals` and `intervalEquivalent`) used to return NULL for a DateTime second-vs-
+millisecond bound while included in, overlaps and meets answered definitively, and its
+comment named the superseded `DateTimeIncludedInNull`. It was not latent: on the native
+engine `Interval[@…T00:00:00, @…T00:00:00] = Interval[@…T00:00:00.000, @…T00:00:00.000]`
+answered NULL and `~` answered FALSE where the Python engine answered TRUE. It now combines
+seconds and milliseconds for DateTime exactly as `compare_bounds_nullable` does (the Time
+case already did); every other mixed-precision pair stays uncertain. No corpus cell asserts
+it; the parity test `test_interval_equal_and_equivalent_combine_seconds_and_milliseconds`
+does.

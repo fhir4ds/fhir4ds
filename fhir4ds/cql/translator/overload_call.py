@@ -33,9 +33,12 @@ from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Sequence
 
 from .argument_types import argument_types
 from .overload import (
+    AMBIGUOUS,
     UNIQUE,
     CqlType,
     TypeModel,
+    _is_provable_ambiguity,
+    ambiguous_call_error,
     conversion_rank,
     format_type_specifier,
     parse_cql_type,
@@ -84,11 +87,22 @@ def choose_call_overload(
     arguments: Sequence[Any],
     *,
     fluent: bool = False,
+    strict: bool = False,
 ) -> Optional[ResolvedOverload]:
     """The one overload this call resolves to, or ``None`` to keep today's answer.
 
     ``arguments`` are the call's argument expressions, whose static types are
     read with :func:`argument_types.argument_types`.
+
+    ``strict`` is for the site that LOWERS a non-fluent call: when every
+    argument type is known, every candidate's declared types are readable, and
+    the candidates that tie convert equally while declaring types the value
+    model can tell apart, the tie is the spec's ambiguous resolution error and
+    is raised (CQL Developer's Guide "Function Resolution"). Without
+    ``strict`` such a tie answers ``None``. Observing callers (the dependency
+    graph, the read-only type map) and fluent calls (whose receiver is not
+    ranked, so a tie there says nothing about the whole signature) stay
+    non-strict.
 
     ``fluent`` selects the fluent family (``X.f(y)``): the receiver is not part
     of ``arguments``, so a candidate's parameter list is one longer than the
@@ -136,6 +150,8 @@ def choose_call_overload(
         for parameter_types in declared
     ]
     selection = resolve_least_converting(ranks)
+    if selection.outcome == AMBIGUOUS and strict and _is_provable_ambiguity(declared, types, selection.tied):
+        raise ambiguous_call_error(name, declared, types, selection.tied)
     if selection.outcome != UNIQUE:
         return None
     return ResolvedOverload(candidates[selection.index], library_name)

@@ -110,8 +110,6 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 | (SV004) | Rules (phase 3): one versioning model, _seq never reused, writes hold the lock and the flush loop does not, bundle is one transaction, route registration order, FHIR status codes, token never in this package, search refuses … | [text](../../docs/reference/rules-fhir4ds__serve.md#SV004) |
 | (SV007) | Validation commands: pytest over serve tests and the cql facade suite, ruff on touched files, the container smoke script, the live Hub publish test. | [text](../../docs/reference/procedures-fhir4ds__serve.md#SV007) |
 
-## v0.0.31 rules (HTTP spec)
-
 - Version ids are ASCII digits (`writes.py::is_version_id`): `str.isdigit()` alone
   accepts `²` and `２` and `int()` then raises or re-reads them.
 - A request body carrying `NaN` / `Infinity` (as a token or as an already decoded
@@ -127,3 +125,26 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 - `HEAD /{type}/{id}` and `HEAD /health` answer with the GET status and headers.
 - `_offset` is bounded to a 64-bit integer (400 beyond).
 - Rehydration restores one `_seq` once per part (`QUALIFY row_number() ... = 1`).
+
+- Search AND/OR is R4 `search.html` §3.1.1.1-3.1.1.2: a repeated parameter
+  ANDs, a comma list inside ONE parameter ORs (`search.py::SearchQuery.identifier_groups`).
+- Resource read/search/history negotiate (`writes.py::representation_media_type`):
+  `_format` wins, then `Accept`; only `application/fhir+json` and `application/json`
+  are produced (the latter answered as that type), anything else is a 406 `not-supported`.
+  A `q` that is not a qvalue (RFC 9110 §12.4.2: `nan`, `inf`, `2`, text) weighs 0.
+- A transaction bundle whose entries repeat a `type/id` identity is a 400 and applies
+  nothing (R4 http.html §3.1.0.11.2); a `batch` keeps ordered semantics.
+- A JSON write body is decoded and validated ONCE, from the raw bytes:
+  `GuardMiddleware` joins the chunks, runs `parameters.parse_json_body`
+  (encoding detected per RFC 8259 §8.1 through `json.detect_encoding` — UTF-8,
+  UTF-16, UTF-32 — `parse_constant` refusing `NaN`/`Infinity` per §6,
+  `object_pairs_hook` refusing a repeated key per §7 → 400 `structure` naming
+  it) and publishes the document under `scope["state"]`; every body-taking
+  route consumes it through `body: Any = Depends(parsed_json_body)`, never
+  `Body(default=None)` (the framework's decode is last-wins and UTF-8-only).
+  Without a JSON content type the guard does not read the body and the same
+  dependency parses it (generic writes answer 415 first).
+- `_count`/`_offset` match the FHIR `integer` regex (`resources.py::FHIR_INTEGER_PATTERN`).
+- Every 401 carries `WWW-Authenticate: Bearer realm="fhir4ds"`; every 405 keeps its `Allow`.
+- `HEAD /bulk-publish/{Type}.ndjson` mirrors GET (FastAPI does not derive HEAD from GET).
+

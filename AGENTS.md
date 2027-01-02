@@ -29,10 +29,9 @@ Each rule is the short form; the linked page is authoritative.
   FHIRPath R4, CQL, DQM `qi-core-2025`, DQM `us-core-2025`, OMOP, IPS Patient Summary) plus two DQM
   bind-only sweeps that add no test counts (`FHIR4DS_BIND_CHECK=0` skips them); reports land in
   `conformance/reports/`. ([S007](docs/procedures/S007-official-compliance-testing.md), [S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
-- **Release gate:** ViewDefinition 144 + FHIRPath R4 1038 + CQL 2226 + DQM `qi-core-2025` 47 + DQM
-  `us-core-2025` 74 + OMOP 39 + IPS Patient Summary 48 = 3616/3616 (0.0.31 release-candidate run,
-  2026-12-29 UTC, at `release/v0.0.31` on the final source (bundles from `9a453b05117`); CQL cells awaiting an
-  upstream fixture are ledgered, not counted. Suite names carry the release year. ([S113](docs/procedures/S113-conformance-suite-names-qi-core-us-core-2026-11-12.md))
+- **Release gate:** ViewDefinition 144 + FHIRPath R4 1038 + CQL 2591 + DQM `qi-core-2025` 47 + DQM
+  `us-core-2025` 74 + OMOP 39 + IPS Patient Summary 48 = 3981/3981 (run 2026-12-31 UTC on
+  `fix/cql-tests-pin-cbba01a` at the cql-tests `cbba01a` pin; the upstream-pending ledger is empty). Suite names carry the release year. ([S113](docs/procedures/S113-conformance-suite-names-qi-core-us-core-2026-11-12.md))
 - **Pytest:** keep `-p no:benchmark` in `pyproject.toml`; benchmarks have their own scripts. Never use
   `pytest.skip` to hide behavior that should work: use `xfail(raises=...)` for known gaps, and skip
   only for a missing environment or fixture. ([S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
@@ -103,8 +102,10 @@ Each rule is the short form; the linked page is authoritative.
   `fhir4ds/operations/tests/wasm_parity/known_gaps.json` with an
   owner and an expiry, or fixed. ([S119](docs/procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md))
 - **After any C++ change** rebuild the wasm bundles too (`scripts/build_wasm_extensions.py --build --extension <name>`),
-  and after a macro body change regenerate the macro bundle
-  (`python -m fhir4ds.operations.tests.wasm_parity.macro_bundle --write`). ([S119](docs/procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md))
+  then re-capture the browser catalog (`python -m fhir4ds.operations.tests.wasm_parity.macro_bundle --capture-browser`;
+  it records each bundle's hash and Step 0 fails `GENERATED_BUNDLE` on a stale one), then regenerate the macro bundle
+  (`python -m fhir4ds.operations.tests.wasm_parity.macro_bundle --write`). Build the 1.5.6 native slot LAST: some tests
+  load the build-tree binary and fail on a 2.0.1 stamp (S098). ([S119](docs/procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md))
 
 ### Releases
 

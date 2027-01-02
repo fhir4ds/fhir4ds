@@ -3,13 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import sys
+from collections.abc import Callable
+
+from fhir4ds.cli.exit_codes import REPORTABLE_ERRORS, report
 
 from . import cql, cql_server, dqm, fhirpath_cli, validate_resource, verify
 from . import serve as serve_cmd
 
 
 def main(argv: list[str] | None = None) -> int:
+    import fhir4ds
+
     parser = argparse.ArgumentParser(prog="fhir4ds")
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"fhir4ds {fhir4ds.__version__}",
+        help="Print the fhir4ds version and exit",
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     dqm_parser = subparsers.add_parser("dqm", help="Run digital quality measures")
@@ -114,41 +126,56 @@ def main(argv: list[str] | None = None) -> int:
     testgen_cmd.configure_parser(testgen_parser)
 
     args = parser.parse_args(argv)
-    if args.command == "dqm":
-        return dqm.run(args)
-    if args.command == "cql":
-        return cql.run(args)
-    if args.command == "cql-server":
-        return cql_server.run(args)
-    if args.command == "fhirpath":
-        return fhirpath_cli.run(args)
-    if args.command == "validate-resource":
-        return validate_resource.run(args)
-    if args.command == "verify":
-        return verify.run(args)
-    if args.command == "serve":
-        return serve_cmd.run(args)
-    if args.command == "dev":
-        return dev_cmd.run(args)
-    if args.command == "bcda":
-        return bcda_cmd.run(args)
+    if args.command is None:
+        parser.print_help()
+        return 2
+    if args.command == "claims" and args.claims_command is None:
+        # QA-D20-012: a command group without a subcommand prints its usage.
+        claims_parser.print_help(sys.stderr)
+        return 2
+    try:
+        return _dispatch(args)
+    except REPORTABLE_ERRORS as exc:
+        # The last boundary (ARCH-003): a command answers its own failures; what
+        # still escapes is invalid input (exit 2), or I/O and the engine (exit 1),
+        # each as one typed line. A bug is none of these and keeps its traceback.
+        return report(f"fhir4ds {args.command}", exc)
 
-    if args.command == "claims":
-        return claims_cmd.run(args)
-    if args.command == "enrich":
-        return enrich_cmd.run(args)
-    if args.command == "dbt":
-        return dbt_cmd.run(args)
-    if args.command == "workload":
-        return workload_cmd.run(args)
-    if args.command == "profile":
-        return profile_cmd.run(args)
 
-    if args.command == "package":
-        return package_cmd.run(args)
+def _dispatch(args: argparse.Namespace) -> int:
+    """Route one parsed command to its module's ``run``."""
+    # Imported here, not at module import: ``fhir4ds <other command>`` and
+    # ``import fhir4ds`` never pay for them.
+    from fhir4ds.dbt import cli as dbt_cmd
+    from fhir4ds.enrichment import cli as enrich_cmd
+    from fhir4ds.testgen import cli as testgen_cmd
 
-    if args.command == "testgen":
-        return testgen_cmd.run(args)
+    from . import bcda as bcda_cmd
+    from . import claims as claims_cmd
+    from . import dev as dev_cmd
+    from . import package as package_cmd
+    from . import profile as profile_cmd
+    from . import workload as workload_cmd
 
-    parser.print_help()
-    return 2
+    commands: dict[str, Callable[[argparse.Namespace], int]] = {
+        "dqm": dqm.run,
+        "cql": cql.run,
+        "cql-server": cql_server.run,
+        "fhirpath": fhirpath_cli.run,
+        "validate-resource": validate_resource.run,
+        "verify": verify.run,
+        "serve": serve_cmd.run,
+        "dev": dev_cmd.run,
+        "bcda": bcda_cmd.run,
+        "claims": claims_cmd.run,
+        "enrich": enrich_cmd.run,
+        "dbt": dbt_cmd.run,
+        "workload": workload_cmd.run,
+        "profile": profile_cmd.run,
+        "package": package_cmd.run,
+        "testgen": testgen_cmd.run,
+    }
+    run = commands.get(args.command)
+    if run is None:
+        raise ValueError(f"unknown command {args.command!r}")
+    return run(args)

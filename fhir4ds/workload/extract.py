@@ -1135,6 +1135,15 @@ class _Extractor:
             side_ids, rooted = self._chain(
                 head_node, head_path, env, ctx, narrow, len(segments) - 1 if narrow else None,
             )
+            # QA-D16-001 (v0.0.33): a chain read THROUGH a call
+            # (``E.subject.refId() = 'x'``) compares the function's result, not
+            # the raw element. Such a predicate has kind ``call``, which
+            # ``predicate_is_evaluable`` refuses, so the contract says
+            # ``partial`` and the assessment ``predicate_not_evaluable`` — never
+            # a measured zero on a row the CQL selects.
+            called_through = any(
+                _class_name(wrapper_node) == "MethodInvocation" for wrapper_node, _ in wrappers
+            )
             for wrapper_node, wrapper_path in wrappers:  # counted wrappers map to the path's ids
                 if _class_name(wrapper_node) in COUNTED_CLASSES:
                     self._account(ctx.loc, wrapper_path, side_ids or [NO_DATA_DEPENDENCY])
@@ -1156,6 +1165,8 @@ class _Extractor:
                 for req, element_path in elements:
                     if node.operator in _TEMPORAL_OPERATORS:
                         predicate_kind = "temporal"
+                    elif called_through:
+                        predicate_kind = "call"
                     else:
                         predicate_kind = _predicate_kind(element_path)
                     partial = (

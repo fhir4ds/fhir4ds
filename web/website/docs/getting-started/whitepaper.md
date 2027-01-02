@@ -16,7 +16,7 @@ FHIR4DS represents a paradigm shift in clinical quality measurement and populati
 |--------|-----------------|
 | **Execution Speed** | **~6.1ms median** per patient on DuckDB 2.0.1 across the 2025 QI-Core benchmark suite (mean ~11.8ms — a small heavy tail of complex measures inflates it; the median is the representative figure) |
 | **Throughput Advantage** | **~99× faster (median)** than the Java Clinical Reasoning engine on shared successful measures (DuckDB 2.0.1; ~40× on the mean; DuckDB 1.5.6 footnote: ~4.5ms median, ~131×) |
-| **Standards Compliance** | **100%** of measures in both 2025 DQM suites (47 QI-Core + 74 US-Core), **100%** SQL-on-FHIR v2 (144) and FHIRPath (1,038), **2,226 / 2,226** CQL cells (100%; 4 cells excluded pending upstream fixture corrections), **48 / 48** IPS Patient Summary, **39 / 39** OMOP |
+| **Standards Compliance** | **100%** of measures in both 2025 DQM suites (47 QI-Core + 74 US-Core), **100%** SQL-on-FHIR v2 (144) and FHIRPath (1,038), **2,591 / 2,591** CQL cells (100%), **48 / 48** IPS Patient Summary, **39 / 39** OMOP |
 | **Auditability** | Full per-expression evidence narratives |
 | **Infrastructure** | **Zero-server** — runs in notebooks or browser (WASM) |
 | **Scale** | Vectorized execution handles 100k+ patients with ease |
@@ -45,7 +45,7 @@ In head-to-head benchmarks against the industry-standard [Java Clinical Reasonin
 | **Median Execution/Patient** | ~599ms | **~6.1ms** | **~99×** |
 | **Mean Execution/Patient** | ~470ms | **~11.8ms** | **~40×** |
 
-On DuckDB 1.5.6 the same cohorts measure ~4.4ms median (~131×) — on the tiny per-patient test cohorts (tens to low hundreds of patients), 2.0's per-query overhead makes it slightly slower than 1.5.6; at population scale 2.0 wins decisively (~23× to ~26× on CMS130 and CMS133 at 5,000 patients; see the benchmarking report's scaling ladder).
+On DuckDB 1.5.6 the same cohorts measure ~4.5ms median (~131×) — on the tiny per-patient test cohorts (tens to low hundreds of patients), 2.0's per-query overhead makes it slightly slower than 1.5.6; at population scale 2.0 wins decisively (~23× to ~26× on CMS130 and CMS133 at 5,000 patients; see the benchmarking report's scaling ladder).
 
 ### Linear vs. Near-Zero Marginal Scalability
 Because FHIR4DS uses a set-based architecture, the cost of adding a patient to a query is near-zero compared to the linear overhead of row-by-row engines. At production scales (10,000+ patients), the advantage compounds, enabling real-time analytics that were previously only possible via overnight batch processing. On **Synthea synthetic patients** (distinct from the cqframework 2025 QI-Core test bundles used for the head-to-head above), CMS68 evaluates at **0.048ms per patient at 5,000 patients** on DuckDB 2.0.1 — population-level amortization in action.
@@ -64,13 +64,13 @@ Phase 1 and 2 are **pre-compilation steps** that happen once per library version
 
 FHIR4DS is built for production healthcare environments where accuracy is non-negotiable.
 
-- **CQL Spec Compliance**: 2,226 of 2,226 scored official conformance cells. Four further cells are excluded pending upstream fixture corrections (cql-tests PRs #183 and #184), where the engine already answers the corrected value; they are tracked in the gate's upstream-pending ledger and are not implementation gaps.
+- **CQL Spec Compliance**: 2,591 of 2,591 official conformance cells at the `cql-tests` corpus pin of 2026-12-30, with no excluded cells.
 - **FHIRPath Spec Compliance**: 100% compliance across 1,038 tests.
 - **SQL-on-FHIR v2 Compliance**: 100% compliance across 144 tests.
 - **OMOP CDM v5.5 Compliance**: 39/39 tests pass.
 - **2025 QI-Core suite**: 47/47 CMS eCQMs pass (11,762 cells).
 - **2025 US-Core suite**: 74/74 CMS eCQMs pass (22,145 cells).
-- **Clinical Accuracy**: Tested against both official 2025 measure corpora — 47 2025 QI-Core CMS eCQMs and 74 2025 US-Core CMS eCQMs. Every measure in both suites achieves a 100% pass rate (4 QI-Core measures have known upstream test data issues that affect all conformant engines equally).
+- **Clinical Accuracy**: Tested against both official 2025 measure corpora — 47 2025 QI-Core CMS eCQMs and 74 2025 US-Core CMS eCQMs. Every measure in both suites achieves a 100% pass rate.
 
 ---
 

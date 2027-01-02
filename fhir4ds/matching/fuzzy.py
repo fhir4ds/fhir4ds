@@ -10,6 +10,8 @@
   characters per CMS E.3.
 - DOB fuzzy matching (`dob_fuzzy_matches`): exact lookup over {d-1, d, d+1}
   via datetime.date arithmetic.
+- Embedding-band admission (`name_variant_band`): the E1-E3 rules may use
+  the name-embedding band only for a pair that can be variants of ONE name.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 from typing import Optional
 
-from .normalizers import nickname_set
+from .normalizers import is_placeholder_name, nickname_set
 
 __all__ = [
     "damerau_le1",
@@ -27,6 +29,8 @@ __all__ = [
     "FUZZY_NAME_MIN_LEN",
     "ABBREV_PREFIX_MIN_LEN",
     "ABBREV_INITIALS",
+    "EMBED_VARIANT_MIN_LEN",
+    "name_variant_band",
 ]
 
 # CMS E.3: edit-distance fuzzy matching only applies to strings >= 5 chars.
@@ -41,6 +45,15 @@ FUZZY_NAME_MIN_LEN = 5
 # carry no reliable identity signal.
 ABBREV_PREFIX_MIN_LEN = 4
 ABBREV_INITIALS = True
+
+# Embedding-rule variant floor (QA-D14-001): a name of at most this many
+# letters has no band of its own. Over the ONC given-name pool, distinct
+# same-letter pairs with a side <= 3 letters land in the tight band 5x more
+# often than the calibrated tight u (0.0125 vs 0.0025) and distinct INITIALS
+# 350x more often (0.876); the model's conv widths are 3 and 5, so a 1-3
+# letter name is padding-dominated. Such a pair is admitted only as a
+# documented variant (`name_fuzzy_match`: nickname table or initial).
+EMBED_VARIANT_MIN_LEN = 3
 
 
 def damerau_le1(a: str, b: str) -> bool:
@@ -147,3 +160,53 @@ def dob_fuzzy_matches(a: Optional[str], b: Optional[str]) -> bool:
     except ValueError:
         return False
     return abs((da - db).days) <= 1
+
+
+def name_variant_band(field_name: str, a: Optional[str], b: Optional[str]) -> Optional[str]:
+    """Embedding band for a name pair that may be variants of ONE name, else
+    None (QA-D14-001).
+
+    The band u-values in ``rules.BAND_U_VALUES`` are population-marginal:
+    P(distinct names fall in the band) over RANDOM pairs. A pair that
+    agrees on DOB and household (phone / street) is not a random pair — it
+    is the sibling situation of the rule-30 guard (``rules.py``: "siblings
+    sharing a household phone, last name, and DOB link as the same
+    person"), where two different given names are far more likely two
+    PEOPLE than two spellings. So a band is evidence only for a pair the
+    package's own model already allows to be one name:
+
+    - a placeholder (``Babyboy`` ...) is no name at all;
+    - a name whose letters the model's normalization drops (mixed-script
+      look-alikes) is compared truncated, not transliterated;
+    - two DIFFERENT initials contradict ("A." vs "E."); an initial must be
+      the first letter of the other side (``ABBREV_INITIALS`` convention);
+    - a KNOWN nickname of the other side is a variant of ONE name and is
+      admitted whatever its length or first letter (REV2C-008: Leo/Leon,
+      Eve/Evelyn, Bob/Rob): the nickname table is the authority;
+    - without that relation, a side of <= ``EMBED_VARIANT_MIN_LEN`` letters
+      is two different short names, and for a GIVEN name a different first
+      letter is a broken anchor (``name_fuzzy_match``: prefix, initial).
+    """
+    from . import name_embedding
+
+    if not a or not b:
+        return None
+    if is_placeholder_name(a) or is_placeholder_name(b):
+        return None
+    na = name_embedding.latin_signal(a)
+    nb = name_embedding.latin_signal(b)
+    if na is None or nb is None or not na or not nb:
+        return None
+    if na == nb:
+        return name_embedding.name_distance_band(a, b)  # e.g. "O'Brien" / "OBrien"
+    if min(len(na), len(nb)) == 1:
+        # an initial is a variant only of a name starting with that letter
+        consistent = na[0] == nb[0] and name_fuzzy_match(na, nb)
+        return name_embedding.name_distance_band(a, b) if consistent else None
+    if nb in nickname_set(na):
+        return name_embedding.name_distance_band(a, b)  # documented diminutive
+    if na[0] != nb[0] and field_name == "first":
+        return None  # no relation and a broken anchor: two different names
+    if min(len(na), len(nb)) <= EMBED_VARIANT_MIN_LEN and not name_fuzzy_match(na, nb):
+        return None  # two different short names, not a nickname / initial pair
+    return name_embedding.name_distance_band(a, b)

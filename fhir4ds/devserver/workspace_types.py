@@ -102,10 +102,11 @@ def read_resource(path: Path) -> dict | None:
 
 
 def write_resource(path: Path, resource: dict) -> None:
+    """Write one resource as indented JSON through ``atomic_write_text``."""
+    from .sandbox import atomic_write_text
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(resource, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
+    atomic_write_text(path, json.dumps(resource, indent=2, ensure_ascii=False) + "\n")
 
 
 def test_cases_list(patient_ids: list[str]) -> dict:

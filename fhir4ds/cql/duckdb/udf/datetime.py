@@ -11,7 +11,8 @@ Implements all CQL date/time difference functions:
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import TYPE_CHECKING
+from decimal import Decimal, InvalidOperation, localcontext, ROUND_HALF_UP
+from typing import TYPE_CHECKING, Union
 
 from fhir4ds.evaluation import current_evaluation_request
 
@@ -267,7 +268,8 @@ def _low_boundary(iso_str: str) -> datetime:
     comps = _parse_components(iso_str)
     return datetime(comps['year'], comps['month'], comps['day'],
                     comps['hour'], comps['minute'], comps['second'],
-                    comps['millisecond'] * 1000)
+                    comps['millisecond'] * 1000,
+                    tzinfo=_tzinfo_from_components(comps))
 
 
 def _high_boundary(iso_str: str) -> datetime:
@@ -293,7 +295,7 @@ def _high_boundary(iso_str: str) -> datetime:
     if prec_idx < 1:  # month
         mo = 12
         d = 31
-    return datetime(y, mo, d, h, mi, s, ms * 1000)
+    return datetime(y, mo, d, h, mi, s, ms * 1000, tzinfo=_tzinfo_from_components(comps))
 
 
 def _duration_high_boundary(iso_str: str, unit_key: str) -> datetime:
@@ -344,7 +346,7 @@ def _duration_high_boundary(iso_str: str, unit_key: str) -> datetime:
     if current_idx < 6 <= target_idx:
         ms = 999
 
-    return datetime(y, mo, d, h, mi, s, ms * 1000)
+    return datetime(y, mo, d, h, mi, s, ms * 1000, tzinfo=_tzinfo_from_components(comps))
 
 
 def _days_in_month(year: int, month: int) -> int:
@@ -357,6 +359,40 @@ def _add_calendar_months(value: datetime, months: int) -> datetime:
     month = month_zero + 1
     day = min(value.day, _days_in_month(year, month))
     return value.replace(year=year, month=month, day=day)
+
+
+def _request_tzinfo() -> timezone:
+    """The evaluation-request offset as a ``tzinfo`` (default UTC, FHIR4-167)."""
+    return timezone(timedelta(minutes=_evaluation_request_offset_minutes()))
+
+
+def _tzinfo_from_components(comps: dict) -> timezone | None:
+    """The offset a component dict was written with, or None (offset-less)."""
+    tz = comps.get('tz', '')
+    if not tz:
+        return None
+    if tz == 'Z':
+        return timezone.utc
+    sign = 1 if tz[0] == '+' else -1
+    tz_parts = tz[1:].split(':')
+    tz_hours = int(tz_parts[0])
+    tz_minutes = int(tz_parts[1]) if len(tz_parts) > 1 else 0
+    return timezone(timedelta(minutes=sign * (tz_hours * 60 + tz_minutes)))
+
+
+def _assume_request_offset(value: datetime) -> datetime:
+    """An offset-less DateTime is written in the evaluation-request zone.
+
+    CQL 1.5 §ToDateTime (and §DateTime): "If no timezone offset is supplied,
+    the timezone offset of the evaluation request timestamp is assumed."  A
+    naive operand beside an offset-aware one is therefore the same kind of
+    instant, not an incomparable one: elapsed-time arithmetic gives it the
+    request offset instead of answering null (or, worse, comparing wall
+    clocks).
+    """
+    if value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=_request_tzinfo())
 
 
 def _wall_clock(value: datetime) -> datetime:
@@ -394,12 +430,19 @@ def _duration_in_calendar_years(s: datetime, e: datetime) -> int:
 
 
 def _elapsed_seconds(s: datetime, e: datetime) -> float | None:
-    """Return elapsed seconds, rejecting mixed timezone-aware/naive inputs."""
-    if (s.tzinfo is None) != (e.tzinfo is None):
-        return None
-    if s.tzinfo is not None and e.tzinfo is not None:
-        s = s.astimezone(timezone.utc)
-        e = e.astimezone(timezone.utc)
+    """Elapsed seconds between two instants.
+
+    A naive operand takes the evaluation-request offset (CQL 1.5 §ToDateTime:
+    "If no timezone offset is supplied, the timezone offset of the evaluation
+    request timestamp is assumed"), so a naive and an offset-aware operand
+    compare as instants; day/week callers strip both to the wall clock first.
+    """
+    s, e = _assume_request_offset(s), _assume_request_offset(e)
+    # Aware datetimes subtract as instants by themselves: no UTC
+    # conversion, so a bound whose UTC spelling leaves the calendar
+    # (`@0001-01-01T00:30:00+05:00` is New Year's Eve of year 0) raises
+    # no OverflowError out of the UDF (REV2A-007; native
+    # `ToEpochMillisForElapsed` on int64 millis answered 330 all along).
     return (e - s).total_seconds()
 
 
@@ -413,14 +456,24 @@ def _compute_duration(s: datetime, e: datetime, unit: str, is_week: bool) -> int
         return _duration_in_calendar_years(s, e)
     if unit in ('month', 'months'):
         return _duration_in_calendar_months(s, e)
-    total_seconds = _elapsed_seconds(s, e)
-    if total_seconds is None:
+    # CQL §Duration: operands with different offsets are normalized to the
+    # evaluation-request offset "only when the comparison precision is hours,
+    # minutes, seconds, or milliseconds". Day and week therefore read the
+    # WRITTEN components, as wall-clock periods truncated toward zero
+    # (cql-tests c93dd1e: `days between @2017-03-12T00:00:00-07:00 and
+    # @2017-03-13T00:00:00-06:00` is 1, not 0; the uncertainty minimum of
+    # `days between DateTime(2014, 1, 15) and DateTime(2014, 2)` is 16).
+    wall_seconds = _elapsed_seconds(_wall_clock(s), _wall_clock(e))
+    if wall_seconds is None:
         return None
     # Use int(x / divisor) for truncation toward zero, NOT // (floor)
     if is_week or unit in ('week', 'weeks'):
-        return int(total_seconds / 86400 / 7)
+        return int(wall_seconds / 86400 / 7)
     if unit in ('day', 'days'):
-        return int(total_seconds / 86400)
+        return int(wall_seconds / 86400)
+    total_seconds = _elapsed_seconds(s, e)
+    if total_seconds is None:
+        return None
     if unit in ('hour', 'hours'):
         return int(total_seconds / 3600)
     if unit in ('minute', 'minutes'):
@@ -450,12 +503,13 @@ def _subday_boundary_difference(s: datetime, e: datetime, unit_ms: int) -> int |
     boundary indices, NOT truncation of the elapsed duration (that is
     §8.8 Duration semantics).
     """
-    if (s.tzinfo is None) != (e.tzinfo is None):
-        return None
-    epoch = _dt_class(1970, 1, 1)
+    s, e = _assume_request_offset(s), _assume_request_offset(e)
     if s.tzinfo is not None:
-        s = s.astimezone(timezone.utc).replace(tzinfo=None)
-        e = e.astimezone(timezone.utc).replace(tzinfo=None)
+        # The UTC-normalized boundary index is the elapsed offset from the UTC
+        # epoch. Subtracting the AWARE value from an aware epoch gives it
+        # without building the UTC spelling, which can leave the calendar
+        # (`@0001-01-01T00:30:00+05:00`, REV2A-007).
+        epoch = _dt_class(1970, 1, 1, tzinfo=timezone.utc)
     s_ms = round((s - epoch).total_seconds() * 1000)
     e_ms = round((e - epoch).total_seconds() * 1000)
     return (e_ms // unit_ms) - (s_ms // unit_ms)
@@ -830,95 +884,184 @@ def cqlDifferenceBetween(start_str: str | None, end_str: str | None, unit: str |
         return None
 
 
-def _parse_int_or_interval(val: str) -> int | dict:
-    """Parse a Between result: integer string → int, JSON interval → dict."""
+UncertainNumber = Union[int, Decimal]
+UncertainBounds = tuple[UncertainNumber, UncertainNumber]
+
+# CQL Decimal: 28 digits, scale 8 (§1.3). The §22.21 transport carries an
+# Integer as integer text, a Decimal as decimal text and an uncertainty as
+# `{"start": n, "end": n, ...}`; arithmetic on it is Integer-or-Decimal on both
+# endpoints (CQL 1.5 §6 Arithmetic Operators header: Integer ⊕ Decimal promotes
+# to Decimal; a result outside the Decimal range is null).
+_UNCERTAIN_SCALE = Decimal("1E-8")
+_PLAIN_DECIMAL = frozenset("0123456789+-.")
+_UNCERTAIN_DECIMAL_MAX = Decimal(10**28 - 1).scaleb(-8)
+
+
+def _parse_int_or_interval(val: str) -> Union[int, Decimal, dict]:
+    """Parse a Between result: integer text → int, decimal text → Decimal, JSON interval → dict."""
+    text = str(val)
     try:
-        return int(val)
-    except (ValueError, TypeError):
-        return orjson.loads(val)
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        parsed = orjson.loads(text)
+    except orjson.JSONDecodeError:
+        raise ValueError(f"not an uncertainty value: {text!r}") from None
+    if isinstance(parsed, dict):
+        return parsed
+    if isinstance(parsed, float) and _PLAIN_DECIMAL.issuperset(text):
+        # orjson read `5.0` as a float; the AUTHORED text is the Decimal. An
+        # exponent, `NaN` or `Infinity` is not written by either engine
+        # (`cql::uncertain_number_parse` takes plain decimal text only).
+        scalar = _uncertain_decimal(text)
+        if scalar is not None:
+            return scalar
+    raise ValueError(f"not an uncertainty value: {text!r}")
+
+
+def _uncertain_decimal(text: str) -> Union[Decimal, None]:
+    """A Decimal ENDPOINT at scale 8 (the type's scale, §1.3: an operand is rounded half away
+    from zero on entry, as `cql::uncertain_decimal_to_units` does); None outside the range."""
+    return _uncertain_decimal_result(Decimal(text))
+
+
+def _uncertain_number(value: object, text: str) -> Union[UncertainNumber, None]:
+    """One endpoint as int or Decimal; anything else is not an uncertainty value."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        return _uncertain_decimal(repr(value))
+    return None
+
+
+def _uncertain_operand(val: str) -> UncertainBounds:
+    """(low, high) of one operand; a scalar is a degenerate interval."""
+    text = str(val)
+    parsed = _parse_int_or_interval(text)
+    if not isinstance(parsed, dict):
+        return parsed, parsed
+    for key in ('start', 'end'):
+        if key not in parsed:
+            raise ValueError(f"uncertainty without {key!r}: {text!r}")
+    low = _uncertain_number(parsed['start'], text)
+    high = _uncertain_number(parsed['end'], text)
+    if low is None or high is None:
+        raise ValueError(f"endpoint outside the Decimal range: {text!r}")
+    return low, high
+
+
+def _uncertain_decimal_result(value: Decimal) -> Union[Decimal, None]:
+    """A Decimal endpoint at scale 8 inside the CQL range, else None (§6 header)."""
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            rounded = value.quantize(_UNCERTAIN_SCALE, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
+    if rounded == 0:
+        # Decimal keeps the sign of a zero product (`0 * -2.5` is `-0.00`):
+        # the transport writes `0`, the native integer text (REV2A-006).
+        rounded = Decimal(0).quantize(_UNCERTAIN_SCALE)
+    if abs(rounded) > _UNCERTAIN_DECIMAL_MAX:
+        return None
+    return rounded
+
+
+def _uncertain_integer_result(value: int) -> Union[int, None]:
+    """An Integer endpoint result; None past the Decimal range (28 digits), the native rule."""
+    return value if abs(value) * 10**8 <= 10**28 - 1 else None
+
+
+def _uncertain_product(left: UncertainNumber, right: UncertainNumber) -> Union[UncertainNumber, None]:
+    """Product of two endpoints at scale 8 (rounded half away from zero)."""
+    if isinstance(left, int) and isinstance(right, int):
+        return _uncertain_integer_result(left * right)
+    with localcontext() as ctx:
+        ctx.prec = 60
+        product = Decimal(left) * Decimal(right)
+    return _uncertain_decimal_result(product)
+
+
+def _uncertain_text(value: UncertainNumber) -> str:
+    """Integer text for an Integer, the shortest scale-≤8 decimal text for a Decimal."""
+    if isinstance(value, int):
+        return str(value)
+    text = format(value, 'f')
+    return text.rstrip('0').rstrip('.') if '.' in text else text
+
+
+def _format_int_or_interval(low: UncertainNumber, high: UncertainNumber) -> str:
+    """A crisp value as its text; an uncertainty as the §22.21 interval JSON."""
+    if low == high:
+        return _uncertain_text(low)
+    return (
+        '{"start":' + _uncertain_text(low) + ',"end":' + _uncertain_text(high)
+        + ',"lowClosed":true,"highClosed":true}'
+    )
+
+
+def _uncertain_arithmetic(a: str | None, b: str | None, low, high, multiply: bool = False) -> str | None:
+    """Interval arithmetic over (low, high) endpoint pairs; null operand or endpoint → null."""
+    if a is None or b is None:
+        return None
+    try:
+        a_low, a_high = _uncertain_operand(str(a))
+        b_low, b_high = _uncertain_operand(str(b))
+        if multiply:
+            # Products of all endpoint combinations, min and max.
+            products: list[UncertainNumber] = []
+            for x in (a_low, a_high):
+                for y in (b_low, b_high):
+                    product = _uncertain_product(x, y)
+                    if product is None:
+                        return None
+                    products.append(product)
+            result: list[UncertainNumber] = [min(products), max(products)]
+        else:
+            ends: list[UncertainNumber] = [
+                low(a_low, a_high, b_low, b_high), high(a_low, a_high, b_low, b_high)
+            ]
+            checked: list[UncertainNumber] = []
+            for end in ends:
+                # Integer ⊕ Decimal is Decimal: at scale 8, null outside the range.
+                scaled = (_uncertain_integer_result(end) if isinstance(end, int)
+                          else _uncertain_decimal_result(end))
+                if scaled is None:
+                    return None
+                checked.append(scaled)
+            result = checked
+    except (ValueError, TypeError, ArithmeticError, orjson.JSONDecodeError):
+        return None
+    return _format_int_or_interval(result[0], result[1])
 
 
 def cqlUncertainAdd(a: str | None, b: str | None) -> str | None:
-    """Add two values that may be integers or uncertainty intervals.
+    """Add two values that may be numbers or uncertainty intervals.
 
     CQL uncertainty arithmetic: Interval[a,b] + Interval[c,d] = Interval[a+c, b+d]
     """
-    if a is None or b is None:
-        return None
-    try:
-        av = _parse_int_or_interval(str(a))
-        bv = _parse_int_or_interval(str(b))
-    except (ValueError, TypeError, orjson.JSONDecodeError):
-        return None
-    a_is_int = isinstance(av, int)
-    b_is_int = isinstance(bv, int)
-    if a_is_int and b_is_int:
-        return str(av + bv)
-    a_low = av if a_is_int else av.get('start', 0)
-    a_high = av if a_is_int else av.get('end', 0)
-    b_low = bv if b_is_int else bv.get('start', 0)
-    b_high = bv if b_is_int else bv.get('end', 0)
-    return orjson.dumps({
-        "start": a_low + b_low, "end": a_high + b_high,
-        "lowClosed": True, "highClosed": True
-    }).decode('utf-8')
+    return _uncertain_arithmetic(a, b, lambda al, ah, bl, bh: al + bl, lambda al, ah, bl, bh: ah + bh)
 
 
 def cqlUncertainSubtract(a: str | None, b: str | None) -> str | None:
-    """Subtract two values that may be integers or uncertainty intervals.
+    """Subtract two values that may be numbers or uncertainty intervals.
 
     CQL: Interval[a,b] - Interval[c,d] = Interval[a-d, b-c]
     """
-    if a is None or b is None:
-        return None
-    try:
-        av = _parse_int_or_interval(str(a))
-        bv = _parse_int_or_interval(str(b))
-    except (ValueError, TypeError, orjson.JSONDecodeError):
-        return None
-    a_is_int = isinstance(av, int)
-    b_is_int = isinstance(bv, int)
-    if a_is_int and b_is_int:
-        return str(av - bv)
-    a_low = av if a_is_int else av.get('start', 0)
-    a_high = av if a_is_int else av.get('end', 0)
-    b_low = bv if b_is_int else bv.get('start', 0)
-    b_high = bv if b_is_int else bv.get('end', 0)
-    return orjson.dumps({
-        "start": a_low - b_high, "end": a_high - b_low,
-        "lowClosed": True, "highClosed": True
-    }).decode('utf-8')
+    return _uncertain_arithmetic(a, b, lambda al, ah, bl, bh: al - bh, lambda al, ah, bl, bh: ah - bl)
 
 
 def cqlUncertainMultiply(a: str | None, b: str | None) -> str | None:
-    """Multiply two values that may be integers or uncertainty intervals.
+    """Multiply two values that may be numbers or uncertainty intervals.
 
     CQL: Products of all endpoint combinations, take min/max.
     """
-    if a is None or b is None:
-        return None
-    try:
-        av = _parse_int_or_interval(str(a))
-        bv = _parse_int_or_interval(str(b))
-    except (ValueError, TypeError, orjson.JSONDecodeError):
-        return None
-    a_is_int = isinstance(av, int)
-    b_is_int = isinstance(bv, int)
-    if a_is_int and b_is_int:
-        return str(av * bv)
-    a_low = av if a_is_int else av.get('start', 0)
-    a_high = av if a_is_int else av.get('end', 0)
-    b_low = bv if b_is_int else bv.get('start', 0)
-    b_high = bv if b_is_int else bv.get('end', 0)
-    products = [a_low * b_low, a_low * b_high, a_high * b_low, a_high * b_high]
-    return orjson.dumps({
-        "start": min(products), "end": max(products),
-        "lowClosed": True, "highClosed": True
-    }).decode('utf-8')
+    return _uncertain_arithmetic(a, b, None, None, multiply=True)
 
 
 def cqlUncertainCompare(a: str | None, b: str | None, op: str | None) -> bool | None:
-    """Compare integer-or-interval with integer-or-interval.
+    """Compare number-or-interval with number-or-interval.
 
     CQL three-valued logic: If ranges overlap for the comparison, return null.
     E.g., Interval[4,16] > 5 → null (could be 4 which is not > 5, or 16 which is).
@@ -926,16 +1069,10 @@ def cqlUncertainCompare(a: str | None, b: str | None, op: str | None) -> bool | 
     if a is None or b is None:
         return None
     try:
-        av = _parse_int_or_interval(str(a))
-        bv = _parse_int_or_interval(str(b))
-    except (ValueError, TypeError, orjson.JSONDecodeError):
+        a_low, a_high = _uncertain_operand(str(a))
+        b_low, b_high = _uncertain_operand(str(b))
+    except (ValueError, TypeError, ArithmeticError, orjson.JSONDecodeError):
         return None
-    a_is_int = isinstance(av, int)
-    b_is_int = isinstance(bv, int)
-    a_low = av if a_is_int else av.get('start', 0)
-    a_high = av if a_is_int else av.get('end', 0)
-    b_low = bv if b_is_int else bv.get('start', 0)
-    b_high = bv if b_is_int else bv.get('end', 0)
     op_str = str(op) if op else '>'
     if op_str == '>':
         if a_low > b_high:
@@ -970,20 +1107,12 @@ def cqlUncertainCompare(a: str | None, b: str | None, op: str | None) -> bool | 
     return None
 
 
-def _uncertain_bounds(val: str) -> tuple[int, int]:
-    """Parse an int-or-interval VARCHAR into (low, high)."""
+def _uncertain_bounds(val: str) -> UncertainBounds:
+    """Parse a number-or-interval VARCHAR into (low, high)."""
     parsed = _parse_int_or_interval(val)
-    if isinstance(parsed, int):
+    if not isinstance(parsed, dict):
         return parsed, parsed
-    return int(parsed.get('start', 0)), int(parsed.get('end', 0))
-
-
-def _format_int_or_interval(low: int, high: int) -> str:
-    if low == high:
-        return str(low)
-    return orjson.dumps({
-        "start": low, "end": high, "lowClosed": True, "highClosed": True
-    }).decode('utf-8')
+    return _uncertain_operand(val)
 
 
 def cqlUncertainMin(a: str | None, b: str | None) -> str | None:
@@ -1089,6 +1218,11 @@ def cqlUncertainListSum(values) -> str | None:
         high = v_high if high is None else high + v_high
     if low is None or high is None:
         return None
+    if isinstance(low, Decimal) or isinstance(high, Decimal):
+        low = _uncertain_decimal_result(Decimal(low))
+        high = _uncertain_decimal_result(Decimal(high))
+        if low is None or high is None:
+            return None
     return _format_int_or_interval(low, high)
 
 
@@ -1729,34 +1863,63 @@ def dateAddQuantity(date_val: str | None, quantity_json: str | None) -> str | No
         # Perform arithmetic at the effective precision
         if effective_unit in _YEAR_UNITS or effective_unit in ('years',):
             target_year = dt.year + int(effective_value)
+            if not _CQL_MIN_YEAR <= target_year <= _CQL_MAX_YEAR:
+                return None
             max_day = calendar.monthrange(target_year, dt.month)[1]
             result = dt.replace(year=target_year, day=min(dt.day, max_day))
         elif effective_unit in _MONTH_UNITS or effective_unit in ('months',):
             new_month = dt.month + int(effective_value)
             new_year = dt.year + (new_month - 1) // 12
+            if not _CQL_MIN_YEAR <= new_year <= _CQL_MAX_YEAR:
+                return None
             new_month = ((new_month - 1) % 12) + 1
             max_day = calendar.monthrange(new_year, new_month)[1]
             result = dt.replace(year=new_year, month=new_month, day=min(dt.day, max_day))
         elif effective_unit in ('weeks', 'week', 'wk'):
-            result = dt + timedelta(weeks=int(effective_value))
+            result = _shift_within_cql_range(dt, weeks=int(effective_value))
         elif effective_unit in _TIMEDELTA_UNITS:
-            result = dt + timedelta(**{_TIMEDELTA_UNITS[effective_unit]: effective_value})
+            result = _shift_within_cql_range(
+                dt, **{_TIMEDELTA_UNITS[effective_unit]: effective_value})
         elif effective_unit in ('days',):
-            result = dt + timedelta(days=int(effective_value))
+            result = _shift_within_cql_range(dt, days=int(effective_value))
         elif effective_unit in ('hours',):
-            result = dt + timedelta(hours=int(effective_value))
+            result = _shift_within_cql_range(dt, hours=int(effective_value))
         elif effective_unit in ('minutes',):
-            result = dt + timedelta(minutes=int(effective_value))
+            result = _shift_within_cql_range(dt, minutes=int(effective_value))
         elif effective_unit in ('seconds',):
-            result = dt + timedelta(seconds=int(effective_value))
+            result = _shift_within_cql_range(dt, seconds=int(effective_value))
         elif effective_unit in ('milliseconds',):
-            result = dt + timedelta(milliseconds=int(effective_value))
+            result = _shift_within_cql_range(dt, milliseconds=int(effective_value))
         else:
             return None
 
+        if result is None:
+            return None
         return _format_result_at_input_precision(result, date_val)
     except (ValueError, OverflowError) as e:
-        raise ValueError(f"DateTime arithmetic overflow: {e}") from e
+        raise ValueError(f"Invalid Date/DateTime arithmetic input: {e}") from e
+
+
+# CQL 1.5 reference §1.6 Date ("@0001-01-01 to @9999-12-31") and §1.7 DateTime
+# ("@0001-01-01T00:00:00.0 to @9999-12-31T23:59:59.999"): the year of a
+# representable point. A Date/DateTime arithmetic result outside it is null,
+# never a run-time error (§6 Arithmetic Operators header).
+_CQL_MIN_YEAR = 1
+_CQL_MAX_YEAR = 9999
+
+
+def _shift_within_cql_range(dt: _dt_class, **delta: int) -> _dt_class | None:
+    """``dt + timedelta(**delta)``, or None when the shift leaves the CQL range.
+
+    ``datetime``'s own range (0001-01-01T00:00:00 .. 9999-12-31T23:59:59.999999)
+    contains the CQL DateTime range, and the addition raises ``OverflowError``
+    exactly when the result falls outside it, so that one typed error is the
+    out-of-range signal (mirrors C++ ``ValidateCqlDateTimeRange``).
+    """
+    try:
+        return dt + timedelta(**delta)
+    except OverflowError:
+        return None
 
 
 def dateSubtractQuantity(date_val: str | None, quantity_json: str | None) -> str | None:
@@ -2272,37 +2435,42 @@ def cqlDateTimeEqual(a: str | None, b: str | None) -> bool | None:
     return True
 
 
-def cqlDateTimeEqualListElement(a: str | None, b: str | None) -> bool | None:
-    """List-element temporal equality (§10.3/§10.4 Equal (List) elements).
+def _list_element_temporal_compare(a_s: str, b_s: str) -> tuple[int, bool]:
+    """Compare two temporal list elements like the point ``=`` / ``~`` do.
 
-    Element comparisons follow the §Equal precision-uncertainty rule: a
-    second-vs-millisecond precision mismatch on a DateTime/DATE element is
-    UNCERTAIN (null).  TIME elements are the §Time exception — "seconds and
-    milliseconds are combined and represented as a Decimal for the purposes of
-    comparison ... When milliseconds are null, they are combined as .0 ... This
-    is true of all comparison operations for time values ... or when
-    comparison is performed as part of other operations" — so they compare at
-    millisecond precision with a null millisecond read as 0 (AMUX-171's rule,
-    applied here to list elements by FHIR4-34).  Consequence:
+    Returns ``(cmp, certain)``: ``certain`` is false when the elements are
+    equal only down to the coarser precision.  CQL 1.5 §Equal (DateTime and
+    Time alike): "for the purposes of comparison, seconds and milliseconds
+    are combined as a single precision using a decimal, with decimal equality
+    semantics" (CQL 1.4; cql-tests cbba01a
+    ``DateTimeIncludedInNoMillisecondsTrue`` supersedes the pre-1.4
+    ``DateTimeIncludedInNull`` reading), so a second-precision element reads
+    as ``.000`` next to a millisecond one on both engines.
+    """
+    cmp, certain = _compare_at_min_precision(a_s, b_s, combined_seconds_ms=True)
+    return cmp, certain
+
+
+def cqlDateTimeEqualListElement(a: str | None, b: str | None) -> bool | None:
+    """List-element temporal equality (§10.3 / §10.4 Equal on lists).
+
+    "if the element is equal to an element of the list" uses the point
+    ``=`` semantics (§Equal): a second-vs-millisecond DateTime or Time pair is
+    ONE combined decimal precision, so it is decided, exactly as point ``=``
+    and ``intervalEquals`` decide it.  Every other precision mismatch stays
+    UNCERTAIN (null):
 
       { @T15:59:59.999, ... } properly includes @T15:59:59   false
           (official fixture CqlListOperatorsTest.xml::ProperContainsTimeNull;
            the point reads 15:59:59.000, so no element equals it)
-      { @T15:59:59 } contains @T15:59:59.000                 true
-      { @2017-09-01T00:00:00.000 } contains @2017-09-01T00:00:00   null
-          (DateTime elements keep the fixture-pinned uncertainty;
-           CqlIntervalOperatorsTest.xml::TimeProperContainsNull /
-           DateTimeIncludedInNull are the interval-surface equivalents.)
+      { @2017-09-01T00:00:00.000 } contains @2017-09-01T00:00:00   true
+      { @2017-09-01T00 } contains @2017-09-01T00:00:00             null
     """
     if a is None or b is None:
         return None
     a_s, b_s = str(a), str(b)
     try:
-        cmp, certain = _compare_at_min_precision(
-            a_s,
-            b_s,
-            combined_seconds_ms=_is_time_only_text(a_s) and _is_time_only_text(b_s),
-        )
+        cmp, certain = _list_element_temporal_compare(a_s, b_s)
     except (ValueError, KeyError, OverflowError):
         # Malformed temporal text: match the native C++
         # CqlDateTimeEqualListElementFunc, which returns NULL (validity
@@ -2316,15 +2484,18 @@ def cqlDateTimeEqualListElement(a: str | None, b: str | None) -> bool | None:
 
 
 def cqlDateTimeEquivalentListElement(a: str | None, b: str | None) -> bool:
-    """List-element temporal EQUIVALENCE (CQL 2.0 ``~in``/``~contains``).
+    """List-element temporal EQUIVALENCE (§Equivalent, CQL 2.0 ``~in``/``~contains``).
 
-    Unlike equality (where a DateTime precision mismatch is uncertain/null),
-    §6.1.2 Equivalent on temporals is FALSE at differing precision, TRUE at
-    equal precision + same instant; offsets compare as instants.
+    "With the exception of null behavior and the semantics for specific types
+    defined below, equivalence is the same as equality", and DateTime and Time
+    define no precision rule of their own: the combined seconds+milliseconds
+    precision of §Equal applies here too (§Time says so explicitly for every
+    comparison), while any other precision mismatch is FALSE, as point ``~``
+    answers it (cql-tests ``DateTimeEquivalentIsFalse``:
 
-    TIME elements combine seconds+milliseconds (§Time, AMUX-171 rule) like
-    equality does, so ``{@T15:59:59} ~contains @T15:59:59.000`` is TRUE while
-    ``{@2017-09-01T00:00:00.000} ~contains @2017-09-01T00:00:00`` stays FALSE.
+      { @T15:59:59 }             ~contains @T15:59:59.000             true
+      { @2017-09-01T00:00:00.000 } ~contains @2017-09-01T00:00:00    true
+      { @2017-09-01T00 }         ~contains @2017-09-01T00:00:00      false
     """
     if a is None and b is None:
         return True
@@ -2332,16 +2503,10 @@ def cqlDateTimeEquivalentListElement(a: str | None, b: str | None) -> bool:
         return False
     a_s, b_s = str(a), str(b)
     try:
-        cmp, certain = _compare_at_min_precision(
-            a_s,
-            b_s,
-            combined_seconds_ms=_is_time_only_text(a_s) and _is_time_only_text(b_s),
-        )
+        cmp, certain = _list_element_temporal_compare(a_s, b_s)
     except (ValueError, KeyError, OverflowError):
         return False
-    if not certain:
-        return False
-    return cmp == 0
+    return certain and cmp == 0
 
 
 def _extract_datetime_from_interval(s: str) -> str:

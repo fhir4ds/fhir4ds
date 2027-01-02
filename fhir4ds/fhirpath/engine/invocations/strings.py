@@ -4,7 +4,7 @@ import html
 import json
 import re
 from ...engine import util as util
-from ...engine.errors import FHIRPathError
+from ...engine.errors import FHIRPathError, FHIRPathFunctionError
 
 # Maximum allowed length for user-supplied regex patterns.
 # Prevents excessive compilation time and mitigates ReDoS risk.
@@ -201,6 +201,11 @@ def ensure_string_singleton(x):
 
 
 def index_of(ctx, coll, substr):
+    # QA-D01-005 (v0.0.33): a multi-item input is an error (§5 preamble)
+    # whatever the argument is, as for `(1|2).indexOf('a')` (native agrees);
+    # the §4.4.2 empty-argument result then applies to a singleton input.
+    if len(coll) > 1:
+        raise FHIRPathError("Expected string, but got " + str(coll))
     if util.is_empty(substr):
         return []
     string = ensure_string_singleton(coll)
@@ -275,18 +280,25 @@ def split(ctx, coll, delimiter):
     return string.split(delimiter)
 
 
+# QA-D01-006 (v0.0.33): §8.1 Whitespace is tab, LF, CR and space only;
+# `str.strip()` without an argument also removes NBSP, U+3000, U+2028, …
+_FHIRPATH_WHITESPACE = "\t\n\r "
+
+
 def trim(ctx, coll):
     string = ensure_string_singleton(coll)
-    return string.strip()
+    return string.strip(_FHIRPATH_WHITESPACE)
 
 
 def encode(ctx, coll, format):
-    if not coll:
+    if util.is_empty(coll):
         return []
 
-    str_to_encode = util.get_data(coll[0]) if isinstance(coll, list) else coll
-    if not str_to_encode or not isinstance(str_to_encode, str):
-        return []
+    # v0.0.33 (R1 ask 1b): §5.6 preamble / §6.3.2 - a String function given a
+    # non-String input signals an error, as `upper`/`split`/`indexOf` do; the
+    # official corpus marks it `invalid="semantic"` (testStartsWithNonString1).
+    # Native agrees; returning [] here made `fhirpath_is_valid` report it valid.
+    str_to_encode = ensure_string_singleton(coll)
 
     if format in ["urlbase64", "base64url"]:
         encoded = base64.b64encode(str_to_encode.encode()).decode()
@@ -302,12 +314,14 @@ def encode(ctx, coll, format):
 
 
 def decode(ctx, coll, format):
-    if not coll:
+    if util.is_empty(coll):
         return []
 
-    str_to_decode = util.get_data(coll[0]) if isinstance(coll, list) else coll
-    if not str_to_decode or not isinstance(str_to_decode, str):
-        return []
+    # v0.0.33 (R1 ask 1b): §5.6 preamble / §6.3.2 - a String function given a
+    # non-String input signals an error, as `upper`/`split`/`indexOf` do; the
+    # official corpus marks it `invalid="semantic"` (testStartsWithNonString1).
+    # Native agrees; returning [] here made `fhirpath_is_valid` report it valid.
+    str_to_decode = ensure_string_singleton(coll)
 
     try:
         if format in ["urlbase64", "base64url"]:
@@ -330,13 +344,21 @@ def decode(ctx, coll, format):
 
 
 def join(ctx, coll, separator=""):
+    # QA-D01-005 (v0.0.33): §4.4.2 — an empty argument gives an empty result
+    # (was a bare `AttributeError` from `[].join`, swallowed by the UDF
+    # wrapper; native used to segfault on the same input, QA-D01-001).
+    if util.is_empty(separator):
+        return []
     stringValues = []
     for n in coll:
         d = util.get_data(n)
         if isinstance(d, str):
             stringValues.append(d)
         else:
-            raise TypeError("Join requires a collection of strings.")
+            # QA-D01-005 (v0.0.33): a typed FHIRPath error (§5.6 preamble
+            # "an item that is not a String … signal an error"), not a bare
+            # TypeError swallowed by the UDF wrapper.
+            raise FHIRPathFunctionError("join", "requires a collection of Strings.")
 
     if not stringValues:
         # v0.0.24 it2 (HISTORIAN, upstream corpus refresh): join of an empty

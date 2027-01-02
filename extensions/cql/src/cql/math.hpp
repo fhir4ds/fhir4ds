@@ -47,4 +47,33 @@ struct CqlDivideResult {
 // operands, zero divisor, or out-of-range results.
 Optional<CqlDivideResult> cql_divide_text(const std::string &a, const std::string &b);
 
+// CQL 1.5 §6 arithmetic on the §22.21 uncertainty transport. One operand is
+// integer text, decimal text, or `{"start":n,"end":n,...}`; every endpoint is
+// held as a count of 1e-8 units (the CQL Decimal scale) in 128 bits, so an
+// Integer beside a Decimal is the §6 promotion and a result outside the
+// Decimal range (28 digits) is NullOpt, never a wrapped value.
+struct UncertainNumber {
+	__int128 low;
+	__int128 high;
+};
+
+// NullOpt for a text that is none of the three shapes.
+Optional<UncertainNumber> uncertain_number_parse(const std::string &text);
+
+// `low == high` and a whole number → integer text; a whole number → integer
+// text; else the shortest (scale <= 8) decimal text. `uncertain_number_text`
+// writes the interval JSON for a range and the value text for a crisp number.
+std::string uncertain_endpoint_text(__int128 units);
+std::string uncertain_number_text(__int128 low, __int128 high);
+
+// Endpoint sum / difference at scale 8; false when the result leaves the
+// Decimal range.
+bool uncertain_add(__int128 a, __int128 b, __int128 &out);
+bool uncertain_subtract(__int128 a, __int128 b, __int128 &out);
+
+// Endpoint product at scale 8, rounded half away from zero; false when the
+// exact product cannot be held (it is then far outside the Decimal range) or
+// the rounded result leaves the range.
+bool uncertain_multiply(__int128 a, __int128 b, __int128 &out);
+
 } // namespace cql

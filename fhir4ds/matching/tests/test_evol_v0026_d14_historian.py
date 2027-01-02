@@ -22,13 +22,16 @@ from fhir4ds.matching import rules as m_rules
 from fhir4ds.matching import store as m_store
 from fhir4ds.matching.name_embedding import name_distance_band
 
-# Non-fuzzy name pairs per band (verified against the pinned artifact;
-# fuzzy-equal pairs would let Category-1 rules preempt the E-rules).
-TIGHT = ("rick", "nick")    # band == tight, not name_fuzzy_match
-MID = ("rick", "sophia")    # band == mid, not name_fuzzy_match
-LOOSE = ("rick", "sue")     # band == loose, not name_fuzzy_match
-
-
+# Non-fuzzy VARIANT name pairs per band (verified against the pinned
+# artifact; fuzzy-equal pairs would let Category-1 rules preempt the
+# E-rules). v0.0.33 (QA-D14-001): the E-rules admit a band only for a pair
+# that may be variants of ONE name (`fuzzy.name_variant_band`), so the
+# vehicles share their first letter and carry >= 4 letters each; the former
+# vehicles (rick/nick, rick/sophia, rick/sue) are pinned as refusals in
+# test_evol_v0033_d14.py.
+TIGHT = ("abdiaziz", "abdirizak")   # band == tight, not name_fuzzy_match
+MID = ("abdiaziz", "abdinasir")      # band == mid against the SAME query name
+LOOSE = ("abdiaziz", "abdirahin")    # band == loose against the same query name
 def _patient(pid, first, *, ssn=None, phone="555-000-0001"):
     r = {
         "resourceType": "Patient",

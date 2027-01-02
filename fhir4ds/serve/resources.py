@@ -8,6 +8,7 @@ fields the operations depend on are validated.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -178,12 +179,18 @@ def _optional_integer(query_params: Any, name: str) -> int | None:
     raw = query_params.get(name) if query_params is not None else None
     if raw is None or raw == "":
         return None
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
+    # FHIR R4 datatypes.html `integer`: `[0]|[-+]?[1-9][0-9]*`. Python's
+    # `int()` is wider (underscores, fullwidth digits, surrounding
+    # whitespace) and silently served `_count=1_0` as a page of ten.
+    if not isinstance(raw, str) or not FHIR_INTEGER_PATTERN.fullmatch(raw):
         raise bad_request(
             f"{name} must be an integer; got {raw!r}", expression=[name]
-        ) from None
+        )
+    return int(raw)
+
+
+#: The FHIR ``integer`` lexical space (R4 datatypes.html).
+FHIR_INTEGER_PATTERN = re.compile(r"[0]|[-+]?[1-9][0-9]*")
 
 
 __all__ = [

@@ -998,20 +998,17 @@ def test_fhir_primitive_is_element_root_subtype_fp20_historian(
 def test_as_element_on_primitive_preserves_empty_parity_fp20_historian(
     monkeypatch,
 ) -> None:
-    """FP-20 HISTORIAN iteration 1 (2026-06-30) QA-001 follow-up.
+    """FP-20 HISTORIAN iteration 1 (2026-06-30) QA-001 follow-up; corrected in
+    v0.0.33 round 2 (QA-D01-003).
 
-    The surgical fix for `is Element` is gated on `!exact` so that the
-    `as`/`ofType` paths (which call fn_isType with exact=true for
-    primitives) continue to return empty for `as Element`. This preserves
-    Python fallback parity — both backends currently return empty for
-    `as Element` on a FHIR primitive (Python's `as Element` returns
-    empty even though `is Element` returns true). When Python's `as
-    Element` is fixed to return the input, this gate should be removed.
-
-    FP-15 HISTORIAN (2026-08-18): confirmed this gate is required, not
-    temporary: official fixtures testFHIRPathAsFunction11/13 pin exact-match
-    `as` for FHIR primitives (`gender.as(string)` -> EMPTY), so `as Element`
-    on a primitive stays empty in both engines.
+    FHIRPath §6.3.3: `as` "returns the value of the left operand if it is of
+    the type specified in the second operand, or a subclass thereof", and in
+    FHIR R4 every primitive datatype derives from Element, so `x as Element`
+    is `x` for a primitive — as `x is Element` is already true on both engines.
+    The official fixtures pin exactness for a PRIMITIVE specifier only
+    (testFHIRPathAsFunction11/13: `gender.as(string)` / `.as(id)` are empty,
+    `.as(code)` is `male`); none pins `as Element`. The exactness is a property
+    of the specifier (`types.py::as_fn`, native `fn_asType`), not of the input.
     """
     resource = json.dumps({
         "resourceType": "Patient",
@@ -1019,26 +1016,30 @@ def test_as_element_on_primitive_preserves_empty_parity_fp20_historian(
         "active": True,
         "valueInteger": 3,
     })
-    expressions = [
-        "valueInteger as Element",
-        "active as Element",
-    ]
+    expectations = {
+        "valueInteger as Element": "[3]",
+        "active as Element": "[true]",
+        "id as Element": '["p1"]',
+        # a primitive specifier stays exact (testFHIRPathAsFunction11)
+        "id as string": None,
+    }
     native = _connection()
     fallback = _python_fallback_connection(monkeypatch)
     try:
-        for expression in ["valueInteger as Element", "active as Element"]:
+        for expression, expected_json in expectations.items():
             native_row = native.execute(
                 "SELECT fhirpath_json(?::JSON, ?)", [resource, expression]
             ).fetchone()[0]
             fallback_row = fallback.execute(
                 "SELECT fhirpath_json(?::JSON, ?)", [resource, expression]
             ).fetchone()[0]
-            # Both must be empty (None/NULL): fixtures pin exact-match `as`
-            assert native_row is None, (
-                f"native should return NULL for {expression!r}, got {native_row!r}"
+            assert fallback_row == expected_json, (
+                f"fallback wrong for {expression!r}: got {fallback_row!r}, "
+                f"expected {expected_json!r}"
             )
-            assert fallback_row is None, (
-                f"fallback should return NULL for {expression!r}, got {fallback_row!r}"
+            assert native_row == expected_json, (
+                f"native wrong for {expression!r}: got {native_row!r}, "
+                f"expected {expected_json!r}"
             )
     finally:
         native.close()

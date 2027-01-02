@@ -100,6 +100,8 @@ run_encounter_dedup(resources, run_id, *,
 | `create_dedup_linkage_table(conn)` / `upsert_dedup_linkage(...)` | Idempotent dedup Linkage storage (`DEDUP_LINKAGE_DDL`, `TEMPORAL_DEDUP_EXTENSION_URL`). |
 | `load_dedup_linkage_resources(conn)` | Read back Linkage resources. |
 | `delete_linkage(...)` / `infer_window_rule(cluster)` | Linkage maintenance and window-rule labeling. |
+| `refuse_legacy_linkage(conn)` | Raises `LegacyLinkageError` (a `RuntimeError`) when `dedup_linkage` holds rows whose dedup id was not computed from the `(resourceType, id)` pairs the row names (state written by 0.0.32 or earlier). Called by the runners and by `upsert_dedup_linkage`. |
+| `delete_linkage(conn, dedup_id=None)` | Delete one Linkage row, or every row when `dedup_id` is `None`; returns the number deleted. The remedy `LegacyLinkageError` names. |
 | `create_dedup_audit_table(conn)` / `record_dedup_audit(...)` / `load_dedup_audit(conn, run_id)` | Audit surface (`DEDUP_AUDIT_DDL`). |
 | `write_curation_queue(path, entries)` | Deterministic JSONL queue writer (`CURATION_QUEUE_FILENAME`). |
 | `DedupCodeProposer` | Versioned, default-off proposal Protocol (`PROPOSER_INTERFACE_VERSION`). |

@@ -40,3 +40,25 @@ fhir4ds dev [dir] [--port PORT] [--cql-dir DIR ...] [--valueset-dir DIR ...]
 ```
 
 `--data-dir` holds `*.ndjson` files or JSON bundles; `--no-open` suppresses opening the browser. Defaults: port `8765`.
+
+## 4. Request boundary
+
+- Every mutating request is checked for a loopback `Host` (or the address the
+  server is bound to) and, when it carries an `Origin`, for that origin being
+  exactly `http://<Host>`; otherwise the server answers `403` with a
+  `FORBIDDEN` envelope and mutates nothing (`api._reject_untrusted_request`).
+- Every path a route reads, writes or deletes goes through `sandbox`, so an
+  absolute path, `..`, a NUL byte or a symlink that leaves the workspace roots
+  is refused before anything is read or written.
+- Every write lands through an atomic helper: a reader sees the old or the new
+  file, never a partial one, and a write the route answered survives a crash.
+
+## 5. `fhir4ds.devserver.sandbox`
+
+| Name | Purpose |
+|------|---------|
+| `resolve_inside(roots, candidate) -> Path` | Resolve `candidate` (symlinks followed) and require it inside one of `roots`; otherwise `PathEscapeError`. |
+| `resolve_write_target(roots, candidate) -> Path` | The path a route may create or rewrite, contained like `resolve_inside`; a new file needs one ordinary name and a parent that resolves inside a root. |
+| `PathEscapeError(ValueError)` | A path resolves outside every root, or is not text (a NUL byte or a non-string part). |
+| `atomic_write_text(path, text)` / `atomic_write_bytes(path, data)` | Write through a temporary file in the same directory, `fsync`, and `os.replace`; an existing file keeps its mode, a new one gets what `open()` gives. |
+| `file_lock(path)` | Context manager that serialises read-modify-write cycles on one file across handler threads. |

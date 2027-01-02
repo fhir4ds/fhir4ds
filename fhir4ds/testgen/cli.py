@@ -21,7 +21,8 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fhir4ds.cli.exit_codes import exit_code_for
+from fhir4ds.cql.errors import CQLError
+from fhir4ds.cli.exit_codes import report, run_phase
 
 from .coverage import compute
 from .decisionpoints import DecisionPointSet, extract_from_measure_workspace
@@ -467,79 +468,81 @@ class _Setup:
 
 def run_coverage(args: argparse.Namespace) -> int:
     setup = _Setup(args)
-    observations = []
-    errors: list[dict[str, str]] = []
-    with RunEvaluator(
-        setup.points,
-        setup.main,
-        setup.includes,
-        populations=setup.populations,
-        valuesets=setup.valuesets,
-        parameters=setup.options.parameters,
-    ) as evaluator:
-        evaluator.load(setup.fixtures)
-        for patient_id in sorted(setup.fixtures):
-            _, observation, diagnostics = evaluator.observe(patient_id)
-            if diagnostics:
-                errors.append({"patient_id": patient_id, "diagnostics": diagnostics[:5]})
-                continue
-            observations.append(observation)
-    report = compute(setup.points, observations).to_dict()
-    report["fixtures"] = setup.fixture_summary()
-    report["errors"] = errors
-    _emit(report, args.out)
-    if errors:
-        print(
-            f"ERROR: {len(errors)} of {len(setup.fixtures)} patients failed to evaluate; "
-            "see 'errors' in the report",
-            file=sys.stderr,
-        )
-        return 1
-    return 0
+    with run_phase():
+        observations = []
+        errors: list[dict[str, str]] = []
+        with RunEvaluator(
+            setup.points,
+            setup.main,
+            setup.includes,
+            populations=setup.populations,
+            valuesets=setup.valuesets,
+            parameters=setup.options.parameters,
+        ) as evaluator:
+            evaluator.load(setup.fixtures)
+            for patient_id in sorted(setup.fixtures):
+                _, observation, diagnostics = evaluator.observe(patient_id)
+                if diagnostics:
+                    errors.append({"patient_id": patient_id, "diagnostics": diagnostics[:5]})
+                    continue
+                observations.append(observation)
+        report = compute(setup.points, observations).to_dict()
+        report["fixtures"] = setup.fixture_summary()
+        report["errors"] = errors
+        _emit(report, args.out)
+        if errors:
+            print(
+                f"ERROR: {len(errors)} of {len(setup.fixtures)} patients failed to evaluate; "
+                "see 'errors' in the report",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
 
 
 def run_generate(args: argparse.Namespace) -> int:
     setup = _Setup(args)
-    result = generate_candidates(
-        setup.points,
-        setup.fixtures,
-        setup.main,
-        setup.includes,
-        populations=setup.populations,
-        valuesets=setup.valuesets,
-        options=setup.options,
-    )
-    out = Path(args.out)
-    candidates = list(result.candidates)
-    write_candidates_json(candidates, out / "candidates.json")
-    errors = list(result.errors)
-    _write_json(out / "coverage_before.json", result.coverage_before.to_dict())
-    _write_json(out / "coverage_after.json", result.coverage_after.to_dict())
-    cases = write_tests_json(candidates, setup.populations, out / "tests.json")
-    for candidate in candidates:
-        fixture = result.fixtures.get(candidate.patient_id)
-        if fixture is not None:
-            write_candidate_fixture(candidate, fixture, out / "fixtures")
-    summary = {
-        "schema": 1,
-        "ok": not errors,
-        "out": str(out),
-        "stats": result.stats.to_dict(),
-        "verify_cases": cases,
-        "coverage_before": result.coverage_before.to_dict()["header"],
-        "coverage_after": result.coverage_after.to_dict()["header"],
-        "fixtures": setup.fixture_summary(),
-        "decision_points": len(setup.points.points),
-        "errors": [{"patient_id": pid, "diagnostics": d[:5]} for pid, d in result.errors],
-    }
-    print(json.dumps(summary, indent=2))
-    if errors:
-        print(
-            f"ERROR: {len(errors)} seed or candidate evaluations failed; see 'errors'",
-            file=sys.stderr,
+    with run_phase():
+        result = generate_candidates(
+            setup.points,
+            setup.fixtures,
+            setup.main,
+            setup.includes,
+            populations=setup.populations,
+            valuesets=setup.valuesets,
+            options=setup.options,
         )
-        return 1
-    return 0
+        out = Path(args.out)
+        candidates = list(result.candidates)
+        write_candidates_json(candidates, out / "candidates.json")
+        errors = list(result.errors)
+        _write_json(out / "coverage_before.json", result.coverage_before.to_dict())
+        _write_json(out / "coverage_after.json", result.coverage_after.to_dict())
+        cases = write_tests_json(candidates, setup.populations, out / "tests.json")
+        for candidate in candidates:
+            fixture = result.fixtures.get(candidate.patient_id)
+            if fixture is not None:
+                write_candidate_fixture(candidate, fixture, out / "fixtures")
+        summary = {
+            "schema": 1,
+            "ok": not errors,
+            "out": str(out),
+            "stats": result.stats.to_dict(),
+            "verify_cases": cases,
+            "coverage_before": result.coverage_before.to_dict()["header"],
+            "coverage_after": result.coverage_after.to_dict()["header"],
+            "fixtures": setup.fixture_summary(),
+            "decision_points": len(setup.points.points),
+            "errors": [{"patient_id": pid, "diagnostics": d[:5]} for pid, d in result.errors],
+        }
+        print(json.dumps(summary, indent=2))
+        if errors:
+            print(
+                f"ERROR: {len(errors)} seed or candidate evaluations failed; see 'errors'",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
 
 
 def run_replay(args: argparse.Namespace) -> int:
@@ -548,30 +551,31 @@ def run_replay(args: argparse.Namespace) -> int:
     raw_candidates = document.get("candidates") if isinstance(document, dict) else document
     if not isinstance(raw_candidates, list) or not all(isinstance(c, dict) for c in raw_candidates):
         raise ValueError("--candidates must hold a JSON object with a 'candidates' list of objects")
-    outcomes: list[dict[str, Any]] = []
-    mismatches = 0
-    with RunEvaluator(
-        setup.points,
-        setup.main,
-        setup.includes,
-        populations=setup.populations,
-        valuesets=setup.valuesets,
-        parameters=setup.options.parameters,
-    ) as evaluator:
-        for raw in raw_candidates:
-            outcome = _replay_one(evaluator, setup, raw)
-            mismatches += outcome["result"] in ("error", "mismatch")
-            outcomes.append(outcome)
-    report = {
-        "schema": 1,
-        "ok": mismatches == 0,
-        "replayed": sum(outcome["result"] != "skipped" for outcome in outcomes),
-        "mismatches": mismatches,
-        "outcomes": outcomes,
-    }
-    _write_json(Path(args.out) / "replay.json", report)
-    print(json.dumps({k: report[k] for k in ("schema", "ok", "replayed", "mismatches")}, indent=2))
-    return 0 if mismatches == 0 else 1
+    with run_phase():
+        outcomes: list[dict[str, Any]] = []
+        mismatches = 0
+        with RunEvaluator(
+            setup.points,
+            setup.main,
+            setup.includes,
+            populations=setup.populations,
+            valuesets=setup.valuesets,
+            parameters=setup.options.parameters,
+        ) as evaluator:
+            for raw in raw_candidates:
+                outcome = _replay_one(evaluator, setup, raw)
+                mismatches += outcome["result"] in ("error", "mismatch")
+                outcomes.append(outcome)
+        report = {
+            "schema": 1,
+            "ok": mismatches == 0,
+            "replayed": sum(outcome["result"] != "skipped" for outcome in outcomes),
+            "mismatches": mismatches,
+            "outcomes": outcomes,
+        }
+        _write_json(Path(args.out) / "replay.json", report)
+        print(json.dumps({k: report[k] for k in ("schema", "ok", "replayed", "mismatches")}, indent=2))
+        return 0 if mismatches == 0 else 1
 
 
 def _replay_one(evaluator: RunEvaluator, setup: _Setup, raw: dict[str, Any]) -> dict[str, Any]:
@@ -664,6 +668,6 @@ def run(args: argparse.Namespace) -> int:
         if args.verb == "generate":
             return run_generate(args)
         return run_replay(args)
-    except (ValueError, OSError, json.JSONDecodeError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return exit_code_for(exc)
+    except (ValueError, OSError, json.JSONDecodeError, CQLError) as exc:
+        # QA-D08-001: a CQL parse error is input (exit 2), never a traceback.
+        return report("ERROR", exc)

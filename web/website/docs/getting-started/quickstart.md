@@ -21,9 +21,10 @@ The fastest way to get started is to "attach" FHIR4DS to your existing data. Unl
 import fhir4ds
 from fhir4ds.sources import FileSystemSource
 
-# Create a connection and mount local NDJSON or Parquet files instantly
+# Create a connection and mount local NDJSON files (the default format is
+# parquet; name ndjson for line-delimited FHIR)
 con = fhir4ds.create_connection(
-    source=FileSystemSource("data/**/*.ndjson")
+    source=FileSystemSource("data/**/*.ndjson", format="ndjson")
 )
 
 # Your data is now available as the 'resources' view
@@ -57,7 +58,10 @@ result = fhir4ds.evaluate_measure(
         "ip": "Initial Population",
         "denom": "Denominator",
         "numer": "Numerator",
-    }
+    },
+    # Required CQL parameters have no default; supply them or the
+    # translation raises TranslationError naming the parameter.
+    parameters={"Measurement Period": ("2025-01-01", "2025-12-31")},
 )
 
 print(result)  # a pandas.DataFrame

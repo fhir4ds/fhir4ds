@@ -109,6 +109,7 @@ Out of the package (who consumes viewdef):
 - The legacy lateral helpers in `fhir4ds/viewdef/unnest.py` are emitted only when `chain is None` (deprecated union.py compatibility); changes there must stay in lockstep with the chain path (`generator.py:2302-2312`).
 - `fhir4ds/viewdef/join.py` uses only the FIRST TWO on-clause paths and ignores the rest silently; the module is a legacy public surface not driving current generation (`join.py:84-96`).
 - `fhir_type_to_duckdb` raises on unknown types (no VARCHAR fallback); new FHIR primitives require editing `_FHIR_TYPE_TO_DUCKDB` (`types.py:1343-1347`).
+- The `column.collection` branch runs first for every path, bare `` and `%context` included; for `` the type probe is the physical-JSON guard (`fhir4ds/viewdef/generator.py::generate_column_expr`). Cardinality has its own lazy `CASE` with its own message. `_next_alias` emits ASCII-only aliases that start with a letter.
 
 ## Open questions
 

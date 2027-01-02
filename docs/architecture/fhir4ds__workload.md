@@ -204,6 +204,8 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
   2026-12-20 on the MIMIC demo: CMS125 22.8 s for 813,540 Observations (it was
   4,034 s when a value-set condition re-extracted the document per code); the
   scale test bounds the shape.
+- `setting_to_bytes(text, setting)` (`fhir4ds/workload/assess.py`) parses one memory-setting value; an unlisted unit or a value with no number raises `SettingUnitError` (a `ValueError`) naming the setting and the value, never a `KeyError` that aborts the assessment.
+- In `fhir4ds/workload/extract.py`, a property chain read through a call is the predicate kind `call`, and `contract._UNEVALUABLE_PREDICATE_KINDS` (`temporal`, `call`) is the one statement both sides consult: such a requirement is `partial` and `matching_records` is `None`.
 
 ## Open questions
 

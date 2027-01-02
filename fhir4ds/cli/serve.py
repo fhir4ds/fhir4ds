@@ -12,10 +12,14 @@ Status lines go to stderr so stdout stays free for structured output.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import sys
 from pathlib import Path
 
+import duckdb
+
+from fhir4ds.cli.exit_codes import InvalidInputError, exit_code_for, report
 from fhir4ds.serve.config import ServeConfig
 
 
@@ -164,6 +168,10 @@ def run(args: argparse.Namespace) -> int:
     """Start the server. Returns a process exit code."""
     try:
         config = build_config(args)
+        if args.log_config is not None and not Path(args.log_config).is_file():
+            raise ValueError(f"--log-config {args.log_config}: not a file")
+        if args.resources is not None and not Path(args.resources).exists():
+            raise ValueError(f"--resources {args.resources}: not found")
     except ValueError as exc:
         print(f"fhir4ds serve: {exc}", file=sys.stderr)
         return 2
@@ -184,9 +192,10 @@ def run(args: argparse.Namespace) -> int:
     if args.resources:
         try:
             loaded = load_resources(context, Path(args.resources))
-        except Exception as exc:  # noqa: BLE001 - report and exit, never traceback
-            print(f"fhir4ds serve: failed to load {args.resources}: {exc}", file=sys.stderr)
-            return 2
+        except (OSError, ValueError, TypeError, duckdb.Error) as exc:
+            # QA-D08-004: the file's kind decides the loader; a bad file names itself.
+            print(f"fhir4ds serve: --resources {args.resources}: {exc}", file=sys.stderr)
+            return exit_code_for(exc)
         print(f"loaded {loaded} resources from {args.resources}", file=sys.stderr)
 
     try:
@@ -204,13 +213,23 @@ def run(args: argparse.Namespace) -> int:
         f"(source table: {config.source_table})",
         file=sys.stderr,
     )
-    uvicorn.run(
-        app,
-        host=config.host,
-        port=config.port,
-        log_level=args.log_level,
-        log_config=getattr(args, "log_config", None),
-    )
+    try:
+        uvicorn.run(
+            app,
+            host=config.host,
+            port=config.port,
+            log_level=args.log_level,
+            log_config=args.log_config,
+        )
+    except OSError as exc:
+        # A busy port or an unusable --log-config: what the user typed (exit 2)
+        # when it names the path; anything else is a failure of the run.
+        if exc.errno == errno.EADDRINUSE:
+            return report(
+                "fhir4ds serve",
+                InvalidInputError(f"port {config.port} is already in use; pass --port PORT"),
+            )
+        return report("fhir4ds serve", exc)
     return 0
 
 
@@ -220,6 +239,10 @@ def load_resources(context, path: Path) -> int:
     The loader writes to a plain table, so it fills a scratch table and the rows
     are then appended through the writer — every preloaded resource gets a
     ``_seq`` like any other write, and is published with the first flush.
+
+    The path's kind decides the loader (QA-D08-004): a directory goes through
+    ``load_directory``, a line-delimited file (``.ndjson`` / ``.jsonl``) through
+    ``load_ndjson``, any other file through ``load_file`` (a Bundle or a resource).
     """
     import json
 
@@ -230,7 +253,7 @@ def load_resources(context, path: Path) -> int:
     results = []
     with context.lock:
         loader = FHIRDataLoader(connection, table_name=scratch)
-        loader.load_directory(path) if path.is_dir() else loader.load_file(path)
+        _load_path(loader, path)
         rows = connection.execute(f"SELECT resource FROM {scratch}").fetchall()
         connection.execute(f"DROP TABLE {scratch}")
         payload = [
@@ -275,6 +298,18 @@ def load_resources(context, path: Path) -> int:
         except Exception as exc:  # noqa: BLE001 - rows stay buffered for the tick
             print(f"fhir4ds serve: seed publish deferred to flush tick: {exc}", file=sys.stderr)
     return len(results)
+
+
+def _load_path(loader, path: Path) -> int:
+    """Load ``path`` with the loader its kind names: a directory, a
+    line-delimited file (``.ndjson`` / ``.jsonl``), or a JSON document."""
+    from fhir4ds.cli.inputs import LINE_DELIMITED_SUFFIXES
+
+    if path.is_dir():
+        return loader.load_directory(path)
+    if path.suffix.lower() in LINE_DELIMITED_SUFFIXES:
+        return loader.load_ndjson(path)
+    return loader.load_file(path)
 
 
 __all__ = ["configure_parser", "run", "build_config", "load_resources"]

@@ -22,6 +22,7 @@ from .audit import create_audit_tables, record_match_audit
 from .corpus import (
     CorpusReport,
     build_membership,
+    excluded_linkage_edges,
     find_contradictions,
     individual_context_patients,
     individual_patients_view,
@@ -88,7 +89,7 @@ from .store import (
     index_patient,
 )
 
-__version__ = "0.0.32"
+__version__ = "0.0.33"
 
 __all__ = [
     "register_matching_macros",
@@ -140,6 +141,7 @@ __all__ = [
     "build_membership",
     "individual_context_patients",
     "find_contradictions",
+    "excluded_linkage_edges",
     "individual_patients_view",
     # AMUX-150 chunk B: identity strategies
     "extract_practitioner_fields",

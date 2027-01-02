@@ -71,7 +71,7 @@ Pass a `CloudCredentials` instance to suppress this warning.
 
 Mounts the file source as the `resources` view:
 1. Configures cloud credentials (if provided).
-2. Builds the DuckDB scan expression (`read_parquet()`, `read_json_auto()`, or `iceberg_scan()`).
+2. Builds the DuckDB scan expression (`read_parquet()`, `read_json()` under the frozen column spec for `ndjson`, or `iceberg_scan()`). For `ndjson` the spec is sniffed once here (`_freeze_json_columns`: `DESCRIBE` over `read_json_auto(..., sample_size=-1)`) and dropped by `unregister()` or by a failed `register()`; a file added later is read under it.
 3. Creates `CREATE OR REPLACE VIEW resources` with explicit type casts.
 4. Calls `validate_schema()`.
 

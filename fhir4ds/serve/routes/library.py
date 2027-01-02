@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Depends, Request
 from starlette.responses import Response
 
 from ..config import ServeContext, context_for
@@ -29,7 +29,7 @@ from ..execution import (
     sqlquery_operation,
 )
 from ..metadata import SQLQUERY_RUN_DEFINITION, cap_interaction, cap_operation
-from ..parameters import ParametersBag
+from ..parameters import ParametersBag, parsed_json_body
 from ..resources import (
     parse_resource_body,
     require_resource,
@@ -86,7 +86,7 @@ def _resolve_type_level_library(context: ServeContext, bag: ParametersBag) -> di
 
 @router.post("/Library", status_code=201, summary="Create or replace a Library")
 @cap_interaction(resource=RESOURCE, interaction="create")
-def create_library(request: Request, body: Any | None = Body(default=None)) -> Response:
+def create_library(request: Request, body: Any = Depends(parsed_json_body)) -> Response:
     """Store a Library (create, or replace when the id already exists)."""
     context = context_for(request)
     resource = parse_resource_body(body, expected_type=RESOURCE)
@@ -127,7 +127,7 @@ def read_library(library_id: str, request: Request) -> Response:
     documentation=_OPERATION_DOC,
 )
 def system_sqlquery_run(
-    request: Request, body: Any | None = Body(default=None)
+    request: Request, body: Any = Depends(parsed_json_body)
 ) -> Response:
     """Execute a SQLQuery Library supplied by reference or inline."""
     context = context_for(request)
@@ -151,7 +151,7 @@ def system_sqlquery_run(
     documentation=_OPERATION_DOC,
 )
 def type_level_sqlquery_run(
-    request: Request, body: Any | None = Body(default=None)
+    request: Request, body: Any = Depends(parsed_json_body)
 ) -> Response:
     """Execute a SQLQuery Library supplied by reference or inline."""
     context = context_for(request)
@@ -175,7 +175,7 @@ def type_level_sqlquery_run(
     documentation=_OPERATION_DOC,
 )
 def instance_sqlquery_run(
-    library_id: str, request: Request, body: Any | None = Body(default=None)
+    library_id: str, request: Request, body: Any = Depends(parsed_json_body)
 ) -> Response:
     """Execute the stored Library identified by the request path."""
     context = context_for(request)

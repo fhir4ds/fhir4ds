@@ -60,3 +60,8 @@ Run with: `python3 -m pytest fhir4ds/realism/tests -q`
 
 Architecture page: [docs/architecture/fhir4ds__realism.md](../../docs/architecture/fhir4ds__realism.md)
 
+
+- `rebase_future_birthdates` shifts only a birthDate AFTER today (`date.today()`, or the
+  `today=` argument), compared at the date's own precision; a fixed `year > 2000` cutoff
+  rebased a cohort born 2001-2015 by a century (QA-D19-001). `today=` is the seam a test
+  passes — never a monkeypatched `date`.

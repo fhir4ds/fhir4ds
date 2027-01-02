@@ -58,6 +58,18 @@ EXIT_OK = 0
 EXIT_CORPUS_INTEGRITY = 2
 EXIT_LEDGER_STALE = 3
 
+
+class HarnessError(Exception):
+    """The CORPUS cell is not runnable as written: a harness failure.
+
+    Never a translation error and never an expected-invalid match: a cell that
+    raises one of these is red whatever ``invalid=`` says (``run_test``).
+    """
+
+
+class UnresolvedOutputError(HarnessError):
+    """An ``<output name="...">`` names no define of the library under test."""
+
 # Suite key used for corpus-integrity failures. It appears in the report so
 # every downstream reader (run_all.get_summary, conformance_log._collect_stats)
 # counts a real failure instead of reading a previous run's numbers.
@@ -602,7 +614,20 @@ class CorpusTest:
     test_elem: Any
     superseded: bool  # recorded as pass ("superseded by 2.0 pin"), never executed
     fixture_version: str | None = None  # the <test version="..."> declaration
-    invalid_kind: str | None = None  # the <expression invalid="..."> declaration
+    invalid_kind: str | None = None  # the <expression|library invalid="..."> declaration
+    # tests/testSchema.xsd ``Test``: the item under test is EXACTLY ONE of
+    # <expression> (a bare CQL expression) or <library> (a whole library whose
+    # defines are matched to <output name="...">). ``output_name`` is the define
+    # an <output> names (None for the expression shape, and for a library that
+    # asserts only ``invalid="..."`` and so carries no <output>).
+    is_library: bool = False
+    output_name: str | None = None
+    # <capability code="..." value="..."/> declared for the cell (tests -> group ->
+    # test, a later ``code`` overriding an earlier one). The schema documents it
+    # as "a capability under test" and the reference runner only types it
+    # (cql-tests-runner src/models/test-types.ts; no reader in src/conf,
+    # src/services), so it is recorded, never used to select or skip a cell.
+    capabilities: tuple[tuple[str, str | None], ...] = ()
 
 
 #: Every failing cell is attributed to the fixture that asserted it. A cell in
@@ -612,6 +637,9 @@ class CorpusTest:
 #: ``test_cql_corpus_gate_integrity`` pins it).
 FAILURE_ASSERTS_STATIC_ERROR = "fixture asserts a static error the engine evaluates"
 FAILURE_PRE_2_0_FIXTURE = "pre-2.0 fixture run against a CQL 2.0 engine"
+#: The corpus cell itself is not runnable as written (``HarnessError``): the
+#: fixture is broken, and no engine owes it anything.
+FAILURE_HARNESS = "HARNESS: corpus cell is not runnable as written"
 FAILURE_ORACLE_MISMATCH = "UNEXPLAINED oracle mismatch"
 
 #: Fixture cells the CORPUS ITSELF will correct, keyed by (corpus file, test name)
@@ -625,14 +653,12 @@ FAILURE_ORACLE_MISMATCH = "UNEXPLAINED oracle mismatch"
 #: corpus fails, and the whole ledger expires so a forgotten entry surfaces
 #: instead of ageing quietly. Same contract as
 #: ``fhir4ds/operations/tests/wasm_parity/known_gaps.json``.
-UPSTREAM_PENDING_FIXTURES: dict[tuple[str, str], str] = {
-    # #183 "Count duration uncertainties from the end of an imprecise start".
-    ("CqlDateTimeOperatorsTest.xml", "DateTimeDurationBetweenUncertainInterval"): "183",
-    ("CqlDateTimeOperatorsTest.xml", "TimeDurationBetweenHourDiffPrecision2"): "183",
-    # #184 "Compare a value without milliseconds as .000 in interval includes".
-    ("CqlIntervalOperatorsTest.xml", "TimeProperContainsNull"): "184",
-    ("CqlIntervalOperatorsTest.xml", "TimeProperInNull"): "184",
-}
+UPSTREAM_PENDING_FIXTURES: dict[tuple[str, str], str] = {}
+# Empty: the last entries (#183 "Count duration uncertainties from the end of an
+# imprecise start", #184 "Compare a value without milliseconds as .000 in
+# interval includes") merged upstream and the pin moved past them, so their cells
+# pass. The mechanism (every direction checked, hard expiry below) stays; an
+# empty ledger makes no claim and therefore trips nothing.
 
 #: Re-verify (or delete) the ledger by this date. An entry is a claim that
 #: upstream still owes a correction; that claim is only true for a while.
@@ -647,7 +673,10 @@ def _upstream_pending_pr(filename: str, test_name: str) -> str | None:
 def classify_failure(corpus_test: "CorpusTest") -> str:
     """Attribute one failing cell to the reason its FIXTURE implies.
 
-    Derived from the corpus XML only - never from the test name:
+    Derived from the corpus XML only - never from the test name. A cell that
+    raised a ``HarnessError`` is classified by ``run_test`` instead
+    (``FAILURE_HARNESS``): a fixture the gate cannot run is never attributed to
+    the engine's handling of ``invalid=``.
 
     * ``invalid="true"`` / ``invalid="semantic"`` on the expression -> the
       fixture demands the translator REJECT the call (a static-typing
@@ -676,9 +705,21 @@ class TestExecution:
     text: str | None = None  # set by execute_test_text (the VARCHAR form of ``value``)
 
 
-def test_expression(test_elem) -> tuple[str, bool, Any] | None:
-    """(cql_expr, expect_invalid, expected) or None when the test has no expression."""
+def _item_under_test(test_elem):
+    """The ``<expression>`` or ``<library>`` element: the test's item (xsd ``Test``)."""
     expr_elem = test_elem.find("ns:expression", NS)
+    return expr_elem if expr_elem is not None else test_elem.find("ns:library", NS)
+
+
+def test_expression(test_elem) -> tuple[str, bool, Any] | None:
+    """(cql_text, expect_invalid, expected) or None when the test declares no item.
+
+    ``cql_text`` is the expression, or the WHOLE library for a ``<library>`` cell.
+    ``invalid`` is read from whichever element is present (xsd gives both the
+    same ``InvalidType``), and the first ``<output>`` is the expectation of the
+    expression shape as well as of a library's named define.
+    """
+    expr_elem = _item_under_test(test_elem)
     if expr_elem is None:
         return None
     output_elem = test_elem.find("ns:output", NS)
@@ -689,11 +730,36 @@ def test_expression(test_elem) -> tuple[str, bool, Any] | None:
     )
 
 
-def translate_test_sql(cql_expr: str, connection) -> str:
-    """Translate one expression (wrapped in a dummy library) to SQL text."""
-    library_text = f"library Conformance version '1.0'\ndefine \"TestResult\": {cql_expr}"
-    results = translate_cql(library_text, connection=connection)
-    return results["TestResult"].to_sql()
+def _output_name(test_elem) -> str | None:
+    """The define an ``<output name="...">`` scores, or None (xsd ``Output``)."""
+    output_elem = test_elem.find("ns:output", NS)
+    return None if output_elem is None else output_elem.get("name")
+
+
+def translate_test_sql(
+    cql_text: str, connection, *, library: bool = False, output_name: str | None = None
+) -> str | None:
+    """Translate one item under test to the SQL of the define the cell scores.
+
+    An expression is wrapped in a dummy library and scored on ``TestResult``; a
+    library is translated AS WRITTEN and scored on the define its ``<output>``
+    names (xsd ``Library``: "Results are matched to individual defines via the
+    'name' attribute on the test's 'output' element(s)"). Returns None for a
+    library that names no output: it asserts nothing but its translatability,
+    so there is no SQL to run.
+    """
+    if not library:
+        cql_text = f"library Conformance version '1.0'\ndefine \"TestResult\": {cql_text}"
+        output_name = "TestResult"
+    results = translate_cql(cql_text, connection=connection)
+    if output_name is None:
+        return None
+    if output_name not in results:
+        raise UnresolvedOutputError(
+            f"<output name={output_name!r}> names no define of the library "
+            f"(defines: {', '.join(sorted(results))})"
+        )
+    return results[output_name].to_sql()
 
 
 def execute_test_select(conn, sql_expr: str, *, with_type: bool = False) -> TestExecution:
@@ -931,6 +997,13 @@ def _version_tuple(text: str | None) -> tuple[int, int, int] | None:
     return head + (0,) * (3 - len(head))
 
 
+def _capabilities(elem) -> tuple[tuple[str, str | None], ...]:
+    """``(code, value)`` pairs of the ``<capability>`` children of ``elem``."""
+    return tuple(
+        (cap.get("code", ""), cap.get("value")) for cap in elem.findall("ns:capability", NS)
+    )
+
+
 def iter_file_tests(filepath: Path) -> Iterator[CorpusTest]:
     """Yield every test of one corpus file, applying the gate's version gating.
 
@@ -939,47 +1012,73 @@ def iter_file_tests(filepath: Path) -> Iterator[CorpusTest]:
     """
     root = ET.parse(filepath).getroot()
     tests = root.findall(".//ns:test", NS)
-    for test_elem in tests:
-        test_name = test_elem.get("name", "unnamed")
-        # CQL version gating (f724ee4 corpus): fixtures carry version
-        # ranges. We implement CQL 2.0 semantics (precision-stepped
-        # predecessor/successor, ~in/~contains, Slice, ...), so a pin that
-        # the CORPUS ITSELF later replaced must not be scored: a test capped
-        # at ``versionTo < 2.0`` is superseded when a sibling asserts the
-        # BYTE-IDENTICAL expression at a LATER version.
-        #
-        # FHIR4-135: "later" is a version comparison, not the literal string
-        # "2.0". The corpus pairs a cap with its replacement in TWO spellings —
-        # ``versionTo="1.5.3"`` + ``version="2.0"`` (the successor/predecessor
-        # cluster, upstream #187) and ``versionTo="1.5.2"`` + ``version="1.5.3"``
-        # (the Time ms-null cells, upstream #184). The old "starts with 2.0"
-        # test honoured only the first: with the #184 pairing the capped cell
-        # kept running and kept failing, so a correction upstream shipped as a
-        # permanent red cell here. Both spellings are the corpus declaring
-        # "this pin is replaced", which is exactly what the gate must honour.
-        t_version_to = _version_tuple(test_elem.get("versionTo"))
-        superseded = False
-        if t_version_to is not None and t_version_to < _CQL_VERSION_2_0:
-            expr_el = test_elem.find("ns:expression", NS)
-            expr_text = (expr_el.text or "").strip() if expr_el is not None else ""
-            superseded = any(
-                _version_tuple(s.get("version")) is not None
-                and _version_tuple(s.get("version")) > t_version_to
-                and s.find("ns:expression", NS) is not None
-                and (s.find("ns:expression", NS).text or "").strip() == expr_text
-                for s in tests
-                if s is not test_elem
-            )
-        expr_elem = test_elem.find("ns:expression", NS)
-        invalid_attr = (expr_elem.get("invalid") or "").strip() if expr_elem is not None else ""
-        yield CorpusTest(
-            filepath.name,
-            test_name,
-            test_elem,
-            superseded,
-            fixture_version=test_elem.get("version"),
-            invalid_kind=invalid_attr if invalid_attr not in ("", "false") else None,
+
+    def walk(container, inherited: dict[str, str | None]) -> Iterator[CorpusTest]:
+        # <capability> applies "to the entire test suite unless overridden by
+        # Group or Test" (xsd Tests/Group/Test): inherited top-down.
+        caps = inherited | dict(_capabilities(container))
+        for child in container:
+            if child.tag == f"{{{NS['ns']}}}group":
+                yield from walk(child, caps)
+            elif child.tag == f"{{{NS['ns']}}}test":
+                yield _corpus_test(
+                    filepath.name, child, tests, caps | dict(_capabilities(child))
+                )
+
+    yield from walk(root, {})
+
+
+def _corpus_test(
+    filename: str, test_elem, tests: list, capabilities: dict[str, str | None]
+) -> CorpusTest:
+    """One ``<test>`` plus the gate's version-gating decision."""
+    test_name = test_elem.get("name", "unnamed")
+    # CQL version gating (f724ee4 corpus): fixtures carry version
+    # ranges. We implement CQL 2.0 semantics (precision-stepped
+    # predecessor/successor, ~in/~contains, Slice, ...), so a pin that
+    # the CORPUS ITSELF later replaced must not be scored: a test capped
+    # at ``versionTo < 2.0`` is superseded when a sibling asserts the
+    # BYTE-IDENTICAL expression at a LATER version.
+    #
+    # FHIR4-135: "later" is a version comparison, not the literal string
+    # "2.0". The corpus pairs a cap with its replacement in TWO spellings —
+    # ``versionTo="1.5.3"`` + ``version="2.0"`` (the successor/predecessor
+    # cluster, upstream #187) and ``versionTo="1.5.2"`` + ``version="1.5.3"``
+    # (the Time ms-null cells, upstream #184). The old "starts with 2.0"
+    # test honoured only the first: with the #184 pairing the capped cell
+    # kept running and kept failing, so a correction upstream shipped as a
+    # permanent red cell here. Both spellings are the corpus declaring
+    # "this pin is replaced", which is exactly what the gate must honour.
+    # The compared text is the ITEM UNDER TEST (xsd ``Test``: exactly one of
+    # <expression>/<library>), so a library-shaped cap is replaced only by
+    # the same library in the same shape.
+    item = _item_under_test(test_elem)
+    item_text = (item.text or "").strip() if item is not None else ""
+    t_version_to = _version_tuple(test_elem.get("versionTo"))
+    superseded = False
+    if t_version_to is not None and t_version_to < _CQL_VERSION_2_0:
+        superseded = any(
+            _version_tuple(s.get("version")) is not None
+            and _version_tuple(s.get("version")) > t_version_to
+            and (s_item := _item_under_test(s)) is not None
+            and s_item.tag == item.tag
+            and (s_item.text or "").strip() == item_text
+            for s in tests
+            if s is not test_elem and item is not None
         )
+    invalid_attr = (item.get("invalid") or "").strip() if item is not None else ""
+    library_elem = test_elem.find("ns:library", NS)
+    return CorpusTest(
+        filename,
+        test_name,
+        test_elem,
+        superseded,
+        fixture_version=test_elem.get("version"),
+        invalid_kind=invalid_attr if invalid_attr not in ("", "false") else None,
+        is_library=library_elem is not None,
+        output_name=_output_name(test_elem),
+        capabilities=tuple(capabilities.items()),
+    )
 
 
 def iter_corpus_tests(tests_dir: Path | None = None) -> Iterator[CorpusTest]:
@@ -993,21 +1092,41 @@ def iter_corpus_tests(tests_dir: Path | None = None) -> Iterator[CorpusTest]:
         yield from iter_file_tests(filepath)
 
 
-def run_test(conn, test_elem) -> tuple[bool, str]:
-    """Run a single CQL test case."""
+def run_test(conn, test_elem) -> tuple[bool, str, str | None]:
+    """Run a single CQL test case: ``(passed, reason, failure_class)``.
+
+    ``failure_class`` is set only for a ``HarnessError`` (the cell's fixture is
+    not runnable as written), so the caller attributes it to the harness instead
+    of to the fixture's ``invalid=`` or version declaration.
+    """
     expr = test_expression(test_elem)
     if expr is None:
-        return False, "No expression found"
-    cql_expr, expect_invalid, _expected = expr
+        return False, "No expression found", None
+    cql_text, expect_invalid, _expected = expr
+    is_library = test_elem.find("ns:library", NS) is not None
 
-    print(f"Translating: {cql_expr}")
+    print(f"Translating: {' '.join(cql_text.split())}")
     try:
-        sql_expr = translate_test_sql(cql_expr, conn)
+        sql_expr = translate_test_sql(
+            cql_text, conn, library=is_library, output_name=_output_name(test_elem)
+        )
+    except HarnessError as e:
+        # A broken FIXTURE, not a translation error: red on every path, and never
+        # the "expected translation error" an invalid= cell asks for. This clause
+        # must precede ``except Exception``, which reads any error as that.
+        return False, f"corpus harness: {e}", FAILURE_HARNESS
     except Exception as e:
         if expect_invalid:
-            return True, ""
-        return False, str(e)
-    return assess_test(test_elem, execute_test_select(conn, sql_expr))
+            return True, "", None
+        return False, str(e), None
+    if sql_expr is None:
+        # A library with no <output>: the cell asserts only that it translates
+        # (or, with invalid=, that it does not). Nothing to execute.
+        if expect_invalid:
+            return False, "Expected a translation error, but the library translated", None
+        return True, "", None
+    passed, reason = assess_test(test_elem, execute_test_select(conn, sql_expr))
+    return passed, reason, None
 
 
 def _parse_args(argv: list[str] | None):
@@ -1106,10 +1225,20 @@ def main(argv: list[str] | None = None) -> int:
         file_results = []
         for corpus_test in iter_file_tests(filepath):
             test_obj = {"name": corpus_test.name, "result": {"passed": True}}
+            # The fixture's own declarations travel with the cell, so the report
+            # can be read without the XML: what shape it is, which define it
+            # scores, and which capabilities (xsd TestCapability) it declares.
+            if corpus_test.is_library:
+                test_obj["result"]["shape"] = "library"
+                test_obj["result"]["output_name"] = corpus_test.output_name
+            if corpus_test.capabilities:
+                test_obj["result"]["capabilities"] = [
+                    {"code": code, "value": value} for code, value in corpus_test.capabilities
+                ]
             if corpus_test.superseded:
                 test_obj["result"]["skipped"] = "superseded by 2.0 pin"
             else:
-                passed, reason = run_test(conn, corpus_test.test_elem)
+                passed, reason, harness_class = run_test(conn, corpus_test.test_elem)
                 test_obj["result"]["passed"] = passed
                 pending_pr = _upstream_pending_pr(filename, corpus_test.name)
                 if passed and pending_pr is not None:
@@ -1129,13 +1258,15 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         pending_seen_keys.add((filename, corpus_test.name))
                         # Attributed anyway, so the report still says WHY.
-                        test_obj["result"]["failure_class"] = classify_failure(corpus_test)
+                        test_obj["result"]["failure_class"] = (
+                            harness_class or classify_failure(corpus_test)
+                        )
                         test_obj["result"]["fixture_version"] = corpus_test.fixture_version
                     else:
                         # Attribute the cell to the FIXTURE that asserted it (its
                         # version gate or its invalid= marker), so the pass rate is
                         # never read without its composition.
-                        failure_class = classify_failure(corpus_test)
+                        failure_class = harness_class or classify_failure(corpus_test)
                         test_obj["result"]["failure_class"] = failure_class
                         test_obj["result"]["fixture_version"] = corpus_test.fixture_version
                         if corpus_test.invalid_kind:
@@ -1236,9 +1367,20 @@ def main(argv: list[str] | None = None) -> int:
                 f"  {attributed} failing cell(s), attributed to the fixture that asserts them "
                 "(the engine runs CQL 2.0 semantics):"
             )
-            for label in (FAILURE_ASSERTS_STATIC_ERROR, FAILURE_PRE_2_0_FIXTURE, FAILURE_ORACLE_MISMATCH):
+            for label in (
+                FAILURE_HARNESS,
+                FAILURE_ASSERTS_STATIC_ERROR,
+                FAILURE_PRE_2_0_FIXTURE,
+                FAILURE_ORACLE_MISMATCH,
+            ):
                 if label in failures_by_class:
                     print(f"    {failures_by_class[label]:4d}  {label}")
+            if failures_by_class.get(FAILURE_HARNESS):
+                print(
+                    "  WARNING: a HARNESS cell is a corpus fixture the gate cannot run as "
+                    "written (e.g. an <output name> naming no define): fix the fixture or the "
+                    "reader; no engine owes it a value."
+                )
             unexplained = failures_by_class.get(FAILURE_ORACLE_MISMATCH, 0)
             if unexplained:
                 print(

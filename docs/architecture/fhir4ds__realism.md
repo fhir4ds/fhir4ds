@@ -159,6 +159,7 @@ were found.
   `is_fhir_resource` here is unrelated to the CQL
   `is_fhir_resource_type`, and `corrupt._rewrite_patient_ref` (singular)
   is distinct from an unrelated `_rewrite_patient_refs` elsewhere.
+- `rebase_future_birthdates` shifts only a birthDate AFTER today (`date.today()`, or the `today=` argument), compared at the date's own precision; `today=` is the seam a test passes (`fhir4ds/realism/corrupt.py`).
 
 ## Open questions
 

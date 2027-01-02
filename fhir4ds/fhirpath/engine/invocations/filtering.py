@@ -282,13 +282,14 @@ def of_type_fn(ctx, coll, tp):
                         result.append(value)
                         continue
         # FHIRPath ofType() includes subclasses, but official R4 tests keep
-        # primitive FHIR types such as code distinct from string here.
+        # primitive FHIR types such as code distinct from string here (a
+        # primitive specifier is exact, as in as_fn). A datatype specifier
+        # keeps the §5.2.2 subclass rule: `id.ofType(Element)` is `id`
+        # (QA-D01-003, v0.0.33).
         if (
             value_type.namespace == nodes.TypeInfo.FHIR
             and tp.namespace in (nodes.TypeInfo.FHIR, None)
-            and value_type.name
             and tp.name
-            and value_type.name[0].isupper()
             and tp.name[0].isupper()
             and value_type.is_(tp)
         ):

@@ -186,6 +186,11 @@ Controls the depth of evidence collected during evaluation.
 
 ---
 
+### `AuditEngine`
+`AuditEngine()`: relevance-prunes evidence per population persona. It is the
+class behind `AuditMode` and `AuditOrStrategy` above; pass it where an audit
+strategy object is accepted.
+
 ## 4. Batch Runner & Configuration
 
 For pipeline processing, `fhir4ds` provides a declarative batch runner configured via JSON or YAML.

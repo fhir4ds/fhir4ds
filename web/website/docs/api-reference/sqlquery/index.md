@@ -69,6 +69,28 @@ declaration.
 
 ---
 
+### `run_sql`
+`run_sql(con, artifact, *, parameters=None, resolver=None, source_table='resources', lint=True)`
+Plans and executes one artifact in one call: an `SQLQuery`, `SQLView`,
+`ViewDefinition`, a dict or a path to one. Returns the result rows, or the
+plan dict when `artifact` is an `SQLView`. A `:name` placeholder in the SQL
+body is matched to the declared parameters case-insensitively and rewritten to
+the declared spelling (`runner._rewrite_named_placeholders`), the way DuckDB
+itself binds named parameters.
+
+### `lint_sql_body`
+`lint_sql_body(sql) -> list[LintWarning]`: statically checks a SQL body for
+common non-DuckDB dialect syntax. Advisory only; empty when the body looks
+like valid DuckDB SQL.
+
+### `validate_sql_library`
+`validate_sql_library(library, *, strict=True) -> list[str]`: validates a
+parsed `SQLQuery` or `SQLView` against its profile and returns the problems.
+
+A multi-view plan registers every `relatedArtifact` name before it generates
+any SQL, so a view may join a target declared later in the same library and
+both declaration orders answer identical rows (`runner.plan_sqlquery`).
+
 ## 3. Class Reference
 
 ### `SQLQueryRunner`

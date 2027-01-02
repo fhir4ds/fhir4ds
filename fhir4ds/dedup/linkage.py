@@ -9,7 +9,7 @@ modifying ``fhir4ds/matching`` is out of scope for AMUX-142. Divergences
 from the matching writer, all structural consequences of N-way clusters:
 
 - storage key is the deterministic ``dedup_id`` (sha256 of sorted member
-  rids — :func:`survivorship.survivor_dedup_id`), not a pair key;
+  ``(resourceType, id)`` pairs — :func:`survivorship.survivor_dedup_id`), not a pair key;
 - ``item[0]`` = survivor (``type: source``); ``item[1..n]`` = every OTHER
   member as ``type: alternate`` (the survivor links the sources to
   itself; linking a resource to itself as its own alternate would be
@@ -25,9 +25,9 @@ touched).
 
 from __future__ import annotations
 
-import weakref
-
+import hashlib
 import json
+import weakref
 from typing import Any, Optional
 
 import duckdb
@@ -44,7 +44,10 @@ __all__ = [
     "DEDUP_LINKAGE_DDL",
     "build_linkage_resource",
     "infer_window_rule",
+    "LegacyLinkageError",
     "create_dedup_linkage_table",
+    "count_legacy_linkage_rows",
+    "refuse_legacy_linkage",
     "upsert_dedup_linkage",
     "delete_linkage",
     "load_dedup_linkage_resources",
@@ -170,6 +173,64 @@ def create_dedup_linkage_table(conn: duckdb.DuckDBPyConnection) -> None:
     _DDL_APPLIED.add(conn)
 
 
+class LegacyLinkageError(RuntimeError):
+    """``dedup_linkage`` holds rows whose dedup id was not computed from the
+    ``(resourceType, id)`` identities in the row — state written by fhir4ds
+    0.0.32 or earlier, whose id hashed bare resource ids. The message names
+    the remedy (REV2C-006)."""
+
+
+def _identities_of(resource: Any) -> Optional[list[list[str]]]:
+    """The ``[[resourceType, id], ...]`` a stored Linkage row names."""
+    if not isinstance(resource, dict) or not isinstance(resource.get("item"), list):
+        return None
+    identities = []
+    for item in resource["item"]:
+        reference = item.get("resource", {}).get("reference") if isinstance(item, dict) else None
+        if not isinstance(reference, str) or "/" not in reference:
+            return None
+        rtype, rid = reference.rsplit("/", 1)
+        identities.append([rtype, rid])
+    return identities
+
+
+def count_legacy_linkage_rows(conn: duckdb.DuckDBPyConnection) -> int:
+    """Rows in ``dedup_linkage`` whose ``dedup_id`` disagrees with the id
+    recomputed from the identities in their own Linkage (one streamed pass;
+    rows written by this release always agree)."""
+    create_dedup_linkage_table(conn)
+    legacy = 0
+    result = conn.execute("SELECT dedup_id, resource FROM dedup_linkage")
+    while True:
+        rows = result.fetchmany(5000)
+        if not rows:
+            return legacy
+        for dedup_id, stored in rows:
+            resource = json.loads(stored) if isinstance(stored, str) else stored
+            identities = _identities_of(resource)
+            if identities is None:
+                legacy += 1
+                continue
+            digest = hashlib.sha256(
+                json.dumps(sorted(identities)).encode("utf-8")).hexdigest()
+            if f"dedup-{digest[:16]}" != dedup_id:
+                legacy += 1
+
+
+def refuse_legacy_linkage(conn: duckdb.DuckDBPyConnection) -> None:
+    """Refuse to write next to persisted state of another id scheme."""
+    legacy = count_legacy_linkage_rows(conn)
+    if legacy:
+        raise LegacyLinkageError(
+            f"dedup_linkage holds {legacy} row(s) whose dedup id was not computed "
+            "from (resourceType, id) — state written by fhir4ds 0.0.32 or "
+            "earlier, whose id hashed bare resource ids; the two schemes are "
+            "never mixed in one table. Rerun dedup from the SOURCE resources "
+            "after fhir4ds.dedup.linkage.delete_linkage(conn) (deletes every "
+            "Linkage row; audit rows name the old ids too), or drop the table."
+        )
+
+
 def upsert_dedup_linkage(
     conn: duckdb.DuckDBPyConnection,
     survivor: DedupRecord,
@@ -183,9 +244,11 @@ def upsert_dedup_linkage(
     Returns ``{"action": "created" | "noop" | "overwritten", "dedup_id":
     ..., "resource": ...}`` — same contract as the matching writer: an
     identical stored resource is a no-op; any change (corpus drift) is an
-    overwrite, keeping decision history in the audit table.
+    overwrite, keeping decision history in the audit table. Refuses with
+    :class:`LegacyLinkageError` when the table holds another id scheme.
     """
     create_dedup_linkage_table(conn)
+    refuse_legacy_linkage(conn)
     resource, params = build_linkage_row(survivor, alternates,
                                          category=category,
                                          window_rule=window_rule)

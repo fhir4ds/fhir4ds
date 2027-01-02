@@ -106,8 +106,6 @@ python3 -m pytest fhir4ds/enrichment/tests -q   # 125 run without medterm4ds; th
                                                 # CLI end-to-end tests skip until it is installed
 ```
 
-## v0.0.31 rules
-
 - A lazily exported name (`measure`) must never be the name of a submodule: importing a
   submodule rebinds the package attribute. The module is `precision.py`; import it as
   `from . import precision` inside the CLI, never `from .measure import measure`.

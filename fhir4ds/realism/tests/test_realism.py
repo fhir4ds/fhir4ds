@@ -12,6 +12,7 @@ Written BEFORE the implementation (red-first doctrine). Group order:
 from __future__ import annotations
 
 import copy
+from datetime import date
 import json
 from pathlib import Path
 
@@ -510,3 +511,50 @@ class TestBenchmark:
         result = match_patient(conn, res.patients[0],
                                exclude=frozenset({res.patients[0]["id"]}))
         assert result.outcome == "no_match"
+
+
+class TestRebaseOnlyFutureBirthdates:
+    """QA-D19-001 (v0.0.33): the cutoff is TODAY, not the year 2000."""
+
+    @staticmethod
+    def _patient(pid: str, dob: str) -> dict:
+        return {"resourceType": "Patient", "id": pid, "birthDate": dob}
+
+    TODAY = date(2026, 12, 31)
+
+    def test_a_cohort_in_the_past_is_left_as_authored(self):
+        from fhir4ds.realism.corrupt import rebase_future_birthdates
+
+        cohort = [self._patient(f"p{i}", f"{year}-03-02") for i, year in enumerate(range(2001, 2016))]
+        out, shifted = rebase_future_birthdates(cohort, today=self.TODAY)
+        assert shifted == 0
+        assert sorted(p["birthDate"] for p in out) == sorted(p["birthDate"] for p in cohort)
+
+    def test_only_dates_after_today_are_shifted_by_whole_centuries(self):
+        from fhir4ds.realism.corrupt import rebase_future_birthdates
+
+        patients = [
+            self._patient("today", "2026-12-31"),
+            self._patient("this-year-past", "2026-01-01"),
+            self._patient("next-month", "2027-01-30"),
+            self._patient("next-century", "2083-04-10"),
+            self._patient("two-centuries", "2183-04-10"),
+            self._patient("month-precision", "2027-06"),
+            self._patient("year-precision", "2027"),
+            self._patient("year-only-this-year", "2026"),
+            self._patient("reversed", "1983-04-10"),
+        ]
+        out, shifted = rebase_future_birthdates(patients, today=self.TODAY)
+        assert shifted == 5
+        by_id = {p["id"]: p["birthDate"] for p in out}
+        assert by_id == {
+            "today": "2026-12-31",
+            "this-year-past": "2026-01-01",
+            "next-month": "1927-01-30",
+            "next-century": "1983-04-10",
+            "two-centuries": "1983-04-10",
+            "month-precision": "1927-06",
+            "year-precision": "1927",
+            "year-only-this-year": "2026",
+            "reversed": "1983-04-10",
+        }

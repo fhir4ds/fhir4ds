@@ -104,21 +104,31 @@ The `fhir4ds.cli` package owns the installed `fhir4ds` command declared in
   single-measure runs.
 - Return stable process exit codes:
   - `0` for success.
-  - `1` for a completed command with failed measure records or validation
-    errors.
-  - `2` for invalid command-line/config input.
-  - One classifier decides which: `fhir4ds/cli/exit_codes.py::exit_code_for` (a path
-    that cannot be what the command names, an existing file the process may not
-    read, or a value that does not parse, is `2`; a refused write, a database I/O
-    error or any other failure of the run is `1`). `claims`, `enrich` and `testgen`
-    call it; a new CLI does the same
-    instead of writing its own.
-  - One classifier decides which: `fhir4ds/cli/exit_codes.py::exit_code_for` (a path
-    that cannot be what the command names, an existing file the process may not
-    read, or a value that does not parse, is `2`; a refused write, a database I/O
-    error or any other failure of the run is `1`). `claims`, `enrich` and `testgen`
-    call it; a new CLI does the same
-    instead of writing its own.
+  - `1` for a completed command with failed measure records, an engine error, or
+    a refused write (also on an existing output file).
+  - `2` for invalid command-line/config input, including a CQL text that does
+    not parse or translate.
+  - One classifier decides which: `fhir4ds/cli/exit_codes.py::exit_code_for` (a
+    path that cannot be what the command names, an existing file the process may
+    not read, or a value that does not parse, is `2`; a refused write, a database
+    I/O error or any other failure of the run is `1`). Every CLI calls it instead
+    of writing its own. The JSON-envelope adapters (`cql`, `verify`, `fhirpath`)
+    catch instead of raising: they still print `{ok: false, diagnostics}` and take
+    their code from `exit_codes.exit_code_for_envelope` (an input diagnostic is
+    `2`, anything else `1`); never `return 1` for them by hand. A
+    `PermissionError` on an output is a refused write (`inputs.output_problem`
+    raises `RefusedWriteError`, exit `1`) whether or not the file exists.
+- Every path, JSON argument and dataset is read through `fhir4ds/cli/inputs.py` before a
+  command evaluates (QA-D08-002): a problem is an `InvalidInputError` that names the argument
+  and file. `exit_code_for` is phase-aware: wrap the evaluating section in
+  `exit_codes.run_phase()` so an engine or code error there is `1`, never `2` (QA-D08-003);
+  `cli/main.py` is the last boundary (a bug keeps its traceback). Never add a per-command
+  `except` with its own tuple: `report(program, exc)`. A `--data` directory contributes
+  its NDJSON files and reads its `.json` files only when it holds no NDJSON;
+  a `.json` dataset member is classified (Bundle or resource) from the first
+  64 KiB (`inputs._document_kind`), never by parsing a whole Bundle.
+ No `--timeout-seconds`-style option
+  that is parsed and not enforced (QA-D20-010).
 - Print machine-readable details only where the command promises them. `dqm
   inspect` prints JSON; `dqm run` prints concise human status lines.
 - Keep secrets out of rendered command output. Do not echo connection strings,

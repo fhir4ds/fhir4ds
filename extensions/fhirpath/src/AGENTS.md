@@ -45,9 +45,30 @@
   `fhir4ds/fhirpath/models/r4/choiceTypePaths.json` via
   `scripts/build_fhirpath_choice_arms.py`) and tripwire-tested — never
   hand-edit it.
-- `ucum_units.hpp` is a duplicated copy (canonical source in
-  duckdb-fhirpath-cpp); keep the copies in sync, and never multiply by the
-  temperature sentinel factors (-1.0/-2.0).
+- `kUnicodeCaseFold`, `kFhirElementNameTypes` and `kFhirTypeChildren` in
+  `evaluator.cpp` are GENERATED (Python 3.11 `str.casefold()`; the Python
+  engine's `models/r4/path2Type.json`) and sit between GENERATED markers —
+  never hand-edit them; the generator belongs in `scripts/`.
+- Every `arg[n]` read in `evalFunction` follows an `arg.empty()` check
+  (`X.join(<empty>)` segfaulted the process without it, v0.0.33 QA-D01-001).
+- `ucum_units.hpp` (this copy) is no longer byte-identical to the CQL copy
+  (`extensions/cql/src/include/shared/ucum_units.hpp`, which the CQL engine no
+  longer reads): `a` = 365.25 d (31557600 s, the Julian year) and `mo` = a/12 (2629800 s) are the
+  UCUM definitions, pinned by `fhir4ds/fhirpath/tests/unit/test_v0033_r2_native_parity.py`;
+  never multiply by the temperature sentinel factors (-1.0/-2.0).
+- `type()` of a JSON object the R4 model and the structural heuristic cannot name is `FHIR.object`: `inferredFHIRComplexType` answers `""` there, so the `type()` site substitutes `object` (the `is`/`as`/`ofType` site keeps `""` as "not inferred"). An empty name reached a ViewDefinition `type().name` column (`test_unnest_large_collections.py`, v0.0.33 sweep); the Python twin answers `object`.
+- `fn_round` judges the input type BEFORE an empty precision argument returns
+  empty (§4.4.1 applies to a well-typed call only): `'ab'.round({})` is the
+  non-numeric-input error `'ab'.round(2)` raises, so `fhirpath_is_valid` is false.
+- `~` alone carries FHIR R4 §2.9.1.6 (`jsonObjectsEquivalentState`: a datatype
+  ignores `id`, a Coding is `system`+`code`, a CodeableConcept is a non-empty
+  coding intersection); `=` (`jsonValuesEqualState`) compares every child.
+- `fhirpath_is_valid` judges an operand's TYPE before an empty argument
+  short-circuits (`'ab'.round({})` is invalid, as the Python engine says); an empty
+  operand still beats a sibling's CARDINALITY error in arithmetic (`true | (1|2) + {}`
+  is `[true]`, as the reference engine's nullable check runs before its cardinality
+  throw). Round 2 moved the multi-item check ahead of `evalBinaryOp`'s empty
+  propagation; the final sweep reverted it — do not reintroduce it.
 - Equal-error-policy asymmetries are deliberate: `=`/`!=` return empty for
   incomparable operands while `~`/`!~` return false; `length`/`upper`/`lower`
   throw on non-String while `trim` returns empty. Do not "normalize" them.

@@ -18,7 +18,7 @@ from .convert import (
     ConversionError,
     convert_tables,
 )
-from fhir4ds.cli.exit_codes import exit_code_for
+from fhir4ds.cli.exit_codes import exit_code_for, report, run_phase
 
 from .lifecycle import ClaimVersion, active_state
 from .mapping import load_mapping_file
@@ -126,8 +126,7 @@ def run(args: argparse.Namespace) -> int:
         if args.claims_command == "status":
             return _run_status(args)
     except (ValueError, OSError, duckdb.Error) as exc:
-        print(f"claims: {exc}", file=sys.stderr)
-        return exit_code_for(exc)
+        return report("claims", exc)
     return 2
 
 
@@ -152,11 +151,12 @@ def _run_preflight(args: argparse.Namespace) -> int:
     mapping = load_mapping_file(_mapping_path(args))
     provider = provider_from_spec(mapping.source)
     db = getattr(args, "db", None)
-    con = duckdb.connect(db, read_only=True) if db else duckdb.connect()
-    try:
-        report = run_preflight(con, provider, mapping)
-    finally:
-        con.close()
+    with run_phase():
+        con = duckdb.connect(db, read_only=True) if db else duckdb.connect()
+        try:
+            report = run_preflight(con, provider, mapping)
+        finally:
+            con.close()
     print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     return 0 if report.ok else 1
 
@@ -234,69 +234,70 @@ def _run_convert(args: argparse.Namespace) -> int:
     provider = provider_from_spec(mapping.source)
     _validate_output_inputs(args, provider)
     enrichment_policy, enrichment_policy_data = _enrichment_policy(args)  # refused here, first
-    con = _connection(args)
-    try:
-        # Preflight and conversion use exactly the same normalized input rows.
-        rows = fetch_tables(con, provider, mapping)
-        preflight = run_preflight(con, provider, mapping, rows_by_table=rows)
-        if not preflight.ok:
-            print(json.dumps(preflight.to_dict(), indent=2, sort_keys=True), file=sys.stderr)
-            return 1
-        result = convert_tables(rows, mapping)
-        if args.enrich:
-            from fhir4ds.enrichment.findings import to_claims_findings
-
-            enrichment = _enrich(result.resources, args, enrichment_policy, enrichment_policy_data)
-            result.findings.extend(to_claims_findings(enrichment, feed=mapping.source_system))
-        if not args.no_preflight:
-            known = {finding.id for finding in result.findings}
-            result.findings.extend(
-                finding for finding in preflight.findings if finding.id not in known
-            )
-        if any(finding.severity in ("CRITICAL", "HIGH") for finding in result.findings):
-            print(result.report(mapping).to_json(), file=sys.stderr)
-            return 1
-
-        # Close the source attachment before opening the local write transaction.
-        if isinstance(provider, PostgresProvider):
-            provider.detach(con)
-        out_dir = Path(args.out)
-        report = result.report(mapping, output_dir=str(out_dir))
-        # The enrichment artifacts are owned destinations of the same publication:
-        # staged with the resources, committed and rolled back with them. A plain
-        # conversion stages none, so a previous enriched run's files are removed.
-        extra = _enrichment_artifacts(enrichment) if args.enrich else []
-
-        if args.load:
-            from fhir4ds.cql.loader.fhir_loader import FHIRDataLoader
-
-            # FHIRDataLoader performs delete-before-insert and processes each
-            # file separately. One transaction protects all resource types,
-            # accumulated provenance and the claims state when a later step fails.
-            con.execute("BEGIN TRANSACTION")
-            try:
-                loader = FHIRDataLoader(con)
-                _ensure_active_state(con)
-                _merge_provenance(con, result.resources, mapping)
-                if not _valid_resources(result.resources):
-                    con.execute("ROLLBACK")
-                    return 1
-                _write_active_state(con, result.active_state)
-                total = _materialize_and_load(out_dir, result.resources, report, loader,
-                                              commit=lambda: con.execute("COMMIT"),
-                                              extra=extra)
-            except BaseException:
-                con.execute("ROLLBACK")
-                raise
-            print(json.dumps({"loaded_resources": total}, indent=2))
-        else:
-            if not _valid_resources(result.resources):
+    with run_phase():
+        con = _connection(args)
+        try:
+            # Preflight and conversion use exactly the same normalized input rows.
+            rows = fetch_tables(con, provider, mapping)
+            preflight = run_preflight(con, provider, mapping, rows_by_table=rows)
+            if not preflight.ok:
+                print(json.dumps(preflight.to_dict(), indent=2, sort_keys=True), file=sys.stderr)
                 return 1
-            _materialize_and_load(out_dir, result.resources, report, extra=extra)
-        print(report.to_json())
-        return 0
-    finally:
-        con.close()
+            result = convert_tables(rows, mapping)
+            if args.enrich:
+                from fhir4ds.enrichment.findings import to_claims_findings
+
+                enrichment = _enrich(result.resources, args, enrichment_policy, enrichment_policy_data)
+                result.findings.extend(to_claims_findings(enrichment, feed=mapping.source_system))
+            if not args.no_preflight:
+                known = {finding.id for finding in result.findings}
+                result.findings.extend(
+                    finding for finding in preflight.findings if finding.id not in known
+                )
+            if any(finding.severity in ("CRITICAL", "HIGH") for finding in result.findings):
+                print(result.report(mapping).to_json(), file=sys.stderr)
+                return 1
+
+            # Close the source attachment before opening the local write transaction.
+            if isinstance(provider, PostgresProvider):
+                provider.detach(con)
+            out_dir = Path(args.out)
+            report = result.report(mapping, output_dir=str(out_dir))
+            # The enrichment artifacts are owned destinations of the same publication:
+            # staged with the resources, committed and rolled back with them. A plain
+            # conversion stages none, so a previous enriched run's files are removed.
+            extra = _enrichment_artifacts(enrichment) if args.enrich else []
+
+            if args.load:
+                from fhir4ds.cql.loader.fhir_loader import FHIRDataLoader
+
+                # FHIRDataLoader performs delete-before-insert and processes each
+                # file separately. One transaction protects all resource types,
+                # accumulated provenance and the claims state when a later step fails.
+                con.execute("BEGIN TRANSACTION")
+                try:
+                    loader = FHIRDataLoader(con)
+                    _ensure_active_state(con)
+                    _merge_provenance(con, result.resources, mapping)
+                    if not _valid_resources(result.resources):
+                        con.execute("ROLLBACK")
+                        return 1
+                    _write_active_state(con, result.active_state)
+                    total = _materialize_and_load(out_dir, result.resources, report, loader,
+                                                  commit=lambda: con.execute("COMMIT"),
+                                                  extra=extra)
+                except BaseException:
+                    con.execute("ROLLBACK")
+                    raise
+                print(json.dumps({"loaded_resources": total}, indent=2))
+            else:
+                if not _valid_resources(result.resources):
+                    return 1
+                _materialize_and_load(out_dir, result.resources, report, extra=extra)
+            print(report.to_json())
+            return 0
+        finally:
+            con.close()
 
 
 def _valid_resources(resources: list[dict]) -> bool:

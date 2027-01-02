@@ -129,3 +129,12 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 | (DQ011) | Iteration 14 / Domain 9 HISTORIAN (dated): pinned evidence/narrative contract - prune_evidence is row-oriented and must be wrapped, persona relevance, compaction grouping, contractual … | [text](../../docs/reference/rules-fhir4ds__dqm.md#DQ011) |
 | (DQ012) | Iteration 15 / Domain 9 EXPLORER (dated): audit mode verified on real measures (results unchanged, one row per patient, evidence targets resolve, per-column struct/scalar invariant, … | [text](../../docs/reference/rules-fhir4ds__dqm.md#DQ012) |
 | (DQ013) | MeasureReport completeness (v0.0.29 D4): POPULATION_CODES is the complete R4 value set and an unknown code is a MeasureParseError, measure_population keys in the summary, per-group … | [text](../../docs/reference/rules-fhir4ds__dqm.md#DQ013) |
+
+- One output column per DECLARED population: `MeasureEvaluator._population_columns`
+  (first `measure_observation`, then `measure_observation__2`, `__3` ...); every reader of a
+  population's column zips it with `group.populations`, never `_col_name(pop.population_code)`
+  (which is the first declaration's column). A code declared twice in a group (CMS1017,
+  CMS871: `measure-observation`) is evaluated, counted (`summary["measure_observation__2"]`)
+  and published twice; a stratum summary keys the repeats `<code>#2`, `<code>#3`
+  (`_population_summary_key`). A code declared once is spelled exactly as before
+  (`tests/unit/test_qa_v0033_d04_repeated_population.py`).

@@ -41,6 +41,14 @@ from .cells import (
     RUNNING,
 )
 from .kernel import KernelManager
+from .sandbox import (
+    PathEscapeError,
+    atomic_write_bytes,
+    atomic_write_text,
+    file_lock,
+    resolve_inside,
+    resolve_write_target,
+)
 from .watcher import Watcher, WorkspaceEvent
 
 _log = logging.getLogger(__name__)
@@ -338,6 +346,22 @@ class DevHTTPServer(ThreadingHTTPServer):
 
 def _utc_now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+#: FHIR R4 `id` (`types.html#id`): ``[A-Za-z0-9\-\.]{1,64}``. An id that
+#: becomes a path component (``Patient/<id>/<id>.json``) must match it.
+_FHIR_ID = re.compile(r"^[A-Za-z0-9\-\.]{1,64}$")
+
+
+def _is_fhir_id(value: str) -> bool:
+    """The FHIR id pattern, minus ``.`` and ``..``: the pattern admits
+    dots, and those two spellings are also path components (this directory,
+    the parent directory)."""
+    if value in (".", ".."):
+        return False
+    return _FHIR_ID.match(value) is not None
 
 
 def _valueset_stem_from_url(url: str) -> str:
@@ -898,10 +922,12 @@ class _Handler(BaseHTTPRequestHandler):
             filename = f"{safe_name}-package.zip"
         if not filename.endswith(".zip"):
             filename += ".zip"
-        out = resolved / filename
+        # REV2C-002: the zip lands IN the chosen folder — a `..`, an
+        # absolute or a NUL-bearing filename is refused, never joined.
         try:
-            out.write_bytes(blob)
-        except OSError as exc:
+            out = resolve_write_target([resolved], resolved / filename)
+            atomic_write_bytes(out, blob)
+        except (PathEscapeError, OSError, ValueError) as exc:
             self._write_json(
                 200, _envelope(False, diagnostics=[_diag(f"write failed: {exc}")])
             )
@@ -1275,9 +1301,12 @@ class _Handler(BaseHTTPRequestHandler):
                 "code_count": len(codes),
             },
         }
-        with open(target, "w", encoding="utf-8") as fh:
-            json.dump(resource, fh, indent=2)
-            fh.write("\n")
+        try:
+            target = resolve_write_target(self._workspace_roots_allowed(), target)
+            atomic_write_text(target, json.dumps(resource, indent=2) + "\n")
+        except (PathEscapeError, OSError) as exc:
+            self._write_json(200, _envelope(False, diagnostics=[_diag(f"write failed: {exc}")]))
+            return
         self.server.valuesets_stale = True
         self._publish_changed([str(target)])
         self._write_json(
@@ -1344,10 +1373,90 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:  # silence stderr noise
         pass
 
+    # -- request trust boundary --------------------------------------------
+
+    def _host_is_trusted(self, hostname: str) -> bool:
+        """Whether a lower-cased ``Host`` name may reach this server: a
+        loopback name, or the address the server is bound to (``[dev] host``
+        in ``fhir4ds.toml`` / ``config.py``). A wildcard bind (``0.0.0.0``,
+        ``::``) has no single name, so there any IP-literal host is
+        accepted — a DNS name never is, which keeps the rebinding defence.
+        """
+        import ipaddress
+
+        if hostname in _LOOPBACK_HOSTS:
+            return True
+        bound = str(self.server.server_address[0]).lower()
+        if bound in ("0.0.0.0", "::", ""):
+            try:
+                ipaddress.ip_address(hostname)
+            except ValueError:
+                return False
+            return True
+        return hostname in (bound, bound.strip("[]"))
+
+    def _reject_untrusted_request(self) -> bool:
+        """Refuse a ``Host`` that is neither loopback nor the bound address,
+        and a cross-site ``Origin`` (403).
+
+        The server's stated trust boundary is its bind address
+        (single-user, 127.0.0.1 by default). A page that rebinds its DNS
+        name to the bound address becomes "same-origin" with the full API
+        unless the Host is checked (the DNS-rebinding defence every dev
+        server ships); a cross-site ``Origin`` on a mutating request is a
+        CSRF. Writes a 403 envelope and returns True when the request is
+        refused.
+        """
+        from urllib.parse import urlsplit
+
+        diagnostic: str | None = None
+        host = self.headers.get("Host")
+        if host is None:
+            diagnostic = "missing Host header"
+        else:
+            hostname = urlsplit("//" + host).hostname
+            if hostname is None or not self._host_is_trusted(hostname.lower()):
+                diagnostic = f"Host {host!r} is not the bound host"
+            else:
+                origin = self.headers.get("Origin")
+                if origin is not None:
+                    parsed = urlsplit(origin)
+                    if parsed.scheme != "http" or parsed.netloc.lower() != host.lower():
+                        diagnostic = (
+                            f"cross-site Origin {origin!r} (Host {host!r}): "
+                            "mutating requests must be same-origin"
+                        )
+        if diagnostic is None:
+            return False
+        self._write_json(403, _envelope(ok=False, diagnostics=[_diag(diagnostic, "FORBIDDEN")]))
+        return True
+
+    def _workspace_roots_allowed(self) -> list[Path]:
+        """The workspace root plus every configured directory (a manifest or
+        flag may name a directory outside the root)."""
+        cfg = self.server.watcher._cfg
+        return [Path(cfg.root), *cfg.all_dirs()]
+
+    def _workspace_member(self, raw: str, discovered: list[Path], label: str) -> Path | None:
+        """A discovered workspace file, resolved and required to be inside the
+        workspace. Writes the error envelope and returns None otherwise."""
+        if raw not in {str(p) for p in discovered}:
+            self._write_json(
+                200, _envelope(ok=False, diagnostics=[_diag(f"unknown {label} path: {raw}")])
+            )
+            return None
+        try:
+            return resolve_inside(self._workspace_roots_allowed(), Path(raw))
+        except (PathEscapeError, OSError) as exc:
+            self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
+            return None
+
     # -- GET ---------------------------------------------------------------
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        if self._reject_untrusted_request():
+            return
         if path == "/health":
             kernel = self.server.kernel_manager.current()
             self._write_json(
@@ -1452,19 +1561,13 @@ class _Handler(BaseHTTPRequestHandler):
             query = parse_qs(urlparse(self.path).query)
             dpath = (query.get("path") or [""])[0]
             snap = self.server.watcher.snapshot
-            if dpath not in {str(p) for p in snap.datasets}:
-                self._write_json(
-                    200,
-                    _envelope(
-                        False,
-                        diagnostics=[_diag(f"unknown dataset path: {dpath}")],
-                    ),
-                )
+            data_file = self._workspace_member(dpath, list(snap.datasets), "dataset")
+            if data_file is None:
                 return
             resources: list[dict[str, Any]] = []
             parse_errors: list[dict[str, Any]] = []
             try:
-                with open(dpath, "r", encoding="utf-8-sig") as fh:
+                with open(data_file, "r", encoding="utf-8-sig") as fh:
                     for lineno, line in enumerate(fh, start=1):
                         line = line.strip()
                         if not line:
@@ -1749,14 +1852,11 @@ class _Handler(BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             vs_path = (qs.get("path") or [""])[0]
             snap = self.server.watcher.snapshot
-            if vs_path not in [str(p) for p in snap.valuesets]:
-                self._write_json(
-                    200,
-                    _envelope(ok=False, diagnostics=[_diag(f"unknown valueset path {vs_path!r}")]),
-                )
+            vs_file = self._workspace_member(vs_path, list(snap.valuesets), "valueset")
+            if vs_file is None:
                 return
             try:
-                with open(vs_path, "r", encoding="utf-8") as fh:
+                with file_lock(vs_file), open(vs_file, "r", encoding="utf-8") as fh:
                     resource = json.load(fh)
             except (OSError, json.JSONDecodeError) as exc:
                 self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
@@ -1810,18 +1910,7 @@ class _Handler(BaseHTTPRequestHandler):
 
             qs = parse_qs(urlparse(self.path).query)
             measure_name = (qs.get("measure") or [""])[0].strip()
-            snap = self.server.watcher.snapshot
-            roots = [Path(str(d)).parent for d in (getattr(snap, "measures", None) or [])]
-            if roots:
-                expected_dir = roots[0] / "expected"
-            else:
-                cfg = getattr(self.server.watcher, "_cfg", None)
-                data_dirs = list(getattr(cfg, "data_dirs", None) or [])
-                expected_dir = (
-                    Path(data_dirs[0]).parent / "measures" / "expected"
-                    if data_dirs
-                    else Path("measures") / "expected"
-                )
+            expected_dir = self._baseline_dir()
             baselines: list[dict[str, Any]] = []
             if expected_dir.is_dir():
                 for f in sorted(expected_dir.glob("*.baseline.v*.json")):
@@ -1846,8 +1935,12 @@ class _Handler(BaseHTTPRequestHandler):
 
             qs = parse_qs(urlparse(self.path).query)
             raw_path = (qs.get("path") or [""])[0]
-            target = Path(raw_path).resolve()
-            if target.parent.name != "expected" or not target.is_file():
+            # QA-D20-003: a baseline is a file inside the workspace's own
+            # expected directory — not any file on disk whose parent is
+            # named "expected".
+            try:
+                target = resolve_inside([self._baseline_dir()], Path(raw_path))
+            except (PathEscapeError, OSError):
                 self._write_json(
                     200, _envelope(False, diagnostics=[_diag("unknown baseline path")])
                 )
@@ -1911,14 +2004,11 @@ class _Handler(BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             v_path = (qs.get("path") or [""])[0]
             snap = self.server.watcher.snapshot
-            if v_path not in [str(p) for p in snap.views]:
-                self._write_json(
-                    200,
-                    _envelope(ok=False, diagnostics=[_diag(f"unknown view path {v_path!r}")]),
-                )
+            view_file = self._workspace_member(v_path, list(snap.views), "view")
+            if view_file is None:
                 return
             try:
-                with open(v_path, "r", encoding="utf-8") as fh:
+                with open(view_file, "r", encoding="utf-8") as fh:
                     text = fh.read()
                 resource = json.loads(text)
                 resource_type = resource.get("resource") if isinstance(resource, dict) else None
@@ -2001,6 +2091,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        if self._reject_untrusted_request():
+            return
         try:
             body = self._read_json()
             if not isinstance(body, dict):
@@ -2169,11 +2261,8 @@ class _Handler(BaseHTTPRequestHandler):
 
                 vs_path = str(body.get("path") or "")
                 snap = self.server.watcher.snapshot
-                if vs_path not in [str(p) for p in snap.valuesets]:
-                    self._write_json(
-                        200,
-                        _envelope(ok=False, diagnostics=[_diag(f"unknown valueset path {vs_path!r}")]),
-                    )
+                vs_file = self._workspace_member(vs_path, list(snap.valuesets), "valueset")
+                if vs_file is None:
                     return
                 edit_raw = body.get("edit")
                 if not isinstance(edit_raw, dict):
@@ -2193,25 +2282,32 @@ class _Handler(BaseHTTPRequestHandler):
                 if problems:
                     self._write_json(200, _envelope(ok=False, diagnostics=[_diag(p) for p in problems]))
                     return
-                try:
-                    with open(vs_path, "r", encoding="utf-8") as fh:
-                        resource = json.load(fh)
-                except (OSError, json.JSONDecodeError) as exc:
-                    self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
-                    return
-                new_resource = apply_valueset_edit(resource, edit)
-                from fhir4ds.operations import validate_resource as ops_validate_resource
+                # QA-D20-005: the read-modify-write of one file is serialized
+                # by a per-file lock and lands with an atomic replace, so a
+                # concurrent edit never reads a truncated file or reports
+                # ok:true for a write another thread overwrote.
+                with file_lock(vs_file):
+                    try:
+                        with open(vs_file, "r", encoding="utf-8") as fh:
+                            resource = json.load(fh)
+                    except (OSError, json.JSONDecodeError) as exc:
+                        self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
+                        return
+                    new_resource = apply_valueset_edit(resource, edit)
+                    from fhir4ds.operations import validate_resource as ops_validate_resource
 
-                vr = ops_validate_resource(new_resource)
-                if not vr.valid:
-                    self._write_json(
-                        200,
-                        _envelope(ok=False, diagnostics=[_diag(d) for d in vr.diagnostics]),
-                    )
-                    return
-                with open(vs_path, "w", encoding="utf-8") as fh:
-                    json.dump(new_resource, fh, indent=2)
-                    fh.write("\n")
+                    vr = ops_validate_resource(new_resource)
+                    if not vr.valid:
+                        self._write_json(
+                            200,
+                            _envelope(ok=False, diagnostics=[_diag(d) for d in vr.diagnostics]),
+                        )
+                        return
+                    try:
+                        atomic_write_text(vs_file, json.dumps(new_resource, indent=2) + "\n")
+                    except OSError as exc:
+                        self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
+                        return
                 self.server.valuesets_stale = True
                 # Propagate staleness to every connected UI — the edit may
                 # have originated from outside this page (API/another tab),
@@ -2555,6 +2651,20 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # best-effort expected-dataset cache (AMUX-152 #35)
             _log.warning("expected-dataset refresh failed: %s: %s",
                          type(exc).__name__, exc)
+
+    def _baseline_dir(self) -> Path:
+        """Directory whose ``*.baseline.v*.json`` files /api/measure/baselines
+        lists and /api/measure/baseline/raw serves: the first measure dir's
+        legacy ``expected/`` store."""
+        snap = self.server.watcher.snapshot
+        measure_dirs = [Path(str(d)) for d in (getattr(snap, "measures", None) or [])]
+        if measure_dirs:
+            return measure_dirs[0].parent / "expected"
+        cfg = self.server.watcher._cfg
+        data_dirs = list(getattr(cfg, "data_dirs", None) or [])
+        if data_dirs:
+            return Path(data_dirs[0]).parent / "measures" / "expected"
+        return Path("measures") / "expected"
 
     def _expected_root(self) -> Path:
         """Expected-store root: the workspace's MeasureReport/ dir.
@@ -3344,9 +3454,16 @@ class _Handler(BaseHTTPRequestHandler):
             "provenance": prov,
             "reports": reports,
         }
-        with open(target, "w", encoding="utf-8") as fh:
-            json.dump(wrapper, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
+        try:
+            # REV2C-002: contained in the one directory the baseline
+            # read/delete routes serve, and atomic.
+            target = resolve_write_target([expected_dir], target)
+            atomic_write_text(
+                target, json.dumps(wrapper, indent=2, ensure_ascii=False) + "\n"
+            )
+        except (PathEscapeError, OSError) as exc:
+            self._write_json(200, _envelope(False, diagnostics=[_diag(f"write failed: {exc}")]))
+            return
         self.server.watcher.bus.publish(
             WorkspaceEvent(kind="changed", paths=[str(target)])
         )
@@ -3370,8 +3487,9 @@ class _Handler(BaseHTTPRequestHandler):
                 200, _envelope(False, diagnostics=[_diag("path is required")])
             )
             return
-        target = Path(p).resolve()
-        if target.parent.name != "expected":
+        try:
+            target = resolve_inside([self._baseline_dir()], Path(p))
+        except (PathEscapeError, OSError):
             self._write_json(
                 200,
                 _envelope(
@@ -3585,26 +3703,28 @@ class _Handler(BaseHTTPRequestHandler):
                     )
                     return
                 raw_path = str(_Path(base) / "patients.ndjson")
-        data_roots = [str(_Path(str(p)).parent.resolve()) for p in snap.datasets]
-        default_root = next((r for r in data_roots if _Path(r).exists()), None)
-        target = _Path(raw_path).resolve()
-        allowed = any(str(target).startswith(root + os.sep) or str(target) == root for root in data_roots)
+        data_roots = [Path(str(p)).parent.resolve() for p in snap.datasets]
+        default_root = next((r for r in data_roots if r.exists()), None)
         if default_root is None:
             _cfg2 = getattr(self.server.watcher, "_cfg", None)
             cfg_dirs = list(getattr(_cfg2, "data_dirs", None) or [])
-            cfg_roots = [str(_Path(str(p)).resolve()) for p in cfg_dirs]
-            allowed = allowed or any(
-                str(target).startswith(root + os.sep) or str(target) == root
-                for root in cfg_roots
-                if _Path(root).exists()
-            )
-            default_root = next((r for r in cfg_roots if _Path(r).exists()), None)
-        if not allowed:
+            cfg_roots = [Path(str(p)).resolve() for p in cfg_dirs]
+            data_roots.extend(root for root in cfg_roots if root.exists())
+            default_root = next((r for r in cfg_roots if r.exists()), None)
+        # REV2C-002: the one containment check — the target (or, for a new
+        # file, its parent) resolves inside a workspace data dir, symlinks
+        # followed; `resolve_write_target` also refuses a NUL and a
+        # dangling symlink where an append would create the target.
+        try:
+            target = resolve_write_target(data_roots, _Path(raw_path))
+        except (PathEscapeError, OSError) as exc:
             self._write_json(
                 200,
                 _envelope(
                     ok=False,
-                    diagnostics=[_diag(f"dataset path must be inside a workspace data dir: {raw_path!r}")],
+                    diagnostics=[
+                        _diag(f"dataset path must be inside a workspace data dir: {raw_path!r} ({exc})")
+                    ],
                 ),
             )
             return
@@ -3624,9 +3744,18 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            with open(target, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(resource, ensure_ascii=False) + "\n")
-        except OSError as exc:
+            with file_lock(target):
+                # Append = read + atomic rewrite: a reader never sees a
+                # half-written line and two builders never interleave.
+                existing = (
+                    target.read_text(encoding="utf-8") if target.exists() else ""
+                )
+                if existing and not existing.endswith("\n"):
+                    existing += "\n"
+                atomic_write_text(
+                    target, existing + json.dumps(resource, ensure_ascii=False) + "\n"
+                )
+        except (PathEscapeError, OSError) as exc:
             self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
             return
         self.server.watcher.bus.publish(WorkspaceEvent(kind="data-hint", paths=[str(target)]))
@@ -3657,6 +3786,24 @@ class _Handler(BaseHTTPRequestHandler):
                 ),
             )
             return
+        # REV2C-002: the id (and the subject's patient id) name a directory
+        # and a file — a non-FHIR id never reaches the filesystem.
+        pid = self._resource_patient_id(resource)
+        if not _is_fhir_id(rid) or (pid is not None and not _is_fhir_id(pid)):
+            self._write_json(
+                200,
+                _envelope(
+                    ok=False,
+                    diagnostics=[
+                        _diag(
+                            "resource.id and the subject patient id must match "
+                            "the FHIR id pattern [A-Za-z0-9-.]{1,64}",
+                            "VALUE",
+                        )
+                    ],
+                ),
+            )
+            return
         vr = validate_resource(resource)
         if not vr.valid:
             self._write_json(
@@ -3671,7 +3818,6 @@ class _Handler(BaseHTTPRequestHandler):
             return payload.get("id") == rid and payload.get("resourceType") == rtype
 
         # 1. Per-patient folder candidates (any subject/patient ref).
-        pid = self._resource_patient_id(resource)
         candidates: list[_Path] = []
         if rtype == "Patient":
             candidates.append(root / "Patient" / rid / f"{rid}.json")
@@ -3680,6 +3826,13 @@ class _Handler(BaseHTTPRequestHandler):
         for cand in candidates:
             if not cand.is_file():
                 continue
+            # REV2C-002: the existing file is read and rewritten only when
+            # it resolves inside the workspace (a symlink out is refused).
+            try:
+                cand = resolve_inside([root], cand)
+            except (PathEscapeError, OSError) as exc:
+                self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
+                return
             try:
                 existing = json.loads(cand.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError):
@@ -3715,16 +3868,24 @@ class _Handler(BaseHTTPRequestHandler):
         # F4b (QA it16): a workspace with no datasets must fall through to
         # the canonical placement below, not crash on unbound `lines`.
         lines: list[str] = []
+        target: _Path | None = None
         for p in snap.datasets:
             if p.suffix.lower() != ".ndjson":
                 continue
             try:
-                lines = p.read_text(encoding="utf-8-sig").splitlines()
-            except OSError:
+                # REV2C-002: read and rewrite only a file that resolves
+                # inside the workspace (a symlink swapped in is refused).
+                contained = resolve_inside(self._workspace_roots_allowed(), p)
+                text = contained.read_text(encoding="utf-8-sig")
+            except (PathEscapeError, OSError):
                 continue
+            target, lines = contained, text.splitlines()
         out: list[str] = []
         replaced = False
         noop = False
+        # Every line is kept: the rewrite lands AFTER the loop, with the
+        # lines that follow the replaced one still in place (writing inside
+        # the loop truncated the monolith at the first replaced line).
         for line in lines:
             if not line.strip():
                 out.append(line)
@@ -3746,33 +3907,33 @@ class _Handler(BaseHTTPRequestHandler):
                     replaced = True
             else:
                 out.append(line)
-            if not replaced:
-                continue
+        if replaced:
             if noop:
                 self._write_json(
                     200,
-                    _envelope(ok=True, path=str(p), replaced=True, noop=True),
+                    _envelope(ok=True, path=str(target), replaced=True, noop=True),
                 )
                 return
             try:
-                with open(p, "w", encoding="utf-8") as fh:
-                    fh.write("\n".join(out) + "\n")
-            except OSError as exc:
+                with file_lock(target):
+                    atomic_write_text(target, "\n".join(out) + "\n")
+            except (PathEscapeError, OSError) as exc:
                 self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
                 return
             self.server.watcher.bus.publish(
-                WorkspaceEvent(kind="data-hint", paths=[str(p)])
+                WorkspaceEvent(kind="data-hint", paths=[str(target)])
             )
             self._write_json(
                 200,
                 _envelope(
                     ok=True,
-                    path=str(p),
+                    path=str(target),
                     replaced=True,
                     note="saved — restart the kernel to reload patient data",
                 ),
             )
             return
+        # No existing copy — the canonical placement below takes it.
 
         # No existing copy — place it canonically (per-patient folder;
         # Patient/<rid> root for unattributed) so genuinely-new resources
@@ -3786,8 +3947,13 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             target = root / "Patient" / f"{rtype}-{rid}.json"
         try:
+            # REV2C-002: contained in the workspace root. The ids are FHIR
+            # ids, so the per-patient folder may be created first; the new
+            # file's parent must then resolve inside the root.
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target = resolve_write_target([root], target)
             write_resource(target, resource)
-        except OSError as exc:
+        except (PathEscapeError, OSError) as exc:
             self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
             return
         self.server.watcher.bus.publish(
@@ -3896,13 +4062,32 @@ class _Handler(BaseHTTPRequestHandler):
                 200, _envelope(ok=False, diagnostics=[_diag("resource.id is required")])
             )
             return
+        # REV2C-002: the id names the folder and the file below.
+        if not _is_fhir_id(pid):
+            self._write_json(
+                200,
+                _envelope(
+                    ok=False,
+                    diagnostics=[
+                        _diag("resource.id must match the FHIR id pattern [A-Za-z0-9-.]{1,64}", "VALUE")
+                    ],
+                ),
+            )
+            return
         snap = self.server.watcher.snapshot
         # S22e: the canonical shape is the per-patient folder
         # (Patient/<pid>/<pid>.json) — prefer it when present; ndjson
         # monoliths remain supported (rewritten in place per line).
         root = Path(getattr(self.server.watcher, "_cfg").root)
-        patient_file = root / "Patient" / str(pid) / f"{pid}.json"
+        patient_file = root / "Patient" / pid / f"{pid}.json"
         if patient_file.is_file():
+            try:
+                # REV2C-002: read and rewrite only a file that resolves
+                # inside the workspace.
+                patient_file = resolve_inside([root], patient_file)
+            except (PathEscapeError, OSError) as exc:
+                self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
+                return
             from fhir4ds.operations import validate_resource as ops_vr
 
             vr = ops_vr(resource)
@@ -3939,18 +4124,20 @@ class _Handler(BaseHTTPRequestHandler):
                 ),
             )
             return
-        # Find every file holding this patient id.
+        # Find every file holding this patient id. REV2C-002: only a file
+        # that resolves inside the workspace is read and rewritten.
         holders: list[_Path] = []
         for p in ndjson_paths:
             try:
-                text = p.read_text(encoding="utf-8")
-            except OSError:
+                contained = resolve_inside(self._workspace_roots_allowed(), p)
+                text = contained.read_text(encoding="utf-8")
+            except (PathEscapeError, OSError):
                 continue
             for line in text.splitlines():
                 if not line.strip():
                     continue
                 if f'"id": "{pid}"' in line or f'"id":"{pid}"' in line:
-                    holders.append(p)
+                    holders.append(contained)
                     break
         if not holders:
             self._write_json(
@@ -3989,8 +4176,8 @@ class _Handler(BaseHTTPRequestHandler):
                 else:
                     out.append(line)
             try:
-                with open(p, "w", encoding="utf-8") as fh:
-                    fh.write("\n".join(out) + "\n")
+                with file_lock(p):
+                    atomic_write_text(p, "\n".join(out) + "\n")
                 changed.append(str(p))
             except OSError as exc:
                 self._write_json(200, _envelope(ok=False, diagnostics=[_diag(str(exc))]))
@@ -4103,6 +4290,13 @@ class _Handler(BaseHTTPRequestHandler):
                 ("Cross-Origin-Resource-Policy", "cross-origin"),
             ]
         else:
+            return False
+        try:
+            # QA-D20-001: "/cleanroom//<absolute>" makes the relative part
+            # absolute and pathlib would discard the static root — every
+            # candidate is resolved and required to be inside the root.
+            candidate = resolve_inside([static_root], candidate)
+        except (PathEscapeError, OSError):
             return False
         if not candidate.is_file():
             return False
@@ -4460,6 +4654,13 @@ def run_dev_server(cfg: Any) -> None:
     host, port = server.server_address[:2]
     print(f"fhir4ds dev server listening on http://{host}:{port}")  # noqa: T201
     print(f"workspace: {cfg.root}")  # noqa: T201
+    if host not in ("127.0.0.1", "::1"):
+        # REV2C-011: a non-loopback bind is reachable from other machines;
+        # say so once, since the single-user doctrine assumes loopback.
+        print(  # noqa: T201
+            "note: bound to a non-loopback address; Host must name that "
+            "address (or an IP literal on a wildcard bind)"
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

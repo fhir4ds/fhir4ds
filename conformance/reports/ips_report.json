@@ -1,0 +1,336 @@
+{
+  "ips-summary": {
+    "tests": [
+      {
+        "name": "structure::advance-directive-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::alert-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::allergy-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::care-plan-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::device-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::diagnostic-report-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::document-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::functional-status-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::immunization-recommendation-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::immunization-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::medication-administration-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::medication-dispense-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::medication-request-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::medication-statement-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::observation-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::patient-story-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::patient-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::problem-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::procedure-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::section-entry-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::section-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::structure-view",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "structure::every view is listed in the manifest",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "sections::all sixteen IPS section codes are recognised",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "sections::required section 11450-4 present in every document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "sections::required section 48765-2 present in every document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "sections::required section 10160-0 present in every document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "references::every section entry resolves within its own document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "references::urn:uuid documents resolve (bundle-minimal has allergies)",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "references::relative-reference documents resolve (bundle-ips-all-sections)",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "semantics::emptyReason is exposed and non-empty sections never carry one",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "semantics::an absent section has no row; a populated one is not 'empty'",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "semantics::'no known allergy' is flagged, not counted as an allergy",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "semantics::no document in the corpus has a nested section (IPS forbids them)",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "conformance::the corpus has no structural conformance findings",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "conformance::the structure view measures the document envelope",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "conformance::a section with no code is a profile violation, not open slicing",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "composition::bundle-minimal: composed sections agree with the official document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "composition::bundle-no-info-required-sections: composed sections agree with the official document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "composition::bundle-ips-all-sections: composed sections agree with the official document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "composition::IPS-examples-Bundle-01: composed sections agree with the official document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "composition::IPS-examples-Bundle-with-immunization: composed sections agree with the official document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "composition::every composed document has no structural finding",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "queries::one summary row per document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "queries::required-section report covers three codes per document",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "doctrine::no view carries a vocabulary constant",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "doctrine::no view uses resolve() (it is inert in this engine)",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "doctrine::documented row counts hold",
+        "result": {
+          "passed": true
+        }
+      }
+    ]
+  },
+  "_meta": {
+    "suite": "ips-summary",
+    "spec": "hl7.fhir.uv.ips#2.0.1",
+    "documents": 6,
+    "total": 48,
+    "passed": 48,
+    "failed": 0,
+    "sections": {
+      "structure": {
+        "passed": 23,
+        "failed": 0
+      },
+      "sections": {
+        "passed": 4,
+        "failed": 0
+      },
+      "references": {
+        "passed": 3,
+        "failed": 0
+      },
+      "semantics": {
+        "passed": 4,
+        "failed": 0
+      },
+      "conformance": {
+        "passed": 3,
+        "failed": 0
+      },
+      "composition": {
+        "passed": 6,
+        "failed": 0
+      },
+      "queries": {
+        "passed": 2,
+        "failed": 0
+      },
+      "doctrine": {
+        "passed": 3,
+        "failed": 0
+      }
+    }
+  }
+}

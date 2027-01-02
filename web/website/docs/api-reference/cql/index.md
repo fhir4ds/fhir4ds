@@ -76,6 +76,17 @@ The primary engine for converting clinical logic into vectorized database querie
 
 ---
 
+### Module-level functions
+
+| Name | Purpose |
+|------|---------|
+| `evaluate_measure(library_path, conn, output_columns=None, parameters=None, patient_ids=None, verbose=False, include_paths=None, audit_mode='none', terminology_endpoint=None, closure_loaded=False, strict_profiles=True, cql_version='2.0', evaluation_timestamp=None, evaluation_offset_minutes=None, *, membership_columns=None)` | The `fhir4ds.cql` entry point: translate a library and evaluate it against the `resources` table of `conn`. `fhir4ds.evaluate_measure` (the root function) is the façade most callers want. |
+| `parse_cql(cql_text)` | Parse CQL text into a library AST; a syntax error raises a parse error with its line and column. |
+| `translate_library_to_sql(library, final_definition=None, connection=None, strict_profiles=True, cql_version='2.0', evaluation_timestamp=None, evaluation_offset_minutes=None) -> str` | Translate a parsed library into one complete SQL statement with a CTE per definition. |
+| `load_resources_from_ndjson(conn, ndjson_path, table_name='resources') -> int` | Load one NDJSON file of FHIR resources; returns the row count. |
+| `load_resources_from_directory(conn, directory, recursive=True, table_name='resources') -> int` | Load every NDJSON file under a directory; returns the row count. |
+| `ExpandLimitError` (`fhir4ds.cql.duckdb.udf.interval`) | Raised by the Python engine when an `expand` would produce more than `EXPAND_MAX_POINTS` (10,000) points; the native engine raises the matching DuckDB `Invalid Input Error`. The result is refused, never truncated. |
+
 ## 3. Translation Internals
 
 ### The Pipeline

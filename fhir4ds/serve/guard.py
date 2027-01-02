@@ -21,6 +21,8 @@ import json
 from typing import Any
 
 from .auth import ROLE_ADMIN, ROLE_WRITE
+from .errors import ServeError
+from .parameters import JSON_BODY_SCOPE_KEY, is_json_content_type, parse_json_body
 
 FHIR_JSON = "application/fhir+json"
 
@@ -156,8 +158,13 @@ class GuardMiddleware:
         # after the deny (never ``None``), and ``capped_send`` drops any
         # further response messages the app (or a framework error handler)
         # tries to write afterwards — the 413 is the answer.
-        received: list[bytes] = []
-        state = {"total": 0, "denied": False}
+        # REV2C-012: chunks are collected and joined once (linear); the
+        # parse below is the ONLY parse of a JSON write body — its result
+        # is published under ``scope["state"]`` for ``parsed_json_body``,
+        # the dependency every body-taking route consumes.
+        state: dict[str, Any] = {"total": 0, "denied": False}
+        chunks: list[bytes] = []
+        check_json_body = _is_json_write(method, scope.get("headers", []))
 
         async def capped_receive() -> dict[str, Any]:
             message = await receive()
@@ -170,7 +177,21 @@ class GuardMiddleware:
                             send, 413, "too-costly", "request body exceeds the server limit"
                         )
                     return {"type": "http.disconnect"}
-                received.append(message)
+                if check_json_body:
+                    # The raw bytes are checked here, before the last chunk
+                    # (the one the route waits for) is passed on: decoded per
+                    # the JSON encoding detection (UTF-8/16/32), duplicate
+                    # keys and non-finite numbers refused.
+                    chunks.append(bytes(message.get("body", b"")))
+                    if not message.get("more_body"):
+                        try:
+                            document = parse_json_body(b"".join(chunks))
+                        except ServeError as exc:
+                            state["denied"] = True
+                            issue = exc.issues[0]
+                            await self._deny(send, exc.status_code, issue.code, issue.diagnostics)
+                            return {"type": "http.disconnect"}
+                        scope.setdefault("state", {})[JSON_BODY_SCOPE_KEY] = document
             return message
 
         async def capped_send(message: dict[str, Any]) -> None:
@@ -187,17 +208,29 @@ class GuardMiddleware:
     @staticmethod
     async def _deny(send: Any, status: int, code: str, message: str) -> None:
         body = _outcome(status, code, message)
+        headers = [
+            (b"content-type", FHIR_JSON.encode("ascii")),
+            (b"content-length", str(len(body)).encode("ascii")),
+        ]
+        if status == 401:
+            # RFC 9110 §11.6.1: a 401 MUST carry a challenge. The keys travel
+            # as a Bearer token or an X-*-Key header; one scheme-level
+            # challenge names no tier, so the 401 stays uniform.
+            headers.append((b"www-authenticate", b'Bearer realm="fhir4ds"'))
         await send(
-            {
-                "type": "http.response.start",
-                "status": status,
-                "headers": [
-                    (b"content-type", FHIR_JSON.encode("ascii")),
-                    (b"content-length", str(len(body)).encode("ascii")),
-                ],
-            }
+            {"type": "http.response.start", "status": status, "headers": headers}
         )
         await send({"type": "http.response.body", "body": body})
+
+
+def _is_json_write(method: str, headers: list[tuple[bytes, bytes]]) -> bool:
+    """A JSON request body on a method that stores what it receives."""
+    if method not in ("POST", "PUT", "PATCH"):
+        return False
+    for name, value in headers:
+        if name == b"content-type":
+            return is_json_content_type(value.decode("latin-1"))
+    return False
 
 
 def _key_from_header(header: str | None) -> str | None:

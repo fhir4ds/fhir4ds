@@ -40,6 +40,15 @@ EXPECTED_CODE_SYSTEMS = {
     "icd-10-cm": "http://hl7.org/fhir/sid/icd-10-cm",
     "icd-10-pcs": "http://hl7.org/fhir/sid/icd-10-pcs",
     "npi": "http://hl7.org/fhir/sid/us-npi",
+    "ex-diagnosistype": "http://terminology.hl7.org/CodeSystem/ex-diagnosistype",
+    "c4bb-diagnosis-type": "http://hl7.org/fhir/us/carin-bb/CodeSystem/C4BBClaimDiagnosisType",
+}
+#: ``diagnosis_type`` -> (code-system name, code), authored from the CARIN BB Claim
+#: Diagnosis Type value set (C4BB v2.0.0)
+EXPECTED_DIAGNOSIS_TYPES = {
+    "principal": ("ex-diagnosistype", "principal"),
+    "secondary": ("c4bb-diagnosis-type", "secondary"),
+    "other": ("c4bb-diagnosis-type", "other"),
 }
 CBB_BASE = "http://hl7.org/fhir/us/carin-bb/StructureDefinition"
 
@@ -75,6 +84,9 @@ def test_the_registry_holds_the_carin_bb_values():
         assert registry.DEFAULT_CODE_SYSTEMS[name] == {"system": system}
     assert registry.DEFAULT_CODE_SYSTEMS["hcpcs-level-ii"] == registry.DEFAULT_CODE_SYSTEMS["hcpcs"]
     assert registry.DEFAULT_CODE_SYSTEMS["icd-10"] == registry.DEFAULT_CODE_SYSTEMS["icd-10-cm"]
+    assert {
+        k: (v["system"], v["code"]) for k, v in registry.DEFAULT_DIAGNOSIS_TYPES.items()
+    } == EXPECTED_DIAGNOSIS_TYPES
 
 
 def test_the_registry_is_read_only_and_consistent():
@@ -82,6 +94,7 @@ def test_the_registry_is_read_only_and_consistent():
         registry.CBB_PROFILES,
         registry.DEFAULT_CLAIM_TYPE_CODINGS,
         registry.DEFAULT_CODE_SYSTEMS,
+        registry.DEFAULT_DIAGNOSIS_TYPES,
     ):
         assert isinstance(table, MappingProxyType)
         with pytest.raises(TypeError):
@@ -89,7 +102,9 @@ def test_the_registry_is_read_only_and_consistent():
     for key in registry.CBB_PROFILES:
         assert IDENTIFIER.match(key), key
     document = json.loads((CLAIMS / "resources" / "cbb_registry.json").read_text(encoding="utf-8"))
-    assert set(document) == {"schema_version", "base", "profiles", "claim_types", "code_systems"}
+    assert set(document) == {
+        "schema_version", "base", "profiles", "claim_types", "code_systems", "diagnosis_types"
+    }
     assert document["base"] == CBB_BASE
 
 

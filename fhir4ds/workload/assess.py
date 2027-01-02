@@ -25,6 +25,7 @@ treated as data; nothing workload-specific (INV-9).
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import re
@@ -52,6 +53,8 @@ from .replay import PopulationRun, table_exists
 
 __all__ = [
     "ASSESSMENT_SCHEMA_VERSION",
+    "ASSESS_MAX_THREADS",
+    "ASSESS_ALLOCATOR_FLUSH_THRESHOLD",
     "AssessmentStatus",
     "InputReason",
     "ReferenceResolution",
@@ -81,6 +84,73 @@ _AGG = '"fhir4ds_workload_conditions"'
 #: the unnested ``Type|id`` key of one reference of the record
 _TARGET = '"fhir4ds_workload_target"'
 _KEY = '"fhir4ds_workload_key"'
+
+#: QA-D16-002 (v0.0.33): the grouped query holds one JSON extraction per
+#: requirement per thread, and DuckDB gives every thread its own allocator
+#: whose blocks stay mapped until the allocator is flushed (the
+#: ``allocator_flush_threshold``: "peak allocation threshold at which to flush
+#: the allocator after completing a task", 128 MiB by default;
+#: duckdb.org/docs/…/configuration/overview). With ``threads`` at the default
+#: (one per CPU core) one grouped statement over 13 rows mapped +106 GB of
+#: address space on 32 cores — +3 GB per thread — and could not run under the
+#: repository's own 64 GB ``capped.sh`` floor. The assessment is one grouped
+#: statement per resource type, so a few threads bound the address space at
+#: little cost; both settings are restored after the statements run.
+ASSESS_MAX_THREADS = 4
+ASSESS_ALLOCATOR_FLUSH_THRESHOLD = "8MB"
+
+
+class SettingUnitError(ValueError):
+    """A DuckDB setting value in a form the assessment does not read; the
+    message names the setting and the value (REV2C-018)."""
+
+
+_SETTING_FACTORS = {"B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9,
+                    "KIB": 1 << 10, "MIB": 1 << 20, "GIB": 1 << 30}
+
+
+def setting_to_bytes(text: str, setting: str) -> int:
+    """Bytes of a DuckDB size setting (``'7.6 MiB'``, ``'134217728B'``)."""
+    rendered = text.strip()
+    digits = "".join(ch for ch in rendered if ch.isdigit() or ch == ".")
+    unit = rendered[len(digits):].strip().upper()
+    factor = _SETTING_FACTORS.get(unit)
+    if not digits or factor is None:
+        raise SettingUnitError(
+            f"setting {setting} has the value {text!r}, whose size unit is not one of "
+            f"{sorted(_SETTING_FACTORS)}")
+    return int(float(digits) * factor)
+
+
+@contextlib.contextmanager
+def _bounded_address_space(connection: _t.Any) -> _t.Iterator[None]:
+    """Run the grouped statements with ``threads`` and the allocator flush
+    threshold capped; a caller's lower setting is kept, and both values are
+    restored on exit (also on an error)."""
+    def setting(name: str) -> str:
+        return str(connection.execute(
+            f"SELECT current_setting({quote_sql_literal(name)})").fetchone()[0])
+
+    def restore() -> None:
+        for name, value in previous.items():
+            literal = value if name == "threads" and value.isdigit() else quote_sql_literal(value)
+            connection.execute(f"SET {name} = {literal}")
+
+    previous = {name: setting(name) for name in ("threads", "allocator_flush_threshold")}
+    try:
+        threads = min(int(float(previous["threads"])), ASSESS_MAX_THREADS)
+        connection.execute(f"SET threads = {threads}")
+        if (setting_to_bytes(previous["allocator_flush_threshold"], "allocator_flush_threshold")
+                > setting_to_bytes(ASSESS_ALLOCATOR_FLUSH_THRESHOLD, "allocator_flush_threshold")):
+            connection.execute(
+                f"SET allocator_flush_threshold = '{ASSESS_ALLOCATOR_FLUSH_THRESHOLD}'")
+    except BaseException:
+        restore()
+        raise
+    try:
+        yield
+    finally:
+        restore()
 
 
 class AssessmentStatus(str, Enum):
@@ -982,34 +1052,35 @@ def assess_workload(
             planned.setdefault(str(requirement.resource_type), (columns_of[str(requirement.resource_type)], []))[1].append(outcome)
         else:
             results[requirement.id] = outcome
-    for resource_type in sorted(planned):
-        columns, entries = planned[resource_type]
-        conditions: list[str] = []
-        owners: list[tuple[_Planned, bool]] = []
-        for entry in entries:
-            conditions.append(entry.condition)
-            owners.append((entry, False))
-            if entry.resolved_condition is not None:
-                conditions.append(entry.resolved_condition)
-                owners.append((entry, True))
-        sql = build_grouped_query(
-            source_table, patient_column, resource_type, conditions, columns.expressions)
-        row = connection.execute(sql).fetchone()
-        total = int(row[0])
-        for entry in entries:
-            results[entry.assessment.requirement_id] = dataclasses.replace(
-                entry.assessment, assessed_records=total)
-        for index, (entry, resolved) in enumerate(owners):
-            matching, patients = int(row[2 + 3 * index]), int(row[3 + 3 * index])
-            patient_list = tuple(sorted(p for p in row[4 + 3 * index] if p is not None))
-            current = results[entry.assessment.requirement_id]
-            if resolved:
+    with (_bounded_address_space(connection) if planned else contextlib.nullcontext()):
+        for resource_type in sorted(planned):
+            columns, entries = planned[resource_type]
+            conditions: list[str] = []
+            owners: list[tuple[_Planned, bool]] = []
+            for entry in entries:
+                conditions.append(entry.condition)
+                owners.append((entry, False))
+                if entry.resolved_condition is not None:
+                    conditions.append(entry.resolved_condition)
+                    owners.append((entry, True))
+            sql = build_grouped_query(
+                source_table, patient_column, resource_type, conditions, columns.expressions)
+            row = connection.execute(sql).fetchone()
+            total = int(row[0])
+            for entry in entries:
                 results[entry.assessment.requirement_id] = dataclasses.replace(
-                    current, resolved_records=matching, resolved_distinct_patients=patients)
-            else:
-                results[entry.assessment.requirement_id] = dataclasses.replace(
-                    current, matching_records=matching, distinct_patients=patients,
-                    matching_patients=patient_list)
+                    entry.assessment, assessed_records=total)
+            for index, (entry, resolved) in enumerate(owners):
+                matching, patients = int(row[2 + 3 * index]), int(row[3 + 3 * index])
+                patient_list = tuple(sorted(p for p in row[4 + 3 * index] if p is not None))
+                current = results[entry.assessment.requirement_id]
+                if resolved:
+                    results[entry.assessment.requirement_id] = dataclasses.replace(
+                        current, resolved_records=matching, resolved_distinct_patients=patients)
+                else:
+                    results[entry.assessment.requirement_id] = dataclasses.replace(
+                        current, matching_records=matching, distinct_patients=patients,
+                        matching_patients=patient_list)
     ordered = tuple(results[key] for key in sorted(results))
     return WorkloadAssessment(ASSESSMENT_SCHEMA_VERSION, contract, ordered, identity, flags)
 

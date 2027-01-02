@@ -1732,8 +1732,11 @@ def _coerce_json_list_source(node, element_type=None):
         return SQLFunctionCall(
             name="from_json", args=[node, SQLLiteral(value=f'["{target}"]')]
         )
-    if node.name in ("collapse_intervals", "collapse_intervals_per"):
-        # Collapse yields INTERVALS (JSON objects); their text is the transport.
+    if node.name in ("collapse_intervals", "collapse_intervals_per", "expand", "expand1"):
+        # Collapse and the list-of-intervals `expand` overloads yield INTERVALS
+        # (JSON objects); their text is the transport. The structure is a
+        # CONSTANT: the run-time sniff below does not bind once the call
+        # depends on a row (CMS871, "JSON structure must be a constant").
         return SQLFunctionCall(
             name="from_json", args=[node, SQLLiteral(value='["VARCHAR"]')]
         )

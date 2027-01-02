@@ -84,6 +84,22 @@ len(CATEGORY1_RULES)   # 29 — the CMS Category-1 table, unchanged
 
 Name "fuzzy" means a near match: one typo of edit distance, a nickname (Bill/William), or a common prefix abbreviation — with birth dates allowed one day either side. The full field weights and the budget constant are documented in the [API reference](/docs/api-reference/matching/).
 
+### Twins are not a weak name match
+
+Two records that agree on birth date and household (phone or street) but carry
+different given names are usually two people, not two spellings. Before the
+name-embedding rules compare such a pair, `name_variant_band`
+(`fhir4ds/matching/fuzzy.py`) asks whether the two names can be one name:
+
+- a placeholder name (`Babyboy`, `Babygirl`, `Test Patient`) is no name at all: no link on the name evidence;
+- two different initials, or an initial that is not the other name's first letter, contradict;
+- a known nickname of the other name links whatever its length or first letter (Leo/Leon, Eve/Evelyn, Bob/Rob; `_NICKNAME_GROUPS` in `normalizers.py` is the authority);
+- without that relation, a side of three letters or fewer is a different short name, and on a given name a different first letter is a broken anchor.
+
+On the official matching corpus this keeps precision at 1.0 and moves recall
+from 0.9394 to 0.9373: the pairs no longer linked are placeholder-name twins.
+The calibrated weights for same-first-letter names predate this veto.
+
 ### Name-embedding rules (our one deliberate extension)
 
 The CMS rule set is built on exact and edit-distance name comparison, which cannot see transliterations — `Mohammed` and `Muhummad` are the same name to a human but two edits apart to the algorithm. This is the one place fhir4ds deliberately extends the approved methodology: three additional rules compare names through a small **purpose-trained name embedding** that recognizes equivalent spellings across writing systems.

@@ -7,6 +7,8 @@ v1, default TZ America/Chicago).
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from fhir4ds.dedup import (
@@ -374,39 +376,42 @@ class TestNormalizeValueQuantity:
     def test_cross_unit_mm_cm_same_key(self):
         a = normalize_value(self._qobs(180, "mm"))
         b = normalize_value(self._qobs(18, "cm"))
-        assert a == b == "18.00|cm"
+        assert a == b == "18.00000000|cm"
 
     def test_cross_unit_mg_g(self):
-        assert normalize_value(self._qobs(500, "mg")) == "0.50|g"
-        assert normalize_value(self._qobs(0.5, "g")) == "0.50|g"
+        assert normalize_value(self._qobs(500, "mg")) == "500.00000000|mg"
+        assert normalize_value(self._qobs(0.5, "g")) == "500.00000000|mg"
 
     def test_rounding_after_conversion(self):
-        # 0.125 g → 125 mg would round differently BEFORE conversion.
-        assert normalize_value(self._qobs(0.125, "g")) == "0.13|g"
-        assert normalize_value(self._qobs(1.005, "g")) == "1.01|g"
+        # Keys carry the exact scale-8 rendering of the CONVERTED value
+        # (QA-D15-001, v0.0.33 — 2dp rounding collapsed distinct values);
+        # 0.125 g and 125 mg agree because both are converted first.
+        assert normalize_value(self._qobs(0.125, "g")) == "125.00000000|mg"
+        assert normalize_value(self._qobs(1.005, "g")) == "1.00500000|g"
+        assert normalize_value(self._qobs(125, "mg")) == "125.00000000|mg"
 
     def test_unit_display_fallback_to_code(self):
         resource = _obs("valueQuantity", {"value": 18, "unit": "cm"})
-        assert normalize_value(resource) == "18.00|cm"
+        assert normalize_value(resource) == "18.00000000|cm"
 
     def test_unitless_quantity(self):
-        assert normalize_value(self._qobs(3, "1")) == "3.00|1"
+        assert normalize_value(self._qobs(3, "1")) == "3.00000000|1"
 
     def test_failed_conversion_fallback(self):
         # 'xyz' is not UCUM: fall back to rounded value + raw unit lowercased.
-        assert normalize_value(self._qobs(5, "XYZ")) == "5.00|xyz"
+        assert normalize_value(self._qobs(5, "XYZ")) == "5.00000000|xyz"
         # Temperature (offset units) takes the fallback key too.
-        assert normalize_value(self._qobs(36.6, "Cel")) == "36.60|cel"
+        assert normalize_value(self._qobs(36.6, "Cel")) == "36.60000000|cel"
 
     def test_incommensurable_never_false_merges(self):
         # 5 cm and 5 g convert to DIFFERENT canonical dimensions.
-        assert normalize_value(self._qobs(5, "cm")) == "5.00|cm"
-        assert normalize_value(self._qobs(5, "g")) == "5.00|g"
+        assert normalize_value(self._qobs(5, "cm")) == "5.00000000|cm"
+        assert normalize_value(self._qobs(5, "g")) == "5.00000000|g"
         assert normalize_value(self._qobs(5, "cm")) != \
             normalize_value(self._qobs(5, "g"))
 
     def test_pressure_canonical(self):
-        assert normalize_value(self._qobs(120, "mm[Hg]")) == "120.00|mm[Hg]"
+        assert normalize_value(self._qobs(120, "mm[Hg]")) == "120.00000000|mm[Hg]"
 
 
 class TestNormalizeValueOtherArms:
@@ -414,7 +419,8 @@ class TestNormalizeValueOtherArms:
         resource = _obs("valueCodeableConcept",
                         {"coding": [{"system": "http://loinc.org",
                                      "code": "LA9634-2"}]})
-        assert normalize_value(resource) == "concept:LA9634-2"
+        assert normalize_value(resource) == \
+            "concept:" + json.dumps([["http://loinc.org", "LA9634-2"]])
 
     def test_value_string_normalized(self):
         assert normalize_value(_obs("valueString", "  Absent   Proof ")) \
@@ -443,7 +449,7 @@ class TestNormalizeValueOtherArms:
     def test_quantity_preferred_over_concept(self):
         resource = _obs("valueQuantity", {"value": 120, "code": "mm[Hg]"})
         resource["valueCodeableConcept"] = {"coding": [{"code": "x"}]}
-        assert normalize_value(resource) == "120.00|mm[Hg]"
+        assert normalize_value(resource) == "120.00000000|mm[Hg]"
 
     def test_malformed_quantity_falls_through_to_dar(self):
         assert normalize_value(_obs("valueQuantity", {"value": None,

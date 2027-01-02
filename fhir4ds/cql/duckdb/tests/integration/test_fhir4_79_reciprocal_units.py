@@ -186,7 +186,10 @@ def test_dedup_value_probe_for_per_volume_unit_does_not_warn(caplog) -> None:
     with caplog.at_level(logging.DEBUG, logger=quantity_logger.name):
         key = normalize_value(observation)
 
-    assert key == "5.00|1 / microliter"
+    # The fallback key is the value at SCALE 8 plus the raw unit lowercased
+    # (`dedup/values.py::_quantity_key`, QA-D15-001 v0.0.33: the scale-8 grid
+    # is the identity grid of every key); it was `5.00|…` before that change.
+    assert key == "5.00000000|1 / microliter"
     warnings = [
         record.getMessage()
         for record in caplog.records

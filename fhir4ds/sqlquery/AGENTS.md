@@ -103,3 +103,13 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 | (SQ011) | Planning without a connection: SQLQueryRunner.plan and plan_sqlquery, _iter_views must stay a lazy generator, parameters are not part of a plan (typed refusal). | [text](../../docs/reference/rules-fhir4ds__sqlquery.md#SQ011) |
 | (SQ012) | Per-block planning for cached generation: plan_sqlquery_parts contract (parts=[0..n-1] equals the whole plan, pinned by test_plan.py), parts generated against the document-wide relation map, parts must be a sequence, … | [text](../../docs/reference/rules-fhir4ds__sqlquery.md#SQ012) |
 | (SQ014) | v0.0.28 remediation contracts: every declared parameter type reaches DuckDB (decimal as DECIMAL(38,8)), declarations the engine cannot honour are refused, statement-less body is a typed refusal, plan-wide refusal before the first … | [text](../../docs/reference/rules-fhir4ds__sqlquery.md#SQ014) |
+
+- A `:name` placeholder is matched to the declared parameters case-insensitively (DuckDB's
+  own rule for named-parameter tokens) and rewritten to the DECLARED spelling; an exact-match
+  lookup left `:Age` for a declared `age` unrevised and a raw `ParserException` escaped
+  (`runner.py::_rewrite_named_placeholders`, `test_qa_v0033_d18_runner.py`).
+- Every sibling ViewDefinition NAME of a level is registered in the relation map before any
+  SQL of that level is generated (`_iter_views` pass 0; `_plan_wide_tables` snapshots the same
+  map for every entry): a `joins[].view` by name whose target is declared LATER used to be
+  rendered against the `<schema>.<name>` fallback although the plan had ordered the CREATEs
+  right (ADR 0008: both declaration orders answer identical rows).

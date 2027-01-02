@@ -9,7 +9,7 @@ Design rationale:
       Phase 3's closure-table loader can iterate the result multiple
       times without re-invoking the endpoint.
     * System URIs returned by adapters MUST be normalized via
-      :class:`fhir4ds.cql.duckdb.udf.system_resolver.SystemResolver` so
+      :class:`fhir4ds.cql.terminology.system_resolver.SystemResolver` so
       SNOMED module URLs (``http://snomed.info/sct/731000124108``) reduce
       to ``http://snomed.info/sct`` and join cleanly with rows from
       ``loader.load_valuesets()``.
@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 from urllib.parse import parse_qs, urlparse
 
+from .system_mappings import normalize_system_url
 from .types import CodeRef, SearchResult
 
 
@@ -166,6 +167,31 @@ def require_dict_arg(value: object, name: str) -> None:
         raise TypeError(f"{name} must be a dict, got {type(value).__name__}")
 
 
+def coderef_from_item(system: object, code: object, display: object) -> CodeRef | None:
+    """The ONE rule that reads a ``(system, code, display)`` item of a server answer.
+
+    Both adapters convert through this function (v0.0.33 QA-D12-006: the HTTP
+    adapter used to coerce ``code=7`` to ``"7"``, keep a blank code, keep a
+    non-string display and leave a source mnemonic as the ``system``; the
+    in-process adapter dropped or normalized each one). FHIR R4
+    ``ValueSet.expansion.contains.code`` and ``CodeSystem.code`` are 1..1
+    ``code`` (a string): a non-string system, a non-string or blank code is a
+    malformed item and is dropped, never coerced into a CodeRef that would
+    join no ``valueset_codes`` row; a non-string or empty display is no
+    display; the system is normalized by :func:`normalize_system_url`.
+    """
+    if not isinstance(system, str) or not isinstance(code, str) or not code.strip():
+        return None
+    normalized_system = normalize_system_url(system)
+    if normalized_system is None:
+        return None
+    return CodeRef(
+        system=normalized_system,
+        code=code,
+        display=display if isinstance(display, str) and display else None,
+    )
+
+
 def expansion_shape_error(payload: object) -> str | None:
     """Why ``payload`` cannot be read as a FHIR ValueSet ``$expand`` result.
 
@@ -203,6 +229,28 @@ def expansion_shape_error(payload: object) -> str | None:
 VALUESET_TOO_COSTLY_EXTENSION = "http://hl7.org/fhir/StructureDefinition/valueset-toocostly"
 
 
+def _extension_text(extension: dict) -> list[str]:
+    """The text one ``valueset-toocostly`` extension carries.
+
+    FHIR R4 ``extensibility.html``: an extension may nest other extensions, and
+    medterm4ds 0.0.18 puts its reason there (``valueBoolean`` on the outer
+    extension, ``extension[url=reason].valueString`` inside it). A server may
+    also write ``valueString`` on the outer extension itself, so both are read.
+    """
+    texts: list[str] = []
+    own = extension.get("valueString")
+    if isinstance(own, str) and own.strip():
+        texts.append(own.strip())
+    nested = extension.get("extension")
+    if isinstance(nested, list):
+        for inner in nested:
+            if isinstance(inner, dict):
+                text = inner.get("valueString")
+                if isinstance(text, str) and text.strip():
+                    texts.append(text.strip())
+    return texts
+
+
 def expansion_truncation(payload: object) -> str | None:
     """Why a ``$expand`` result is incomplete, or ``None`` when it is complete.
 
@@ -212,20 +260,26 @@ def expansion_truncation(payload: object) -> str | None:
     number of codes the complete expansion would hold. Both adapters read the
     judgement here so a truncated answer never looks complete on one transport
     and incomplete on the other.
+
+    The server's reason travels with the flag (``_extension_text``): it names
+    the remedy ("set FHIR_VS_MAX_DEPTH to override"). With no text at all the
+    reason is ``"too costly"`` once, never ``"too costly: too costly"``.
     """
     if not isinstance(payload, dict):
         return None
     expansion = payload.get("expansion")
     if not isinstance(expansion, dict):
         return None
-    reasons = [
-        str(extension.get("valueString") or "too costly")
-        for extension in expansion.get("extension") or []
-        if isinstance(extension, dict)
-        and extension.get("url") == VALUESET_TOO_COSTLY_EXTENSION
-    ]
-    if reasons:
-        return f"too costly: {'; '.join(reasons)}"
+    texts: list[str] = []
+    marked = False
+    for extension in expansion.get("extension") or []:
+        if isinstance(extension, dict) and extension.get("url") == VALUESET_TOO_COSTLY_EXTENSION:
+            marked = True
+            texts.extend(_extension_text(extension))
+    if texts:
+        return f"too costly: {'; '.join(texts)}"
+    if marked:
+        return "too costly"
     total = expansion.get("total")
     contains = expansion.get("contains")
     if isinstance(total, int) and not isinstance(total, bool) and isinstance(contains, list):

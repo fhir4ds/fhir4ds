@@ -8,6 +8,10 @@ Two things use this:
   exactly zero, one, or many resources?".
 
 Supported parameters are ``_id``, ``identifier``, ``_count`` and ``_offset``.
+
+AND/OR follows FHIR R4 ``search.html`` §3.1.1.1-3.1.1.2: repeating a
+parameter (``identifier=a&identifier=b``) ANDs the criteria, while a comma
+list in ONE parameter (``identifier=a,b``) ORs its values.
 Anything else is a **400** ``not-supported`` naming what is supported. Silently
 ignoring an unknown filter would answer a different question than the client
 asked — the one failure mode a clinical API must not have. Adding a parameter
@@ -46,11 +50,13 @@ class SearchQuery:
 
     resource_type: str
     ids: tuple[str, ...] = ()
-    identifiers: tuple[tuple[str | None, str], ...] = ()
+    #: One group per repeated ``identifier`` parameter (ANDed); the values
+    #: inside a group come from its comma list (ORed).
+    identifier_groups: tuple[tuple[tuple[str | None, str], ...], ...] = ()
 
     @property
     def has_filter(self) -> bool:
-        return bool(self.ids or self.identifiers)
+        return bool(self.ids or self.identifier_groups)
 
 
 def parse_search(resource_type: str, query_params: Any) -> SearchQuery:
@@ -58,7 +64,7 @@ def parse_search(resource_type: str, query_params: Any) -> SearchQuery:
     validate_resource_type(resource_type)
 
     ids: list[str] = []
-    identifiers: list[tuple[str | None, str]] = []
+    identifier_groups: list[tuple[tuple[str | None, str], ...]] = []
 
     for name, values in _pairs(query_params):
         if name in NON_FILTER_PARAMETERS:
@@ -69,20 +75,21 @@ def parse_search(resource_type: str, query_params: Any) -> SearchQuery:
                 f"{', '.join(sorted(SUPPORTED_PARAMETERS))}",
                 expression=[name],
             )
-        for value in str(values).split(","):
-            entry = value.strip()
-            if not entry:
-                continue
-            if name == "_id":
-                ids.append(entry)
-            else:
-                identifiers.append(_parse_identifier(entry))
+        if name == "_id":
+            ids.extend(_comma_list(values))
+            continue
+        identifier_groups.append(tuple(_parse_identifier(e) for e in _comma_list(values)))
 
     return SearchQuery(
         resource_type=resource_type,
         ids=tuple(ids),
-        identifiers=tuple(identifiers),
+        identifier_groups=tuple(identifier_groups),
     )
+
+
+def _comma_list(values: Any) -> list[str]:
+    """The non-empty entries of one parameter's comma list (values are ORed)."""
+    return [entry.strip() for entry in str(values).split(",") if entry.strip()]
 
 
 def parse_query_string(value: str) -> list[tuple[str, str]]:
@@ -124,7 +131,8 @@ def condition_sql(query: SearchQuery) -> tuple[str, list[Any]]:
 
     Identifiers match entries of the resource's ``identifier`` array, which is
     how FHIR token search works on a resource we store whole; repeated
-    ``identifier`` parameters are ANDed, as FHIR specifies.
+    ``identifier`` parameters are ANDed and a comma list inside one parameter
+    is ORed (FHIR R4 ``search.html`` §3.1.1.1-3.1.1.2).
     """
     clauses: list[str] = []
     parameters: list[Any] = []
@@ -134,17 +142,20 @@ def condition_sql(query: SearchQuery) -> tuple[str, list[Any]]:
         clauses.append(f"id IN ({placeholders})")
         parameters.extend(query.ids)
 
-    for system, code in query.identifiers:
-        sub = [
-            "json_extract_string(entry.value, '$.value') = ?",
-        ]
-        parameters.append(code)
-        if system is not None:
-            sub.append("coalesce(json_extract_string(entry.value, '$.system'), '') = ?")
-            parameters.append(system)
+    for group in query.identifier_groups:
+        alternatives: list[str] = []
+        for system, code in group:
+            sub = [
+                "json_extract_string(entry.value, '$.value') = ?",
+            ]
+            parameters.append(code)
+            if system is not None:
+                sub.append("coalesce(json_extract_string(entry.value, '$.system'), '') = ?")
+                parameters.append(system)
+            alternatives.append(f"({' AND '.join(sub)})")
         clauses.append(
             "EXISTS (SELECT 1 FROM json_each(resource, '$.identifier') AS entry "
-            f"WHERE {' AND '.join(sub)})"
+            f"WHERE {' OR '.join(alternatives)})"
         )
 
     return (" AND ".join(clauses) or "TRUE"), parameters

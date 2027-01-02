@@ -134,6 +134,7 @@ parameter values are bound via prepared statements only
 - The façade is a pure re-export surface: a new public symbol without an
   `__all__` entry is excluded from star-imports —
   fhir4ds/sqlquery/__init__.py:67-109.
+- `SQLQueryRunner._rewrite_named_placeholders` (`fhir4ds/sqlquery/runner.py`) matches a `:name` placeholder to the declared parameters case-insensitively (DuckDB's own rule for named-parameter tokens) and rewrites it to the declared spelling. `plan_sqlquery` registers every `relatedArtifact` name before it generates any SQL, so a view may join a target declared later in the same library (`docs/adr/0008`).
 
 ## Open questions
 

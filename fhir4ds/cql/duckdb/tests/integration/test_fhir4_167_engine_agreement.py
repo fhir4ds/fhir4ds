@@ -218,14 +218,13 @@ def test_the_fixture_restores_the_native_request_state_too():
     process then compared offset-less DateTimes under this module's last
     offset: the wasm cpp-surface intervalOverlaps assertion flipped
     None->True/False in CI (sweep shard 6, PR #148, whenever xdist dealt both
-    files to one worker).  The offset-sensitive probe reads the native state
-    through exactly that comparison."""
+    files to one worker).  The offset-sensitive probe below reads the native
+    state through the same offset-less-versus-UTC shape."""
     # a NON-default request, applied to the native engine the public way
     con = _connection(native=True)
     try:
         fhir4ds.set_evaluation_request(con, None, offset_minutes=-360)
-        polluted = _offset_sensitive_probe(con)
-        assert polluted is not None, "the probe must be definitive under a shifted offset"
+        assert _offset_sensitive_probe(con) is False, "the probe must flip under a shifted offset"
     finally:
         con.close()
     # the restore this module's fixture performs after every test
@@ -233,7 +232,7 @@ def test_the_fixture_restores_the_native_request_state_too():
     # a FRESH connection reads the process-wide native state: default again
     con = fhir4ds.create_connection()
     try:
-        assert _offset_sensitive_probe(con) is None
+        assert _offset_sensitive_probe(con) is True
     finally:
         con.close()
 
@@ -241,16 +240,20 @@ def test_the_fixture_restores_the_native_request_state_too():
 def _offset_sensitive_probe(con) -> object:
     """A comparison whose answer depends on the assumed evaluation offset.
 
-    The second operand's high bound carries no offset, so the native engine
-    assumes the evaluation request's; under the UTC default the comparison is
-    uncertain (NULL), under any other offset it becomes definitive.  This is
-    the wasm cpp-surface test's own AMUX-287 intervalOverlaps assertion.
+    The first interval's bounds carry no offset, so the engine assumes the
+    evaluation request's; the second is pinned to UTC.  Under the UTC default
+    @2026-01-01T00:30:00Z is inside the first interval (True); under a
+    -06:00 request the first interval only starts at 06:30Z, so the instant
+    is before it (False).  Both bounds use SECOND precision so the answer is
+    determined on each side: a second-versus-millisecond probe is no longer
+    offset-sensitive because CQL 1.4 combines the two precisions (the wasm
+    cpp-surface AMUX-287 assertion is now True under every offset).
     """
     first_half = con.execute(
-        "SELECT intervalFromBounds('2026-01-01T00:00:00.000', '2026-07-01T00:00:00', true, false)"
+        "SELECT intervalFromBounds('2026-01-01T00:00:00', '2026-07-01T00:00:00', true, false)"
     ).fetchone()[0]
-    noon = con.execute(
+    half_past = con.execute(
         "SELECT intervalFromBounds("
-        "'2026-06-30T23:59:59.000+00:00', '2026-06-30T23:59:59.000+00:00', true, true)"
+        "'2026-01-01T00:30:00+00:00', '2026-01-01T00:30:00+00:00', true, true)"
     ).fetchone()[0]
-    return con.execute("SELECT intervalOverlaps(?, ?)", [noon, first_half]).fetchone()[0]
+    return con.execute("SELECT intervalOverlaps(?, ?)", [half_past, first_half]).fetchone()[0]

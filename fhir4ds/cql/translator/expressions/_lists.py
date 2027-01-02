@@ -784,14 +784,17 @@ class ListsMixin:
 
             return SQLInterval(low=low, high=high, low_closed=low_closed, high_closed=high_closed)
 
-        if inst.type == "Quantity":
-            # Handle Quantity { value: 5, unit: 'mg' } and Quantity { value: <expr>, unit: 'mg' }
+        # `Quantity { .. }` and the namespaced `System.Quantity { .. }` of
+        # FHIRHelpers 4.4 are one type: the bare name decides.
+        if self._bare_cql_type_name(inst.type) == "Quantity":
+            # Handle Quantity { value: 5, unit: 'mg' } and Quantity { value: <expr>, unit: <expr> }
             value_elem = next((e for e in inst.elements if e.name == "value"), None)
             unit_elem = next((e for e in inst.elements if e.name == "unit"), None)
 
             value = 0.0
             unit = ""
             dynamic_value_sql = None  # set when value is a non-literal expression
+            dynamic_unit_sql = None  # set when unit is a non-literal expression
 
             if value_elem:
                 val_expr = self.translate(value_elem.type, boolean_context=False)
@@ -806,16 +809,29 @@ class ListsMixin:
                 unit_expr = self.translate(unit_elem.type, boolean_context=False)
                 if isinstance(unit_expr, SQLLiteral) and isinstance(unit_expr.value, str):
                     unit = unit_expr.value
+                else:
+                    dynamic_unit_sql = unit_expr
 
-            if dynamic_value_sql is not None:
+            if dynamic_value_sql is not None or dynamic_unit_sql is not None:
                 from ...translator.types import SQLFunctionCall as _SFC, SQLLiteral as _SL
+                # Quantity `value` is a Decimal (CQL 1.5 §7), and `parse_quantity`
+                # reads a JSON NUMBER: an element reached through the FHIR text
+                # transport (`fhirpath_text(.., 'value.value.value')` → `'1.5'`)
+                # must be typed, or the object carries `"value":"1.5"` and the
+                # Quantity has no value (QA-D04-004).
+                value_sql = (
+                    dynamic_value_sql if dynamic_value_sql is not None
+                    else _SL(value=value)
+                )
                 return _SFC(
                     name="parse_quantity",
                     args=[_SFC(
                         name="json_object",
                         args=[
-                            _SL(value="value"), dynamic_value_sql,
-                            _SL(value="unit"), _SL(value=unit),
+                            _SL(value="value"),
+                            SQLCast(expression=value_sql, target_type="DECIMAL(38, 8)", try_cast=True),
+                            _SL(value="unit"),
+                            dynamic_unit_sql if dynamic_unit_sql is not None else _SL(value=unit),
                             _SL(value="system"), _SL(value="http://unitsofmeasure.org"),
                         ],
                     )],

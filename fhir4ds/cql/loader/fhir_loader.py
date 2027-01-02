@@ -7,7 +7,7 @@ import logging
 import re
 import threading
 from pathlib import Path
-from typing import Union, List, Optional, Any, TYPE_CHECKING
+from typing import Union, List, Optional, Any, Callable, TYPE_CHECKING
 from urllib.parse import urlparse
 from weakref import WeakKeyDictionary, WeakSet
 try:
@@ -15,6 +15,7 @@ try:
 except ImportError:
     duckdb = None  # type: ignore[assignment]
 
+from fhir4ds.bulk_insert import insert_rows
 from fhir4ds.sources.base import quote_identifier
 from fhir4ds.sources.grammar import R4_ID_PATTERN
 
@@ -531,19 +532,17 @@ class FHIRDataLoader:
         patient_ref = self._extract_patient_ref(resource)
         resource_json = _serialize_resource(resource)
 
-        if resource_id is not None and resource_type is not None:
-            # Delete existing resource with same identity, then insert
-            self.con.execute(
-                f"DELETE FROM {self._quoted_table_name} WHERE id = ? AND resourceType = ?",
-                [resource_id, resource_type],
-            )
-        self.con.execute(
-            f"INSERT INTO {self._quoted_table_name} VALUES (?, ?, ?, ?)",
-            [resource_id, resource_type, resource_json, patient_ref],
+        # QA-D06-001 (v0.0.33): the source resource is one atomic write,
+        # like the batch path, so a failed INSERT can no longer leave the
+        # previous version deleted. The derived Conditions below are a
+        # SECOND `_atomic_write`: a failure writing them leaves the source
+        # row committed (two transactions, not one).
+        self._atomic_write(
+            lambda: self._write_rows([(resource_id, resource_type, resource_json, patient_ref)])
         )
 
         # Phase 4 notes-pipeline hook — runs AFTER the source resource is
-        # loaded so derived Conditions join the same batch. With
+        # loaded, in its own atomic write (see above). With
         # ``self._notes_pipeline is None`` (default) this branch is
         # skipped entirely and behavior is byte-identical to pre-Phase-4.
         # ``extract_conditions`` NEVER raises (Phase 4 INV-3) and returns
@@ -551,6 +550,7 @@ class FHIRDataLoader:
         # loads cannot enter an infinite loop.
         if self._notes_pipeline is not None:
             derived = self._notes_pipeline.extract_conditions(resource)
+            derived_rows: list[tuple] = []
             for derived_resource in derived or []:
                 if not isinstance(derived_resource, dict):
                     continue
@@ -564,15 +564,51 @@ class FHIRDataLoader:
                         resource_type, resource_id, exc,
                     )
                     continue
-                if d_id is not None and d_type is not None:
-                    self.con.execute(
-                        f"DELETE FROM {self._quoted_table_name} WHERE id = ? AND resourceType = ?",
-                        [d_id, d_type],
-                    )
+                derived_rows.append((d_id, d_type, d_json, d_patient_ref))
+            if derived_rows:
+                self._atomic_write(lambda: self._write_rows(derived_rows))
+
+    def _write_rows(self, rows: list[tuple]) -> None:
+        """Delete each row's previous version, then insert the rows."""
+        for row_id, row_type, _row_json, _row_ref in rows:
+            if row_id is not None and row_type is not None:
                 self.con.execute(
-                    f"INSERT INTO {self._quoted_table_name} VALUES (?, ?, ?, ?)",
-                    [d_id, d_type, d_json, d_patient_ref],
+                    f"DELETE FROM {self._quoted_table_name} WHERE id = ? AND resourceType = ?",
+                    [row_id, row_type],
                 )
+        if rows:
+            # The one bulk row-write path (``fhir4ds.bulk_insert``); it runs in
+            # the transaction ``_atomic_write`` opened.
+            insert_rows(self.con, self.table_name, rows)
+
+    def _atomic_write(self, write: Callable[[], None]) -> None:
+        """Run ``write`` as one all-or-nothing write.
+
+        DuckDB autocommits each statement, so a DELETE that succeeded
+        followed by an INSERT that failed (a caller-owned table with a
+        constraint the stock table lacks) left the previous version gone
+        (QA-D06-001). A caller that has already opened a transaction keeps
+        ownership of it (DuckDB then aborts that transaction on the error).
+        """
+        owns_transaction = not self._caller_owns_transaction()
+        if owns_transaction:
+            self.con.execute("BEGIN TRANSACTION")
+        try:
+            write()
+        except BaseException:
+            if owns_transaction:
+                try:
+                    self.con.execute("ROLLBACK")
+                except duckdb.Error as rollback_exc:
+                    # A dead connection fails the rollback too; the caller
+                    # must still see the error that failed the write.
+                    _logger.warning(
+                        "ROLLBACK after a failed write of %s did not run: %s",
+                        self.table_name, rollback_exc,
+                    )
+            raise
+        if owns_transaction:
+            self.con.execute("COMMIT")
 
     @_translate_closed_connection("load FHIR resources")
     def load_resources(self, resources: list[dict]) -> int:
@@ -732,25 +768,7 @@ class FHIRDataLoader:
         # by an INSERT that failed (a caller-owned table with a constraint the
         # stock table lacks) left the previous version gone. A caller that has
         # already opened a transaction keeps ownership of it.
-        owns_transaction = not self._caller_owns_transaction()
-        if owns_transaction:
-            self.con.execute("BEGIN TRANSACTION")
-        try:
-            self._replace_rows(seen, final_rows)
-        except BaseException:
-            if owns_transaction:
-                try:
-                    self.con.execute("ROLLBACK")
-                except duckdb.Error as rollback_exc:
-                    # A dead connection fails the rollback too; the caller
-                    # must still see the error that failed the write.
-                    _logger.warning(
-                        "ROLLBACK after a failed replace of %s did not run: %s",
-                        self.table_name, rollback_exc,
-                    )
-            raise
-        if owns_transaction:
-            self.con.execute("COMMIT")
+        self._atomic_write(lambda: self._replace_rows(seen, final_rows))
         return len(final_rows)
 
     def _caller_owns_transaction(self) -> bool:

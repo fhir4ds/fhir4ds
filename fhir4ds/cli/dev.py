@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import sys
+from pathlib import Path
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
@@ -50,6 +52,14 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    # QA-D20-007: the workspace is what the user named; an empty workspace is
+    # never served in its place.
+    if not Path(args.dir).is_dir():
+        print(
+            f"fhir4ds dev: workspace {args.dir} is not a directory",
+            file=sys.stderr,
+        )
+        return 2
     try:
         from fhir4ds.devserver import load_config, run_dev_server
 
@@ -72,5 +82,15 @@ def run(args: argparse.Namespace) -> int:
         url = f"http://{cfg.host}:{cfg.port}"
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
 
-    run_dev_server(cfg)
+    try:
+        run_dev_server(cfg)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            # The port is what the user typed (ARCH-003): --port N or [dev] port.
+            print(
+                f"fhir4ds dev: port {cfg.port} is already in use; pass --port PORT",
+                file=sys.stderr,
+            )
+            return 2
+        raise
     return 0

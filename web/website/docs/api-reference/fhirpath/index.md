@@ -37,6 +37,16 @@ Evaluates a FHIRPath expression against a Python dictionary or list of resources
 
 ---
 
+### `compile`
+`compile(path, model=None, options=None)`: returns a function that takes a
+resource and an optional context and evaluates the given FHIRPath expression
+on it. Use it when the same expression is evaluated against many resources:
+the expression is parsed once.
+
+### `parse`
+`parse(value, strict_mode=False)`: the parsed form of a FHIRPath expression,
+for callers that inspect the tree instead of evaluating it.
+
 ## 3. SQL UDF Reference
 
 Registered via `fhir4ds.register()`.

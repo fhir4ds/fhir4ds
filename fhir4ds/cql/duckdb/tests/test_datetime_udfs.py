@@ -251,8 +251,16 @@ def test_hours_between_negative_truncates_toward_zero():
     assert hoursBetween("2013-10-10T12:30:00", "2013-10-10T08:40:00") == -3
 
 
-def test_hours_between_mixed_timezone_awareness_returns_null():
-    assert hoursBetween("2017-03-12T01:12:05.100-05:00", "2017-03-12T03:22:27.600") is None
+def test_hours_between_mixed_timezone_awareness_assumes_the_request_offset():
+    """An offset-less operand beside an offset-bearing one is written in the
+    evaluation-request zone (CQL 1.5 §ToDateTime: "If no timezone offset is
+    supplied, the timezone offset of the evaluation request timestamp is
+    assumed"; the default request is UTC, FHIR4-167), and at hour precision the
+    pair compares as instants (§DurationBetween). ``01:12:05.100-05:00`` is
+    ``06:12:05.100Z``; from ``03:22:27.600Z`` that is 2 h 50 m backwards,
+    truncated toward zero: -2 (QA-D22-004; the old null pin was the
+    superseded host-vs-request reading)."""
+    assert hoursBetween("2017-03-12T01:12:05.100-05:00", "2017-03-12T03:22:27.600") == -2
 
 
 def test_hours_between_normalizes_timezone_offsets():
@@ -303,10 +311,13 @@ def test_difference_in_time_units_count_boundaries_and_handle_timezones():
     assert differenceInMinutes("2013-10-10T12:30:00", "2013-10-10T12:29:30") == -1
     assert differenceInSeconds("2013-10-10T12:30:00", "2013-10-10T12:29:59.500") == -1
     assert differenceInMilliseconds("2013-10-10T12:30:00.000", "2013-10-10T12:29:59.999") == -1
+    # The mixed-awareness pair above, at hour precision: instants
+    # 06:12:05.100Z -> 03:22:27.600Z cross three hour boundaries (CQL 1.5
+    # §DifferenceBetween; §ToDateTime request offset assumed, QA-D22-004).
     assert differenceInHours(
         "2017-03-12T01:12:05.100-05:00",
         "2017-03-12T03:22:27.600",
-    ) is None
+    ) == -3
 
 
 # ========================================

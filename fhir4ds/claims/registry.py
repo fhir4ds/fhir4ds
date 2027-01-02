@@ -76,11 +76,20 @@ def _validate(document: Any) -> dict[str, Any]:
     for key, value in code_systems.items():
         if not isinstance(value, dict) or not _absolute_uri(value.get("system")):
             raise RegistryError(f"code_systems: {key!r}.system must be an absolute URI")
+    diagnosis_types = _section(document, "diagnosis_types")
+    for key, value in diagnosis_types.items():
+        if not isinstance(value, dict) or not isinstance(value.get("code"), str) or not value["code"]:
+            raise RegistryError(f"diagnosis_types: {key!r}.code must be a non-empty string")
+        if value.get("system") not in code_systems:
+            raise RegistryError(
+                f"diagnosis_types: {key!r}.system {value.get('system')!r} names no code_systems entry"
+            )
     return {
         "base": base,
         "profiles": profiles,
         "claim_types": claim_types,
         "code_systems": code_systems,
+        "diagnosis_types": diagnosis_types,
     }
 
 
@@ -119,11 +128,15 @@ CBB_PROFILES: Mapping[str, str] = _registry()["profiles"]
 DEFAULT_CLAIM_TYPE_CODINGS: Mapping[str, Mapping[str, str]] = _registry()["claim_types"]
 #: Contract column name (lower-cased) -> the code system it denotes.
 DEFAULT_CODE_SYSTEMS: Mapping[str, Mapping[str, str]] = _registry()["code_systems"]
+#: ``diagnosis_type`` value -> the coding CARIN BB's Claim Diagnosis Type value set
+#: defines for it (a value outside this table stays source text).
+DEFAULT_DIAGNOSIS_TYPES: Mapping[str, Mapping[str, str]] = _registry()["diagnosis_types"]
 
 __all__ = [
     "CBB_BASE",
     "CBB_PROFILES",
     "DEFAULT_CLAIM_TYPE_CODINGS",
     "DEFAULT_CODE_SYSTEMS",
+    "DEFAULT_DIAGNOSIS_TYPES",
     "RegistryError",
 ]

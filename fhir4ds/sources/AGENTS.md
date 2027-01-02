@@ -108,11 +108,21 @@ Every `rule` and `procedure` section of the old file, condensed to one line; the
 | (SR012) | Cloud secret option doctrine (bug_fix workflow, 2026-09-19): _SECRET_OPTION_ALIASES maps snake_case kwargs to DuckDB secret option names per provider, removed options raise typed errors, … | [text](../../docs/reference/rules-fhir4ds__sources.md#SR012) |
 | (SR013) | CMS BCDA connector doctrine (FHIR4-138, measured 2026-12-11): layering with an import-isolation test, mounting is not downloading, backing table not named resources, no network stack at … | [text](../../docs/reference/rules-fhir4ds__sources.md#SR013) |
 
-## v0.0.31 rules
-
 - The patient-id segment of a reference is the R4 id grammar, written once as
   `fhir4ds/sources/grammar.py::R4_ID_PATTERN` (a `re` string) and interpolated into
   `FileSystemSource._raw_fhir_patient_ref_sql` and the loader's `_patient_id_from_reference`;
   never spell `[A-Za-z0-9.-]{1,64}` again (`sources/tests/unit/test_r4_id_grammar.py`,
   `cql/tests/unit/test_qa_v0029_d06_ingestion_parity.py`). Interpolate it with `{R4_ID_PATTERN}`;
   doubling braces is only for literal text.
+
+- `FileSystemSource` detects the raw-FHIR JSON column spec ONCE, at `register()`
+  (`_freeze_json_columns`: `DESCRIBE` over `read_json_auto(..., sample_size=-1)`), and the
+  `resources` view reads `read_json(..., columns={...})` from that frozen spec; never put the
+  sniff in the view expression. DuckDB's default 20,480-row sniff sample made a key that first
+  appears later fail every `to_json(src)` with a raw `InvalidInputException` while `register()`
+  passed (`sources/tests/unit/test_qa_v0033_d06_late_key.py`). Cost, measured on a 210 MB /
+  602,004-row NDJSON (DuckDB 1.5.6, 4 cores): register 3.2 s -> 1.05 s, each `count(*)` query
+  1.27 s -> 0.17 s. Consequence: a file that appears under the glob after `register()` is read
+  under the frozen spec (a key the spec does not know is not in the STRUCT); register again to
+  see it. `get_changed_patients` keeps `sample_size=-1` on the changed files only (one pass per
+  call).

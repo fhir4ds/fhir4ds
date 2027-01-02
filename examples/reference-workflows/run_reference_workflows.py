@@ -77,7 +77,10 @@ MEASURE_SOURCE = Path(__file__).resolve().parents[2] / "tests/data/ecqm-content-
 VALUESET_DIR = MEASURE_SOURCE / "vocabulary" / "valueset" / "external"
 MEASURE_LIBRARIES = {"CMS125": "CMS125FHIRBreastCancerScreening", "CMS50": "CMS50FHIRCRLReceiptofSpecialistReport"}
 POPULATION_COLUMNS = {"initial_population": "Initial Population", "denominator": "Denominator", "numerator": "Numerator"}
-MEDTERM_SERVICE = Path("medterm4ds/services/enrichment.py")
+# Relative to the installed package directory (``<site-packages>/medterm4ds/__init__.py``), which
+# is ``find_spec("medterm4ds").origin.parent``. Spelled with the package name again it named
+# ``…/medterm4ds/medterm4ds/services/enrichment.py`` and the stage was never available (QA-D11-001).
+MEDTERM_SERVICE = Path("services/enrichment.py")
 
 
 def _sha256(path: Path) -> str:

@@ -15,6 +15,12 @@ knowledge (which is why it isn't part of the generic
 
 from __future__ import annotations
 
+import logging
+
+from .system_resolver import SystemResolver
+
+_logger = logging.getLogger(__name__)
+
 #: medterm4ds source-mnemonic -> FHIR canonical URL.
 #:
 #: ``SystemResolver.normalize()`` is a no-op for these mnemonic strings,
@@ -54,6 +60,44 @@ CATEGORY_TO_SOURCES: dict[str, tuple[str, ...]] = {
 }
 
 
+#: Source mnemonics are ALL-CAPS with no scheme.
+_MNEMONIC_MIN_LEN = 3
+
+
+def normalize_system_url(system: str | None) -> str | None:
+    """Normalize a code system to its FHIR canonical URL — ONE rule for both adapters.
+
+    Two passes: a UMLS source mnemonic (``SNOMEDCT_US``, ``RXNORM``, ``LNC``,
+    ...) expands through :data:`SOURCE_MNEMONIC_TO_URL`; the result then flows
+    through ``SystemResolver.normalize`` so OID and SNOMED module URL variants
+    reduce to canonical form. An unknown mnemonic passes through unchanged
+    with a DEBUG log line. ``None`` answers ``None``.
+
+    ``HTTPTerminologyEndpoint`` and ``InProcessTerminologyEndpoint`` both call
+    this (v0.0.33 QA-D12-006): a server answering with a mnemonic system used
+    to read as an un-normalized ``CodeRef.system`` over HTTP and as its URL
+    in-process, and the two could not join the same ``valueset_codes`` rows.
+    """
+    if system is None:
+        return None
+    mapped = SOURCE_MNEMONIC_TO_URL.get(system)
+    if mapped is None:
+        if (
+            system.isupper()
+            and "/" not in system
+            and ":" not in system
+            and len(system) >= _MNEMONIC_MIN_LEN
+        ):
+            _logger.debug(
+                "Unknown medterm4ds source mnemonic %r — passing through "
+                "unchanged; add to SOURCE_MNEMONIC_TO_URL if a FHIR "
+                "canonical URL exists.",
+                system,
+            )
+        mapped = system
+    return SystemResolver.normalize(mapped)
+
+
 def category_to_source_mnemonics(category: str) -> tuple[str, ...] | None:
     """Map a coarse category hint to medterm4ds source mnemonics.
 
@@ -89,7 +133,7 @@ def category_to_system_param(category: str) -> str | None:
 #:     (SNOMED, RxNorm, LOINC, ICD-9/10/10-CM/9-CM, CPT, CVX, ATC,
 #:     HCPCS, NDC, MEASURE);
 #:   * every canonical URL in
-#:     ``fhir4ds/cql/duckdb/udf/system_resolver.py::SystemResolver._OID_TO_URL``
+#:     ``fhir4ds/cql/terminology/system_resolver.py::SystemResolver._OID_TO_URL``
 #:     (adds the HL7 terminology systems: administrative-gender,
 #:     v3-ActCode, observation-category, condition-clinical,
 #:     condition-ver-status);
@@ -129,8 +173,8 @@ STANDARD_CODE_SYSTEM_URLS: frozenset[str] = frozenset({
 def is_standard_code_system(system: object) -> bool:
     """True iff ``system`` identifies a STANDARD terminology system.
 
-    Membership is judged after :meth:`SystemResolver.normalize` (lazy,
-    stdlib-only module) so OID spellings (``urn:oid:2.16.840.1.113883.6.96``)
+    Membership is judged after :meth:`SystemResolver.normalize` (the stdlib-only
+    ``system_resolver`` module) so OID spellings (``urn:oid:2.16.840.1.113883.6.96``)
     and SNOMED module/version URLs
     (``http://snomed.info/sct/731000124108``) count as their standard
     base system. Unknown, empty, or non-string systems default to
@@ -140,9 +184,5 @@ def is_standard_code_system(system: object) -> bool:
         return False
     if system in STANDARD_CODE_SYSTEM_URLS:
         return True
-    try:
-        from ..duckdb.udf.system_resolver import SystemResolver  # noqa: PLC0415 — lazy, stdlib-only
-    except Exception:  # pragma: no cover - defensive: resolver module missing
-        return False
     normalized = SystemResolver.normalize(system)
     return isinstance(normalized, str) and normalized in STANDARD_CODE_SYSTEM_URLS

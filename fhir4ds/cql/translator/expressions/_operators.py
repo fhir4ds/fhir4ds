@@ -264,6 +264,66 @@ def _static_numeric_value(node: Any) -> Optional[float]:
     return None
 
 
+def _power_target_sql_type(
+    left_ast: Any,
+    right_ast: Any,
+    *,
+    partial_unknown_is_double: bool,
+) -> Optional[str]:
+    """The SQL result type of CQL §Power for statically typed operands, or None.
+
+    ``None`` selects the Double lowering (``_sql_double_power``): both operand
+    types are unknown, so the result column is a Double. Decimal takes
+    precedence per the implicit conversion rules. Integer and Long return
+    their own type, EXCEPT for a statically negative exponent, which yields a
+    fraction: the official HL7 CQL conformance suite
+    (CqlArithmeticFunctionsTest.xml::Power2ToNeg2) expects ``Power(2, -2) =
+    0.25`` and the reference implementation promotes to Decimal for Integer
+    AND Long operands (the narrowing read ``2L ^ -2L`` as 0). One statically
+    unknown operand beside an Integer one answers DOUBLE for the function form
+    (``_translate_power_pre``) and INTEGER for the infix form, as each did
+    before the two shared this rule.
+    """
+    operand_types = {
+        _infer_static_numeric_type(left_ast), _infer_static_numeric_type(right_ast),
+    } - {None}
+    if not operand_types:
+        return None
+    if "Decimal" in operand_types or "Quantity" in operand_types:
+        # mathPower answers NULL past the Decimal maximum (10.0^20.0);
+        # DECIMAL(38, 8) is the implementation's standard Decimal width.
+        return "DECIMAL(38, 8)"
+    if None in (_infer_static_numeric_type(left_ast), _infer_static_numeric_type(right_ast)):
+        return None if partial_unknown_is_double else "INTEGER"
+    right_value = _static_numeric_value(right_ast)
+    negative_exponent = right_value is not None and right_value < 0
+    if "Long" in operand_types:
+        return "DECIMAL(38, 8)" if negative_exponent else "BIGINT"
+    if operand_types == {"Integer"}:
+        return "DECIMAL(38, 8)" if negative_exponent else "INTEGER"
+    return None
+
+
+def _sql_double_power(left_arg: SQLExpression, right_arg: SQLExpression) -> SQLExpression:
+    """CQL §Power ``^(Double, Double) Double`` lowering.
+
+    Used only when the operand types are statically unknown (the result
+    column is DOUBLE): DuckDB's own Double ``pow`` with the Double's
+    range. ``mathPower`` carries the Decimal overload, whose result the
+    §Power table bounds by the Decimal range (NULL past 10^20 - 10^-8),
+    so it must not answer a Double-typed call. A Double power that is
+    NaN or infinite (``(-2.0)^0.5``, ``0.0^-1``) is "a result that cannot
+    be represented": NULL, as ``mathPower`` answers for the same inputs.
+    """
+    power = SQLFunctionCall(name="pow", args=[
+        SQLCast(expression=left_arg, target_type="DOUBLE", try_cast=True),
+        SQLCast(expression=right_arg, target_type="DOUBLE", try_cast=True),
+    ])
+    return SQLCase(
+        when_clauses=[(SQLFunctionCall(name="isfinite", args=[power]), power)],
+    )
+
+
 def _sql_list_type_for_cql_list_specifier(specifier: ListTypeSpecifier) -> str:
     """Return a DuckDB list type for a statically typed empty CQL list."""
     element = specifier.element_type
@@ -1376,6 +1436,28 @@ def _literal_is_null(node: object) -> bool:
 _CSE_HOIST_MIN_NODES = 300
 
 
+def _sql_type_is(
+    element_type: SQLExpression, names: list[SQLLiteral], prefix: bool = False
+) -> SQLExpression:
+    """``typeof(x)`` belongs to a set of SQL type names (``prefix``: any INT /
+    DECIMAL spelling, the rest exact)."""
+    tests: list[SQLExpression] = []
+    for name in names:
+        if prefix and name.value in ("INT", "DECIMAL"):
+            tests.append(
+                SQLFunctionCall(
+                    name="system.contains" if name.value == "INT" else "starts_with",
+                    args=[element_type, name],
+                )
+            )
+        else:
+            tests.append(SQLBinaryOp(operator="=", left=element_type, right=name))
+    result = tests[0]
+    for test in tests[1:]:
+        result = SQLBinaryOp(operator="OR", left=result, right=test)
+    return result
+
+
 class OperatorsMixin:
     """Mixin providing binary and unary operator translations."""
 
@@ -1597,6 +1679,119 @@ class OperatorsMixin:
             or _is_list_returning_sql(sql_expr)
         )
 
+    @staticmethod
+    def _static_primitive_list_in(
+        list_sql: SQLExpression,
+        list_ast: object,
+        element_sql: SQLExpression,
+    ) -> Optional[SQLExpression]:
+        """Lower ``x in { <static primitive literals> }`` (and ``{…} contains x``,
+        ``includes`` / ``included in`` with the same operands) to a constant
+        ``IN`` list (QA-D07-001).
+
+        ``CQLListContainsEq`` cannot know its list argument is a constant: it
+        UNNESTs per row and runs ``CQLListElementEqual`` on every element, so a
+        retrieve filtered by ``O.status in {1000 literals}`` cost ~1000 s on
+        2,000 rows. For a list whose every element is a plain ``Literal`` of
+        String / Integer / Decimal / Boolean (no Quantity, Code, Interval or
+        temporal element — those keep the macro) the membership is the spec
+        sentence itself (CQL 1.5 §9.2 Contains, which `x in L` invokes as
+        `L contains x`, so `x` is its SECOND argument: "using equality
+        semantics, with the exception that null elements are considered equal";
+        "If the second argument is null, the result is true if the list
+        contains any null elements"):
+
+        * ``x IS NULL``  -> TRUE when the list holds a null literal, else FALSE;
+        * a non-null ``x`` -> ``x IN (<non-null literals>)``: a null element
+          is never equal to a non-null value (§5.2 Equal), so it contributes
+          nothing to the IN list and makes the answer FALSE, not NULL.
+
+        The null literal is dropped from the IN list on purpose: SQL ``IN`` is
+        three-valued (``2 IN (1, NULL)`` is NULL) and CQL ``in`` is not.
+        """
+        if not isinstance(list_ast, ListExpression):
+            return None
+        # The age/duration family (§22.21 VARCHAR uncertainties) is answered by
+        # the ``cqlUncertainCompare`` chain below, never by a typed comparison.
+        if _is_uncertain_between_sql(element_sql):
+            return None
+        array = _unwrap_cast(list_sql)
+        if not isinstance(array, SQLArray) or len(array.elements) != len(list_ast.elements):
+            return None
+        # A temporal element is a ``DateTimeLiteral`` / ``TimeLiteral`` (or a
+        # ``Date(..)`` call), never a ``Literal``: its list keeps the
+        # precision-aware ``CQLListContainsTemporalEq`` macro.
+        if not all(isinstance(element, Literal) for element in list_ast.elements):
+            return None
+        kinds: set = set()
+        values: list = []
+        has_null = False
+        for item in _unwrap_cast(list_sql).elements:
+            item = _unwrap_cast(item)
+            if isinstance(item, SQLNull):
+                has_null = True
+                continue
+            if not isinstance(item, SQLLiteral) or item.raw_sql not in (None, str(item.value)):
+                return None
+            value = item.value
+            if value is None:
+                has_null = True
+                continue
+            if isinstance(value, bool):
+                kinds.add("bool")
+            elif isinstance(value, int):
+                kinds.add("number")
+            elif isinstance(value, float):
+                # ``str(float)`` renders an exponent as a DOUBLE literal; keep
+                # the macro for a value the DECIMAL transport cannot carry.
+                if "e" in str(value).lower():
+                    return None
+                kinds.add("number")
+            elif isinstance(value, str):
+                kinds.add("string")
+            else:
+                return None
+            values.append(item)
+        if len(kinds) > 1:
+            return None
+        if not values:
+            # `{}` / `{null}`: only the null question is left (§9.11 In).
+            if has_null:
+                return SQLUnaryOp(operator="IS NULL", operand=element_sql, prefix=False)
+            return SQLLiteral(value=False)
+        # The compared value is cast to the literals' class type so the IN
+        # binds whatever the run-time typeof of ``x``; the typeof clause before
+        # it already answers FALSE for another class, and an unrepresentable
+        # numeric cast is FALSE as in the macro (``COALESCE(TRY_CAST(..), FALSE)``).
+        # The ``IS NULL`` clause is always written: SQL ``NULL IN (...)`` is
+        # NULL and the spec answers FALSE unless the list holds a null.
+        element_type = SQLFunctionCall(name="typeof", args=[element_sql])
+        if kinds == {"string"}:
+            same_type = _sql_type_is(element_type, [SQLLiteral(value="VARCHAR")])
+            compared = SQLCast(expression=element_sql, target_type="VARCHAR")
+        elif kinds == {"bool"}:
+            same_type = _sql_type_is(element_type, [SQLLiteral(value="BOOLEAN")])
+            compared = SQLCast(expression=element_sql, target_type="BOOLEAN")
+        else:
+            # Mixed numeric SQL types compare at DECIMAL(38,8) (``CQLListElementEqual``).
+            same_type = _sql_type_is(element_type, [
+                SQLLiteral(value="INT"), SQLLiteral(value="DECIMAL"),
+                SQLLiteral(value="FLOAT"), SQLLiteral(value="DOUBLE"),
+            ], prefix=True)
+            compared = SQLCast(expression=element_sql, target_type="DECIMAL(38,8)", try_cast=True)
+        membership: SQLExpression = SQLBinaryOp(
+            operator="IN", left=compared, right=SQLArray(elements=values)
+        )
+        if kinds == {"number"}:
+            membership = SQLFunctionCall(name="COALESCE", args=[membership, SQLLiteral(value=False)])
+        return SQLCase(
+            when_clauses=[
+                (SQLUnaryOp(operator="IS NULL", operand=element_sql, prefix=False), SQLLiteral(value=has_null)),
+                (SQLUnaryOp(operator="NOT", operand=same_type), SQLLiteral(value=False)),
+            ],
+            else_clause=membership,
+        )
+
     def _list_contains_call(
         self,
         list_sql: SQLExpression,
@@ -1604,7 +1799,7 @@ class OperatorsMixin:
         list_ast: object,
         element_ast: object,
         equivalent: bool = False,
-    ) -> SQLFunctionCall:
+    ) -> SQLExpression:
         # In audit_mode='full' (audit_mode + audit_expressions), the
         # `CQLListContainsEq` / `CQLListContainsTemporalEq` SQL macros trigger
         # a DuckDB binder bug ("Need named argument for struct pack") when
@@ -1652,6 +1847,10 @@ class OperatorsMixin:
                 else "CQLListContainsEquivalent"
             )
             return SQLFunctionCall(name=name, args=[list_sql, element_sql])
+        # QA-D07-001: a static literal list of primitives is a constant IN list.
+        static_in = self._static_primitive_list_in(list_sql, list_ast, element_sql)
+        if static_in is not None:
+            return static_in
         name = (
             "CQLListContainsTemporalEq"
             if self._use_temporal_list_contains(list_ast, element_ast)
@@ -2526,6 +2725,14 @@ class OperatorsMixin:
         if isinstance(node, BinaryExpression) and node.operator in ("+", "-", "*"):
             return (self._is_uncertain_between_expr(node.left, _depth + 1) or
                     self._is_uncertain_between_expr(node.right, _depth + 1))
+        # A named reference to such an expression has the same scalar-or-interval
+        # VARCHAR value (`define Age: AgeInYearsAt(..)` then `Age - 1`): the
+        # SQL-level detector only sees the definition lookup, so resolve the
+        # definition (QA-D09-001: the named form reached raw SQL arithmetic).
+        if isinstance(node, Identifier):
+            definition_ast = self._definition_source_ast(node.name)
+            if definition_ast is not None:
+                return self._is_uncertain_between_expr(definition_ast, _depth + 1)
         return False
 
     @staticmethod
@@ -2596,10 +2803,12 @@ class OperatorsMixin:
         Returns ``None`` for anything that is not provably a Time value at
         second-or-finer (but no finer than millisecond) precision:
 
-        * Date / DateTime operands — a second-vs-millisecond precision
-          mismatch at a DATE/TIME BOUNDARY is *uncertain* per the official
-          fixture ``CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull``
-          (CQL-16/CQL-03 doctrine), which ``intervalContains`` does not model.
+        * Date / DateTime operands — out of scope here: this helper types
+          Time values only.  (A second-vs-millisecond mismatch at a
+          DATE/TIME BOUNDARY is *determined*, not uncertain: CQL 1.4 combines
+          them as one decimal precision for every interval operator, and
+          ``CqlIntervalOperatorsTest.xml::DateTimeIncludedInNoMillisecondsTrue``
+          supersedes ``DateTimeIncludedInNull``, `versionTo` 1.3.)
         * hour/minute-precision Time operands — the CQL comparison of those is
           *uncertain* (precision mismatch), not a lexicographic verdict; that
           is an orthogonal, still-unpinned gap.
@@ -2671,6 +2880,94 @@ class OperatorsMixin:
         for operand in (point_ast, interval_ast.low, interval_ast.high):
             if self._static_time_operand_rank(operand) is None:
                 return False
+        return True
+
+    def _is_engine_routed_mixed_precision_interval_membership(self, point_ast, interval_ast) -> bool:
+        """True when ``point in Interval[..]`` must be answered by the interval
+        engine instead of a VARCHAR ``BETWEEN`` / ``<`` / ``>``.
+
+        The literal-``Interval`` branch of ``_translate_in_op`` compares the
+        VARCHAR spellings.  That is right only when every operand is a
+        temporal value of one kind written to one precision; every other case
+        is the point type's own three-valued comparison (CQL reference, In:
+        "comparisons of values are performed with the same semantics as
+        specified for the comparison of the point type"; Greater Or Equal: "if
+        one input has a value for the precision and the other does not, the
+        comparison stops and the result is null"), which a string comparison
+        cannot give: ``'2024-01-01T00:00:00'`` sorted below its own closed
+        ``.000`` bound, a day-precision ``'2024-01-01T'`` was sorted instead
+        of answered null (cql-tests cbba01a,
+        ``DateTimeInSecondPrecisionAtMillisecondStart`` and the
+        ``...DayPrecisionAtMillisecond...`` cells), and a Date beside DateTime
+        bounds (``@2024-01-01 in Interval[@2024-01-01T00:00, @2024-01-02T00:00]``,
+        where §Equal ``@2012-01-01 = @2012-01-01T12`` is null) answered a
+        string ordering.  ``contains`` / ``during`` already reach the interval
+        engine; this hands the point-in-interval form there too, for either
+        bracket.
+
+        Fires when both bounds are temporal (literals, ``Date()``/``DateTime()``/``Time()``
+        builds, or an operand of declared temporal type: a parameter, ``start
+        of``, a ``To*`` result) and
+
+        * the point is static too and of another kind or precision, or
+        * the point's precision is only known at run time (a typed parameter,
+          an alias-navigated FHIR property such as ``E.period.start``, a
+          ``To*`` conversion, a function result): the bounds' precision
+          cannot be presumed of it (QA-D03-005: a Date parameter written
+          ``@2024-01-15`` against ``Interval[@2024-01, @2024-06]`` is null,
+          as the literal is).
+
+        Time operands at second-or-finer precision are routed whatever their
+        ranks by ``_is_engine_routed_time_interval_membership`` (the combined
+        seconds/milliseconds rule).  Numeric/String/untyped operands, bounds
+        that are not static, and Age/Duration uncertainties keep their
+        existing lowering.
+        """
+        if not isinstance(interval_ast, Interval):
+            return False
+        if interval_ast.low is None or interval_ast.high is None:
+            return False
+        operands = (point_ast, interval_ast.low, interval_ast.high)
+        bound_infos = [
+            self._static_temporal_precision_info(operand) for operand in operands[1:]
+        ]
+        from ...translator.type_map import infer_cql_type_compat
+
+        def _bound_is_temporal(bound: Any, info: Optional[tuple[int, bool]]) -> bool:
+            # A literal/build has a static precision; a parameter, `start of`
+            # or `To*` result is temporal by its declared CQL type (the
+            # engine reads its precision at run time).
+            if info is not None:
+                return True
+            return self._bare_cql_type_name(infer_cql_type_compat(self.context, bound)) in (
+                "Date", "DateTime", "Time",
+            )
+
+        if not all(
+            _bound_is_temporal(bound, info)
+            for bound, info in zip(operands[1:], bound_infos)
+        ):
+            return False
+        point_info = self._static_temporal_precision_info(point_ast)
+        if point_info is None:
+            # `In(T point, Interval<T>)` takes the interval's point type (with the
+            # Date <-> DateTime promotion), so beside temporal bounds the point is
+            # temporal; its precision is simply not known before run time.
+            return True
+
+        # `_static_temporal_precision_info` reports a day-precision DateTime
+        # literal (``@2024-01-01T``) as date-only; the ``T`` is what makes it
+        # a DateTime. Every other operand takes the flag `infos` already holds.
+        def _is_date(node, info) -> bool:
+            if isinstance(node, DateTimeLiteral):
+                return "T" not in str(node.value)
+            return info[1]
+
+        if point_info is not None and all(info is not None for info in bound_infos):
+            infos = [point_info, *bound_infos]
+            if len({_is_date(operand, info) for operand, info in zip(operands, infos)}) != 1:
+                return True
+            return len({info[0] for info in infos}) > 1
         return True
 
     def _is_definite_uncertainty_interval_expr(self, node, _depth: int = 0) -> bool:
@@ -4544,45 +4841,24 @@ class OperatorsMixin:
         if operator == "^":
             # CQL §16 Power: ^(Integer,Integer) Integer, ^(Long,Long) Long,
             # ^(Decimal,Decimal) Decimal. "If the result of the operation
-            # cannot be represented, the result is null."
+            # cannot be represented, the result is null." The result type is
+            # `_power_target_sql_type` (shared with the ``Power()`` function
+            # form).
             left_arg = self._fhirpath_number_projection(left) or left
             right_arg = self._fhirpath_number_projection(right) or right
-            power_core = SQLFunctionCall(name="mathPower", args=[
-                SQLCast(expression=left_arg, target_type="VARCHAR"),
-                SQLCast(expression=right_arg, target_type="VARCHAR"),
-            ])
-            # Determine result type from CQL operand types when statically known.
-            left_cql_type = _infer_static_numeric_type(expr.left)
-            right_cql_type = _infer_static_numeric_type(expr.right)
-            operand_types = {left_cql_type, right_cql_type} - {None}
-            # Decimal takes precedence per spec implicit conversion rules;
-            # otherwise Integer/Long stays integral.
-            if "Decimal" in operand_types or "Quantity" in operand_types:
-                # CQL §16 Power Decimal overload: result must fit in Decimal
-                # range. Use DECIMAL(38, 8) (the implementation's standard
-                # Decimal width) so TRY_CAST returns NULL on overflow
-                # (e.g. Power(10.0, 100.0) = 1e100 cannot be represented).
-                target_sql_type = "DECIMAL(38, 8)"
-            elif "Long" in operand_types:
-                target_sql_type = "BIGINT"
-            elif operand_types == {"Integer"}:
-                # CQL §16 Power Integer overload: ^Integer,Integer) Integer.
-                # However, the official HL7 CQL conformance suite
-                # (CqlArithmeticFunctionsTest.xml::Power2ToNeg2) expects
-                # Power(2, -2) = 0.25 — a Decimal result, because raising
-                # an Integer to a negative exponent yields a fraction. The
-                # reference implementation promotes to Decimal in that case.
-                # Statically detect negative exponents and use DECIMAL so
-                # the result is not truncated to 0 by TRY_CAST(AS INTEGER).
-                right_value = _static_numeric_value(expr.right)
-                if right_value is not None and right_value < 0:
-                    target_sql_type = "DECIMAL(38, 8)"
-                else:
-                    target_sql_type = "INTEGER"
-            else:
-                target_sql_type = "DOUBLE"
+            target_sql_type = _power_target_sql_type(
+                expr.left, expr.right, partial_unknown_is_double=False,
+            )
+            if target_sql_type is None:
+                # Statically unknown operands: the result column is DOUBLE,
+                # so this is the Double overload (§Power ^(Double, Double)
+                # Double) with the Double's range, not the Decimal one.
+                return _sql_double_power(left_arg, right_arg)
             return SQLCast(
-                expression=power_core,
+                expression=SQLFunctionCall(name="mathPower", args=[
+                    SQLCast(expression=left_arg, target_type="VARCHAR"),
+                    SQLCast(expression=right_arg, target_type="VARCHAR"),
+                ]),
                 target_type=target_sql_type,
                 try_cast=True,
             )
@@ -4989,7 +5265,7 @@ class OperatorsMixin:
                 same = (
                     self._interval_same_at_precision(left_interval, right_interval, precision)
                     if right_for_precision_is_interval
-                    else self._point_same_as_interval_boundary_at_precision(left_interval, right_interval, precision)
+                    else self._point_is_unit_interval_at_precision(left_interval, right_interval, precision)
                 )
                 return SQLBinaryOp(operator="AND", left=includes, right=SQLUnaryOp(operator="NOT", operand=same))
             if right_is_interval:
@@ -5094,7 +5370,7 @@ class OperatorsMixin:
                 same = (
                     self._interval_same_at_precision(left_interval, right_interval, precision)
                     if left_for_precision_is_interval
-                    else self._point_same_as_interval_boundary_at_precision(right_interval, left_interval, precision)
+                    else self._point_is_unit_interval_at_precision(right_interval, left_interval, precision)
                 )
                 return SQLBinaryOp(operator="AND", left=included, right=SQLUnaryOp(operator="NOT", operand=same))
             left_is_interval = self._is_fhir_interval_expression(left)
@@ -6396,6 +6672,29 @@ class OperatorsMixin:
         if isinstance(expr.right, Interval):
             interval = self.translate(expr.right, usage=ExprUsage.SCALAR)
             if isinstance(interval, SQLInterval):
+                def _interval_contains_lowering(
+                    low_bound: SQLExpression,
+                    high_bound: SQLExpression,
+                    low_closed: bool,
+                    high_closed: bool,
+                    point: SQLExpression,
+                ) -> SQLExpression:
+                    """``point in Interval[low, high]`` on the interval engine's
+                    three-valued comparison (``intervalContains``), either bracket."""
+                    return SQLFunctionCall(
+                        name="intervalContains",
+                        args=[
+                            SQLFunctionCall(
+                                name="intervalFromBounds",
+                                args=[
+                                    low_bound, high_bound,
+                                    SQLLiteral(value=low_closed),
+                                    SQLLiteral(value=high_closed),
+                                ],
+                            ),
+                            self._ensure_interval_varchar(point),
+                        ],
+                    )
                 # If bounds are Quantity expressions, delegate to intervalContains UDF
                 # to avoid type mismatch between scalar and VARCHAR Quantity bounds
                 low_is_qty = _is_quantity_expression(interval.low) if interval.low else False
@@ -6473,22 +6772,11 @@ class OperatorsMixin:
                     # Time membership to the same engine path the mirror
                     # operators (contains/during) already use. Every other
                     # operand shape keeps the fast path below.
-                    if self._is_engine_routed_time_interval_membership(
-                        expr.left, expr.right
+                    if (
+                        self._is_engine_routed_time_interval_membership(expr.left, expr.right)
+                        or self._is_engine_routed_mixed_precision_interval_membership(expr.left, expr.right)
                     ):
-                        time_interval = SQLFunctionCall(
-                            name="intervalFromBounds",
-                            args=[
-                                low_sql,
-                                high_sql,
-                                SQLLiteral(value=True),
-                                SQLLiteral(value=True),
-                            ],
-                        )
-                        return SQLFunctionCall(
-                            name="intervalContains",
-                            args=[time_interval, self._ensure_interval_varchar(left)],
-                        )
+                        return _interval_contains_lowering(low_sql, high_sql, True, True, left)
                     # [a, b] -> x BETWEEN a AND b
                     return SQLBinaryOp(
                         operator="BETWEEN",
@@ -6497,6 +6785,13 @@ class OperatorsMixin:
                         precedence=PRECEDENCE["BETWEEN"],
                     )
                 else:
+                    # Mixed-precision Date/DateTime spellings at either bracket
+                    # are the interval engine's three-valued comparison, not
+                    # a string ordering (`_is_engine_routed_mixed_precision_interval_membership`).
+                    if self._is_engine_routed_mixed_precision_interval_membership(expr.left, expr.right):
+                        return _interval_contains_lowering(
+                            low_sql, high_sql, interval.low_closed, interval.high_closed, left,
+                        )
                     # For open bounds, use comparison operators
                     # (a, b) -> x > a AND x < b
                     # [a, b) -> x >= a AND x < b
@@ -9004,7 +9299,7 @@ class OperatorsMixin:
         return SQLBinaryOp(operator="AND", left=starts_same, right=ends_same)
 
     @staticmethod
-    def _point_same_as_interval_boundary_at_precision(
+    def _point_is_unit_interval_at_precision(
         interval: SQLExpression,
         point_interval: SQLExpression,
         precision: str,
@@ -9013,6 +9308,15 @@ class OperatorsMixin:
             expression=SQLFunctionCall(name="intervalStart", args=[point_interval]),
             target_type="VARCHAR",
         )
+        # CQL §Properly Includes / §Properly Included In (point overload): true
+        # "if the interval contains (i.e. includes) the point, and the interval
+        # is not a unit interval containing only the point".  The excluded
+        # case is the UNIT interval (start AND end are the point at the
+        # precision), not a point on either boundary: a closed boundary point
+        # is properly included, as the no-precision lowering
+        # (``intervalProperlyContains``) and cql-tests afa54db
+        # (``TimeProperContainsPrecisionStart``, the Java strict reading is
+        # clinical_quality_language#1854) both say.
         starts_same = SQLFunctionCall(
             name="cqlSameAsP",
             args=[
@@ -9035,7 +9339,7 @@ class OperatorsMixin:
                 SQLLiteral(value=precision),
             ],
         )
-        return SQLBinaryOp(operator="OR", left=starts_same, right=ends_same)
+        return SQLBinaryOp(operator="AND", left=starts_same, right=ends_same)
 
     def _translate_before_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""

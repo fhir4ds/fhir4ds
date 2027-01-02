@@ -136,9 +136,23 @@ CLASS_B_CASES: tuple[Case, ...] = (
     Case("ToDateTime('2024-02-30')", None, "VARCHAR", "CQL ToDateTime invalid calendar"),
     Case(
         "ToTime('T14:30:00.0+05:30')",
-        "T14:30:00.0",
+        None,
         "VARCHAR",
-        "CQL ToTime tz normalization (fixtures)",
+        "CQL 1.5 §3.26 ToTime: a Time carries no timezone offset, so an "
+        "offset-bearing string is not formatted correctly and the result is null "
+        "(cql-tests a29e1da CqlTypeOperatorsTest ToTime2/3/4, PR #222)",
+    ),
+    Case(
+        "ToTime('T14:30:00.0Z')",
+        None,
+        "VARCHAR",
+        "CQL 1.5 §3.26 ToTime: a Z marker is a timezone offset, so null",
+    ),
+    Case(
+        "ConvertsToTime('T14:30:00Z')",
+        False,
+        "BOOLEAN",
+        "CQL 1.5 §3.16 ConvertsToTime: ToTime of an offset-bearing string is null",
     ),
     Case("ToTime('14:30')", "T14:30", "VARCHAR", "CQL ToTime partial precision"),
     Case("ToTime('24:00')", None, "VARCHAR", "CQL ToTime hour range"),

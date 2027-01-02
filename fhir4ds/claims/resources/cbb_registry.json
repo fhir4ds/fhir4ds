@@ -35,6 +35,13 @@
     "icd-10": {"system": "http://hl7.org/fhir/sid/icd-10-cm"},
     "npi": {"system": "http://hl7.org/fhir/sid/us-npi"},
     "revenue-code": {"system": "https://www.nubc.org/CodeSystem/RevenueCodes"},
-    "place-of-service": {"system": "https://www.cms.gov/Medicare/Coding/place-of-service-codes/Place_of_Service_Code_Set"}
+    "place-of-service": {"system": "https://www.cms.gov/Medicare/Coding/place-of-service-codes/Place_of_Service_Code_Set"},
+    "ex-diagnosistype": {"system": "http://terminology.hl7.org/CodeSystem/ex-diagnosistype"},
+    "c4bb-diagnosis-type": {"system": "http://hl7.org/fhir/us/carin-bb/CodeSystem/C4BBClaimDiagnosisType"}
+  },
+  "diagnosis_types": {
+    "principal": {"system": "ex-diagnosistype", "code": "principal"},
+    "secondary": {"system": "c4bb-diagnosis-type", "code": "secondary"},
+    "other": {"system": "c4bb-diagnosis-type", "code": "other"}
   }
 }

@@ -46,6 +46,10 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
   a code system, `=` on a value set, every temporal kind, a predicate under
   `not`) is a `partial` requirement, so its definition is never
   `fully_supported`, and the assessment answers `predicate_not_evaluable`.
+  A chain read THROUGH a method call (`E.subject.refId() = 'x'`) is the
+  predicate kind `call` (with `temporal` in `_UNEVALUABLE_PREDICATE_KINDS`):
+  it compares the function's result, never the raw element
+  (`test_qa_v0033_d16_workload.py`).
   `contract.predicate_is_evaluable` is the one statement: the extractor cites it
   in `_predicate_for` and `_retrieve_filter`, the assessment consults it first;
   extend the table and `PREDICATE_VALUE_FORMS` keeps both in step (PR119-R04).
@@ -125,6 +129,13 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
   patients) read those columns. Do not inline an extraction into a condition:
   a correlated value-set `EXISTS` then re-extracts the document per (row x code).
   `test_assess_scale.py` bounds the cost.
+- The grouped statements run under `_bounded_address_space`: `threads` capped at
+  `ASSESS_MAX_THREADS` (4) and `allocator_flush_threshold` at
+  `ASSESS_ALLOCATOR_FLUSH_THRESHOLD` (8MB), a caller's lower value kept and both
+  restored after. DuckDB gives every thread its own allocator, so address space
+  scales with `threads` (+109 GB at 32 threads for CMS125 over 13 rows, +22 GB
+  capped); never widen this without a measurement under `scripts/capped.sh 64`
+  (`test_qa_v0033_d16_workload.py`).
 - INV-5: table and column names pass `quote_identifier`, every literal
   `quote_sql_literal`, every element-path segment must match `[A-Za-z][A-Za-z0-9]*`
   or the assessment raises `ValueError`. Contract text comes from CQL and is data.
@@ -220,7 +231,7 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
   a value set are not evaluated.
 - A predicate or element of a profiled retrieve counts every row of the base
   type; the profile is its own requirement. `matching_patients` is what the
-  report's relevance projection reads.
+  report's relevance projection reads. A setting value in a size unit the assessment does not list is `SettingUnitError` naming the setting (`assess.setting_to_bytes`), never a `KeyError`.
 
 ## Replay (`replay.py`)
 
@@ -327,8 +338,6 @@ Missing fields: [ADR 0017](../../docs/adr/0017-a-missing-field-is-observed-its-v
 `PYTHONPATH=$PWD TZ=UTC python3 -m pytest fhir4ds/workload fhir4ds/piqi fhir4ds/cli -q -p no:cacheprovider`
 
 RT-C: `PYTHONPATH="$PWD:$PWD/examples/reference-workflows" python3 -m pytest examples/reference-workflows/tests/test_rt_c_workload.py -q`.
-
-## v0.0.31 rules
 
 - `contract_from_dict` raises `ValueError` for a document that is not a JSON object;
   `cli/workload.py::_read_contract` names the file for every problem (not JSON, not an

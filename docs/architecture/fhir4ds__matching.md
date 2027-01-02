@@ -156,6 +156,18 @@ the auditable raw counterparts of the extractors.
   `fhir4ds/matching/entity_rules.py:130`, `fhir4ds/matching/entity_rules.py:170`, `fhir4ds/matching/entity_rules.py:189`).
 - Guards are per-rule skip, not hard pair negation; missing values on either side never
   fail a guard (`fhir4ds/matching/rules.py:39-42`, `fhir4ds/matching/engine.py:212-219`).
+- The embedding rules admit a band only for a pair that may be variants of one name
+  (`fhir4ds/matching/fuzzy.py::name_variant_band`): distinct initials, a name whose
+  letters the model's normalization drops, and — WITHOUT a nickname-table relation — a
+  side of <= 3 letters and (for given names) a different first letter are refused. A
+  known nickname of the other side is admitted at any length and first letter
+  (`normalizers._NICKNAME_GROUPS`, sourced from the PyPI `nicknames` list).
+  `name_embedding.name_distance_band` stays the raw measurement.
+- A placeholder given name is indexed as `first` (so the rule-30 guard sees disagreement)
+  and removed from every rule-field comparison (`fhir4ds/matching/engine.py::_evidence_values`).
+- `evaluate_golden` runs `patient_rules_with_embedding()`; rule 01 compares `street_line`
+  with `text_fuzzy_match`; a vetoed pair never shares a component and
+  `excluded_linkage_edges` reports the edges removed (`fhir4ds/matching/corpus.py::_components`).
 - Threshold enforcement is Patient-exempt and exists ONLY because identity rule lists are
   `RuleSet` instances — a plain list of `MatchRule` disables it entirely
   (`fhir4ds/matching/engine.py:403-406`, `fhir4ds/matching/entity_rules.py:58-68`).

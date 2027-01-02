@@ -534,8 +534,13 @@ class CorpusBuilder:
             m2 = self.condition(self._rid("cy"), subject, f"{year}-09",
                                 coding={"system": SNOMED_OID, "code": code})
             # MONTH outranks YEAR at survivorship.
-            self._cluster([rid_year, m1["id"], m2["id"]],
+            self._cluster([rid_year, m1["id"]],
                           "condition_year_subsumption", m1["id"])
+            # QA-D15-006 (v0.0.33): subsumption is NOT transitive through the
+            # YEAR row — a second, different month of onset is another
+            # condition, labelled as a hard non-duplicate against both.
+            self._negative(m2["id"], rid_year, "condition_year_bridge")
+            self._negative(m2["id"], m1["id"], "condition_year_bridge")
         # 4x tz-variant onset pairs.
         for i in range(4):
             instant = datetime(2024, 9, 10, 22, 0, tzinfo=timezone.utc) + \

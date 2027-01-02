@@ -484,12 +484,22 @@ static DateTimeValue::Precision interval_precision_from_rank(int rank) {
 }
 
 // A Date value carries no time component, so its precision is Day and
-// has_time is false. DateTime values keep has_time true even at day precision
-// (`DateTime(2012, 1, 5)` renders as "2012-01-05T"), which is what makes the
-// Date-vs-DateTime promotion below distinguishable from a precision mismatch.
+// has_time is false. A DateTime at day precision (`DateTime(2012, 1, 5)`,
+// "2012-01-05T") parses to the same components, so the Date-vs-DateTime
+// promotion below is told apart by the authored text, not by the components.
 static bool bound_is_date_value(const BoundValue &bound) {
-	return bound.dt_val && !bound.dt_val->has_time &&
-	       bound.dt_val->precision == DateTimeValue::Precision::Day;
+	if (!bound.dt_val || bound.dt_val->has_time || bound.dt_val->precision != DateTimeValue::Precision::Day) {
+		return false;
+	}
+	// A DateTime authored at day precision ("2012-01-05T") parses to the same
+	// components as the Date "2012-01-05" (the parser reads a trailing 'T' as
+	// the end of the date: `DateTimeValue::parse`).  Its authored text keeps the
+	// 'T' (`to_string`, `format_day_precision_datetime`), a Date's does not, and
+	// only a Date is promoted to midnight.  A day-precision DateTime on a bound
+	// that has an hour is "one input has a value for the precision and the other
+	// does not": null (cql-tests cbba01a; BUGFIX-305).  A bound built without
+	// text is read as a Date, as before.
+	return bound.raw_str.empty() || !is_day_precision_datetime_marker(bound.raw_str);
 }
 
 // CQL 1.5 gives the DateTime format as hh:mm:ss.fff(Z | +/- hh:mm): 'Z' is an
@@ -512,7 +522,7 @@ int compare_interval_points(const BoundValue &left, const BoundValue &right) {
 	return left.compare(right);
 }
 
-Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right) {
+Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right, bool allow_date_promotion) {
 	if ((left.type == BoundType::DateTime || left.type == BoundType::Time) &&
 	    left.type == right.type && left.dt_val && right.dt_val) {
 		DateTimeValue left_value = *left.dt_val;
@@ -593,24 +603,50 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 		// performed as part of other operations such as interval meets and
 		// overlaps."  A TIME bound therefore compares at millisecond precision
 		// with a null millisecond read as 0, so the result is DETERMINED rather
-		// than uncertain.  DATE/DATETIME keep the uncertainty pinned by
-		// CqlIntervalOperatorsTest.xml DateTimeIncludedInNull (fixtures outrank
-		// prose).
-		if (left.type == BoundType::Time) {
+		// than uncertain (cql-tests #184).
+		//
+		// Every interval operator repeats the rule for DateTime too ("for the
+		// purposes of comparison of DateTime or Time values, seconds and
+		// milliseconds are combined as a single precision using a decimal ...
+		// performed before any comparisons used in the operation", CQL 1.4):
+		// DateTimeIncludedInNoMillisecondsTrue supersedes the pre-1.4
+		// DateTimeIncludedInNull (cql-tests a3cb48b).  Every OTHER
+		// mixed-precision DATE/DATETIME pair stays uncertain.
+		//
+		// The combination is of seconds WITH milliseconds only.  A Time at
+		// hour or minute precision beside a bound that has more is not
+		// combined with anything: the comparison stops where the point runs
+		// out of precisions and is null, for Time exactly as for DateTime
+		// (`_compare_at_min_precision` combines only that one pair; cql-tests
+		// cbba01a, BUGFIX-305).  It used to promote EVERY mixed-precision TIME
+		// pair to milliseconds, which decided `@T12 in Interval[@T12:30, ...]`.
+		const int second_rank = interval_precision_rank(DateTimeValue::Precision::Second);
+		const bool second_vs_millisecond =
+		    std::min(left_rank, right_rank) == second_rank && std::max(left_rank, right_rank) == millisecond_rank;
+		if (second_vs_millisecond) {
 			return Optional<int>(
 			    left_value.compare_at_precision(right_value, DateTimeValue::Precision::Millisecond));
 		}
 
 		// A full Date against a DateTime that has time components promotes the
-		// Date to midnight at millisecond precision (CQL 1.5 §Equal: a Date is
-		// comparable to a DateTime as the start of that day; the Python
-		// authority does this under promote_date_to_datetime). Without it an
-		// interval whose bound is a FHIR `date` can never be compared to one
-		// built from a TIMESTAMP parameter, and `overlaps` answers NULL where
-		// the value is determinate. Every OTHER mixed-precision DATE/DATETIME
-		// pair stays uncertain.
-		const bool left_is_date = bound_is_date_value(left);
-		const bool right_is_date = bound_is_date_value(right);
+		// Date to midnight at millisecond precision on the INTERVAL-BOUNDARY
+		// path (CQL 1.5 §Equal: a Date is comparable to a DateTime as the start
+		// of that day; the Python authority does this under
+		// promote_date_to_datetime). Without it an interval whose bound is a
+		// FHIR `date` can never be compared to one built from a TIMESTAMP
+		// parameter, and `overlaps` answers NULL where the value is
+		// determinate. Every OTHER mixed-precision DATE/DATETIME pair stays
+		// uncertain.
+		//
+		// The POINT path (contains_point_nullable) passes
+		// allow_date_promotion = false: there a Date keeps its own day
+		// precision (CQL 1.5 §ToDateTime, Date overload: "a DateTime with the
+		// time components unspecified"), so a Date on the boundary day is
+		// uncertain exactly like the day-precision @2024-01-01T of cql-tests
+		// DateTimeInDayPrecisionAtMillisecondStart (QA-D04-001; Python
+		// _point_bound_compare).
+		const bool left_is_date = allow_date_promotion && bound_is_date_value(left);
+		const bool right_is_date = allow_date_promotion && bound_is_date_value(right);
 		if (left_is_date != right_is_date && (left_is_date ? right_value.has_time : left_value.has_time)) {
 			DateTimeValue &promoted = left_is_date ? left_value : right_value;
 			promoted.has_time = true;
@@ -767,7 +803,9 @@ Optional<bool> Interval::includes_precise_nullable(const Interval &other, DateTi
 // for a precision and the other does not, comparison stops and the
 // result is null. For interval equality (which uses Start/End
 // semantics), this means mixed-precision temporal bounds make the
-// equality uncertain (null). Returns NullOpt for uncertain.
+// equality uncertain (null) - EXCEPT seconds vs milliseconds, which every
+// interval operator combines as one decimal precision first (CQL 1.4).
+// Returns NullOpt for uncertain.
 static Optional<bool> bound_equals_nullable(const BoundValue &left, const BoundValue &right) {
 	if ((left.type == BoundType::DateTime || left.type == BoundType::Time) &&
 	    left.type == right.type && left.dt_val && right.dt_val) {
@@ -779,11 +817,19 @@ static Optional<bool> bound_equals_nullable(const BoundValue &left, const BoundV
 			return Optional<bool>(false);
 		}
 		if (left_rank != right_rank) {
-			// AMUX-171: TIME bounds combine seconds+milliseconds with a null
-			// millisecond read as .0 (§Time), so mixed second/ms precision is
-			// a DETERMINED equality rather than uncertainty.  DATE/DATETIME
-			// keep the DateTimeIncludedInNull uncertainty.
-			if (left.type == BoundType::Time) {
+			// Seconds and milliseconds are ONE combined decimal precision for
+			// Time AND DateTime ("seconds and milliseconds are combined as a
+			// single precision using a decimal ... performed before any
+			// comparisons used in the operation", CQL 1.4; every interval
+			// operator repeats it), so a mixed second/ms pair is a DETERMINED
+			// equality: cql-tests DateTimeIncludedInNoMillisecondsTrue (1.4)
+			// supersedes the pre-1.4 DateTimeIncludedInNull.  Every OTHER
+			// mixed-precision pair stays uncertain, as in `compare_bounds_nullable`.
+			const int second_rank = interval_precision_rank(DateTimeValue::Precision::Second);
+			const int millisecond_rank = interval_precision_rank(DateTimeValue::Precision::Millisecond);
+			const bool second_vs_millisecond = std::min(left_rank, right_rank) == second_rank &&
+			                                   std::max(left_rank, right_rank) == millisecond_rank;
+			if (left.type == BoundType::Time || second_vs_millisecond) {
 				int fine = left.dt_val->compare_at_precision(
 				    *right.dt_val, DateTimeValue::Precision::Millisecond);
 				return Optional<bool>(fine == 0);
@@ -1569,15 +1615,42 @@ Optional<bool> Interval::meets_nullable_reference(const Interval &other) const {
 Optional<bool> Interval::contains_point_nullable(const BoundValue &point) const {
 	const auto start = desktop_effective_bound(low, low_closed, true);
 	const auto end = desktop_effective_bound(high, high_closed, false);
-	const int from_start = start ? compare_interval_points(*start, point) : 0;
-	const int to_end = end ? compare_interval_points(point, *end) : 0;
-	if (from_start == -2 || to_end == -2) {
-		return NullOpt<bool>();
-	}
-	if ((low && !start) || (high && !end) || from_start > 0 || to_end > 0) {
+	// CQL §In: "comparisons of values are performed with the same semantics as
+	// specified for comparison of the point type" - a precision one input has
+	// and the other does not makes the comparison null, and seconds and
+	// milliseconds are one decimal precision (cql-tests cbba01a: a day-precision
+	// point on a millisecond boundary is null, a second-precision one is in).
+	// `compare_interval_points` decided both, having read each operand as a full
+	// instant.  A temporal bound therefore compares through
+	// `compare_bounds_nullable`; a bound stepped from an open bracket is the
+	// effective Start/End at the authored precision and is compared the same
+	// way.  Mirrors `intervalContains` in udf/interval.py.
+	const bool point_temporal = point.type == BoundType::DateTime || point.type == BoundType::Time;
+	// One boundary comparison in the orientation "positive means the point is
+	// outside": the start against the point, the point against the end.
+	auto bound_compare = [&](const Optional<BoundValue> &bound, const BoundValue &a, const BoundValue &b) -> Optional<int> {
+		if (!bound) {
+			return Optional<int>(0);
+		}
+		if (point_temporal && bound->type == point.type) {
+			// allow_date_promotion = false: a Date POINT keeps its day
+			// precision (QA-D04-001), see compare_bounds_nullable.
+			return compare_bounds_nullable(a, b, false);
+		}
+		const int cmp = compare_interval_points(a, b);
+		return cmp == -2 ? NullOpt<int>() : Optional<int>(cmp);
+	};
+	const auto from_start = start ? bound_compare(start, *start, point) : Optional<int>(0);
+	const auto to_end = end ? bound_compare(end, point, *end) : Optional<int>(0);
+	// Three-valued, like `ref_in` (the reference InEvaluator): a point
+	// definitely outside one boundary is not in, whatever the other knows.
+	if ((low && !start) || (high && !end)) {
 		return Optional<bool>(false);
 	}
-	if ((!low && !low_closed) || (!high && !high_closed)) {
+	if ((from_start && *from_start > 0) || (to_end && *to_end > 0)) {
+		return Optional<bool>(false);
+	}
+	if (!from_start || !to_end || (!low && !low_closed) || (!high && !high_closed)) {
 		return NullOpt<bool>();
 	}
 	return Optional<bool>(true);
@@ -1777,8 +1850,10 @@ return other.meets_before(*this);
 Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &point) const {
 	// FHIR4-135: contains (with the authored bracket) && not the unit interval.
 	// Same rule as properly_contains_point above; see the Python authority.
+	// A Date POINT keeps its day precision, as in contains_point_nullable
+	// (QA-D04-001).
 	if (low) {
-		auto cmp = compare_bounds_nullable(*low, point);
+		auto cmp = compare_bounds_nullable(*low, point, false);
 		if (!cmp) {
 			return NullOpt<bool>();
 		}
@@ -1787,7 +1862,7 @@ Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &poin
 		}
 	}
 	if (high) {
-		auto cmp = compare_bounds_nullable(point, *high);
+		auto cmp = compare_bounds_nullable(point, *high, false);
 		if (!cmp) {
 			return NullOpt<bool>();
 		}
@@ -1810,9 +1885,117 @@ Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &poin
 	return Optional<bool>(true);
 }
 
+static bool interval_open_null_uncertain(const Interval &iv) {
+	if (!iv.low && !iv.low_closed) {
+		return true;
+	}
+	if (!iv.high && !iv.high_closed) {
+		return true;
+	}
+	return false;
+}
+
+// CQL §Start / §End over an OPEN null boundary: the boundary is an
+// UNCERTAINTY, not a point.  Each range is (lowest, highest) possible value;
+// nothing when the point type or the other end of the uncertainty is unknown.
+// Mirrors Python `_end_range` / `_start_range`.
+static Optional<std::pair<BoundValue, BoundValue>> end_range(const Interval &iv) {
+	if (auto v = effective_end_bound(iv)) {
+		return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*v, *v));
+	}
+	if (!iv.low) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	auto text = maximum_sentinel_text(*iv.low);
+	auto maximum = text ? BoundValue::from_interval_bound_string(*text) : NullOpt<BoundValue>();
+	if (!maximum) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	if (iv.high_closed) {
+		return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*maximum, *maximum));
+	}
+	if (!iv.low_closed) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	auto low = sentinel_start_bound(iv);
+	if (!low) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*low, *maximum));
+}
+
+static Optional<std::pair<BoundValue, BoundValue>> start_range(const Interval &iv) {
+	if (auto v = effective_start_bound(iv)) {
+		return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*v, *v));
+	}
+	if (!iv.high) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	auto text = minimum_sentinel_text(*iv.high);
+	auto minimum = text ? BoundValue::from_interval_bound_string(*text) : NullOpt<BoundValue>();
+	if (!minimum) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	if (iv.low_closed) {
+		return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*minimum, *minimum));
+	}
+	if (!iv.high_closed) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	auto high = sentinel_end_bound(iv);
+	if (!high) {
+		return NullOpt<std::pair<BoundValue, BoundValue>>();
+	}
+	return Optional<std::pair<BoundValue, BoundValue>>(std::make_pair(*minimum, *high));
+}
+
+// §Meets: "the ending point of the first interval is equal to the predecessor of
+// the starting point of the second", evaluated over the uncertainties an OPEN
+// null boundary makes of Start/End.  TRUE when every possible pair matches,
+// FALSE when no possible pair can (cql-tests b6c8df1: `Interval(null, 5] meets
+// after Interval[11, null)` is false, the first start is at most 5 and the
+// second end at least 11), otherwise unknown.  Mirrors Python
+// `_meets_before_with_uncertain_bounds`.
+static Optional<bool> meets_before_over_uncertainties(const Interval &left, const Interval &right) {
+	const auto ends = end_range(left);
+	const auto starts = start_range(right);
+	if (!ends || !starts) {
+		if (interval_definitely_after(left, right)) {
+			return Optional<bool>(false);
+		}
+		return NullOpt<bool>();
+	}
+	// Predecessor of the possible starts; absent when the step left the point
+	// type, i.e. that side of the range is unbounded.
+	const auto pred_low = predecessor_bound(starts->first);
+	const auto pred_high = predecessor_bound(starts->second);
+	if (!pred_low && !pred_high) {
+		// The start is exactly the point-type minimum: nothing meets it from
+		// before (the existing unrepresentable-predecessor behaviour).
+		return Optional<bool>(false);
+	}
+	const auto cmp_low = pred_high ? compare_bounds_nullable(ends->first, *pred_high) : NullOpt<int>();
+	const auto cmp_high = pred_low ? compare_bounds_nullable(ends->second, *pred_low) : NullOpt<int>();
+	if ((cmp_low && *cmp_low > 0) || (cmp_high && *cmp_high < 0)) {
+		return Optional<bool>(false);
+	}
+	if (!cmp_low || !cmp_high) {
+		return NullOpt<bool>();
+	}
+	const auto ends_fixed = compare_bounds_nullable(ends->first, ends->second);
+	const auto starts_fixed = compare_bounds_nullable(starts->first, starts->second);
+	if (ends_fixed && *ends_fixed == 0 && starts_fixed && *starts_fixed == 0 && *cmp_low == 0 && *cmp_high == 0) {
+		return Optional<bool>(true);
+	}
+	return NullOpt<bool>();
+}
+
 Optional<bool> Interval::meets_before_nullable(const Interval &other) const {
 	if (reference_applies(other)) {
 		return meets_before_nullable_reference(other);
+	}
+	if (interval_open_null_uncertain(*this) || interval_open_null_uncertain(other)) {
+		return meets_before_over_uncertainties(*this, other);
 	}
 	auto this_end = sentinel_end_bound(*this);
 	auto other_start = sentinel_start_bound(other);
@@ -1988,14 +2171,23 @@ return NullOpt<std::string>();
 switch (bound_type) {
 case BoundType::Integer:
 if (start->int_val && end->int_val) {
-// CQL-17 EXPLORER QA-003: Long MIN..MAX width = 2^64 - 1 which overflows
-// int64_t. Use unsigned arithmetic (end >= start invariant from interval
-// validation) to compute the exact width.
-std::ostringstream oss;
-uint64_t start_u = static_cast<uint64_t>(*start->int_val);
-uint64_t end_u = static_cast<uint64_t>(*end->int_val);
-oss << (end_u - start_u);
-return Optional<std::string>(oss.str());
+	// CQL §Width: the result has the point type (Integer or Long), and the
+	// §Arithmetic Operators header makes an unrepresentable result null,
+	// exactly as for Size: Long MIN..MAX is 2^64 - 1 and is null (Python
+	// `interval_width`). Authored Long-ness is erased at translation, so a
+	// bound outside int32 is the only recoverable Long signal.
+	const int64_t int_min = -2147483647LL - 1;
+	const int64_t int_max = 2147483647LL;
+	const bool long_point_type = *start->int_val < int_min || *start->int_val > int_max ||
+	                             *end->int_val < int_min || *end->int_val > int_max;
+	__int128 start_w = static_cast<__int128>(*start->int_val);
+	__int128 end_w = static_cast<__int128>(*end->int_val);
+	__int128 width = (end_w < start_w) ? 0 : end_w - start_w;
+	const __int128 width_limit = long_point_type ? static_cast<__int128>(9223372036854775807LL) : int_max;
+	if (width > width_limit) {
+		return NullOpt<std::string>();
+	}
+	return Optional<std::string>(std::to_string(static_cast<long long>(width)));
 }
 // CQL-17 HISTORIAN QA-003: mixed Integer/Decimal bounds.
 if (auto s_num = NumericBoundValue(*start)) {
@@ -2048,12 +2240,26 @@ switch (bound_type) {
 case BoundType::Integer:
 if (start->int_val && end->int_val) {
 	// CQL-17 EXPLORER QA-003: Long MIN..MAX size = 2^64 which overflows
-	// both int64_t and uint64_t. Use unsigned __int128 to compute exactly
-	// and emit decimal string digit-by-digit.
+	// both int64_t and uint64_t. Use unsigned __int128 to compute exactly.
 	__int128 start_w = static_cast<__int128>(*start->int_val);
 	__int128 end_w = static_cast<__int128>(*end->int_val);
 	unsigned __int128 size = (end_w < start_w) ? 0
 	    : static_cast<unsigned __int128>(end_w - start_w) + 1;
+	// CQL §Size: the result has the point type (Integer or Long), and the
+	// §Arithmetic Operators header makes an unrepresentable result null
+	// (cql-tests SizeOfIntegerRangeOverflow: Size(Interval[-2147483648,
+	// 2147483647]) is null; SizeToLongMaximum is representable). Authored
+	// Long-ness is erased at translation, so a bound outside int32 is the
+	// only recoverable Long signal (Python `_is_long_peer`).
+	const int64_t int_min = -2147483647LL - 1;
+	const int64_t int_max = 2147483647LL;
+	const bool long_point_type = *start->int_val < int_min || *start->int_val > int_max ||
+	                             *end->int_val < int_min || *end->int_val > int_max;
+	const unsigned __int128 size_limit = static_cast<unsigned __int128>(
+	    long_point_type ? 9223372036854775807LL : int_max);
+	if (size > size_limit) {
+		return NullOpt<std::string>();
+	}
 	char buf[42];
 	int pos = sizeof(buf) - 1;
 	buf[pos--] = '\0';

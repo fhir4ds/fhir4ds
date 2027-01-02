@@ -60,7 +60,7 @@ from zoneinfo import ZoneInfo
 import duckdb
 
 from .audit import record_dedup_audit
-from .linkage import upsert_dedup_linkage
+from .linkage import refuse_legacy_linkage, upsert_dedup_linkage
 from .pipeline import DEFAULT_TZ, DedupRecord, DedupResult, _patient_ref
 from .survivorship import (
     merge_resources,
@@ -632,6 +632,9 @@ def run_encounter_dedup(
         from ._conn import require_open_connection
 
         require_open_connection(conn, "run encounter dedup")
+        # A caller's connection may carry persisted state of an older id
+        # scheme (REV2C-006): refuse before anything is written.
+        refuse_legacy_linkage(conn)
 
     result = encounter_pass(resources, default_tz=default_tz,
                             membership=membership)

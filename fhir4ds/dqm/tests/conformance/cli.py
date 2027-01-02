@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 from .config import (
@@ -84,13 +85,16 @@ def _run_main():
     )
     parser.add_argument(
         "--measurement-period-start",
-        default="2026-01-01",
-        help="Measurement period start date (default: 2026-01-01)"
+        default=None,
+        help="Measurement period start date for --bind-check only (YYYY-MM-DD; "
+        "default 2026-01-01). The scored path takes the period from each "
+        "measure's test cases, so giving it there is refused"
     )
     parser.add_argument(
         "--measurement-period-end",
-        default="2026-12-31",
-        help="Measurement period end date (default: 2026-12-31)"
+        default=None,
+        help="Measurement period end date for --bind-check only (YYYY-MM-DD; "
+        "default 2026-12-31)"
     )
     parser.add_argument(
         "--limit",
@@ -163,6 +167,35 @@ def _run_main():
     )
 
     args = parser.parse_args()
+
+    # QA-D09-002: the flags belong to --bind-check. The scored path is scored
+    # against each measure's test cases, whose own measurement period is the one
+    # the expected results were computed on; a period given there is refused
+    # rather than accepted and ignored, and the period is checked as a date.
+    period_given = (
+        args.measurement_period_start is not None or args.measurement_period_end is not None
+    )
+    if period_given:
+        if not args.bind_check:
+            print(
+                "ERROR: --measurement-period-start/--end apply to --bind-check only; the "
+                "scored path uses each measure's test-case measurement period",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        for flag, value in (
+            ("--measurement-period-start", args.measurement_period_start),
+            ("--measurement-period-end", args.measurement_period_end),
+        ):
+            if value is None:
+                continue
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                print(f"ERROR: {flag} must be YYYY-MM-DD, got {value!r}", file=sys.stderr)
+                sys.exit(2)
+        args.measurement_period_start = args.measurement_period_start or "2026-01-01"
+        args.measurement_period_end = args.measurement_period_end or "2026-12-31"
 
     # Import modules (deferred to handle dependencies)
     from .config import KNOWN_FAILURES, OUTPUT_CQL_PY_DIR, SKIP_ON_FAILURE
@@ -310,6 +343,8 @@ def _run_main():
             # Load test suite
             test_suite = load_test_suite(config)
             print(f"Test cases: {test_suite.total_patients}")
+            period = getattr(test_suite, "measurement_period", None)
+            print(f"  Measurement period: {period or 'per test case'}")
 
             # Run measure (pass all_columns and audit flags)
             result = run_measure(
@@ -378,6 +413,8 @@ def _run_main():
                 "audit_fallback": getattr(result, 'audit_fallback', False),
                 "audit_tier": getattr(result, 'audit_tier', None),
                 "content": content,
+                # S115: the run records the period it answered on (the test cases').
+                "measurement_period": getattr(test_suite, "measurement_period", None),
             }
             results_summary.append(summary_entry)
             successful += 1

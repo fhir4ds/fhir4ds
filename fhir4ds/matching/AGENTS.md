@@ -43,6 +43,27 @@ Architecture overview: [docs/architecture/fhir4ds__matching.md](../../docs/archi
 - Band constants in `rules.py` are pinned and rewritten in place by
   `scripts/calibrate_name_embedding.py`; change them via calibration, not by hand
   (`fhir4ds/matching/rules.py`, `scripts/calibrate_name_embedding.py:259-264`).
+- An embedding band is evidence only for a pair that may be variants of ONE name. The
+  nickname table is the authority: a known nickname of the other side links at any
+  length or first letter (Leo/Leon, Bob/Rob). Without that relation, distinct initials,
+  a 3-letter-or-shorter side, a mixed-script name, and a given name with another first
+  letter are refusals, never a band (`fhir4ds/matching/fuzzy.py::name_variant_band`,
+  QA-D14-001, REV2C-008). A nickname-table entry therefore acts in Category-1 too
+  (`name_fuzzy_match`); add one only from a cited diminutive list row.
+- A placeholder given name (`Babyboy`, `Test Patient` ...) is indexed as `first` so the
+  rule-30 sibling guard can see a disagreement, and is stripped from every rule-field
+  comparison: it contradicts, it never agrees (`fhir4ds/matching/engine.py::_evidence_values`).
+- `evaluate_golden` runs the default table (E1–E3 included); the household-twin fixture
+  `tests/fixtures/twin_negatives.json` is its precision 1.0 gate and is regenerated only by
+  `python3 -m fhir4ds.matching.scripts.gen_twin_negatives` (self-checks, never hand-edited).
+  Its negatives are pairs with NO nickname-table relation; a sourced diminutive is a
+  positive there, never a twin negative.
+- A veto names a PAIR, not an edge: `build_membership(veto_pairs=...)` never lets the two
+  members share a component; `excluded_linkage_edges` reports what that cost; an unindexed
+  member raises `ValueError` (`fhir4ds/matching/corpus.py::_components`).
+- `match_on_ingest` validates the whole batch before the first write; a malformed Patient
+  aborts with nothing linked (`fhir4ds/matching/ingest.py::validated_batch`).
+- FHIR `list<string>` elements (`given`, `line`) go through `normalizers.string_values`.
 - Public entry points guard the connection with `_conn.require_open_connection`; note
   `fhir4ds/dedup/_conn.py` is an independent copy — don't cross-wire them
   (`fhir4ds/matching/_conn.py:25-34`).
@@ -59,6 +80,13 @@ Architecture overview: [docs/architecture/fhir4ds__matching.md](../../docs/archi
 - `fhir4ds/matching/fuzzy.py`: distance is restricted (OSA) Damerau-Levenshtein, not the
   full variant; short names (< 5 chars) never edit-distance match
   (`fhir4ds/matching/fuzzy.py:3-5`, `fhir4ds/matching/fuzzy.py:110-111`).
+- `name_distance_band` is the raw model measurement and bands almost every pair of
+  distinct initials; only `fuzzy.name_variant_band` decides what a rule may use.
+- Rule 01's `street_line` is fuzzy (`text_fuzzy_match`, DL <= 1 at >= 5 chars); a
+  transposed house number on the same street is within that distance.
+- A single-letter given token is an initial (`"V."`, `"V"`); only an undotted letter
+  closing a multi-token display string (`"John Smith V"`) is a generation suffix
+  (`fhir4ds/matching/normalizers.py::norm_name_parts`).
 - `name_embedding.embed` raises `RuntimeError` when degraded — check
   `artifact_available()` first (`fhir4ds/matching/name_embedding.py:216-219`).
 - Precision/recall of an empty run score as 1.0 in both gates

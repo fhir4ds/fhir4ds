@@ -36,7 +36,7 @@ Working rules for editing the top-level files of the `fhir4ds` package (`fhir4ds
 - register_udfs=False silently ignores valueset_cache (`fhir4ds/connection.py:15`).
 - `fhir4ds/core.py` tuning mutates session state on DuckDB >= 2 (division-by-zero returns NULL, single-arrow lambda enabled); users can restore with SET.
 - `FHIR4DS_ALLOW_PYTHON_FALLBACK` is not truthiness-parsed: only 1/true/yes/on enable it (`fhir4ds/native_slots.py:42`); `FHIR4DS_REQUIRE_CPP=1` still raises even with an override or the forced-Python switch (`fhir4ds/native_slots.py:106`).
-- The version regex tolerates trailing text ("1.5.6-dev" matches) (`fhir4ds/native_slots.py:37`).
+- Only an exact supported release matches a slot: `1.5.6-dev123`, `1.5.6rc1` and `1.5.7` get no suffix and raise the no-slot error (`fhir4ds/native_slots.py` `suffix_for`).
 - `insert_rows` is slower than `executemany` for one or two rows on DuckDB 2.x if forced onto the appender (about 0.8 ms against 0.5 ms); the size threshold exists for that reason. Do not lower `_APPENDER_MIN_ROWS` without measuring.
 - The appender writes nothing when any row of a call fails; the prepared statement keeps the rows before the failing one. Do not rely on what a failed call leaves behind (`fhir4ds/bulk_insert.py`).
 - Extra kwargs in `evaluate_measure` are forwarded verbatim to the evaluator, so typos surface only as evaluator errors (`fhir4ds/measure.py:90`).

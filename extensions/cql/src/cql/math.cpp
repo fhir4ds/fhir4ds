@@ -1,12 +1,16 @@
 #include "cql/math.hpp"
+#include "yyjson.hpp"
+#include <limits>
 #include <cmath>
 #include <cstdlib>
 #include <sstream>
 #include <cstring>
 #include <cfloat>
+#include <cerrno>
 #include <stdexcept>
 
 namespace cql {
+using namespace duckdb_yyjson; // NOLINT
 
 // =====================================================================
 // Helper: parse string to double
@@ -120,9 +124,105 @@ Optional<std::string> math_log(const std::string &x, const std::string &base) {
 // =====================================================================
 // Power
 // =====================================================================
+
+// An integer text (the VARCHAR the translator casts an Integer or Long
+// operand to), parsed as a 64-bit integer. False for any other shape.
+static bool parse_integer_text(const std::string &s, long long &out) {
+	if (s.empty()) return false;
+	size_t p = 0;
+	if (s[0] == '+' || s[0] == '-') p++;
+	if (p >= s.size()) return false;
+	for (size_t i = p; i < s.size(); i++) {
+		if (s[i] < '0' || s[i] > '9') return false;
+	}
+	errno = 0;
+	char *end = NULL;
+	long long parsed = std::strtoll(s.c_str(), &end, 10);
+	if (end != s.c_str() + s.size() || errno == ERANGE) return false;
+	out = parsed;
+	return true;
+}
+
+// The largest integer a CQL Decimal can hold (99999999999999999999.99999999):
+// a Power result is an Integer, Long or Decimal (§Power), so nothing above
+// it is representable in any result type.
+static const unsigned __int128 kCqlDecimalMaxInteger =
+    static_cast<unsigned __int128>(9999999999999999999ULL) * 10ULL + 9ULL;
+
+static std::string int128_to_decimal(unsigned __int128 value) {
+	char buf[48];
+	int pos = static_cast<int>(sizeof(buf)) - 1;
+	buf[pos--] = '\0';
+	if (value == 0) {
+		buf[pos--] = '0';
+	}
+	while (value > 0) {
+		buf[pos--] = static_cast<char>('0' + static_cast<int>(value % 10));
+		value /= 10;
+	}
+	return std::string(buf + pos + 1);
+}
+
+// base ** exponent for two integer operands and a non-negative exponent,
+// computed exactly in 128 bits; NullOpt when the result leaves the CQL
+// Decimal range (and so Integer and Long too), decided from the operand
+// sizes before anything is multiplied. `applicable` is false when the
+// operand texts are not integers; the caller then uses binary64.
+static Optional<std::string> exact_integer_power(const std::string &x, const std::string &exp, bool &applicable) {
+	applicable = false;
+	long long base = 0, exponent = 0;
+	if (!parse_integer_text(x, base) || !parse_integer_text(exp, exponent) || exponent < 0) {
+		return NullOpt<std::string>();
+	}
+	applicable = true;
+	unsigned long long magnitude = base < 0 ? static_cast<unsigned long long>(-(base + 1)) + 1ULL : static_cast<unsigned long long>(base);
+	int bits = 0;
+	for (unsigned long long m = magnitude; m != 0; m >>= 1) {
+		bits++;
+	}
+	if (magnitude == 0) {
+		// 0^0 is 1 (cql-tests Power0To0); every other power of 0 is 0.
+		return Optional<std::string>(exponent == 0 ? "1" : "0");
+	}
+	// magnitude >= 2**(bits - 1), so the result is at least 2**((bits - 1) *
+	// exponent); from 2**67 it is above the Decimal maximum.
+	if (static_cast<unsigned __int128>(bits - 1) * static_cast<unsigned __int128>(exponent) >= 67) {
+		return NullOpt<std::string>();
+	}
+	unsigned __int128 result = 1;
+	unsigned __int128 factor = magnitude;
+	unsigned long long e = static_cast<unsigned long long>(exponent);
+	while (e > 0) {
+		if (e & 1ULL) {
+			if (result != 0 && factor > kCqlDecimalMaxInteger / result) {
+				return NullOpt<std::string>();
+			}
+			result *= factor;
+		}
+		e >>= 1;
+		if (e > 0) {
+			if (factor > kCqlDecimalMaxInteger / factor) {
+				// The square alone is out of range; with e > 0 the final
+				// result is at least factor * factor.
+				return NullOpt<std::string>();
+			}
+			factor *= factor;
+		}
+	}
+	if ((base < 0) && (exponent % 2 == 1)) {
+		return Optional<std::string>("-" + int128_to_decimal(result));
+	}
+	return Optional<std::string>(int128_to_decimal(result));
+}
+
 Optional<std::string> math_power(const std::string &x, const std::string &exp) {
 	double xval, eval;
 	if (!parse_double(x, xval) || !parse_double(exp, eval)) return NullOpt<std::string>();
+	bool applicable = false;
+	auto exact = exact_integer_power(x, exp, applicable);
+	if (applicable) {
+		return exact;
+	}
 	double result = std::pow(xval, eval);
 	if (std::isinf(result) || std::isnan(result)) return NullOpt<std::string>();
 	if (result != 0.0 && std::fabs(result) < 1e-4) {
@@ -134,6 +234,15 @@ Optional<std::string> math_power(const std::string &x, const std::string &exp) {
 		char buf[64];
 		std::snprintf(buf, sizeof(buf), "%.8f", result);
 		return Optional<std::string>(std::string(buf));
+	}
+	// Beyond the CQL Decimal range the result is not representable in the
+	// Decimal result type of Power (§Power ^(Decimal, Decimal) Decimal):
+	// null, not a DOUBLE that the DECIMAL(38,8) narrowing would let through
+	// (Python `mathPower` agrees). Every translator branch through this UDF
+	// has that bound or a tighter one; the Double overload is lowered to
+	// DuckDB's own `pow` and never comes here.
+	if (std::fabs(result) >= 1.0e20) {
+		return NullOpt<std::string>();
 	}
 	return Optional<std::string>(format_result(result));
 }
@@ -401,6 +510,159 @@ Optional<CqlDivideResult> cql_divide_text(const std::string &a, const std::strin
 	r.negative = (pa.sign != pb.sign);
 	r.unscaled = magnitude;
 	return Optional<CqlDivideResult>(r);
+}
+
+
+// ---------------------------------------------------------------------
+// §6 arithmetic on the §22.21 uncertainty transport (scale-8 units)
+// ---------------------------------------------------------------------
+
+typedef __int128 CqlUncertainUnits;
+
+static const CqlUncertainUnits kUncertainScale = static_cast<CqlUncertainUnits>(100000000);
+// 99999999999999999999.99999999 in 1e-8 units: the CQL Decimal maximum.
+static const CqlUncertainUnits kUncertainDecimalMax = static_cast<CqlUncertainUnits>(
+    (static_cast<unsigned __int128>(9999999999999999999ULL) * 10ULL + 9ULL) * 100000000ULL + 99999999ULL);
+
+static bool uncertain_in_range(CqlUncertainUnits value) {
+	return value <= kUncertainDecimalMax && value >= -kUncertainDecimalMax;
+}
+
+// `[+-]?digits[.digits]` → 1e-8 units, the 9th fractional digit rounding half
+// away from zero. False for any other shape or a value outside the range.
+static bool uncertain_decimal_to_units(const std::string &text, CqlUncertainUnits &out) {
+	size_t pos = 0;
+	bool negative = false;
+	if (pos < text.size() && (text[pos] == '+' || text[pos] == '-')) {
+		negative = text[pos] == '-';
+		pos++;
+	}
+	unsigned __int128 whole = 0;
+	unsigned __int128 fraction = 0; // the first 8 fractional digits, as a count
+	size_t fraction_digits = 0;
+	bool seen_point = false;
+	bool any = false;
+	bool round_up = false;
+	for (; pos < text.size(); pos++) {
+		char c = text[pos];
+		if (c == '.') {
+			if (seen_point) return false;
+			seen_point = true;
+			continue;
+		}
+		if (c < '0' || c > '9') return false;
+		any = true;
+		if (!seen_point) {
+			whole = whole * 10 + static_cast<unsigned __int128>(c - '0');
+			if (whole > static_cast<unsigned __int128>(kUncertainDecimalMax / 100000000)) return false;
+		} else if (fraction_digits < 8) {
+			fraction = fraction * 10 + static_cast<unsigned __int128>(c - '0');
+			fraction_digits++;
+		} else if (fraction_digits == 8) {
+			// The first digit past the scale: 5 or more rounds away from zero.
+			round_up = c >= '5';
+			fraction_digits++;
+		}
+	}
+	if (!any) return false;
+	while (fraction_digits < 8) {
+		fraction *= 10;
+		fraction_digits++;
+	}
+	unsigned __int128 magnitude = whole * 100000000ULL + fraction + (round_up ? 1 : 0);
+	if (magnitude > static_cast<unsigned __int128>(kUncertainDecimalMax)) return false;
+	out = negative ? -static_cast<CqlUncertainUnits>(magnitude) : static_cast<CqlUncertainUnits>(magnitude);
+	return true;
+}
+
+Optional<UncertainNumber> uncertain_number_parse(const std::string &text) {
+	CqlUncertainUnits units = 0;
+	if (uncertain_decimal_to_units(text, units)) {
+		return UncertainNumber{units, units};
+	}
+	// A JSON interval: the endpoints are read from their AUTHORED text, never
+	// through a double.
+	if (text.empty() || text[0] != '{') return NullOpt<UncertainNumber>();
+	// YYJSON_READ_NUMBER_AS_RAW keeps each number's authored text.
+	yyjson_doc *doc = yyjson_read(text.c_str(), text.size(), YYJSON_READ_NUMBER_AS_RAW);
+	if (!doc) return NullOpt<UncertainNumber>();
+	yyjson_val *root = yyjson_doc_get_root(doc);
+	CqlUncertainUnits low = 0, high = 0;
+	bool ok = false;
+	if (root && yyjson_is_obj(root)) {
+		yyjson_val *low_val = yyjson_obj_get(root, "start");
+		yyjson_val *high_val = yyjson_obj_get(root, "end");
+		const char *low_raw = low_val ? yyjson_get_raw(low_val) : nullptr;
+		const char *high_raw = high_val ? yyjson_get_raw(high_val) : nullptr;
+		if (low_raw && high_raw) {
+			ok = uncertain_decimal_to_units(std::string(low_raw), low) &&
+			     uncertain_decimal_to_units(std::string(high_raw), high);
+		}
+	}
+	yyjson_doc_free(doc);
+	if (!ok) return NullOpt<UncertainNumber>();
+	return UncertainNumber{low, high};
+}
+
+static std::string int128_to_string(__int128 value) {
+	if (value < 0) {
+		unsigned __int128 magnitude = -(value + 1); // avoid overflowing the minimum
+		return "-" + int128_to_decimal(magnitude + 1);
+	}
+	return int128_to_decimal(static_cast<unsigned __int128>(value));
+}
+
+std::string uncertain_endpoint_text(__int128 units) {
+	if (units % kUncertainScale == 0) return int128_to_string(units / kUncertainScale);
+	bool negative = units < 0;
+	unsigned __int128 magnitude = negative ? static_cast<unsigned __int128>(-(units + 1)) + 1
+	                                        : static_cast<unsigned __int128>(units);
+	std::string fraction = int128_to_decimal(magnitude % 100000000ULL);
+	while (fraction.size() < 8) fraction.insert(fraction.begin(), '0');
+	while (!fraction.empty() && fraction.back() == '0') fraction.pop_back();
+	return (negative ? "-" : "") + int128_to_decimal(magnitude / 100000000ULL) + "." + fraction;
+}
+
+std::string uncertain_number_text(__int128 low, __int128 high) {
+	if (low == high) return uncertain_endpoint_text(low);
+	return "{\"start\":" + uncertain_endpoint_text(low) + ",\"end\":" + uncertain_endpoint_text(high) +
+	       ",\"lowClosed\":true,\"highClosed\":true}";
+}
+
+bool uncertain_add(__int128 a, __int128 b, __int128 &out) {
+	CqlUncertainUnits sum = static_cast<CqlUncertainUnits>(a) + static_cast<CqlUncertainUnits>(b);
+	if (!uncertain_in_range(sum)) return false;
+	out = sum;
+	return true;
+}
+
+bool uncertain_subtract(__int128 a, __int128 b, __int128 &out) {
+	CqlUncertainUnits difference = static_cast<CqlUncertainUnits>(a) - static_cast<CqlUncertainUnits>(b);
+	if (!uncertain_in_range(difference)) return false;
+	out = difference;
+	return true;
+}
+
+bool uncertain_multiply(__int128 a, __int128 b, __int128 &out) {
+	// The exact product is in 1e-16 units. An operand pair whose product does
+	// not fit 128 bits is at least 1.7e38 / 1e16 = 1.7e22 in value, far past
+	// the Decimal maximum, so it is NULL like any out-of-range result.
+	CqlUncertainUnits x = a, y = b;
+	if (x != 0 && y != 0) {
+		CqlUncertainUnits ax = x < 0 ? -x : x;
+		CqlUncertainUnits ay = y < 0 ? -y : y;
+		if (ax > std::numeric_limits<CqlUncertainUnits>::max() / ay) return false;
+	}
+	CqlUncertainUnits product = x * y;
+	CqlUncertainUnits quotient = product / kUncertainScale;
+	CqlUncertainUnits remainder = product % kUncertainScale;
+	if (remainder < 0) remainder = -remainder;
+	if (remainder * 2 >= kUncertainScale) {
+		quotient += product < 0 ? -1 : 1; // half away from zero
+	}
+	if (!uncertain_in_range(quotient)) return false;
+	out = quotient;
+	return true;
 }
 
 } // namespace cql

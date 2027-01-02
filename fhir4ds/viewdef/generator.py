@@ -797,6 +797,7 @@ class SQLGenerator:
         *,
         include_type_checks: bool = True,
         row_index_expr: str = "0",
+        include_cardinality: bool = True,
     ) -> str | None:
         """Build SQL condition that detects runtime type/cardinality errors."""
         path_expr = self._fhirpath_expression_sql(resolved_path, row_index_expr)
@@ -804,8 +805,8 @@ class SQLGenerator:
         value_count = f"array_length({values_expr})"
 
         conditions: list[str] = []
-        if not column.collection:
-            conditions.append(f"{value_count} > 1")
+        if include_cardinality and not column.collection:
+            conditions.append(self._CARDINALITY_GUARD.format(value_count=value_count))
 
         if include_type_checks:
             type_path = f"({resolved_path}).type().name"
@@ -851,6 +852,16 @@ class SQLGenerator:
 
         return " OR ".join(f"({condition})" for condition in conditions) if conditions else None
 
+    def _cardinality_guard(
+        self, resource_var: str, path_expr: str, column: Column
+    ) -> str | None:
+        """The multi-value guard of a non-collection column, and nothing else."""
+        if column.collection:
+            return None
+        return self._CARDINALITY_GUARD.format(
+            value_count=f"array_length(fhirpath({resource_var}, {path_expr}))"
+        )
+
     def _runtime_error_message(self, column: Column) -> str:
         declared_type = self._get_type_name(column.type)
         if declared_type is None:
@@ -864,8 +875,33 @@ class SQLGenerator:
         )
         return message.replace("'", "''")
 
+    def _runtime_cardinality_message(self, column: Column) -> str:
+        message = (
+            f"ViewDefinition column {column.name!r} path {column.path!r} yields "
+            "more than one value; a column without collection=true must yield a "
+            "single value (set collection=true to return the list, or iterate "
+            "with forEach/forEachOrNull)"
+        )
+        return message.replace("'", "''")
+
+    def _guard_case(self, expr: str, guards: list[tuple[str | None, str]]) -> str:
+        """Wrap ``expr`` in one lazy ``CASE`` per guard, in list order.
+
+        Each item is ``(condition, message)``; a ``None`` condition adds
+        nothing. Earlier guards are evaluated first, so a cardinality failure
+        reports the cardinality, not the type message of a later guard.
+        """
+        for condition, message in reversed(guards):
+            if condition:
+                expr = f"CASE WHEN {condition} THEN error('{message}') ELSE {expr} END"
+        return expr
+
     # Regex for validating FHIR resource type names (PascalCase alphanumeric)
     _VALID_RESOURCE_TYPE_RE = re.compile(r'^[A-Z][a-zA-Z0-9]*$')
+
+    # The multi-value half of a non-collection column's guard, verbatim in
+    # every place it is emitted (the type half never repeats it).
+    _CARDINALITY_GUARD = "{value_count} > 1"
 
     def _get_table_name(self, resource: str) -> str:
         """Convert resource type to table name.
@@ -982,11 +1018,47 @@ class SQLGenerator:
             # row), without the generator needing the target's column types —
             # which it cannot know for a hand-written view. This is the SQL
             # counterpart of the FHIRPath empty-collection join semantics.
-            conditions.append(
-                f"TRY({side_expr(left_sql, left_expr)} =\n"
-                f"    {side_expr(right_sql, right_expr)})"
-            )
+            if left_expr is None or right_expr is None:
+                conditions.append(
+                    f"TRY({side_expr(left_sql, left_expr)} =\n"
+                    f"    {side_expr(right_sql, right_expr)})"
+                )
+            else:
+                conditions.append(
+                    f"{self._scalar_join_key(join_alias, paths[i], left_sql, left_expr)} =\n"
+                    f"    {self._scalar_join_key(join_alias, paths[i + 1], right_sql, right_expr)}"
+                )
         return "\n  AND ".join(conditions)
+
+    @staticmethod
+    def _scalar_join_key(join_alias: str, path: str, ref: str, expr: str) -> str:
+        """One FHIRPath-to-FHIRPath join key that aborts on several values.
+
+        A root join is equality of SCALAR FHIRPath projections. `fhirpath_text`
+        returns the FIRST value of a multi-valued path, which would silently
+        join on it, so the key is a lazy CASE over the result cardinality.
+        The CASE is the join KEY itself (not a separate filter): DuckDB
+        computes keys for every row of both sides before the hash join,
+        whereas a volatile `error()` inside a join filter is re-evaluated by
+        the planner on rows outside the match.
+
+        The projection runs ONCE per row: `fhirpath` returns the whole
+        collection as a list, so the one-element list `[fhirpath(...)]`
+        carries that single evaluation into the lambda, which reads both the
+        cardinality and the first value off it. Spelling `fhirpath(...)` twice
+        (cardinality, then `fhirpath_text(...)`) evaluates the FHIRPath
+        projection twice per row; DuckDB does not share a volatile call.
+        """
+        message = (
+            f"Join {join_alias!r} ON key {path!r} yields more than one value; "
+            "a root join key must be a scalar FHIRPath projection "
+            "(use .first(), [n] or .where())"
+        ).replace("'", "''")
+        return (
+            f"list_transform([fhirpath({ref}, {expr})], lambda _key: "
+            f"CASE WHEN array_length(_key) > 1 THEN error('{message}') "
+            "ELSE NULLIF(_key[1], '') END)[1]"
+        )
 
     def _join_side_expr(self, path: str, join_alias: str) -> tuple:
         """Return (resource_ref_sql, fhirpath_expr_sql) for one ON side.
@@ -1325,6 +1397,27 @@ class SQLGenerator:
             root_resource_var,
         )
 
+        # A collection column is array-valued whatever the path
+        # (SQL-on-FHIR v2 `column.collection`: "the column is a list of the
+        # values"); the $this fast path below returns the focus itself, so a
+        # collection $this is emitted by the shared collection branch.
+        if column.collection:
+            quoted_name = _quote_column_identifier(column.name)
+            path_expr = self._fhirpath_expression_sql(resolved_path, row_index_expr)
+            expr = f"fhirpath({eval_resource_var}, {path_expr})"
+            sql_cast = self._get_collection_element_cast(column.type)
+            if sql_cast:
+                expr = f"list_transform({expr}, lambda _v: TRY_CAST(_v AS {sql_cast}))"
+            guard = self._runtime_guard_condition(
+                eval_resource_var,
+                resolved_path,
+                column,
+                include_type_checks=runtime_type_guard and resolved_path != "$this",
+                row_index_expr=row_index_expr,
+            )
+            expr = self._guard_case(expr, [(guard, self._runtime_error_message(column))])
+            return f"{expr} as {quoted_name}"
+
         # When path is $this, the resource_var itself is the value.
         # This happens inside forEach where the unnested element IS the value
         # (e.g., forEach: "name.given" produces primitive strings).
@@ -1356,29 +1449,7 @@ class SQLGenerator:
                 column,
                 row_index_expr=row_index_expr,
             )
-            if guard:
-                message = self._runtime_error_message(column)
-                expr = f"CASE WHEN {guard} THEN error('{message}') ELSE {expr} END"
-            return f"{expr} as {quoted_name}"
-
-        # For collection columns, use fhirpath() to return JSON array
-        if column.collection:
-            quoted_name = _quote_column_identifier(column.name)
-            path_expr = self._fhirpath_expression_sql(resolved_path, row_index_expr)
-            expr = f"fhirpath({eval_resource_var}, {path_expr})"
-            sql_cast = self._get_collection_element_cast(column.type)
-            if sql_cast:
-                expr = f"list_transform({expr}, lambda _v: TRY_CAST(_v AS {sql_cast}))"
-            guard = self._runtime_guard_condition(
-                eval_resource_var,
-                resolved_path,
-                column,
-                include_type_checks=runtime_type_guard,
-                row_index_expr=row_index_expr,
-            )
-            if guard:
-                message = self._runtime_error_message(column)
-                expr = f"CASE WHEN {guard} THEN error('{message}') ELSE {expr} END"
+            expr = self._guard_case(expr, [(guard, self._runtime_error_message(column))])
             return f"{expr} as {quoted_name}"
 
         udf_func = self._get_udf_for_type(column.type)
@@ -1388,6 +1459,22 @@ class SQLGenerator:
         quoted_name = _quote_column_identifier(column.name)
 
         udf_call = f"{udf_func}({eval_resource_var}, {path_expr})"
+        # Cardinality is reported on its own (a multi-valued primitive path is
+        # not a "non-primitive output"); the remaining guards share one message.
+        # Each guard names ONE evaluation: the cardinality is the one
+        # `fhirpath(...)` call the type guard does not make, so a passing row
+        # costs cardinality + type + value (never a repeated type probe).
+        cardinality_guard = self._cardinality_guard(
+            eval_resource_var, path_expr, column
+        )
+        type_guard = self._runtime_guard_condition(
+            eval_resource_var,
+            resolved_path,
+            column,
+            include_type_checks=runtime_type_guard,
+            include_cardinality=False,
+            row_index_expr=row_index_expr,
+        )
         expr = udf_call
         if sql_cast:
             expr = f"TRY_CAST({udf_call} AS {sql_cast})"
@@ -1400,16 +1487,10 @@ class SQLGenerator:
             expr = f"NULLIF({udf_call}, '')"
         elif udf_func == "fhirpath_json":
             expr = self._single_json_value(udf_call)
-        guard = self._runtime_guard_condition(
-            eval_resource_var,
-            resolved_path,
-            column,
-            include_type_checks=runtime_type_guard,
-            row_index_expr=row_index_expr,
-        )
-        if guard:
-            message = self._runtime_error_message(column)
-            expr = f"CASE WHEN {guard} THEN error('{message}') ELSE {expr} END"
+        expr = self._guard_case(expr, [
+            (cardinality_guard, self._runtime_cardinality_message(column)),
+            (type_guard, self._runtime_error_message(column)),
+        ])
         return f"{expr} as {quoted_name}"
 
     def generate_columns(self, columns: List[Column], resource_var: str = "resource") -> str:
@@ -2059,7 +2140,12 @@ class SQLGenerator:
     def _next_alias(self, path: str) -> str:
         """Generate a unique SQL alias for a forEach/forEachOrNull unnested element."""
         base = path.replace("/", ".").split(".")[-1] if path else "elem"
-        base = "".join(c if c.isalnum() or c == "_" else "_" for c in base)
+        base = "".join(c if c.isascii() and (c.isalnum() or c == "_") else "_" for c in base)
+        # The alias is emitted unquoted in many places, so it must start with
+        # an ASCII letter: a path segment after the last "." can start with a
+        # digit (`component.where(valueQuantity.value > 1.5)` -> "5)").
+        if not re.match(r"[A-Za-z]", base):
+            base = f"path{base}"
         alias = f"{base}_elem_{self._alias_counter}"
         self._alias_counter += 1
         return alias

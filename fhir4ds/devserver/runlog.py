@@ -138,6 +138,6 @@ class RunLogStore:
         if len(lines) <= MAX_EVENTS and size <= MAX_BYTES:
             return
         keep = lines[(len(lines) + 2) // 3:]  # drop the oldest third
-        tmp = self._path.with_suffix(".prune.tmp")
-        tmp.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
-        tmp.replace(self._path)
+        from .sandbox import atomic_write_text
+
+        atomic_write_text(self._path, "\n".join(keep) + ("\n" if keep else ""))

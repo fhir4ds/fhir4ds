@@ -271,6 +271,9 @@ PERIOD_REVERSED_RULE = "claims.period-reversed"
 #: CARIN BB ExplanationOfBenefit.billablePeriod.start is 1..1 MS (v2.0.0):
 #: a medical header that carries only ``through_date`` has no start to map.
 PERIOD_START_MISSING_RULE = "claims.period-start-missing"
+#: an NPI is ten digits (CMS NPI final rule); a value of another shape is carried
+#: as authored and flagged, never silently emitted as a resolvable ``us-npi``.
+NPI_INVALID_RULE = "claims.invalid-npi"
 
 
 __all__ = [
@@ -278,6 +281,7 @@ __all__ = [
     "CONTRACT_VERSION",
     "PERIOD_REVERSED_RULE",
     "PERIOD_START_MISSING_RULE",
+    "NPI_INVALID_RULE",
     "ContractField",
     "ContractTable",
     "OPTIONAL_TABLES",

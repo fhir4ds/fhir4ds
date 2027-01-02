@@ -1,7 +1,12 @@
 #pragma once
 // Shared UCUM unit conversion table for FHIRPath and CQL quantity operations.
 // Canonical source: duckdb-fhirpath-cpp/src/include/shared/ucum_units.hpp
-// Used by: duckdb-fhirpath-cpp (evaluator.cpp) and duckdb-cql-cpp (quantity.cpp)
+// Used by: the CQL extension only (quantity.cpp: unit validity and the affine
+// temperatures; cross-unit arithmetic reads the atom table in cql/quantity.cpp).
+// v0.0.33 round 3 (REV2A-004): the two extension copies carry the SAME values
+// (UCUM `a` = 365.25 d, `mo` = a/12), but are not byte-identical (the FHIRPath
+// copy's header names its own reader). Keep every ROW in step with
+// extensions/fhirpath/src/include/shared/ucum_units.hpp.
 
 #include <string>
 #include <unordered_map>
@@ -42,12 +47,12 @@ inline const std::unordered_map<std::string, UnitConversion> &GetUcumUnitTable()
 	    {"'wk'", {"s", 604800.0}},
 	    {"week", {"s", 604800.0}},
 	    {"weeks", {"s", 604800.0}},
-	    {"mo", {"s", 2629746.0}},      // avg month: 365.2425/12 * 86400
-	    {"month", {"s", 2629746.0}},
-	    {"months", {"s", 2629746.0}},
-	    {"a", {"s", 31556952.0}},       // avg year: 365.2425 * 86400
-	    {"year", {"s", 31556952.0}},
-	    {"years", {"s", 31556952.0}},
+	    {"mo", {"s", 2629800.0}},      // UCUM: a/12 = 30.4375 d
+	    {"month", {"s", 2629800.0}},
+	    {"months", {"s", 2629800.0}},
+	    {"a", {"s", 31557600.0}},       // UCUM: a_j = 365.25 d
+	    {"year", {"s", 31557600.0}},
+	    {"years", {"s", 31557600.0}},
 
 	    // ---- Length -> base: meters ----
 	    {"mm", {"m", 0.001}},

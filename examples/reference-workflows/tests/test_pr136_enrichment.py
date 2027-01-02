@@ -3,7 +3,7 @@
 On the PR head the stage invoked ``python -m fhir4ds.enrichment.cli run``, a module with no entry
 point (exit 0, nothing written), ran the ``off`` baseline WITH the product's default policy, and checked
 only the ``(resourceType, id)`` set (evidence/before.md). The service itself (medterm4ds 0.0.18+) is not
-installed here, so the stage stays ``unavailable`` on a real run and its checks are proven with a stub
+not depended on here, so the checks are proven with a stub
 standing behind the SAME seams the stage uses: ``_medterm_available``, ``_enrichment_service`` and
 ``_run_enrich`` (the command runner). Nothing is skipped.
 """
@@ -220,13 +220,27 @@ def test_the_stage_environment_keeps_the_callers_pythonpath_after_this_checkout(
     assert runner._stage_environment()["PYTHONPATH"] == str(ROOT.parents[1])
 
 
-def test_with_the_service_absent_the_requested_stage_is_unavailable_with_the_reason(runner, tmp_path):
+def test_with_the_service_absent_the_requested_stage_is_unavailable_with_the_reason(runner, tmp_path, monkeypatch):
+    # The absence is a machine fact, not a path bug (QA-D11-001): stand behind the real
+    # derivation with ``find_spec`` answering "not installed", whatever this machine has.
+    monkeypatch.setattr(runner.importlib.util, "find_spec", lambda name: None)
     stage = runner.Stage("enrichment", "test")
     runner.run_enrichment(FIXTURE, tmp_path, stage, Path("/tmp/opencode/pr136-terminology.duckdb"))
     stage.finish()
-    # this checkout's machine: medterm4ds 0.0.15 is installed and has no enrichment service
     assert stage.status == "unavailable" and stage.reason and stage.checks == []
-    assert "medterm4ds" in stage.reason
+    assert "medterm4ds is not installed" in stage.reason
+
+
+def test_with_the_service_present_the_stage_proceeds_past_the_availability_check(runner, tmp_path, monkeypatch):
+    """QA-D11-001: the installed 0.0.18 layout makes the stage available; it stops at the next real
+    precondition (no ``--terminology-db``), not at a wrong path."""
+    spec = importlib.util.find_spec("medterm4ds")
+    if spec is None or not (Path(spec.origin).parent / "services" / "enrichment.py").is_file():
+        pytest.xfail("medterm4ds 0.0.18+ is not installed on this interpreter")
+    stage = runner.Stage("enrichment", "test")
+    runner.run_enrichment(FIXTURE, tmp_path, stage, None)
+    stage.finish()
+    assert stage.status == "unavailable" and "terminology-db" in stage.reason
 
 
 def test_the_output_checks_are_pure_functions_of_resources_and_run_record():
@@ -241,3 +255,38 @@ def test_the_output_checks_are_pure_functions_of_resources_and_run_record():
     assert failed == ["every original field and coding is preserved; only codings may be appended"]
     assert enrichment.preservation_violations({"a": [1, 2]}, {"a": [1, 2, 3]}, "$") == ["$.a: 1 element(s) appended outside a coding list"]
     assert enrichment.preservation_violations({"coding": [1]}, {"coding": [1, 2]}, "$.code") == [] and enrichment.appended_codings({"coding": [1]}, {"coding": [1, 2]}, "$.code") == [{"where": "$.code.coding", "coding": 2}]
+
+
+class TestServiceDetection:
+    """QA-D11-001: the path is derived against the INSTALLED layout, never a development checkout."""
+
+    @staticmethod
+    def _spec_at(package_dir: Path):
+        class _Spec:
+            origin = str(package_dir / "__init__.py")
+
+        return _Spec()
+
+    def test_the_installed_package_makes_the_service_available(self, runner, monkeypatch):
+        spec = importlib.util.find_spec("medterm4ds")
+        assert spec is not None and spec.origin is not None, "medterm4ds 0.0.18 is installed on both interpreters"
+        installed = Path(spec.origin).parent
+        if not (installed / "services" / "enrichment.py").is_file():
+            pytest.xfail("the installed medterm4ds predates 0.0.18: no services/enrichment.py")
+        assert runner._medterm_available() is None
+
+    @pytest.mark.parametrize("present", [True, False], ids=["with-service", "without-service"])
+    def test_the_path_is_joined_to_the_package_directory(self, runner, monkeypatch, tmp_path, present):
+        package_dir = tmp_path / "site-packages" / "medterm4ds"
+        (package_dir / "services").mkdir(parents=True)
+        (package_dir / "__init__.py").write_text("")
+        if present:
+            (package_dir / "services" / "enrichment.py").write_text("")
+        # A development checkout under ~/src must never be consulted.
+        monkeypatch.setattr(runner.importlib.util, "find_spec", lambda name: self._spec_at(package_dir))
+        reason = runner._medterm_available()
+        assert reason == (None if present else "services/enrichment.py is absent in the installed medterm4ds (needs 0.0.18 or later)")
+
+    def test_no_spec_is_reported_as_not_installed(self, runner, monkeypatch):
+        monkeypatch.setattr(runner.importlib.util, "find_spec", lambda name: None)
+        assert runner._medterm_available() == "medterm4ds is not installed (optional dependency)"

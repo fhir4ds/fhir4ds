@@ -189,7 +189,12 @@ def index_invocation(ctx, parentData, node):
 
 
 def this_invocation(ctx, parentData, node):
-    return util.arraify(ctx["$this"])
+    # QA-D02-007 (v0.0.33): N1 §3 defines `$this` only inside a criteria or
+    # projection. Outside one the engine's convention (make_param's
+    # `AnyAtRoot`, the Python UDF and the native UDF) is the implicit context,
+    # i.e. the root resource; this was the one site that raised a bare
+    # `KeyError('$this')` instead.
+    return util.arraify(ctx.get("$this", ctx["dataRoot"]))
 
 
 def total_invocation(ctx, parentData, node):
