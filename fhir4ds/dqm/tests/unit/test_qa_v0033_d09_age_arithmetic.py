@@ -16,7 +16,7 @@ from fhir4ds.dqm.evaluator import _audit_cell_is_true
 
 LIBRARY = "http://example.org/Library/QaD09Age"
 
-CQL = f"""library QaD09Age version '1.0.0'
+CQL = """library QaD09Age version '1.0.0'
 using FHIR version '4.0.1'
 parameter "Measurement Period" Interval<DateTime>
   default Interval[@2026-01-01T00:00:00.000, @2026-12-31T23:59:59.999]

@@ -146,15 +146,16 @@ def _dispatch(args: argparse.Namespace) -> int:
     """Route one parsed command to its module's ``run``."""
     # Imported here, not at module import: ``fhir4ds <other command>`` and
     # ``import fhir4ds`` never pay for them.
+    from fhir4ds.dbt import cli as dbt_cmd
+    from fhir4ds.enrichment import cli as enrich_cmd
+    from fhir4ds.testgen import cli as testgen_cmd
+
     from . import bcda as bcda_cmd
     from . import claims as claims_cmd
     from . import dev as dev_cmd
     from . import package as package_cmd
     from . import profile as profile_cmd
     from . import workload as workload_cmd
-    from fhir4ds.dbt import cli as dbt_cmd
-    from fhir4ds.enrichment import cli as enrich_cmd
-    from fhir4ds.testgen import cli as testgen_cmd
 
     commands: dict[str, Callable[[argparse.Namespace], int]] = {
         "dqm": dqm.run,

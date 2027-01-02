@@ -90,8 +90,8 @@ import tempfile
 import typing as _t
 from pathlib import Path
 
-from fhir4ds.cql.errors import CQLError
 from fhir4ds.cli.exit_codes import InvalidInputError, report
+from fhir4ds.cql.errors import CQLError
 
 __all__ = ["OutputPathError", "configure_parser", "main", "validate_output_paths"]
 

@@ -284,7 +284,7 @@ class MeasureEvaluator:
         populations = {
             column: p.cql_expression
             for g in pop_map.groups
-            for column, p in zip(self._population_columns(g.populations), g.populations)
+            for column, p in zip(self._population_columns(g.populations), g.populations, strict=True)
         }
         return MeasureResult(
             dataframe=result_df,
@@ -392,7 +392,7 @@ class MeasureEvaluator:
         populations = {
             column: p.cql_expression
             for g in pop_map.groups
-            for column, p in zip(self._population_columns(g.populations), g.populations)
+            for column, p in zip(self._population_columns(g.populations), g.populations, strict=True)
         }
         compiled = CompiledMeasure(
             groups=groups,
@@ -1060,7 +1060,7 @@ class MeasureEvaluator:
             else:
                 group_df = df
             populations = []
-            for col_name, pop in zip(self._population_columns(group.populations), group.populations):
+            for col_name, pop in zip(self._population_columns(group.populations), group.populations, strict=True):
                 if col_name in ("denominator_final", "numerator_final"):
                     continue
                 # QA-20-002 (iteration 20): a missing count used to degrade to
@@ -1410,7 +1410,7 @@ class MeasureEvaluator:
         """Build population count entries for a MeasureReport stratum (one per
         declared population, read by its own summary key)."""
         populations: list[dict[str, Any]] = []
-        for col_name, pop in zip(self._population_columns(group.populations), group.populations):
+        for col_name, pop in zip(self._population_columns(group.populations), group.populations, strict=True):
             populations.append({
                 "code": {
                     "coding": [{
@@ -1663,7 +1663,7 @@ class MeasureEvaluator:
         # `measure-observation` twice) are both evaluated and both reported.
         output_columns = {
             column: p.cql_expression
-            for column, p in zip(self._population_columns(group.populations), group.populations)
+            for column, p in zip(self._population_columns(group.populations), group.populations, strict=True)
         }
         membership_columns = set(output_columns)
         for strat_index, stratifier in enumerate(group.stratifiers):
@@ -1832,7 +1832,7 @@ class MeasureEvaluator:
                 _population_mask, _declared_populations(pop_map, group)
             )
 
-            for col_name, pop in zip(self._population_columns(group.populations), group.populations):
+            for col_name, pop in zip(self._population_columns(group.populations), group.populations, strict=True):
                 if col_name not in df.columns:
                     continue
                 effective_mask = None
@@ -1956,7 +1956,7 @@ class MeasureEvaluator:
         just with an additional field.
         """
         for group in pop_map.groups:
-            for col_name, pop in zip(self._population_columns(group.populations), group.populations):
+            for col_name, pop in zip(self._population_columns(group.populations), group.populations, strict=True):
                 if col_name not in df.columns:
                     continue
 
