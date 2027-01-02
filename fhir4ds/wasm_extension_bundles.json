@@ -7,8 +7,8 @@
     {
       "extension": "cql",
       "path": "web/cql-cleanroom/public/extensions/cql.duckdb_extension.wasm",
-      "sha256": "c3bb24f9b88c46440a3217a488c41c7568efa76347b2d163f9b4d371c7150cbc",
-      "size": 1164415,
+      "sha256": "f48394618409b74c641bd68b3eea7b4c9d9f688a265d28f1c0f5802baa4ec1c5",
+      "size": 1165167,
       "install": [
         "web/cql-cleanroom/public/extensions",
         "web/cql-clinic/public/extensions",
@@ -25,19 +25,19 @@
         "web/website/static/bulk-publisher-app/workers"
       ],
       "source": {
-        "commit": "08821cf3a0032dd40e745cb6aea12129f9802977",
-        "cql_source": "files-sha256:5851422799ce0d6002d4a56cc962f0de9287ce415234e35c478d09da1924c601",
+        "commit": "1cb351bf1372d1cc7b1577eb1110505f1e8328f0",
+        "cql_source": "files-sha256:4a5ff486886d84adc2ed4e6f6a0fef1cef90adff1f5f5bc2fc77505dcdf048e9",
         "common_source": "files-sha256:b3b90ce5a8652fb90a47c9fbf4e75e5a35165b20806b47d94598748300e66b77",
         "duckdb_tag": "v2.0.1",
         "emsdk": "emsdk-6.0.9",
-        "built_at": "2027-01-01T19:20:44+00:00"
+        "built_at": "2027-01-02T02:46:49+00:00"
       }
     },
     {
       "extension": "fhirpath",
       "path": "web/cql-cleanroom/public/extensions/fhirpath.duckdb_extension.wasm",
-      "sha256": "f142335bba7c98e80280e4b082ba11531e5d10ff88a8dbd5ed7bbfc98ca7b498",
-      "size": 943962,
+      "sha256": "e83e17b51754ddce816b7b0cf4688972ed2b46e7d43ae63b39dcb02ee3b04103",
+      "size": 944117,
       "install": [
         "web/cql-cleanroom/public/extensions",
         "web/cql-clinic/public/extensions",
@@ -57,12 +57,12 @@
         "web/website/static/bulk-publisher-app/workers"
       ],
       "source": {
-        "commit": "83b078bfb3407e95c65a441ed69b7a401d03b17b",
-        "fhirpath_source": "files-sha256:3dbda86d818747f1465c1164bddedaf231649b2ee4c56f509b9e521d4dde9fc1",
+        "commit": "1cb351bf1372d1cc7b1577eb1110505f1e8328f0",
+        "fhirpath_source": "files-sha256:854e2cd9a02b1fa3ca8fd83c2502ce6149dc759d96bfcc981292f138ce845189",
         "common_source": "files-sha256:b3b90ce5a8652fb90a47c9fbf4e75e5a35165b20806b47d94598748300e66b77",
         "duckdb_tag": "v2.0.1",
         "emsdk": "emsdk-6.0.9",
-        "built_at": "2027-01-01T16:48:16+00:00"
+        "built_at": "2027-01-02T02:47:02+00:00"
       }
     }
   ]
