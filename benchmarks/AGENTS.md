@@ -204,7 +204,35 @@ Durable facts and gotchas:
 |---|---|---|---|
 | Benchmark tests | `pytest benchmarks/` | <1 s | 3 tests. Needs `benchmarks/__init__.py` (present): without it a third-party `benchmarks` package on the path shadows the repository directory and collection fails with `No module named 'benchmarks.runner'`. |
 | Cross-engine comparison | `run_comparison.py --runs 1 --skip-cr` | ~100 s | 47/47 measures, 100 % accuracy, 31.3 s exec + 22.4 s translation. **`--skip-cr` still merges CACHED clinical-reasoning runs from `output/`** — do not present the generated `COMPARISON.md` as a fresh two-engine comparison, and restore the committed file afterwards (a 1-run `--skip-cr` report is strictly worse than the committed 5-run two-engine one). The Java engine needs Gradle + `./gradlew shadowJar`; neither was built here. |
-| DQM perf gate | `benchmarks/runner/dqm_perf_report.py --current conformance/reports/dqm_report.json --baseline baselines/dqm_2025.json --fail-on-regression` | <1 s | Run it against the conformance gate's own report. 2026-12-10: 1.049x suite total (82,867 vs 79,015 ms), 0 timing regressions, 0 accuracy regressions. |
+| DQM perf gate | `benchmarks/runner/dqm_perf_report.py --current conformance/reports/dqm_report.json --baseline baselines/dqm_2025.json --output-json benchmarks/output/dqm-performance-report.json --output-md benchmarks/output/dqm-performance-report.md --fail-on-regression` | <1 s | Run it against the conformance gate's own report. `--output-json` and `--output-md` are required arguments (the script exits 2 without them; both paths are gitignored). 2026-12-10: 1.049x suite total (82,867 vs 79,015 ms), 0 timing regressions, 0 accuracy regressions. |
+
+## Baseline refresh (2027-01-02, v0.0.33)
+
+`baselines/dqm_2025.json` was refreshed from the v0.0.33 release tree (`release/v0.0.33` @
+`d3197ff9250`), DuckDB 1.5.6 native, 47/47 measures at 100% accuracy, suite total 33.6 s
+(`update_dqm_baseline.py --report <fresh run_dqm.py --suite qi-core-2025 report>`).
+
+Why the expectation changed, measured on the same machine in the same hour (three full suite
+runs per tree, all under `scripts/capped.sh 64 8`; release vs `origin/dev` @ `2b81b17d8af` in a
+clean detached worktree):
+
+- The previous baseline (v0.0.26, 79.0 s) predates the SQL-shape changes of v0.0.27-v0.0.32.
+  Against it, `origin/dev` already read 0.50x suite total with CMS645 flagged at 2.29x
+  (+976 ms SQL exec); the release reads 0.43x with CMS645 at 1.90x. The flagged measure is
+  therefore not a v0.0.33 change, and the release is faster than `dev` on it (1,363 / 1,321 /
+  1,338 ms vs 1,487 / 1,589 / 1,701 ms; SQL 112,617 B vs 112,093 B).
+- Paired release vs `dev`: suite total 0.855x, SQL execution 6.8 s vs 13.6 s, 0 timing
+  regressions at the gate thresholds, accuracy 47/47 on both; per-measure SQL bytes within
+  0.965-1.051x. The gain comes from the static-list `IN` lowering (`_static_primitive_list_in`)
+  and the ranked ordered lookups (`_ordered_lookup_*`) that replaced per-row `CQLListContainsEq`.
+- Accuracy is unchanged, so nothing is being hidden: the old comparison is kept in the release
+  loop's benchmark report, and the rule above still applies — do not refresh to hide an
+  unexplained regression.
+
+Known noise on this baseline: `CMS135` reads about +1.6 s in roughly one run in three because
+`sql_write_ms` (writing the SQL artifact to `tests/output`) spikes; `CMS1056`'s
+`library_translation_ms` is bimodal (about 215 or 420 ms, same tree, same seed). Rerun the suite
+before treating either as a regression.
 | Measure scaling | `scaling/run_measures.py --rung 100` / `--rung 1000` | 33 s / 3.5 min | Corpora under `/mnt/d/scaling-data/s3-raw` (28,743 patients available). Rung 5,000 needs >33 GB — do not start it casually. |
 | Synthea OMOP ladder (1k→100k) | `scaling/run_omop_ladder.py` | hours | Not re-run for 0.0.29 (pre-reduction baseline, banner-marked). |
 | Autocoding benchmark | `benchmarks/autocoding/` | needs ML stack + corpus | Not run; no corpus here. |

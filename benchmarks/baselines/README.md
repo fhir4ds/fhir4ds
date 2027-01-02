@@ -160,3 +160,13 @@ harness). The older `benchmarks/scaling/results/omop/` tree — including its
 `profiles/*_explain.txt` and `*_profile.json`, whose `query_name` embeds the
 pre-fix SQL text — is **pre-v0.0.29 local scratch, not a reference**; it is
 gitignored and does not describe the shipped library.
+
+## Baseline refresh (2027-01-02, v0.0.33)
+
+`baselines/dqm_2025.json` was refreshed from the v0.0.33 release tree with
+`update_dqm_baseline.py`. The v0.0.26 baseline no longer described any tree:
+CMS645 was already 2.29x over it on `origin/dev`, because the per-measure SQL
+changed shape after v0.0.26. The refresh records the per-measure budgets the
+release tree meets; the measured figures and the justification are in the
+release loop's `benchmark_report.md` (DQM suite total 34.4 s on the release
+tree against 39.4 s on `origin/dev`, same machine, paired runs).
