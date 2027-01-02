@@ -22,8 +22,8 @@ surfaces (``core`` = strict ``fhir4ds.fhirpath.evaluate``, ``python_only`` UDF,
   evaluates to empty on every surface (``true | (1|2) + {}`` is ``[true]``; the
   reference engine runs its nullable check before the cardinality throw), pinned by
   ``test_evol_it6_domain2_explorer.py::test_empty_propagation_beats_sibling_errors_parity_evol_it6``.
-  The native binary still carries the round-2 cardinality check, so the three
-  ``cpp_only`` validity cases below are strict xfails until the rebuild.
+  Rebuilt natively at ``64b698e2a08``; the validity cases below are plain
+  assertions on both UDF surfaces.
 
 Every case is a plain assertion on all three surfaces: the bundled binaries
 (source ``e217f4e2c9f``) answer each one, and nothing is pending a rebuild.
@@ -258,14 +258,7 @@ def test_is_valid_agrees_across_engines(surface, expression, monkeypatch):
     _assert_valid(surface, monkeypatch, expression, dict(VALIDITY_CASES)[expression])
 
 
-_PENDING_REBUILD = pytest.mark.xfail(
-    reason="the native binary predates the final-sweep revert (pending rebuild)", strict=True)
-
-
-@pytest.mark.parametrize(("surface", "expression"), [
-    pytest.param(surface, expression, id=f"{expression}-{surface}",
-                 marks=_PENDING_REBUILD if surface == "cpp_only" else ())
-    for expression in VALIDITY_EMPTY_BESIDE_MULTI_ITEM for surface in SURFACES[1:]
-])
+@pytest.mark.parametrize(("surface", "expression"), _params(
+    [(e, None) for e in VALIDITY_EMPTY_BESIDE_MULTI_ITEM], SURFACES[1:]))
 def test_is_valid_empty_beside_a_multi_item_operand(surface, expression, monkeypatch):
     _assert_valid(surface, monkeypatch, expression, _VALIDITY_BY_SURFACE[surface])

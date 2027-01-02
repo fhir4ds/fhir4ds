@@ -69,7 +69,9 @@ native surface). The R4 gate is the Python engine and was not moved by this roun
   empty collection" and §6.5 do not order the two rules; the reference engine does: fhirpath.js
   `src/fhirpath.js` `infixInvoke` returns `[]` from the `nullable` check before `math.plus`
   can throw its cardinality error (arithmetic arity `["Any","Any"]`). The block was removed;
-  the C++ is byte-identical to `origin/dev` there. Pending rebuild.
+  the C++ is byte-identical to `origin/dev` there; rebuilt at `64b698e2a08`.
 - The validity helper divergence for `(1|2) + {}` (native true, Python static precheck false)
-  predates this release and is now pinned per surface in `test_v0033_r2_native_parity.py`.
+  predates this release and is pinned per surface (plain assertions) in
+  `test_v0033_r2_native_parity.py`; after the rebuild that file plus
+  `test_evol_it6_domain2_explorer.py` are 257 passed on both slots.
 
