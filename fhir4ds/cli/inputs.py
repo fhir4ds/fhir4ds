@@ -297,7 +297,7 @@ def refuse_aliasing(
         validate_output_paths(
             [path for _, path in outputs],
             inputs,
-            label_for=lambda output: dict((path, label) for label, path in outputs)[output],
+            label_for=lambda output: {path: label for label, path in outputs}[output],
         )
     except ValueError as exc:
         raise InvalidInputError(str(exc)) from exc

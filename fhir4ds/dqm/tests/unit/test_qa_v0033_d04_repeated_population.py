@@ -71,7 +71,7 @@ def _truth(evaluator, result, column: str) -> dict[str, bool]:
 
     frame = result.dataframe
     return {str(pid): _audit_cell_is_true(cell)
-            for pid, cell in zip(frame["patient_id"], frame[column])}
+            for pid, cell in zip(frame["patient_id"], frame[column], strict=True)}
 
 
 class TestBothDeclarationsAreEvaluated:
