@@ -55,7 +55,7 @@ The package splits into leaf normalization modules with no intra-package imports
 ## Dependencies
 
 **Into the package (from the rest of fhir4ds):**
-- codes.py imports `SystemResolver` (from the CQL DuckDB UDF system-resolver module, `fhir4ds/cql/duckdb/udf/system_resolver.py`) and `SOURCE_MNEMONIC_TO_URL` (from CQL terminology system mappings, `fhir4ds/cql/terminology/system_mappings.py`)
+- codes.py imports `SystemResolver` (from the DuckDB-free CQL system-resolver module, `fhir4ds/cql/terminology/system_resolver.py`) and `SOURCE_MNEMONIC_TO_URL` (from CQL terminology system mappings, `fhir4ds/cql/terminology/system_mappings.py`)
 - values.py lazily uses the CQL `quantityConvert` UDF (`fhir4ds/cql/duckdb/udf/quantity.py`, pint/orjson)
 - CQL UDF concepts touch `concept_index.py` only through its note that no dense vectors are used; the module itself is stdlib-only
 - Consumers: `fhir4ds/realism/benchmark.py` calls `run_dedup` / `dedup_pass`; `fhir4ds/matching` shares the `require_open_connection` pattern (by convention, not import)

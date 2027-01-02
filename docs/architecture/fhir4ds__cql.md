@@ -145,7 +145,7 @@ Notes consistently mark these as superseded by the translator expressions sub-pa
 | `fhir4ds/cql/duckdb/udf/quantity.py` | Quantity parsing, UCUM↔pint conversion, comparison/equivalence. | `quantityCompare`, `_get_ureg` |
 | `fhir4ds/cql/duckdb/udf/ratio.py` | FHIR Ratio UDFs: extraction, RatioToString, ratioCompare. | `registerRatioUdfs`, `ratioCompare` |
 | `fhir4ds/cql/duckdb/udf/string.py` | §17 string/regex operators (deprecated in favor of macro tier) with ReDoS guards. | `registerStringUdfs`, `CQLRegexPatternRejected` |
-| `fhir4ds/cql/duckdb/udf/system_resolver.py` | Normalizes code-system identifiers (OIDs, SNOMED module URLs). | `SystemResolver` |
+| `fhir4ds/cql/terminology/system_resolver.py` | Normalizes code-system identifiers (OIDs, SNOMED module URLs); no DuckDB dependency, re-exported by `fhir4ds/cql/duckdb/udf/system_resolver.py`. | `SystemResolver` |
 | `fhir4ds/cql/duckdb/udf/valueset.py` | Code-extraction UDFs mirroring the C++ engine; duplicate `ExpandValueSet` definition. | `extractCodes`, `codingMatches` |
 | `fhir4ds/cql/duckdb/udf/variable.py` | Per-connection variable store behind `setvariable`/`getvariable`. | `registerVariableUdfs`, `setvariable` |
 

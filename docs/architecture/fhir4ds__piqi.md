@@ -132,7 +132,7 @@ Into the package:
 - `fhir4ds/cql/terminology/system_mappings.py` (`SOURCE_MNEMONIC_TO_URL`,
   `STANDARD_CODE_SYSTEM_URLS`) — basis of the code-system registry
   (`fhir4ds/piqi/codesystems.py`).
-- `fhir4ds/cql/duckdb/udf/system_resolver.py` (SystemResolver, lazy, optional)
+- `fhir4ds/cql/terminology/system_resolver.py` (SystemResolver, via the `fhir4ds/cql/duckdb/udf/system_resolver.py` name; lazy, optional)
   and `fhir4ds/cql/terminology/factory.py` (env endpoint factory, opt-in).
 - `fhir4ds/viewdef/` — `generator.py::SQLGenerator`, `parser.py::parse_view_definition`,
   `utils.py::quote_identifier` / `quote_sql_identifier`.
