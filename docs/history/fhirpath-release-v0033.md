@@ -58,3 +58,18 @@ native surface). The R4 gate is the Python engine and was not moved by this roun
 - `name.select(given.join(prefix))`: §5.3.1 `join(separator: String)` — the separator is a
   singleton collection holding a String; native and Python agree on `["JohnMr.Q"]`, the
   child-process pin expected the pre-fix empty. No per-item separator list exists in the spec.
+
+## Final sweep (Engineer FS, 2027-01-01)
+
+- Regression on the native surface (round 2, `evalBinaryOp`): the multi-item arithmetic
+  check was placed before the empty propagation, so `true | ('a'|'b') / {}` answered `[]`
+  where `origin/dev` (`2b81b17d8af`), the Python engine and `fhir4ds.fhirpath.evaluate` answer
+  `[true]`. No corpus cell covers it (`tests-fhir-r4.xml` has no `('a'|'b') / {}`). FHIRPath
+  §4.4.1 "if any operand to a single-input operator is an empty collection, the result is an
+  empty collection" and §6.5 do not order the two rules; the reference engine does: fhirpath.js
+  `src/fhirpath.js` `infixInvoke` returns `[]` from the `nullable` check before `math.plus`
+  can throw its cardinality error (arithmetic arity `["Any","Any"]`). The block was removed;
+  the C++ is byte-identical to `origin/dev` there. Pending rebuild.
+- The validity helper divergence for `(1|2) + {}` (native true, Python static precheck false)
+  predates this release and is now pinned per surface in `test_v0033_r2_native_parity.py`.
+

@@ -10228,15 +10228,6 @@ FPCollection Evaluator::evalBinaryOp(const ASTNode &node, const FPCollection &in
 		if (op == "!~") {
 			return {FPValue::FromBoolean(!(left.empty() && right.empty()))};
 		}
-		// v0.0.33 round 2 (QA-D01-005): §4.5 — a multi-item operand to a
-		// single-input arithmetic operator is an error whatever the other
-		// operand holds (`(1|2) + {}` is as invalid as `(1|2) + 2`); the
-		// empty operand must not short-circuit past the cardinality check.
-		if (op == "+" || op == "-" || op == "*" || op == "/" || op == "div" || op == "mod") {
-			if (left.size() > 1 || right.size() > 1) {
-				throw FHIRPathSpecError(std::string("Operator '") + op + "' requires a single item input collection");
-			}
-		}
 		return {};
 	}
 

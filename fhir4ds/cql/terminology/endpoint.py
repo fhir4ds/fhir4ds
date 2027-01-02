@@ -9,7 +9,7 @@ Design rationale:
       Phase 3's closure-table loader can iterate the result multiple
       times without re-invoking the endpoint.
     * System URIs returned by adapters MUST be normalized via
-      :class:`fhir4ds.cql.duckdb.udf.system_resolver.SystemResolver` so
+      :class:`fhir4ds.cql.terminology.system_resolver.SystemResolver` so
       SNOMED module URLs (``http://snomed.info/sct/731000124108``) reduce
       to ``http://snomed.info/sct`` and join cleanly with rows from
       ``loader.load_valuesets()``.

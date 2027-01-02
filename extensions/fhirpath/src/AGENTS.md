@@ -63,9 +63,12 @@
 - `~` alone carries FHIR R4 §2.9.1.6 (`jsonObjectsEquivalentState`: a datatype
   ignores `id`, a Coding is `system`+`code`, a CodeableConcept is a non-empty
   coding intersection); `=` (`jsonValuesEqualState`) compares every child.
-- `fhirpath_is_valid` judges types before emptiness: an operand's type and
-  cardinality are checked before an empty argument or operand short-circuits
-  (`'ab'.round({})` and `(1|2) + {}` are invalid, as the Python engine says).
+- `fhirpath_is_valid` judges an operand's TYPE before an empty argument
+  short-circuits (`'ab'.round({})` is invalid, as the Python engine says); an empty
+  operand still beats a sibling's CARDINALITY error in arithmetic (`true | (1|2) + {}`
+  is `[true]`, as the reference engine's nullable check runs before its cardinality
+  throw). Round 2 moved the multi-item check ahead of `evalBinaryOp`'s empty
+  propagation; the final sweep reverted it — do not reintroduce it.
 - Equal-error-policy asymmetries are deliberate: `=`/`!=` return empty for
   incomparable operands while `~`/`!~` return false; `length`/`upper`/`lower`
   throw on non-String while `trim` returns empty. Do not "normalize" them.

@@ -15,6 +15,7 @@ try:
 except ImportError:
     duckdb = None  # type: ignore[assignment]
 
+from fhir4ds.bulk_insert import insert_rows
 from fhir4ds.sources.base import quote_identifier
 from fhir4ds.sources.grammar import R4_ID_PATTERN
 
@@ -576,10 +577,9 @@ class FHIRDataLoader:
                     [row_id, row_type],
                 )
         if rows:
-            self.con.executemany(
-                f"INSERT INTO {self._quoted_table_name} VALUES (?, ?, ?, ?)",
-                rows,
-            )
+            # The one bulk row-write path (``fhir4ds.bulk_insert``); it runs in
+            # the transaction ``_atomic_write`` opened.
+            insert_rows(self.con, self.table_name, rows)
 
     def _atomic_write(self, write: Callable[[], None]) -> None:
         """Run ``write`` as one all-or-nothing write.

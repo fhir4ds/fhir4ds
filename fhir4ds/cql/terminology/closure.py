@@ -59,11 +59,12 @@ def _normalize_system(system: Any) -> Any:
     """Normalize a code system URI lazily to avoid pulling duckdb at import time.
 
     QA-D10-006 (v0.0.30): ``fhir4ds.cql.duckdb`` eagerly imports ``duckdb`` in
-    its package ``__init__`` -> ``extension.py``. Importing ``SystemResolver``
-    at module load time here broke ``import fhir4ds.cql`` in Pyodide/duckdb-free
-    environments where ``cql/__init__.py`` stubs ``duckdb``.
+    its package ``__init__`` -> ``extension.py``. ``SystemResolver`` itself is
+    the DuckDB-free ``terminology.system_resolver`` (final sweep v0.0.33); the
+    lazy import stays because ``closure.py`` keeps its imports inside the
+    functions that need them.
     """
-    from ..duckdb.udf.system_resolver import SystemResolver
+    from .system_resolver import SystemResolver
 
     return SystemResolver.normalize(system) or system
 

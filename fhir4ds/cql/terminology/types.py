@@ -24,7 +24,7 @@ class CodeRef:
 
     Attributes:
         system: Canonical code system URL (already normalized via
-            :meth:`fhir4ds.cql.duckdb.udf.system_resolver.SystemResolver.normalize`).
+            :meth:`fhir4ds.cql.terminology.system_resolver.SystemResolver.normalize`).
             SNOMED module-specific URLs (e.g.
             ``http://snomed.info/sct/731000124108``) MUST be reduced to their
             base form (``http://snomed.info/sct``) before construction.

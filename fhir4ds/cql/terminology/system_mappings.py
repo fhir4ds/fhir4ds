@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 
-from ..duckdb.udf.system_resolver import SystemResolver
+from .system_resolver import SystemResolver
 
 _logger = logging.getLogger(__name__)
 
@@ -133,7 +133,7 @@ def category_to_system_param(category: str) -> str | None:
 #:     (SNOMED, RxNorm, LOINC, ICD-9/10/10-CM/9-CM, CPT, CVX, ATC,
 #:     HCPCS, NDC, MEASURE);
 #:   * every canonical URL in
-#:     ``fhir4ds/cql/duckdb/udf/system_resolver.py::SystemResolver._OID_TO_URL``
+#:     ``fhir4ds/cql/terminology/system_resolver.py::SystemResolver._OID_TO_URL``
 #:     (adds the HL7 terminology systems: administrative-gender,
 #:     v3-ActCode, observation-category, condition-clinical,
 #:     condition-ver-status);
@@ -173,8 +173,8 @@ STANDARD_CODE_SYSTEM_URLS: frozenset[str] = frozenset({
 def is_standard_code_system(system: object) -> bool:
     """True iff ``system`` identifies a STANDARD terminology system.
 
-    Membership is judged after :meth:`SystemResolver.normalize` (lazy,
-    stdlib-only module) so OID spellings (``urn:oid:2.16.840.1.113883.6.96``)
+    Membership is judged after :meth:`SystemResolver.normalize` (the stdlib-only
+    ``system_resolver`` module) so OID spellings (``urn:oid:2.16.840.1.113883.6.96``)
     and SNOMED module/version URLs
     (``http://snomed.info/sct/731000124108``) count as their standard
     base system. Unknown, empty, or non-string systems default to
@@ -184,9 +184,5 @@ def is_standard_code_system(system: object) -> bool:
         return False
     if system in STANDARD_CODE_SYSTEM_URLS:
         return True
-    try:
-        from ..duckdb.udf.system_resolver import SystemResolver  # noqa: PLC0415 — lazy, stdlib-only
-    except Exception:  # pragma: no cover - defensive: resolver module missing
-        return False
     normalized = SystemResolver.normalize(system)
     return isinstance(normalized, str) and normalized in STANDARD_CODE_SYSTEM_URLS
