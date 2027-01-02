@@ -164,3 +164,22 @@ and a `< 141_000` bytes pin with a `_ordered_lookup_` presence check in `test_bo
   year-zero evaluation-zone expansion, so the last six `_pending_native` cells of `test_v0033_r3_review_parity.py` are plain
   assertions (file: 170 passed on each slot). Focused CQL set on 1.5.6: 2855 passed, 0 failed, 28 xfailed (all pre-existing);
   FHIRPath five files: 595 passed, 0 xfailed. Nothing in the v0.0.33 parity files is pending a rebuild.
+  Same set on 2.0.1: CQL 2855 passed, 0 failed, 28 xfailed; FHIRPath 595 passed, 0 xfailed. Both slots identical.
+
+## 2027-01-01 final sweep regressions (Remediation Engineer R "sweep_regressions")
+
+- CMS871 did not bind ("JSON structure must be a constant"): the list-of-intervals `expand` overloads
+  handed list consumers a run-time `CASE` structure. `_coerce_json_list_source` now parses `expand` /
+  `expand1` with the constant `["VARCHAR"]` (intervals, like collapse), a mixed static/run-time Integer
+  bound takes the bounded `expand1`, and a run-time Integer interval is written through an inverted-bounds
+  `CASE` (`Interval[1, 0]` is null, expands to `[]`). `test_v0033_expand_list_structure_parity.py`
+  (18 cells, three surfaces). DQM with the real runner: QI-Core 47/47, US-Core 74/74; CMS871 and CMS1017
+  100 % on both, `digest_normalised` per column identical to the dev report.
+- Native `type()` answered an empty name for an object the model does not name (fhirpath evaluator;
+  ViewDefinition `type().name` guard) and native `collapse` stopped merging meeting Integer intervals
+  (Tier A `[cql]`, `IntegerIntervalCollapse2/3`): both fixed in C++, pending the rebuild.
+- Stale pins re-pinned with their citation: `Sum` over an age that reads NOW (date-dependent),
+  the dedup per-volume key at scale 8, the mixed-awareness `hoursBetween` / `differenceInHours`
+  (QA-D22-004), and the ratio `~` divergence, which is an agreement now.
+- `quantityConvert`: a pint Quantity target of magnitude 1 is UCUM's reciprocal `1/<unit>` spelling
+  (`1/L`), not "a number" — per-volume display units (`1 / microliter`) converted to NULL.

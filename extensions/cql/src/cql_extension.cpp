@@ -7065,7 +7065,20 @@ static bool CollapseBoundReaches(const cql::BoundValue &from, const cql::BoundVa
 
 // The point just after `high` (CQL §6.18 Successor at the authored precision),
 // or NullOpt when the point type has none (String) or it is the type maximum.
+// An INTEGER bound steps by ONE through its own value: the VARCHAR successor
+// is decimal-valued and stepped `6` to `6 + 1e-8`, so `[4, 6]` no longer met
+// `[7, 8]` (cql-tests `IntegerIntervalCollapse2`/`3`, the browser-contract
+// Tier A gap); `successor_bound` in cql/interval.cpp is the same step.
 static cql::Optional<cql::BoundValue> CollapseSuccessor(const cql::BoundValue &high) {
+	if (high.type == cql::BoundType::Integer) {
+		if (!high.int_val || *high.int_val == std::numeric_limits<int64_t>::max()) {
+			return cql::NullOpt<cql::BoundValue>();
+		}
+		cql::BoundValue next = high;
+		next.int_val = cql::Optional<int64_t>(*high.int_val + 1);
+		next.raw_str = std::to_string(*next.int_val);
+		return cql::Optional<cql::BoundValue>(next);
+	}
 	auto text = cql::successor_of(high.raw_str);
 	if (!text) {
 		return cql::NullOpt<cql::BoundValue>();

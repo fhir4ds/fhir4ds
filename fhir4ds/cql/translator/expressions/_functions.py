@@ -7005,16 +7005,18 @@ class FunctionsMixin:
         temporal_infos = [self._static_temporal_precision_info(bound) for bound in bounds]
         from ...translator.type_map import infer_cql_type_compat
 
-        is_integer_interval = (
-            all(bound_type in ("Integer", "Long") for bound_type in numeric_types)
-            or (
-                numeric_types == [None, None]
-                and all(
-                    self._bare_cql_type_name(infer_cql_type_compat(self.context, bound))
-                    in ("Integer", "Long")
-                    for bound in bounds
-                )
-            )
+        # Each bound's type is its static numeric type when it has one, else
+        # the type the type map infers for it. A MIXED pair (`Interval[1,
+        # duration in days between ...]`, CMS871) is an Integer interval too:
+        # demanding both-or-neither here sent it to the untyped general path.
+        bound_types = [
+            bound_type
+            if bound_type is not None
+            else self._bare_cql_type_name(infer_cql_type_compat(self.context, bound))
+            for bound, bound_type in zip(bounds, numeric_types)
+        ]
+        is_integer_interval = all(
+            bound_type in ("Integer", "Long") for bound_type in bound_types
         )
         if is_integer_interval:
             low_value = _static_numeric_value(interval_ast.low)
@@ -7023,7 +7025,9 @@ class FunctionsMixin:
                 # REV2B-001: `generate_series` is uncapped; a bound whose
                 # value is only known at run time takes the engines' bounded
                 # expand, exactly like the other run-time widths.
-                return self._expand_engine_default(interval_ast)
+                return self._expand_engine_default(
+                    interval_ast, null_when_inverted=True
+                )
             if not interval_ast.low_closed:
                 low_value += 1
             if not interval_ast.high_closed:
@@ -7083,9 +7087,39 @@ class FunctionsMixin:
             )],
         )
 
-    def _expand_engine_default(self, interval_ast: Any) -> SQLFunctionCall:
-        """The engines' one-argument ``expand``: the point type's default unit."""
-        return SQLFunctionCall(name="expand1", args=[self._expand_interval_list_sql(interval_ast)])
+    def _expand_engine_default(
+        self, interval_ast: Any, null_when_inverted: bool = False
+    ) -> SQLFunctionCall:
+        """The engines' one-argument ``expand``: the point type's default unit.
+
+        ``null_when_inverted`` (Integer bounds whose values are only known at
+        run time) writes the interval through a ``CASE`` that answers NULL
+        when the low bound is greater than the high one. ``Interval[1, -3]``
+        is a null interval (CQL 1.5 §2.5.8 / §Interval: an interval whose low
+        boundary is greater than its high boundary is null) and a null
+        ELEMENT contributes nothing to an expansion (§Expand; the engines
+        exclude it). ``intervalFromBounds`` itself REFUSES an inverted pair by
+        doctrine, and the former ``generate_series`` path answered ``[]`` for
+        it: CMS871 expands ``Interval[1, duration in days between start of
+        E.period and end of E.period]`` over every encounter, duration 0 or
+        negative for a same-day stay. A null BOUND is untouched (the half-open
+        interval still reaches the engine).
+        """
+        interval_sql = self._expand_interval_list_sql(interval_ast)
+        if null_when_inverted:
+            from ...translator.types import SQLCase
+
+            low_sql = self.translate(interval_ast.low, usage=ExprUsage.SCALAR)
+            high_sql = self.translate(interval_ast.high, usage=ExprUsage.SCALAR)
+            low_num = SQLCast(expression=low_sql, target_type="DOUBLE", try_cast=True)
+            high_num = SQLCast(expression=high_sql, target_type="DOUBLE", try_cast=True)
+            interval_sql.args = [
+                SQLCase(
+                    when_clauses=[(SQLBinaryOp(operator="<=", left=low_num, right=high_num),
+                                   interval_sql.args[0])],
+                )
+            ]
+        return SQLFunctionCall(name="expand1", args=[interval_sql])
 
     def _expand_integer_series(self, interval_ast: Any) -> SQLFunctionCall:
         """Exact Integer expansion through ``generate_series`` (no binary64 step)."""

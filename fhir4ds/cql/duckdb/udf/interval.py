@@ -5073,7 +5073,7 @@ def _expand_temporal(low_raw, high_raw, low_parsed, high_parsed,
         _high_offset = high_parsed.tzinfo is not None
         low_parsed = _assume_request_offset(low_parsed)
         high_parsed = _assume_request_offset(high_parsed)
-        if low_parsed.utcoffset() != high_parsed.utcoffset():
+        if low_parsed.tzinfo != high_parsed.tzinfo:   # both carry an AUTHORED or the REQUEST offset
             from .datetime import _CQL_MAX_YEAR, _CQL_MIN_YEAR
             try:
                 low_parsed = low_parsed.astimezone(_request_tzinfo())
@@ -5197,7 +5197,12 @@ def _expand_temporal(low_raw, high_raw, low_parsed, high_parsed,
                 # A contributed boundary written in a zone keeps its offset
                 # (CQL 1.5 §1.7 DateTime representation; native
                 # ``DateTimeValue::to_string`` writes ``Z`` for UTC).
-                total = int(dt.utcoffset().total_seconds()) // 60
+                # The offset is read from the value's fixed-offset zone (an
+                # AUTHORED offset or the evaluation request's, FHIR4-167).
+                offset_text = dt.strftime("%z")
+                total = (1 if offset_text[0] == "+" else -1) * (
+                    int(offset_text[1:3]) * 60 + int(offset_text[3:5])
+                )
                 if total == 0:
                     return text + "Z"
                 sign = "+" if total >= 0 else "-"

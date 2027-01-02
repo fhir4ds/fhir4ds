@@ -1955,6 +1955,15 @@ def quantityConvert(q_json: str | None, target_unit: str | None) -> str | None:
 
     try:
         target_pint_unit = ureg(_ucum_to_pint_unit(target_unit))
+        if isinstance(target_pint_unit, ureg.Quantity):
+            # pint reads a text that starts with a number as a Quantity. A
+            # leading `1/` is UCUM's RECIPROCAL spelling (`1/L`, `1/uL`;
+            # FHIR4-79 per-volume units), i.e. unity over the unit: the
+            # target is that Quantity's unit. Any other magnitude is a bare
+            # number, not a unit conversion.
+            if target_pint_unit.magnitude != 1:
+                return None
+            target_pint_unit = target_pint_unit.units
         if not isinstance(target_pint_unit, ureg.Unit):
             # pint read the text as a number, not as a unit: not a unit conversion.
             return None

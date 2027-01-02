@@ -59,8 +59,11 @@ RATIO_CASES = [
     (None, None, "==", None),
 ]
 
-# Known-divergent class: equivalence over compound units with metric
-# prefixes (10mg:2mL ~ 1g:200mL) — Python True (pint converts), C++ NULL.
+# Equivalence over compound units with metric prefixes (10mg:2mL ~ 1g:200mL):
+# True on BOTH engines since v0.0.33 (the UCUM dimension/factor resolver,
+# QA-D22-002: `~` converts to the least granular unit, CQL 1.5 §Equivalent).
+# The C++ side used to answer NULL for a compound metric-prefix conversion
+# (CQL-03 HISTORIAN QA-004) and `ratio_compare` turned it into False.
 DIVERGENT_EQUIVALENCE = (_ratio(10, "mg", 2, "mL"), _ratio(1, "g", 200, "mL"), "~", True)
 
 
@@ -115,25 +118,28 @@ def test_ratio_compare_no_python_cpp_matches(left, right, op, expected):
         con.close()
 
 
-def test_ratio_compare_divergent_equivalence_documented():
-    """Compound-unit metric-prefix equivalence: Python True (pint converts
-    g/mL -> mg/mL), C++ False (its quantity_compare nulls on compound
-    metric-prefix conversion — the CQL-03 HISTORIAN QA-004 deferred family —
-    and ratio_compare converts that NULL to per-spec False). WASM surfaces
-    the C++ behavior."""
-    l, r, op, py_expected = DIVERGENT_EQUIVALENCE
+def test_ratio_compare_equivalence_agrees_across_engines():
+    """Compound-unit metric-prefix equivalence agrees: Python True, C++ True.
+
+    `10 'mg' / 2 'mL' ~ 1 'g' / 200 'mL'`: both ratios are 5 'mg/mL', so CQL
+    1.5 §Equivalent ("convert to the least granular unit and then compare the
+    resulting decimal values") is true. Both engines resolve compound units
+    through the UCUM dimension table (QA-D22-002), so the documented
+    Python-True / C++-False divergence is gone and this is an agreement pin.
+    """
+    l, r, op, expected = DIVERGENT_EQUIVALENCE
     py_con = _python_con()
     try:
         assert py_con.execute(
             "SELECT ratioCompare(?, ?, ?)", [l, r, op]
-        ).fetchone()[0] == py_expected
+        ).fetchone()[0] == expected
     finally:
         py_con.close()
     cpp_con = _no_python_con()
     try:
         assert cpp_con.execute(
             "SELECT ratioCompare(?, ?, ?)", [l, r, op]
-        ).fetchone()[0] is False
+        ).fetchone()[0] == expected
     finally:
         cpp_con.close()
 

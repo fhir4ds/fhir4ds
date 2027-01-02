@@ -971,14 +971,18 @@ def test_cql_clinical_explorer_dynamic_code_equal_and_aggregates_regression() ->
         # display differs (coding has no display) -> not an exact match
         ("First([Observation] O return O.code) = HRNoDisplay", "p1", False),
         ("First([Observation] O return O.code) != HR", "p1", False),
-        # QA-002: uncertainty propagates through Sum (26 + [35,36] -> [61,62])
-        ("Sum({ AgeInYearsAt(@2026-06-01), CalculateAgeInYears(@2000-01-01) })",
+        # QA-002: uncertainty propagates through Sum (26 + [35,36] -> [61,62]).
+        # p2's birthDate is `1990` (year precision): an age AT a fixed date
+        # is [35,36]; the crisp addend is dated too, so the pin never moves
+        # with the calendar (the former CalculateAgeInYears pin [61,62] was
+        # 26 + [35,36] and turned [62,63] on 2027-01-01).
+        ("Sum({ AgeInYearsAt(@2026-06-01), CalculateAgeInYearsAt(@2000-01-01, @2026-06-01) })",
          "p2", '{"start":61,"end":62,"lowClosed":true,"highClosed":true}'),
         # crisp-only lists keep the exact typed sum
-        ("Sum({ CalculateAgeInYears(@2000-01-01), CalculateAgeInYears(@1994-06-01) })",
+        ("Sum({ CalculateAgeInYearsAt(@2000-01-01, @2026-06-01), CalculateAgeInYearsAt(@1994-06-01, @2026-06-01) })",
          "p2", "58"),
         # Avg/Median over an uncertain element cannot be represented -> null
-        ("Median({ AgeInYearsAt(@2026-06-01), CalculateAgeInYears(@2000-01-01) })",
+        ("Median({ AgeInYearsAt(@2026-06-01), CalculateAgeInYearsAt(@2000-01-01, @2026-06-01) })",
          "p2", None),
         # QA-003: Average lowers to a registered aggregate (exact Decimal)
         ("Average({ 1, 2, 3 })", "p2", "2.00000000"),

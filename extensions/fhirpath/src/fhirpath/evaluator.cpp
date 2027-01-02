@@ -5290,6 +5290,13 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 							nm = inferredFHIRComplexType(val.json_val, val.field_name);
 						}
 					}
+					// An object the model and the heuristics cannot name is
+					// still an object: the Python fallback's value-based
+					// inference reports FHIR.object (the type() name was
+					// empty for a `name` element of a JSON-typed column).
+					if (nm.empty() && yyjson_is_obj(val.json_val)) {
+						nm = "object";
+					}
 					break;
 				}
 			}
